@@ -10,6 +10,7 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
 import { readdirSync, readFileSync, statSync } from "node:fs"
 import { join, resolve } from "node:path"
+import { argon2idAsync } from "@noble/hashes/argon2"
 import { CanonicalJsonError, canonicalJson } from "./canonical-json"
 import {
   ARGON2_BOUNDS,
@@ -18,6 +19,7 @@ import {
   b64u,
   derivePassphraseKek,
   freshArgon2Params,
+  setTestKdfWorkOverride,
   setTestKekReuse,
   unb64u,
 } from "./crypto"
@@ -154,15 +156,21 @@ describe("T32: ED-3's bounds are enforced before any derivation runs", () => {
 
   test("derivation is deterministic, and one byte of salt changes every byte of the key", async () => {
     // Both derivations must be real ones, whatever a sibling suite's `useCheapKdf()` switched on.
-    setTestKekReuse(false)
-    const kdf = { ...base(), m: ARGON2_BOUNDS.m.min, t: 2 }
-    const first = await derivePassphraseKek("a vault passphrase", kdf)
-    const second = await derivePassphraseKek("a vault passphrase", kdf)
-    expect(b64u(first)).toBe(b64u(second))
-    expect(first.length).toBe(32)
+    const prevReuse = setTestKekReuse(false)
+    const prevWork = setTestKdfWorkOverride(null)
+    try {
+      const kdf = { ...base(), m: ARGON2_BOUNDS.m.min, t: 2 }
+      const first = await derivePassphraseKek("a vault passphrase", kdf)
+      const second = await derivePassphraseKek("a vault passphrase", kdf)
+      expect(b64u(first)).toBe(b64u(second))
+      expect(first.length).toBe(32)
 
-    const other = await derivePassphraseKek("a vault passphrase", { ...kdf, salt: b64u(new Uint8Array(16).fill(1)) })
-    expect(b64u(other)).not.toBe(b64u(first))
+      const other = await derivePassphraseKek("a vault passphrase", { ...kdf, salt: b64u(new Uint8Array(16).fill(1)) })
+      expect(b64u(other)).not.toBe(b64u(first))
+    } finally {
+      setTestKdfWorkOverride(prevWork)
+      setTestKekReuse(prevReuse)
+    }
   })
 
   test("the notice names the cost and never the passphrase or a derived byte", async () => {
@@ -178,18 +186,39 @@ describe("T32: ED-3's bounds are enforced before any derivation runs", () => {
     expect(lines.join("")).not.toContain(b64u(kek).slice(0, 8))
   })
 
-  test("T32 measurement: the default cost on this machine, recorded rather than asserted", async () => {
-    // The spec's gate is a p95 across three shipping shapes and three hardware classes, held in the
-    // PR and not decidable here. What this does is produce one of those numbers on whatever runs
-    // the suite, so the figure in the PR is reproducible rather than remembered.
-    const kdf = base()
-    const started = performance.now()
-    await derivePassphraseKek("a representative vault passphrase", kdf)
-    const elapsed = Math.round(performance.now() - started)
-    process.stderr.write(`\n  T32 measurement: Argon2id m=${kdf.m} t=${kdf.t} p=${kdf.p} took ${elapsed} ms here\n`)
-    // A floor, not a ceiling: a derivation that came back instantly would mean the parameters did
-    // not reach the library, which is the failure worth catching automatically.
-    expect(elapsed).toBeGreaterThan(50)
+  test("T32 measurement: real production Argon2id parameters match direct derivation even with test work override active", async () => {
+    // Explicit production-parameter Argon2id verification: real m=65536, t=3, p=1, version=19.
+    // Even if a sibling suite activated `useCheapKdf()`, production-cost parameters bypass the
+    // test work override completely and produce exact byte-for-byte Argon2id output.
+    const saltBytes = new Uint8Array(16).map((_, i) => i + 1)
+    const kdf = { name: "argon2id" as const, ...ARGON2_DEFAULTS, salt: b64u(saltBytes) }
+    const prevWork = setTestKdfWorkOverride({
+      whenRecorded: { version: ARGON2_BOUNDS.version, m: ARGON2_BOUNDS.m.min, t: ARGON2_BOUNDS.t.min, p: 1 },
+      runWith: { m: 64, t: 1, p: 1 },
+    })
+    const prevReuse = setTestKekReuse(false)
+    try {
+      const started = performance.now()
+      const derived = await derivePassphraseKek("a representative vault passphrase", kdf)
+      const elapsed = Math.round(performance.now() - started)
+      process.stderr.write(`\n  T32 measurement: Argon2id m=${kdf.m} t=${kdf.t} p=${kdf.p} took ${elapsed} ms here\n`)
+      // A floor, not a ceiling: a derivation that came back instantly would mean the parameters did
+      // not reach the library, which is the failure worth catching automatically.
+      expect(elapsed).toBeGreaterThan(50)
+
+      // Byte-for-byte compatibility check against direct @noble/hashes Argon2id with production defaults.
+      const reference = await argon2idAsync("a representative vault passphrase", saltBytes, {
+        m: ARGON2_DEFAULTS.m,
+        t: ARGON2_DEFAULTS.t,
+        p: ARGON2_DEFAULTS.p,
+        version: ARGON2_DEFAULTS.version,
+        dkLen: ARGON2_BOUNDS.outputBytes,
+      })
+      expect(b64u(derived)).toBe(b64u(reference))
+    } finally {
+      setTestKdfWorkOverride(prevWork)
+      setTestKekReuse(prevReuse)
+    }
   })
 })
 
@@ -243,7 +272,8 @@ describe("the test-only KEK reuse seam returns what a real derivation would, and
   })
 
   test("a repeat is the same key in a buffer of its own, served without deriving again", async () => {
-    setTestKekReuse(true)
+    const prevWork = setTestKdfWorkOverride(null)
+    const prevReuse = setTestKekReuse(true)
     try {
       const kdf = floor()
       const first = await derivePassphraseKek("a vault passphrase", kdf)
@@ -266,12 +296,14 @@ describe("the test-only KEK reuse seam returns what a real derivation would, and
       setTestKekReuse(false)
       expect(b64u(await derivePassphraseKek("a vault passphrase", kdf))).toBe(expected)
     } finally {
-      setTestKekReuse(false)
+      setTestKdfWorkOverride(prevWork)
+      setTestKekReuse(prevReuse)
     }
   })
 
   test("a different passphrase, salt or cost is a new derivation, never the stored key", async () => {
-    setTestKekReuse(true)
+    const prevWork = setTestKdfWorkOverride(null)
+    const prevReuse = setTestKekReuse(true)
     try {
       const kdf = floor()
       const key = b64u(await derivePassphraseKek("a vault passphrase", kdf))
@@ -283,12 +315,14 @@ describe("the test-only KEK reuse seam returns what a real derivation would, and
       for (const variant of variants) expect(variant).not.toBe(key)
       expect(new Set(variants).size).toBe(variants.length)
     } finally {
-      setTestKekReuse(false)
+      setTestKdfWorkOverride(prevWork)
+      setTestKekReuse(prevReuse)
     }
   })
 
   test("bounds are still checked first: an out-of-bounds record is refused even after its inputs were derived", async () => {
-    setTestKekReuse(true)
+    const prevWork = setTestKdfWorkOverride(null)
+    const prevReuse = setTestKekReuse(true)
     try {
       const kdf = floor()
       await derivePassphraseKek("a vault passphrase", kdf)
@@ -301,12 +335,31 @@ describe("the test-only KEK reuse seam returns what a real derivation would, and
         })
       }
     } finally {
-      setTestKekReuse(false)
+      setTestKdfWorkOverride(prevWork)
+      setTestKekReuse(prevReuse)
     }
   })
 })
 
 describe("the test-only KDF cost seam cannot be reached from a real invocation", () => {
+  test("only test files and the test helper call setTestKdfWorkOverride", () => {
+    const srcDir = resolve(import.meta.dir, "..")
+    const callers: string[] = []
+    const walk = (dir: string): void => {
+      for (const name of readdirSync(dir)) {
+        const path = join(dir, name)
+        if (statSync(path).isDirectory()) {
+          walk(path)
+        } else if (name.endsWith(".ts") && readFileSync(path, "utf8").includes("setTestKdfWorkOverride")) {
+          callers.push(path.slice(srcDir.length + 1))
+        }
+      }
+    }
+    walk(srcDir)
+    const shipping = callers.filter((path) => !path.endsWith(".test.ts"))
+    expect(shipping.sort()).toEqual(["vault/crypto.ts", "vault/test-vault.ts"])
+    expect(callers.filter((path) => path.startsWith("commands/"))).toEqual([])
+  })
   test("only test files and the test helper call setTestKekReuse", () => {
     // Same discipline as the cost seam below: reuse is harmless in a suite and has no business in a
     // shipping path, so its writers are asserted rather than trusted.

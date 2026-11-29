@@ -163,13 +163,58 @@ export function setTestKdfCost(cost: { version: number; m: number; t: number; p:
  */
 let testKekReuse: Map<string, Uint8Array> | null = null
 
-export function setTestKekReuse(on: boolean): void {
+export function setTestKekReuse(on: boolean): boolean {
+  const prev = testKekReuse !== null
   if (testKekReuse) for (const kek of testKekReuse.values()) wipe(kek)
   testKekReuse = on ? new Map() : null
+  return prev
 }
 
-function kekReuseKey(passphrase: string, kdf: Argon2Params): string {
-  const inputs = JSON.stringify([passphrase, kdf.salt, kdf.m, kdf.t, kdf.p, kdf.version])
+/**
+ * A TEST-ONLY execution cost override for `derivePassphraseKek`, scoped strictly to vaults whose
+ * recorded KDF parameters match `whenRecorded` (e.g. `CHEAP_KDF`).
+ *
+ * Even at the OWASP bounds floor (`m = 19456`, `t = 2`), pure-JS Argon2id takes hundreds of
+ * milliseconds per unique `(passphrase, salt)`, so suites that create hundreds of fresh vaults
+ * spend minutes inside Argon2id. With this seam active, `assertKdfInBounds` still enforces the
+ * production bounds on the recorded header, the derivation notice still prints the recorded cost,
+ * and vaults recorded with production defaults (`ARGON2_DEFAULTS`) ALWAYS run full production
+ * Argon2id untouched. Only `*.test.ts` files and `vault/test-vault.ts` may reference this seam,
+ * enforced by grep in `crypto.test.ts`.
+ */
+export interface TestKdfWorkOverride {
+  whenRecorded: { version: number; m: number; t: number; p: number }
+  runWith: { m: number; t: number; p: number }
+}
+
+let testKdfWorkOverride: TestKdfWorkOverride | null = null
+
+export function setTestKdfWorkOverride(override: TestKdfWorkOverride | null): TestKdfWorkOverride | null {
+  const prev = testKdfWorkOverride
+  testKdfWorkOverride = override
+  if (testKekReuse) {
+    for (const kek of testKekReuse.values()) wipe(kek)
+    testKekReuse.clear()
+  }
+  return prev
+}
+
+function effectiveArgon2Work(kdf: Argon2Params): { m: number; t: number; p: number } {
+  const override = testKdfWorkOverride
+  if (
+    override &&
+    kdf.version === override.whenRecorded.version &&
+    kdf.m === override.whenRecorded.m &&
+    kdf.t === override.whenRecorded.t &&
+    kdf.p === override.whenRecorded.p
+  ) {
+    return override.runWith
+  }
+  return { m: kdf.m, t: kdf.t, p: kdf.p }
+}
+
+function kekReuseKey(passphrase: string, kdf: Argon2Params, work: { m: number; t: number; p: number }): string {
+  const inputs = JSON.stringify([passphrase, kdf.salt, kdf.m, kdf.t, kdf.p, kdf.version, work.m, work.t, work.p])
   return b64u(sha256(new TextEncoder().encode(inputs)))
 }
 
@@ -187,16 +232,17 @@ export async function derivePassphraseKek(
 ): Promise<Uint8Array> {
   assertKdfInBounds(kdf)
   notice?.(`${derivationLabel} (Argon2id, ${Math.round(kdf.m / 1024)} MiB)\n`)
-  const reuseKey = testKekReuse ? kekReuseKey(passphrase, kdf) : null
+  const work = effectiveArgon2Work(kdf)
+  const reuseKey = testKekReuse ? kekReuseKey(passphrase, kdf, work) : null
   const reused = reuseKey ? testKekReuse?.get(reuseKey) : undefined
   if (reused) return ownSecret(Uint8Array.from(reused))
   const salt = unb64u(kdf.salt, "kdf.salt")
   // `argon2idAsync` yields to the event loop between passes, so the notice above actually reaches
   // the terminal before the CPU disappears for a second.
   const kek = await argon2idAsync(passphrase, salt, {
-    t: kdf.t,
-    m: kdf.m,
-    p: kdf.p,
+    t: work.t,
+    m: work.m,
+    p: work.p,
     version: kdf.version,
     dkLen: ARGON2_BOUNDS.outputBytes,
   })

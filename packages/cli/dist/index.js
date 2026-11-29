@@ -208,7 +208,7 @@ var init_api_key_file = __esm(() => {
 });
 
 // src/version.ts
-var CLI_VERSION = "0.13.51";
+var CLI_VERSION = "0.13.52";
 
 // src/client.ts
 function withCliClientSurface(doFetch) {
@@ -24014,23 +24014,31 @@ function freshArgon2Params() {
   const salt = crypto.getRandomValues(new Uint8Array(ARGON2_SALT_BYTES));
   return { name: "argon2id", ...testCostOverride ?? ARGON2_DEFAULTS, salt: b64u(salt) };
 }
-function kekReuseKey(passphrase, kdf) {
-  const inputs = JSON.stringify([passphrase, kdf.salt, kdf.m, kdf.t, kdf.p, kdf.version]);
+function effectiveArgon2Work(kdf) {
+  const override = testKdfWorkOverride;
+  if (override && kdf.version === override.whenRecorded.version && kdf.m === override.whenRecorded.m && kdf.t === override.whenRecorded.t && kdf.p === override.whenRecorded.p) {
+    return override.runWith;
+  }
+  return { m: kdf.m, t: kdf.t, p: kdf.p };
+}
+function kekReuseKey(passphrase, kdf, work) {
+  const inputs = JSON.stringify([passphrase, kdf.salt, kdf.m, kdf.t, kdf.p, kdf.version, work.m, work.t, work.p]);
   return b64u(sha2562(new TextEncoder().encode(inputs)));
 }
 async function derivePassphraseKek(passphrase, kdf, notice2, derivationLabel = "Deriving the vault key") {
   assertKdfInBounds(kdf);
   notice2?.(`${derivationLabel} (Argon2id, ${Math.round(kdf.m / 1024)} MiB)
 `);
-  const reuseKey = testKekReuse ? kekReuseKey(passphrase, kdf) : null;
+  const work = effectiveArgon2Work(kdf);
+  const reuseKey = testKekReuse ? kekReuseKey(passphrase, kdf, work) : null;
   const reused = reuseKey ? testKekReuse?.get(reuseKey) : undefined;
   if (reused)
     return ownSecret(Uint8Array.from(reused));
   const salt = unb64u(kdf.salt, "kdf.salt");
   const kek = await argon2idAsync(passphrase, salt, {
-    t: kdf.t,
-    m: kdf.m,
-    p: kdf.p,
+    t: work.t,
+    m: work.m,
+    p: work.p,
     version: kdf.version,
     dkLen: ARGON2_BOUNDS.outputBytes
   });
@@ -24093,7 +24101,7 @@ async function sealJson(key, value, aad) {
     wipe(bytes);
   }
 }
-var ARGON2_DEFAULTS, ARGON2_SALT_BYTES = 16, KEK_BYTES = 32, DEK_BYTES = 32, ARGON2_BOUNDS, testCostOverride = null, testKekReuse = null, PRF_OUTPUT_BYTES = 32;
+var ARGON2_DEFAULTS, ARGON2_SALT_BYTES = 16, KEK_BYTES = 32, DEK_BYTES = 32, ARGON2_BOUNDS, testCostOverride = null, testKekReuse = null, testKdfWorkOverride = null, PRF_OUTPUT_BYTES = 32;
 var init_crypto = __esm(() => {
   init_argon2();
   init_sha256();

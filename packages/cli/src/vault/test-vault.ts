@@ -17,7 +17,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { Deps } from "../deps"
 import { type CreateVaultRequest, createVault } from "./create"
-import { ARGON2_BOUNDS, setTestKdfCost, setTestKekReuse } from "./crypto"
+import { ARGON2_BOUNDS, setTestKdfCost, setTestKdfWorkOverride, setTestKekReuse } from "./crypto"
 import type { VaultFile } from "./format"
 import {
   closeVault,
@@ -40,13 +40,18 @@ export const FIXTURE_ENTROPY = new Uint8Array(32).map((_, i) => i)
 export const FIXTURE_PHRASE =
   "abandon amount liar amount expire adjust cage candy arch gather drum bullet absurd math era live bid rhythm alien crouch range attend journey unaware"
 
+/** Minimal valid Argon2id work parameters executed in tests for `CHEAP_KDF` vaults. */
+export const TEST_KDF_WORK = { m: 64, t: 1, p: 1 } as const
+
 /**
- * Switches new vaults to the cheap cost for this module's lifetime, and lets a repeat derivation
- * from identical inputs reuse the first one's output (`setTestKekReuse`, BE-383). Call at the top
- * of a suite.
+ * Switches new vaults to the cheap recorded cost for this module's lifetime, lowers the executed
+ * Argon2id work strictly for `CHEAP_KDF` vaults (leaving `ARGON2_DEFAULTS` production vaults on
+ * full real Argon2id), and reuses repeat derivations from identical inputs (`setTestKekReuse`).
+ * Call at the top of a suite.
  */
 export function useCheapKdf(): void {
   setTestKdfCost(CHEAP_KDF)
+  setTestKdfWorkOverride({ whenRecorded: CHEAP_KDF, runWith: TEST_KDF_WORK })
   setTestKekReuse(true)
 }
 
