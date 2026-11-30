@@ -9053,7 +9053,7 @@ function generateClientLaunchId() {
 function generateClientTradeId() {
   return generateSdkId();
 }
-var SDK_VERSION = "0.6.41";
+var SDK_VERSION = "0.6.42";
 var sdkUpdateWarned = false;
 function noteLatestSdkVersion(value) {
   if (sdkUpdateWarned || !value || !/^\d+\.\d+\.\d+$/.test(value))
@@ -9067,6 +9067,895 @@ function noteLatestSdkVersion(value) {
     return;
   sdkUpdateWarned = true;
   console.warn(`@candledottv/agent-sdk ${value} is available (running ${SDK_VERSION}). Update: npm install @candledottv/agent-sdk@latest (set CANDLE_NO_UPDATE_NOTICE=1 to silence)`);
+}
+// src/hacc.ts
+var HACC_DEFAULT_URL = "https://api.hacc.fun";
+var HACC_CALL_TIMEOUT_MS = 15000;
+var HACC_BATCH_MAX = 50;
+var HACC_SIGNALS_LIMIT_MAX = 200;
+var HACC_LEDGER_EXPORT_LIMIT_MAX = 500;
+var HACC_EXPORT_MAX_DAYS = 90;
+var HACC_CHAINS = ["solana", "hood"];
+var HACC_SIGNAL_PATTERNS = [
+  "confluence",
+  "deployer",
+  "large_move",
+  "dormancy",
+  "intra_book",
+  "new_ticker",
+  "distribution",
+  "kol_mention"
+];
+var HACC_CATALOG_PATTERNS = [
+  ...HACC_SIGNAL_PATTERNS,
+  "discovery_promote",
+  "discovery_dismiss",
+  "winner_promote"
+];
+var HACC_ALPHA_EXPORT_FORMATS = ["ndjson", "parquet"];
+
+class PaymentRequiredError extends Error {
+  status = 402;
+  code;
+  offer;
+  body;
+  constructor(message, offer, code = "PAYMENT_REQUIRED") {
+    super(message);
+    this.name = "PaymentRequiredError";
+    this.code = code;
+    this.offer = offer;
+    this.body = offer.body;
+  }
+}
+
+class HaccApiError extends Error {
+  status;
+  code;
+  body;
+  constructor(message, status, code, body) {
+    super(message);
+    this.name = "HaccApiError";
+    this.status = status;
+    this.code = code;
+    this.body = body;
+  }
+}
+
+class HaccValidationError extends Error {
+  code;
+  constructor(code, message) {
+    super(message);
+    this.name = "HaccValidationError";
+    this.code = code;
+  }
+}
+function isHaccChain(value) {
+  return typeof value === "string" && HACC_CHAINS.includes(value);
+}
+function isHaccSignalPattern(value) {
+  return typeof value === "string" && HACC_SIGNAL_PATTERNS.includes(value);
+}
+function isHaccCatalogPattern(value) {
+  return typeof value === "string" && HACC_CATALOG_PATTERNS.includes(value);
+}
+function isHaccAlphaExportFormat(value) {
+  return typeof value === "string" && HACC_ALPHA_EXPORT_FORMATS.includes(value);
+}
+function resolveHaccApiUrl(env) {
+  return env.CANDLE_HACC_URL?.trim() || env.HACC_API_URL?.trim() || undefined;
+}
+function isRecord2(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function assertChain(chain, label = "chain") {
+  if (!isHaccChain(chain)) {
+    throw new HaccValidationError("INVALID_CHAIN", `${label} must be one of: ${HACC_CHAINS.join(", ")}.`);
+  }
+}
+function assertNonEmptyString(value, code, label) {
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new HaccValidationError(code, `${label} must be a non-empty string.`);
+  }
+  return value.trim();
+}
+function assertBatchList(values, label) {
+  if (!Array.isArray(values) || values.length === 0) {
+    throw new HaccValidationError("BATCH_EMPTY", `${label} must contain at least 1 item.`);
+  }
+  if (values.length > HACC_BATCH_MAX) {
+    throw new HaccValidationError("BATCH_LIMIT_EXCEEDED", `${label} supports at most ${HACC_BATCH_MAX} items per request (received ${values.length}).`);
+  }
+  return values.map((v, i) => assertNonEmptyString(v, "INVALID_ITEM", `${label}[${i}]`));
+}
+function assertRangeNumber(value, min, max, code, label, integer2 = false) {
+  if (value === undefined)
+    return;
+  if (!Number.isFinite(value) || value < min || value > max || integer2 && !Number.isInteger(value)) {
+    throw new HaccValidationError(code, `${label} must be ${integer2 ? "an integer" : "a number"} between ${min} and ${max}.`);
+  }
+}
+function assertPositiveNumber(value, code, label) {
+  if (value === undefined)
+    return;
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new HaccValidationError(code, `${label} must be a positive finite number.`);
+  }
+}
+function buildSearch(entries) {
+  const search = new URLSearchParams;
+  for (const [key, value] of Object.entries(entries)) {
+    if (value === undefined)
+      continue;
+    if (Array.isArray(value)) {
+      if (value.length > 0)
+        search.set(key, value.join(","));
+    } else {
+      search.set(key, String(value));
+    }
+  }
+  return search.size ? `?${search}` : "";
+}
+function tryDecodeBase64Json(raw2) {
+  if (!raw2 || raw2.trim().length === 0)
+    return null;
+  const trimmed = raw2.trim();
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      return isRecord2(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const decoded = typeof Buffer !== "undefined" ? Buffer.from(trimmed, "base64").toString("utf8") : atob(trimmed.replace(/-/g, "+").replace(/_/g, "/"));
+    const parsed = JSON.parse(decoded);
+    return isRecord2(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+function collectHeaders(headers) {
+  const out = {};
+  headers.forEach((value, key) => {
+    out[key.toLowerCase()] = value;
+  });
+  return out;
+}
+async function parseX402Offer(response, url, method) {
+  const headers = collectHeaders(response.headers);
+  const paymentRequiredHeader = headers["payment-required"] ?? headers["x-payment-required"] ?? headers["x-402-offer"] ?? null;
+  const rawText = await response.text().catch(() => "");
+  let body;
+  if (rawText.length > 0) {
+    try {
+      body = JSON.parse(rawText);
+    } catch {
+      body = rawText;
+    }
+  }
+  const offer = tryDecodeBase64Json(paymentRequiredHeader) ?? (isRecord2(body) ? body : null);
+  return {
+    status: 402,
+    url,
+    method,
+    paymentRequiredHeader,
+    offer,
+    body,
+    headers
+  };
+}
+function paymentErrorFromOffer(offer) {
+  const body = isRecord2(offer.body) ? offer.body : null;
+  const code = body && typeof body.code === "string" ? body.code : "PAYMENT_REQUIRED";
+  const message = body && typeof body.error === "string" ? body.error : body && typeof body.message === "string" ? body.message : "Payment required (HTTP 402). Supply onPaymentRequired to pay via x402.";
+  return new PaymentRequiredError(message, offer, code);
+}
+function extractEventId(event) {
+  if (event.id !== undefined && event.id !== "")
+    return event.id;
+  if (event.type === "signal") {
+    const id = event.signal.id;
+    if (typeof id === "string" || typeof id === "number")
+      return String(id);
+  }
+  if (event.type === "snapshot" && event.signals.length > 0) {
+    const last = event.signals[event.signals.length - 1];
+    const id = last?.id;
+    if (typeof id === "string" || typeof id === "number")
+      return String(id);
+  }
+  if (event.type === "gap" && event.to_id !== undefined) {
+    return String(event.to_id);
+  }
+  return;
+}
+function parseSignalStreamPayload(eventName, rawData, eventId) {
+  const trimmed = rawData.trim();
+  if (trimmed.length === 0 && (!eventName || eventName === "message"))
+    return null;
+  let parsed;
+  if (trimmed.length > 0) {
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      parsed = trimmed;
+    }
+  }
+  const kind = (eventName && eventName !== "message" ? eventName : isRecord2(parsed) && typeof parsed.type === "string" ? parsed.type : isRecord2(parsed) && typeof parsed.event === "string" ? parsed.event : undefined)?.toLowerCase();
+  if (kind === "ping" || kind === "heartbeat") {
+    return { type: kind, ...eventId ? { id: eventId } : {}, ...parsed !== undefined ? { raw: parsed } : {} };
+  }
+  if (kind === "gap") {
+    const rec = isRecord2(parsed) ? parsed : { detail: parsed };
+    return {
+      type: "gap",
+      ...eventId ? { id: eventId } : {},
+      ...typeof rec.from_id === "string" || typeof rec.from_id === "number" ? { from_id: rec.from_id } : {},
+      ...typeof rec.to_id === "string" || typeof rec.to_id === "number" ? { to_id: rec.to_id } : {},
+      ...typeof rec.dropped === "number" ? { dropped: rec.dropped } : {},
+      ...typeof rec.reason === "string" ? { reason: rec.reason } : {},
+      raw: rec
+    };
+  }
+  if (kind === "error") {
+    const message = isRecord2(parsed) && typeof parsed.error === "string" ? parsed.error : isRecord2(parsed) && typeof parsed.message === "string" ? parsed.message : typeof parsed === "string" && parsed.length > 0 ? parsed : "Signal stream error.";
+    return { type: "error", ...eventId ? { id: eventId } : {}, message, raw: parsed };
+  }
+  if (kind === "snapshot" || isRecord2(parsed) && Array.isArray(parsed.signals)) {
+    const signals = isRecord2(parsed) && Array.isArray(parsed.signals) ? parsed.signals.filter(isRecord2) : [];
+    return { type: "snapshot", ...eventId ? { id: eventId } : {}, signals };
+  }
+  if (isRecord2(parsed)) {
+    const signal = isRecord2(parsed.signal) ? parsed.signal : parsed;
+    const id = eventId ?? (typeof signal.id === "string" || typeof signal.id === "number" ? String(signal.id) : typeof parsed.id === "string" || typeof parsed.id === "number" ? String(parsed.id) : undefined);
+    return { type: "signal", ...id ? { id } : {}, signal };
+  }
+  return {
+    type: "error",
+    ...eventId ? { id: eventId } : {},
+    message: "Unparseable signal stream frame.",
+    raw: parsed
+  };
+}
+async function* parseSseStream(body, signal) {
+  const reader = body.getReader();
+  const decoder = new TextDecoder;
+  let buffer = "";
+  let eventName;
+  let eventId;
+  let dataLines = [];
+  const flush = () => {
+    if (dataLines.length === 0 && eventName === undefined && eventId === undefined)
+      return null;
+    const data = dataLines.join(`
+`);
+    const name = eventName;
+    const id = eventId;
+    eventName = undefined;
+    eventId = undefined;
+    dataLines = [];
+    return parseSignalStreamPayload(name, data, id);
+  };
+  try {
+    while (true) {
+      if (signal?.aborted)
+        break;
+      const { value, done } = await reader.read();
+      if (done)
+        break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        if (line === "") {
+          const ev = flush();
+          if (ev)
+            yield ev;
+          continue;
+        }
+        if (line.startsWith(":"))
+          continue;
+        const colon = line.indexOf(":");
+        const field = colon === -1 ? line : line.slice(0, colon);
+        let val = colon === -1 ? "" : line.slice(colon + 1);
+        if (val.startsWith(" "))
+          val = val.slice(1);
+        if (field === "event")
+          eventName = val;
+        else if (field === "id" && !val.includes("\x00"))
+          eventId = val;
+        else if (field === "data")
+          dataLines.push(val);
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.length > 0) {
+      const colon = buffer.indexOf(":");
+      if (!buffer.startsWith(":")) {
+        const field = colon === -1 ? buffer : buffer.slice(0, colon);
+        let val = colon === -1 ? "" : buffer.slice(colon + 1);
+        if (val.startsWith(" "))
+          val = val.slice(1);
+        if (field === "event")
+          eventName = val;
+        else if (field === "id" && !val.includes("\x00"))
+          eventId = val;
+        else if (field === "data")
+          dataLines.push(val);
+      }
+    }
+    const trailing = flush();
+    if (trailing)
+      yield trailing;
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+async function* parseNdjsonStream(body) {
+  const reader = body.getReader();
+  const decoder = new TextDecoder;
+  let buffer = "";
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done)
+        break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (trimmed.length === 0)
+          continue;
+        let parsed;
+        try {
+          parsed = JSON.parse(trimmed);
+        } catch {
+          throw new HaccApiError("Malformed NDJSON row in alpha export.", 200, "BAD_RESPONSE", trimmed);
+        }
+        if (!isRecord2(parsed)) {
+          throw new HaccApiError("Expected JSON object row in alpha export.", 200, "BAD_RESPONSE", parsed);
+        }
+        yield parsed;
+      }
+    }
+    buffer += decoder.decode();
+    const tail = buffer.trim();
+    if (tail.length > 0) {
+      let parsed;
+      try {
+        parsed = JSON.parse(tail);
+      } catch {
+        throw new HaccApiError("Malformed NDJSON row in alpha export.", 200, "BAD_RESPONSE", tail);
+      }
+      if (!isRecord2(parsed)) {
+        throw new HaccApiError("Expected JSON object row in alpha export.", 200, "BAD_RESPONSE", parsed);
+      }
+      yield parsed;
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+function createHaccClient(options) {
+  const base = new URL(options.apiUrl ?? HACC_DEFAULT_URL);
+  if (base.protocol !== "https:" || base.username || base.password || base.search || base.hash) {
+    throw new HaccValidationError("HACC_URL_INVALID", "hacc needs an HTTPS URL without credentials, query or fragment.");
+  }
+  const root = base.toString().replace(/\/+$/, "");
+  const wsRoot = root.replace(/^https:/, "wss:");
+  const doFetch = options.fetch ?? globalThis.fetch;
+  const callMs = options.callTimeoutMs ?? HACC_CALL_TIMEOUT_MS;
+  const authMode = options.authHeader ?? "bearer";
+  function authHeaders() {
+    return authMode === "x-api-key" ? { "x-api-key": options.apiKey } : { authorization: `Bearer ${options.apiKey}` };
+  }
+  async function fetchWithX402(method, path, opts) {
+    const url = `${root}${path}`;
+    const executeOnce = async (paymentHeader) => {
+      const controller = new AbortController;
+      let timedOut = false;
+      const onExternalAbort = () => controller.abort();
+      if (opts.signal) {
+        if (opts.signal.aborted)
+          controller.abort();
+        else
+          opts.signal.addEventListener("abort", onExternalAbort, { once: true });
+      }
+      const timer = opts.timeoutMs !== undefined && opts.timeoutMs > 0 ? setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, opts.timeoutMs) : undefined;
+      try {
+        return await doFetch(url, {
+          method,
+          redirect: "error",
+          signal: controller.signal,
+          headers: {
+            ...authHeaders(),
+            accept: opts.accept,
+            ...opts.body !== undefined ? { "content-type": "application/json" } : {},
+            ...opts.extraHeaders ?? {},
+            ...paymentHeader !== undefined ? { "X-PAYMENT": paymentHeader } : {}
+          },
+          ...opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}
+        });
+      } catch (err) {
+        if (timedOut)
+          throw new HaccApiError("The hacc request timed out.", 0, "TIMEOUT");
+        if (opts.signal?.aborted)
+          throw new HaccApiError("The hacc request was aborted.", 0, "ABORTED");
+        throw new HaccApiError(err instanceof Error && err.message ? `Could not reach hacc: ${err.message}` : "Could not reach hacc.", 0, "NETWORK_ERROR");
+      } finally {
+        if (timer !== undefined)
+          clearTimeout(timer);
+        if (opts.signal)
+          opts.signal.removeEventListener("abort", onExternalAbort);
+      }
+    };
+    let response = await executeOnce();
+    if (response.status === 402) {
+      const offer = await parseX402Offer(response, url, method);
+      if (!options.onPaymentRequired) {
+        throw paymentErrorFromOffer(offer);
+      }
+      const payment = await options.onPaymentRequired(offer);
+      if (!payment || payment.trim().length === 0) {
+        throw paymentErrorFromOffer(offer);
+      }
+      response = await executeOnce(payment.trim());
+      if (response.status === 402) {
+        const secondOffer = await parseX402Offer(response, url, method);
+        throw paymentErrorFromOffer(secondOffer);
+      }
+    }
+    return response;
+  }
+  async function callJson(method, path, body) {
+    const response = await fetchWithX402(method, path, {
+      accept: "application/json",
+      body,
+      timeoutMs: callMs
+    });
+    const received = await response.json().catch(() => {
+      return;
+    });
+    if (!response.ok) {
+      const code = isRecord2(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
+      const message = isRecord2(received) && typeof received.error === "string" ? received.error : isRecord2(received) && typeof received.message === "string" ? received.message : `hacc request failed (${response.status}).`;
+      throw new HaccApiError(message, response.status, code, received);
+    }
+    if (!isRecord2(received)) {
+      throw new HaccApiError("hacc returned an unreadable JSON response.", response.status, "BAD_RESPONSE", received);
+    }
+    return received;
+  }
+  function streamQuery(opts, cursor) {
+    return buildSearch({
+      chain: opts.chain,
+      pattern: opts.pattern,
+      group: opts.group,
+      asset: opts.asset,
+      min_score_1h: opts.min_score_1h,
+      exclude_flags: opts.exclude_flags,
+      event_kind: opts.event_kind,
+      quality: opts.quality,
+      after_id: cursor
+    });
+  }
+  async function* streamWs(opts) {
+    const factory = opts.webSocket ?? options.webSocket ?? ((url, headers) => {
+      const WsCtor = globalThis.WebSocket;
+      if (typeof WsCtor !== "function") {
+        throw new HaccApiError("WebSocket is not available in this runtime.", 0, "WEBSOCKET_UNAVAILABLE");
+      }
+      return new WsCtor(url, { headers });
+    });
+    const maxEvents = opts.maxEvents;
+    const maxReconnects = opts.reconnect ? opts.maxReconnects ?? 3 : 0;
+    let emitted = 0;
+    let reconnects = 0;
+    let cursor = opts.after_id;
+    while (true) {
+      if (opts.signal?.aborted)
+        return;
+      if (maxEvents !== undefined && emitted >= maxEvents)
+        return;
+      const path = opts.me ? "/v1/me/signals/stream" : "/v1/signals/stream";
+      const wsUrl = `${wsRoot}${path}${streamQuery(opts, cursor)}`;
+      const ws = factory(wsUrl, authHeaders());
+      const queue = [];
+      let wake = null;
+      const push = (item) => {
+        queue.push(item);
+        const fn = wake;
+        wake = null;
+        fn?.();
+      };
+      const onMessage = (rawEvent) => {
+        const data = isRecord2(rawEvent) && "data" in rawEvent ? rawEvent.data : rawEvent;
+        const text = typeof data === "string" ? data : data instanceof Uint8Array ? new TextDecoder().decode(data) : String(data ?? "");
+        const parsed = parseSignalStreamPayload(undefined, text);
+        if (parsed)
+          push(parsed);
+      };
+      const onError = (err) => {
+        const message = isRecord2(err) && typeof err.message === "string" ? err.message : "Signal WebSocket connection error.";
+        push({ __done: true, error: new HaccApiError(message, 0, "WEBSOCKET_ERROR") });
+      };
+      const onClose = () => {
+        push({ __done: true });
+      };
+      const onAbort = () => {
+        ws.close(1000, "aborted");
+        push({ __done: true });
+      };
+      ws.addEventListener("message", onMessage);
+      ws.addEventListener("error", onError);
+      ws.addEventListener("close", onClose);
+      opts.signal?.addEventListener("abort", onAbort, { once: true });
+      let streamErr;
+      try {
+        while (true) {
+          if (queue.length === 0) {
+            await new Promise((resolve2) => {
+              wake = resolve2;
+            });
+          }
+          const next = queue.shift();
+          if (!next)
+            continue;
+          if ("__done" in next) {
+            streamErr = next.error;
+            break;
+          }
+          const nextId = extractEventId(next);
+          if (nextId !== undefined)
+            cursor = nextId;
+          if (next.type === "gap")
+            opts.onGap?.(next);
+          yield next;
+          emitted++;
+          if (maxEvents !== undefined && emitted >= maxEvents) {
+            ws.close(1000, "max_events");
+            return;
+          }
+        }
+      } finally {
+        opts.signal?.removeEventListener("abort", onAbort);
+        ws.removeEventListener?.("message", onMessage);
+        ws.removeEventListener?.("error", onError);
+        ws.removeEventListener?.("close", onClose);
+        ws.close(1000, "done");
+      }
+      if (opts.signal?.aborted)
+        return;
+      if (maxEvents !== undefined && emitted >= maxEvents)
+        return;
+      if (reconnects < maxReconnects) {
+        reconnects++;
+        continue;
+      }
+      if (streamErr)
+        throw streamErr;
+      return;
+    }
+  }
+  async function* streamSse(opts) {
+    const maxEvents = opts.maxEvents;
+    const maxReconnects = opts.reconnect ? opts.maxReconnects ?? 3 : 0;
+    let emitted = 0;
+    let reconnects = 0;
+    let cursor = opts.after_id;
+    while (true) {
+      if (opts.signal?.aborted)
+        return;
+      if (maxEvents !== undefined && emitted >= maxEvents)
+        return;
+      const path = opts.me ? "/v1/me/signals/stream" : "/v1/signals/events";
+      const response = await fetchWithX402("GET", `${path}${streamQuery(opts, cursor)}`, {
+        accept: "text/event-stream",
+        extraHeaders: cursor !== undefined ? { "last-event-id": String(cursor) } : undefined,
+        signal: opts.signal
+      });
+      if (!response.ok) {
+        const received = await response.json().catch(() => {
+          return;
+        });
+        const code = isRecord2(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
+        const message = isRecord2(received) && typeof received.error === "string" ? received.error : `Signal stream failed (${response.status}).`;
+        throw new HaccApiError(message, response.status, code, received);
+      }
+      if (!response.body) {
+        throw new HaccApiError("Signal stream response had no body.", response.status, "BAD_RESPONSE");
+      }
+      for await (const ev of parseSseStream(response.body, opts.signal)) {
+        const nextId = extractEventId(ev);
+        if (nextId !== undefined)
+          cursor = nextId;
+        if (ev.type === "gap")
+          opts.onGap?.(ev);
+        yield ev;
+        emitted++;
+        if (maxEvents !== undefined && emitted >= maxEvents)
+          return;
+      }
+      if (opts.signal?.aborted)
+        return;
+      if (maxEvents !== undefined && emitted >= maxEvents)
+        return;
+      if (reconnects < maxReconnects) {
+        reconnects++;
+        continue;
+      }
+      return;
+    }
+  }
+  return {
+    signals: {
+      list(params = {}) {
+        if (params.chain !== undefined)
+          assertChain(params.chain);
+        if (params.pattern !== undefined && !isHaccSignalPattern(params.pattern)) {
+          throw new HaccValidationError("INVALID_PATTERN", `pattern must be one of: ${HACC_SIGNAL_PATTERNS.join(", ")}.`);
+        }
+        assertRangeNumber(params.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
+        assertRangeNumber(params.limit, 1, HACC_SIGNALS_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
+        return callJson("GET", `/v1/signals${buildSearch({
+          chain: params.chain,
+          pattern: params.pattern,
+          group: params.group,
+          asset: params.asset,
+          min_score_1h: params.min_score_1h,
+          after_id: params.after_id,
+          since: params.since,
+          until: params.until,
+          after: params.after,
+          order: params.order,
+          group_by: params.group_by,
+          rank_by: params.rank_by,
+          quality: params.quality,
+          limit: params.limit,
+          offset: params.offset,
+          min_mcap_usd: params.min_mcap_usd,
+          max_mcap_usd: params.max_mcap_usd,
+          min_age_minutes: params.min_age_minutes,
+          max_age_minutes: params.max_age_minutes,
+          age: params.age,
+          venues: params.venues,
+          exclude_venues: params.exclude_venues,
+          with_scores: params.with_scores
+        })}`);
+      },
+      catalog(params = {}) {
+        if (params.pattern !== undefined && !isHaccCatalogPattern(params.pattern)) {
+          throw new HaccValidationError("INVALID_PATTERN", `pattern must be one of: ${HACC_CATALOG_PATTERNS.join(", ")}.`);
+        }
+        return callJson("GET", `/v1/signals/catalog${buildSearch({ pattern: params.pattern })}`);
+      },
+      stream(opts = {}) {
+        if (opts.chain !== undefined)
+          assertChain(opts.chain);
+        if (opts.pattern !== undefined && !isHaccSignalPattern(opts.pattern)) {
+          throw new HaccValidationError("INVALID_PATTERN", `pattern must be one of: ${HACC_SIGNAL_PATTERNS.join(", ")}.`);
+        }
+        assertRangeNumber(opts.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
+        assertRangeNumber(opts.maxEvents, 1, Number.MAX_SAFE_INTEGER, "INVALID_MAX_EVENTS", "maxEvents", true);
+        return opts.transport === "ws" ? streamWs(opts) : streamSse(opts);
+      }
+    },
+    preflight: {
+      get(chain, mint, opts = {}) {
+        assertChain(chain);
+        const cleanMint = assertNonEmptyString(mint, "INVALID_MINT", "mint");
+        assertPositiveNumber(opts.usd, "INVALID_USD", "usd");
+        return callJson("GET", `/v1/preflight/${encodeURIComponent(chain)}/${encodeURIComponent(cleanMint)}${buildSearch({
+          usd: opts.usd,
+          fresh: opts.fresh ? "true" : undefined
+        })}`);
+      },
+      batch(items, opts = {}) {
+        if (!Array.isArray(items) || items.length === 0) {
+          throw new HaccValidationError("BATCH_EMPTY", "preflight batch requires at least 1 item.");
+        }
+        if (items.length > HACC_BATCH_MAX) {
+          throw new HaccValidationError("BATCH_LIMIT_EXCEEDED", `preflight batch supports at most ${HACC_BATCH_MAX} items per request (received ${items.length}).`);
+        }
+        assertPositiveNumber(opts.usd, "INVALID_USD", "usd");
+        const normalized = items.map((item, i) => {
+          assertChain(item.chain, `items[${i}].chain`);
+          const cleanMint = assertNonEmptyString(item.mint, "INVALID_MINT", `items[${i}].mint`);
+          assertPositiveNumber(item.usd, "INVALID_USD", `items[${i}].usd`);
+          return {
+            chain: item.chain,
+            mint: cleanMint,
+            ...item.usd !== undefined ? { usd: item.usd } : opts.usd !== undefined ? { usd: opts.usd } : {}
+          };
+        });
+        return callJson("POST", "/v1/preflight/batch", {
+          items: normalized,
+          ...opts.fresh ? { fresh: true } : {}
+        });
+      }
+    },
+    market: {
+      prices(chain, addresses) {
+        assertChain(chain);
+        const list = assertBatchList(addresses, "addresses");
+        return callJson("GET", `/v1/market/prices${buildSearch({ chain, addresses: list })}`);
+      },
+      tokensBatch(chain, addresses) {
+        assertChain(chain);
+        const list = assertBatchList(addresses, "addresses");
+        return callJson("POST", "/v1/tokens/batch", { chain, addresses: list });
+      },
+      developerTrades(mint, opts = {}) {
+        const cleanMint = assertNonEmptyString(mint, "INVALID_MINT", "mint");
+        if (opts.chain !== undefined)
+          assertChain(opts.chain);
+        assertRangeNumber(opts.limit, 1, 200, "INVALID_LIMIT", "limit", true);
+        return callJson("GET", `/v1/tokens/${encodeURIComponent(cleanMint)}/developer-trades${buildSearch({
+          chain: opts.chain,
+          limit: opts.limit
+        })}`);
+      },
+      riskReport(mint, opts = {}) {
+        const cleanMint = assertNonEmptyString(mint, "INVALID_MINT", "mint");
+        if (opts.chain !== undefined)
+          assertChain(opts.chain);
+        return callJson("GET", `/v1/tokens/${encodeURIComponent(cleanMint)}/risk-report${buildSearch({
+          chain: opts.chain,
+          fresh: opts.fresh ? "true" : undefined
+        })}`);
+      },
+      tradeFee(mint, opts = {}) {
+        const cleanMint = assertNonEmptyString(mint, "INVALID_MINT", "mint");
+        if (opts.chain !== undefined)
+          assertChain(opts.chain);
+        return callJson("GET", `/v1/tokens/${encodeURIComponent(cleanMint)}/trade-fee${buildSearch({ chain: opts.chain })}`);
+      },
+      clusters(params = {}) {
+        if (params.chain !== undefined)
+          assertChain(params.chain);
+        assertRangeNumber(params.min_size, 1, 1000, "INVALID_MIN_SIZE", "min_size", true);
+        assertRangeNumber(params.limit, 1, 200, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
+        return callJson("GET", `/v1/discovery/clusters${buildSearch({
+          chain: params.chain,
+          wallet: params.wallet,
+          min_size: params.min_size,
+          limit: params.limit,
+          offset: params.offset
+        })}`);
+      }
+    },
+    wallet: {
+      leaderboardPnl(params = {}) {
+        if (params.chain !== undefined)
+          assertChain(params.chain);
+        assertRangeNumber(params.days, 1, HACC_EXPORT_MAX_DAYS, "INVALID_DAYS", "days", true);
+        assertRangeNumber(params.window_days, 1, HACC_EXPORT_MAX_DAYS, "INVALID_DAYS", "window_days", true);
+        assertRangeNumber(params.min_trades, 1, 1e4, "INVALID_MIN_TRADES", "min_trades", true);
+        assertRangeNumber(params.limit, 1, 500, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
+        return callJson("GET", `/v1/strategy-lab/wallet-pnl${buildSearch({
+          chain: params.chain,
+          days: params.days,
+          window_days: params.window_days,
+          min_trades: params.min_trades,
+          limit: params.limit,
+          offset: params.offset
+        })}`);
+      },
+      tokenPnl(address2, wallets, opts = {}) {
+        const cleanAddress = assertNonEmptyString(address2, "INVALID_ADDRESS", "address");
+        if (opts.chain !== undefined)
+          assertChain(opts.chain);
+        const list = assertBatchList(wallets, "wallets");
+        return callJson("GET", `/v1/market/token/${encodeURIComponent(cleanAddress)}/wallet-pnl${buildSearch({
+          chain: opts.chain,
+          wallets: list
+        })}`);
+      }
+    },
+    lab: {
+      ledgerExport(params = {}) {
+        if (params.chain !== undefined)
+          assertChain(params.chain);
+        if (params.pattern !== undefined && !isHaccSignalPattern(params.pattern)) {
+          throw new HaccValidationError("INVALID_PATTERN", `pattern must be one of: ${HACC_SIGNAL_PATTERNS.join(", ")}.`);
+        }
+        assertRangeNumber(params.days, 1, HACC_EXPORT_MAX_DAYS, "INVALID_DAYS", "days", true);
+        assertRangeNumber(params.limit, 1, HACC_LEDGER_EXPORT_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
+        return callJson("GET", `/v1/strategy-lab/ledger-export${buildSearch({
+          days: params.days,
+          limit: params.limit,
+          after_at: params.after_at,
+          after_key: params.after_key,
+          chain: params.chain,
+          source_kind: params.source_kind,
+          pattern: params.pattern,
+          min_score_1h: params.min_score_1h
+        })}`);
+      },
+      async alphaExport(params = {}) {
+        const format = params.format ?? "ndjson";
+        if (!isHaccAlphaExportFormat(format)) {
+          throw new HaccValidationError("INVALID_FORMAT", `format must be one of: ${HACC_ALPHA_EXPORT_FORMATS.join(", ")}.`);
+        }
+        if (params.chain !== undefined)
+          assertChain(params.chain);
+        if (params.pattern !== undefined && !isHaccSignalPattern(params.pattern)) {
+          throw new HaccValidationError("INVALID_PATTERN", `pattern must be one of: ${HACC_SIGNAL_PATTERNS.join(", ")}.`);
+        }
+        assertRangeNumber(params.days, 1, HACC_EXPORT_MAX_DAYS, "INVALID_DAYS", "days", true);
+        assertRangeNumber(params.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
+        assertRangeNumber(params.limit, 1, 1e5, "INVALID_LIMIT", "limit", true);
+        const response = await fetchWithX402("GET", `/v1/strategy-lab/alpha-export${buildSearch({
+          days: params.days,
+          format,
+          chain: params.chain,
+          source_kind: params.source_kind,
+          pattern: params.pattern,
+          min_score_1h: params.min_score_1h,
+          limit: params.limit
+        })}`, {
+          accept: format === "parquet" ? "application/vnd.apache.parquet, application/octet-stream" : "application/x-ndjson, application/json",
+          timeoutMs: callMs
+        });
+        if (!response.ok) {
+          const received = await response.json().catch(() => {
+            return;
+          });
+          const code = isRecord2(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
+          const message = isRecord2(received) && typeof received.error === "string" ? received.error : `Alpha export failed (${response.status}).`;
+          throw new HaccApiError(message, response.status, code, received);
+        }
+        const contentType = response.headers.get("content-type") ?? (format === "parquet" ? "application/octet-stream" : "application/x-ndjson");
+        return {
+          status: response.status,
+          format,
+          contentType,
+          async bytes() {
+            return new Uint8Array(await response.arrayBuffer());
+          },
+          async text() {
+            return await response.text();
+          },
+          lines() {
+            if (format !== "ndjson") {
+              throw new HaccValidationError("NOT_NDJSON", "alphaExport().lines() is only available when format is ndjson.");
+            }
+            if (!response.body) {
+              return async function* empty() {
+                const raw2 = await response.text();
+                for (const line of raw2.split(/\r?\n/)) {
+                  const trimmed = line.trim();
+                  if (!trimmed)
+                    continue;
+                  const parsed = JSON.parse(trimmed);
+                  if (isRecord2(parsed))
+                    yield parsed;
+                }
+              }();
+            }
+            return parseNdjsonStream(response.body);
+          }
+        };
+      },
+      async* alphaExportLines(params = {}) {
+        const res = await this.alphaExport({ ...params, format: "ndjson" });
+        for await (const row of res.lines()) {
+          yield row;
+        }
+      }
+    }
+  };
 }
 // src/keychain-secret-store.ts
 import { spawn, spawnSync } from "node:child_process";
@@ -9714,10 +10603,22 @@ export {
   CandleOperationError,
   CrossOriginRedirectError,
   EncryptedFileSecretStore,
+  HACC_ALPHA_EXPORT_FORMATS,
+  HACC_BATCH_MAX,
+  HACC_CALL_TIMEOUT_MS,
+  HACC_CATALOG_PATTERNS,
+  HACC_CHAINS,
+  HACC_DEFAULT_URL,
+  HACC_EXPORT_MAX_DAYS,
+  HACC_LEDGER_EXPORT_LIMIT_MAX,
+  HACC_SIGNALS_LIMIT_MAX,
+  HACC_SIGNAL_PATTERNS,
   HYPERLIQUID_ALLOWED_ACTION_TYPES,
   HYPERLIQUID_EXCHANGE_URLS,
   HYPERLIQUID_RISK_DEFAULTS,
   HYPERLIQUID_STANDARD_ACCOUNT_MODES,
+  HaccApiError,
+  HaccValidationError,
   HolderExitError,
   HyperliquidReadError,
   InMemorySecretStore,
@@ -9740,6 +10641,7 @@ export {
   PERPS_MAIN_TAKER_FEE_PCT,
   PLAN_CAPABILITY_LABELS,
   PLAN_CAPABILITY_NOTE,
+  PaymentRequiredError,
   PerpsHistoryError,
   PerpsMarketError,
   PerpsMarketReader,
@@ -9755,6 +10657,7 @@ export {
   TradeLandedFeeLegError,
   TradeLandedUnconfirmedError,
   TradeLegOutcomeError,
+  createHaccClient,
   createLabClient,
   createQuantKeyClient,
   effectivePerpsRisk,
@@ -9768,14 +10671,21 @@ export {
   hyperliquidOrderMarket,
   hyperliquidRiskReport,
   hyperliquidWalletSnapshot,
+  isHaccAlphaExportFormat,
+  isHaccCatalogPattern,
+  isHaccChain,
+  isHaccSignalPattern,
   isSolanaRpcErrorData,
   newClientTurnId,
   operationIds,
+  parseNdjsonStream,
   parsePerpDexs,
   parsePerpsCoin,
   parsePerpsDex,
   parsePerpsFundingHistory,
   parseSendAssetAmount,
+  parseSignalStreamPayload,
+  parseSseStream,
   parseWithdrawAmount,
   perpsAssetId,
   perpsCandleWindow,
@@ -9801,6 +10711,7 @@ export {
   readPerpsHistoryPage,
   readPerpsRisk,
   requestIdOf,
+  resolveHaccApiUrl,
   transferAmountMicros,
   verifyOwnTransferBuild,
   verifyPerpsBuild,

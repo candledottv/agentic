@@ -24,9 +24,9 @@ import { VAULT_ERROR_CODES } from "./vault/errors"
 import { CLI_VERSION } from "./version"
 
 describe("dispatch", () => {
-  test("lab routes status, replay submit/get/cancel, runners and edges", async () => {
+  test("lab routes status, replay submit/get/cancel, runners, edges and export", async () => {
     expect(ROUTED_COMMANDS.has("lab")).toBe(true)
-    expect(ROUTED_SUBCOMMANDS.lab).toEqual(["status", "replay", "runners", "edges"])
+    expect(ROUTED_SUBCOMMANDS.lab).toEqual(["status", "replay", "runners", "edges", "export"])
     for (const [args, path, body] of [
       [["status"], "/status", { plan: "max", allowed: true, replays: {}, active_job_id: null }],
       [
@@ -49,6 +49,7 @@ describe("dispatch", () => {
       [["replay", "cancel", "42"], "/replay/42/cancel", { cancelled: true }],
       [["runners"], "/runners", { leaderboard: [] }],
       [["edges"], "/edges", { edges: [] }],
+      [["export", "--ledger", "--days", "7"], "/ledger-export", { days: 7, rows: [], truncated: false }],
     ] as const) {
       const stdout = createCapture()
       const network = createRoutedFetch({ [`/v1/strategy-lab${path}`]: () => jsonResponse(200, body) })
@@ -65,15 +66,17 @@ describe("dispatch", () => {
     }
   })
 
-  test("signals routes scorecard, records and record to hacc's public GETs (BE-3411)", async () => {
+  test("signals routes scorecard, records, record, list, catalog and stream", async () => {
     expect(ROUTED_COMMANDS.has("signals")).toBe(true)
-    expect(ROUTED_SUBCOMMANDS.signals).toEqual(["scorecard", "records", "record"])
+    expect(ROUTED_SUBCOMMANDS.signals).toEqual(["scorecard", "records", "record", "list", "catalog", "stream"])
     const measure = "Measured record, not a forecast."
     for (const [args, path, body] of [
       [["scorecard"], "/v1/public/scorecard", { date: "2026-11-12", rows: [], measure }],
       [["scorecard", "--date", "2026-11-12"], "/v1/public/scorecard/2026-11-12", { date: "2026-11-12", measure }],
       [["records", "--limit", "5"], "/v1/public/signal-records", { records: [], next_before: null, measure }],
       [["record", "pattern", "42"], "/v1/public/signal-records/pattern/42", { source: "pattern", measure }],
+      [["list", "--chain", "solana", "--limit", "10"], "/v1/signals", { signals: [] }],
+      [["catalog", "--pattern", "confluence"], "/v1/signals/catalog", { catalog: [{ pattern: "confluence" }] }],
     ] as const) {
       const stdout = createCapture()
       const network = createRoutedFetch({ [path]: () => jsonResponse(200, body) })
@@ -88,6 +91,33 @@ describe("dispatch", () => {
       expect(network.calls).toHaveLength(1)
       expect(network.calls[0]?.init.method).toBe("GET")
     }
+  })
+
+  test("preflight and intel route cleanly to hacc", async () => {
+    expect(ROUTED_COMMANDS.has("preflight")).toBe(true)
+    expect(ROUTED_COMMANDS.has("intel")).toBe(true)
+    expect(ROUTED_SUBCOMMANDS.intel).toEqual([
+      "prices",
+      "tokens",
+      "dev-trades",
+      "risk",
+      "trade-fee",
+      "clusters",
+      "leaderboard",
+      "token-pnl",
+    ])
+    const stdout = createCapture()
+    const network = createRoutedFetch({
+      "/v1/preflight/solana/MintA": () => jsonResponse(200, { chain: "solana", mint: "MintA", freshness_ms: 42 }),
+    })
+    const deps = createTestDeps({
+      fetch: network.fetch,
+      stdout,
+      env: { CANDLE_API_KEY: "cndl_live_preflight_fixture" },
+    })
+    expect(await run(["preflight", "solana", "MintA", "--usd", "500", "--json"], deps)).toBe(0)
+    expect(JSON.parse(stdout.text)).toEqual({ chain: "solana", mint: "MintA", freshness_ms: 42 })
+    expect(network.unmatched).toEqual([])
   })
 
   test("an unknown top-level command names the offending token, then prints help, and exits 1", async () => {

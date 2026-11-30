@@ -163,6 +163,12 @@ export const MCP_TOOL_NAMES = [
   "candle_signal_scorecard",
   "candle_signal_records",
   "candle_signal_record",
+  // Wave 2 PR 4: hacc signals, catalog, preflight, intel and export over a production key; --read-only leaves them out.
+  "candle_signals",
+  "candle_signal_catalog",
+  "candle_preflight",
+  "candle_market_intel",
+  "candle_lab_export",
 ] as const
 
 /**

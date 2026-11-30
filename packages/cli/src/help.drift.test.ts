@@ -74,9 +74,9 @@ test("Hood CLI README says what staging does: tee check, --wait, preview, swap c
 })
 
 describe("the help data stays in step with dispatch", () => {
-  test("lab help and completion expose the four routed operations and hacc override", () => {
+  test("lab help and completion expose the five routed operations and hacc override", () => {
     const topic = HELP.lab as Topic
-    expect(documentedSubcommands(topic)).toEqual(["status", "replay", "runners", "edges"])
+    expect(documentedSubcommands(topic)).toEqual(["status", "replay", "runners", "edges", "export"])
     expect(topic.examples).toContain("candle lab replay get <job-id> --json")
     expect(topic.examples).toContain("candle lab replay cancel <job-id>")
     expect(documentedFlags(topic)).toEqual(
@@ -92,6 +92,10 @@ describe("the help data stays in step with dispatch", () => {
         "--min-wallets",
         "--days",
         "--min-n",
+        "--format",
+        "--alpha",
+        "--ledger",
+        "--out",
       ]),
     )
     expect(topic.env).toContain("CANDLE_HACC_URL")
@@ -99,14 +103,47 @@ describe("the help data stays in step with dispatch", () => {
     expect(topic.description).toContain("The lab never trades")
   })
 
-  test("signals help documents the three read-only records reads, the fixed line and hacc override (BE-3411)", () => {
+  test("signals help documents measured records, live list/catalog/stream, the fixed line and hacc override", () => {
     const topic = HELP.signals as Topic
-    expect(documentedSubcommands(topic)).toEqual(["scorecard", "records", "record"])
-    expect(documentedFlags(topic)).toEqual(expect.arrayContaining(["--date", "--source", "--before", "--limit"]))
+    expect(documentedSubcommands(topic)).toEqual(["scorecard", "records", "record", "list", "catalog", "stream"])
+    expect(documentedFlags(topic)).toEqual(
+      expect.arrayContaining([
+        "--date",
+        "--source",
+        "--before",
+        "--limit",
+        "--chain",
+        "--pattern",
+        "--group",
+        "--min-score",
+        "--after-id",
+        "--me",
+        "--max-events",
+      ]),
+    )
     expect(topic.description).toContain('"Measured record, not a forecast."')
     expect(topic.description).toContain("Read-only")
     expect(topic.env).toContain("CANDLE_HACC_URL")
     expect(ENVIRONMENT.find((e) => e.name === "CANDLE_HACC_URL")?.description).toContain("signal records")
+  })
+
+  test("preflight and intel help document the Wave 2 hacc commands and flags", () => {
+    const preflightTopic = HELP.preflight as Topic
+    expect(documentedFlags(preflightTopic)).toEqual(expect.arrayContaining(["--usd", "--fresh", "--batch"]))
+    expect(preflightTopic.env).toContain("CANDLE_HACC_URL")
+
+    const intelTopic = HELP.intel as Topic
+    expect(documentedSubcommands(intelTopic)).toEqual([
+      "prices",
+      "tokens",
+      "dev-trades",
+      "risk",
+      "trade-fee",
+      "clusters",
+      "leaderboard",
+      "token-pnl",
+    ])
+    expect(intelTopic.env).toContain("CANDLE_HACC_URL")
   })
 
   test("T1: every routed word has a topic, and every topic routes", () => {

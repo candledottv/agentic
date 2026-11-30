@@ -1,10 +1,22 @@
+import { writeFile as writeFileBytes } from "node:fs/promises"
 import { parseArgs } from "../args"
 import { apiRequest } from "../client"
 import { type CommandContext, resolveApiKey } from "../deps"
+import {
+  HACC_ALPHA_EXPORT_FORMATS,
+  HACC_CHAINS,
+  HACC_EXPORT_MAX_DAYS,
+  HACC_LEDGER_EXPORT_LIMIT_MAX,
+  HACC_SIGNAL_PATTERNS,
+  isHaccAlphaExportFormat,
+  isHaccChain,
+  isHaccSignalPattern,
+} from "../hacc"
 import { writeFields, writeTable } from "../human-output"
 import { createLabClient, type LabAnswer, type LabClient, type LabRecord, type LabReplayInput } from "../lab"
 import { notice } from "../presentation"
 import { terminalText, writeLocalFailure, writeUsageFailure } from "../render"
+import { handleHaccFailure, parseStrictFloat, parseStrictInt, resolveHaccClient } from "./hacc-support"
 
 const PRODUCTION_KEY_MESSAGE = "The lab needs a production agent key. Create one with `candle keys create`."
 const REPLAY_USAGE =
@@ -325,3 +337,197 @@ async function report(args: string[], ctx: CommandContext, kind: "runners" | "ed
 
 export const labRunners = (args: string[], ctx: CommandContext) => report(args, ctx, "runners")
 export const labEdges = (args: string[], ctx: CommandContext) => report(args, ctx, "edges")
+
+const EXPORT_USAGE =
+  `Usage: candle lab export [--days 1-${HACC_EXPORT_MAX_DAYS}] [--chain ${HACC_CHAINS.join("|")}] ` +
+  `[--pattern ${HACC_SIGNAL_PATTERNS.join("|")}] [--source-kind <kind>] [--min-score <0-1>] ` +
+  `[--format ${HACC_ALPHA_EXPORT_FORMATS.join("|")}] [--alpha|--ledger] [--limit 1-${HACC_LEDGER_EXPORT_LIMIT_MAX}] ` +
+  "[--after-at <iso>] [--after-key <key>] [--out <path>]"
+
+export async function labExport(args: string[], ctx: CommandContext): Promise<number> {
+  const parsed = parseArgs(args, {
+    valueFlags: [
+      "--days",
+      "--chain",
+      "--pattern",
+      "--source-kind",
+      "--min-score",
+      "--format",
+      "--limit",
+      "--after-at",
+      "--after-key",
+      "--out",
+    ],
+    booleanFlags: ["--alpha", "--ledger"],
+    pathFlags: ["--out"],
+  })
+  if ("error" in parsed) return usage(ctx, `${parsed.error}\n${EXPORT_USAGE}`)
+  const v = parsed.values
+  const alphaFlag = parsed.booleans.has("--alpha")
+  const ledgerFlag = parsed.booleans.has("--ledger")
+  if (alphaFlag && ledgerFlag) return usage(ctx, `Choose either --alpha or --ledger, not both.\n${EXPORT_USAGE}`)
+
+  const days = parseStrictInt(v["--days"], 1, HACC_EXPORT_MAX_DAYS)
+  const chain = v["--chain"]
+  const pattern = v["--pattern"]
+  const minScore = parseStrictFloat(v["--min-score"], 0, 1)
+  const format = v["--format"]
+  const limit = parseStrictInt(v["--limit"], 1, HACC_LEDGER_EXPORT_LIMIT_MAX)
+  const outPath = v["--out"]
+  if (
+    parsed.positionals.length > 0 ||
+    days === null ||
+    (chain !== undefined && !isHaccChain(chain)) ||
+    (pattern !== undefined && !isHaccSignalPattern(pattern)) ||
+    minScore === null ||
+    (format !== undefined && !isHaccAlphaExportFormat(format)) ||
+    limit === null
+  )
+    return usage(ctx, EXPORT_USAGE)
+
+  const useAlpha = alphaFlag || (!ledgerFlag && format !== undefined)
+  if (!useAlpha && format !== undefined) {
+    return usage(ctx, `--format is only supported with --alpha exports.\n${EXPORT_USAGE}`)
+  }
+  if (useAlpha && (v["--after-at"] !== undefined || v["--after-key"] !== undefined)) {
+    return usage(ctx, `--after-at and --after-key are only supported with --ledger exports.\n${EXPORT_USAGE}`)
+  }
+  const effectiveFormat = format ?? "ndjson"
+  if (useAlpha && effectiveFormat === "parquet" && !outPath) {
+    return usage(ctx, `--format parquet writes binary bytes and requires --out <path>.\n${EXPORT_USAGE}`)
+  }
+
+  const hacc = await resolveHaccClient(ctx)
+  if (!hacc) return 1
+  try {
+    if (useAlpha) {
+      const res = await hacc.lab.alphaExport({
+        ...(days !== undefined ? { days } : {}),
+        format: effectiveFormat,
+        ...(chain !== undefined ? { chain } : {}),
+        ...(v["--source-kind"] ? { source_kind: v["--source-kind"] } : {}),
+        ...(pattern !== undefined ? { pattern } : {}),
+        ...(minScore !== undefined ? { min_score_1h: minScore } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+      })
+      if (effectiveFormat === "parquet") {
+        const bytes = await res.bytes()
+        await writeFileBytes(outPath as string, bytes)
+        if (ctx.json) {
+          ctx.deps.stdout.write(
+            `${JSON.stringify({ ok: true, mode: "alpha", format: "parquet", path: outPath, bytes: bytes.byteLength })}\n`,
+          )
+        } else {
+          writeFields(
+            ctx.deps,
+            "stdout",
+            [
+              ["Mode", "alpha"],
+              ["Format", "parquet"],
+              ["Path", terminalText(outPath as string)],
+              ["Bytes", String(bytes.byteLength)],
+            ],
+            "Lab export",
+          )
+        }
+        return 0
+      }
+
+      if (outPath) {
+        const raw = await res.text()
+        await ctx.deps.writeFile(outPath, raw)
+        const rowCount = raw
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean).length
+        if (ctx.json) {
+          ctx.deps.stdout.write(
+            `${JSON.stringify({ ok: true, mode: "alpha", format: "ndjson", path: outPath, rows: rowCount, bytes: Buffer.byteLength(raw, "utf8") })}\n`,
+          )
+        } else {
+          writeFields(
+            ctx.deps,
+            "stdout",
+            [
+              ["Mode", "alpha"],
+              ["Format", "ndjson"],
+              ["Path", terminalText(outPath)],
+              ["Rows", String(rowCount)],
+            ],
+            "Lab export",
+          )
+        }
+        return 0
+      }
+
+      for await (const row of res.lines()) {
+        ctx.deps.stdout.write(`${JSON.stringify(row)}\n`)
+      }
+      return 0
+    }
+
+    const body = await hacc.lab.ledgerExport({
+      ...(days !== undefined ? { days } : {}),
+      ...(limit !== undefined ? { limit } : {}),
+      ...(v["--after-at"] ? { after_at: v["--after-at"] } : {}),
+      ...(v["--after-key"] ? { after_key: v["--after-key"] } : {}),
+      ...(chain !== undefined ? { chain } : {}),
+      ...(v["--source-kind"] ? { source_kind: v["--source-kind"] } : {}),
+      ...(pattern !== undefined ? { pattern } : {}),
+      ...(minScore !== undefined ? { min_score_1h: minScore } : {}),
+    })
+    const rows = Array.isArray(body.rows) ? body.rows : []
+    if (outPath) {
+      const serialized = `${JSON.stringify(body, null, 2)}\n`
+      await ctx.deps.writeFile(outPath, serialized)
+      if (ctx.json) {
+        ctx.deps.stdout.write(
+          `${JSON.stringify({
+            ok: true,
+            mode: "ledger",
+            path: outPath,
+            rows: rows.length,
+            truncated: body.truncated ?? false,
+            ...(body.next_after_at !== undefined ? { next_after_at: body.next_after_at } : {}),
+            ...(body.next_after_key !== undefined ? { next_after_key: body.next_after_key } : {}),
+          })}\n`,
+        )
+      } else {
+        writeFields(
+          ctx.deps,
+          "stdout",
+          [
+            ["Mode", "ledger"],
+            ["Path", terminalText(outPath)],
+            ["Rows", String(rows.length)],
+            ["Truncated", body.truncated === true ? "yes" : "no"],
+          ],
+          "Lab export",
+        )
+      }
+      return 0
+    }
+
+    if (ctx.json) {
+      ctx.deps.stdout.write(`${JSON.stringify(body)}\n`)
+    } else {
+      writeFields(
+        ctx.deps,
+        "stdout",
+        [
+          ["Days", text(body.days)],
+          ["From", text(body.from)],
+          ["To", text(body.to)],
+          ["Rows", String(rows.length)],
+          ["Truncated", body.truncated === true ? "yes" : "no"],
+          ...(body.next_after_at ? [["Next after_at", text(body.next_after_at)] as const] : []),
+          ...(body.next_after_key ? [["Next after_key", text(body.next_after_key)] as const] : []),
+        ],
+        "Lab ledger export",
+      )
+    }
+    return 0
+  } catch (err) {
+    return handleHaccFailure(ctx, err)
+  }
+}

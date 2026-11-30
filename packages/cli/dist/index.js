@@ -208,7 +208,7 @@ var init_api_key_file = __esm(() => {
 });
 
 // src/version.ts
-var CLI_VERSION = "0.13.52";
+var CLI_VERSION = "0.13.53";
 
 // src/client.ts
 function withCliClientSurface(doFetch) {
@@ -11032,7 +11032,7 @@ var init_chain_registry = __esm(() => {
 });
 
 // ../mcp/src/version.ts
-var SERVER_VERSION = "0.10.48";
+var SERVER_VERSION = "0.10.49";
 
 // ../mcp/src/client.ts
 function isLoopbackHost2(hostname) {
@@ -11347,6 +11347,1144 @@ var init_convert = __esm(() => {
     usdg: 6
   };
   DECIMAL_RE2 = /^\d+(\.\d+)?$/;
+});
+
+// ../mcp/src/hacc.ts
+function isHaccChain(value) {
+  return typeof value === "string" && HACC_CHAINS.includes(value);
+}
+function isHaccSignalPattern(value) {
+  return typeof value === "string" && HACC_SIGNAL_PATTERNS.includes(value);
+}
+function isHaccCatalogPattern(value) {
+  return typeof value === "string" && HACC_CATALOG_PATTERNS.includes(value);
+}
+function isHaccAlphaExportFormat(value) {
+  return typeof value === "string" && HACC_ALPHA_EXPORT_FORMATS.includes(value);
+}
+function resolveHaccApiUrl(env) {
+  return env.CANDLE_HACC_URL?.trim() || env.HACC_API_URL?.trim() || undefined;
+}
+function isRecord2(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function assertChain(chain, label = "chain") {
+  if (!isHaccChain(chain)) {
+    throw new HaccValidationError("INVALID_CHAIN", `${label} must be one of: ${HACC_CHAINS.join(", ")}.`);
+  }
+}
+function assertNonEmptyString(value, code, label) {
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new HaccValidationError(code, `${label} must be a non-empty string.`);
+  }
+  return value.trim();
+}
+function assertBatchList(values, label) {
+  if (!Array.isArray(values) || values.length === 0) {
+    throw new HaccValidationError("BATCH_EMPTY", `${label} must contain at least 1 item.`);
+  }
+  if (values.length > HACC_BATCH_MAX) {
+    throw new HaccValidationError("BATCH_LIMIT_EXCEEDED", `${label} supports at most ${HACC_BATCH_MAX} items per request (received ${values.length}).`);
+  }
+  return values.map((v, i) => assertNonEmptyString(v, "INVALID_ITEM", `${label}[${i}]`));
+}
+function assertRangeNumber(value, min, max, code, label, integer2 = false) {
+  if (value === undefined)
+    return;
+  if (!Number.isFinite(value) || value < min || value > max || integer2 && !Number.isInteger(value)) {
+    throw new HaccValidationError(code, `${label} must be ${integer2 ? "an integer" : "a number"} between ${min} and ${max}.`);
+  }
+}
+function assertPositiveNumber(value, code, label) {
+  if (value === undefined)
+    return;
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new HaccValidationError(code, `${label} must be a positive finite number.`);
+  }
+}
+function buildSearch(entries2) {
+  const search = new URLSearchParams;
+  for (const [key, value] of Object.entries(entries2)) {
+    if (value === undefined)
+      continue;
+    if (Array.isArray(value)) {
+      if (value.length > 0)
+        search.set(key, value.join(","));
+    } else {
+      search.set(key, String(value));
+    }
+  }
+  return search.size ? `?${search}` : "";
+}
+function tryDecodeBase64Json(raw) {
+  if (!raw || raw.trim().length === 0)
+    return null;
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      return isRecord2(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const decoded = typeof Buffer !== "undefined" ? Buffer.from(trimmed, "base64").toString("utf8") : atob(trimmed.replace(/-/g, "+").replace(/_/g, "/"));
+    const parsed = JSON.parse(decoded);
+    return isRecord2(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+function collectHeaders(headers) {
+  const out = {};
+  headers.forEach((value, key) => {
+    out[key.toLowerCase()] = value;
+  });
+  return out;
+}
+async function parseX402Offer(response, url, method) {
+  const headers = collectHeaders(response.headers);
+  const paymentRequiredHeader = headers["payment-required"] ?? headers["x-payment-required"] ?? headers["x-402-offer"] ?? null;
+  const rawText = await response.text().catch(() => "");
+  let body;
+  if (rawText.length > 0) {
+    try {
+      body = JSON.parse(rawText);
+    } catch {
+      body = rawText;
+    }
+  }
+  const offer = tryDecodeBase64Json(paymentRequiredHeader) ?? (isRecord2(body) ? body : null);
+  return {
+    status: 402,
+    url,
+    method,
+    paymentRequiredHeader,
+    offer,
+    body,
+    headers
+  };
+}
+function paymentErrorFromOffer(offer) {
+  const body = isRecord2(offer.body) ? offer.body : null;
+  const code = body && typeof body.code === "string" ? body.code : "PAYMENT_REQUIRED";
+  const message = body && typeof body.error === "string" ? body.error : body && typeof body.message === "string" ? body.message : "Payment required (HTTP 402). Supply onPaymentRequired to pay via x402.";
+  return new PaymentRequiredError(message, offer, code);
+}
+function extractEventId(event) {
+  if (event.id !== undefined && event.id !== "")
+    return event.id;
+  if (event.type === "signal") {
+    const id = event.signal.id;
+    if (typeof id === "string" || typeof id === "number")
+      return String(id);
+  }
+  if (event.type === "snapshot" && event.signals.length > 0) {
+    const last = event.signals[event.signals.length - 1];
+    const id = last?.id;
+    if (typeof id === "string" || typeof id === "number")
+      return String(id);
+  }
+  if (event.type === "gap" && event.to_id !== undefined) {
+    return String(event.to_id);
+  }
+  return;
+}
+function parseSignalStreamPayload(eventName, rawData, eventId) {
+  const trimmed = rawData.trim();
+  if (trimmed.length === 0 && (!eventName || eventName === "message"))
+    return null;
+  let parsed;
+  if (trimmed.length > 0) {
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      parsed = trimmed;
+    }
+  }
+  const kind = (eventName && eventName !== "message" ? eventName : isRecord2(parsed) && typeof parsed.type === "string" ? parsed.type : isRecord2(parsed) && typeof parsed.event === "string" ? parsed.event : undefined)?.toLowerCase();
+  if (kind === "ping" || kind === "heartbeat") {
+    return { type: kind, ...eventId ? { id: eventId } : {}, ...parsed !== undefined ? { raw: parsed } : {} };
+  }
+  if (kind === "gap") {
+    const rec = isRecord2(parsed) ? parsed : { detail: parsed };
+    return {
+      type: "gap",
+      ...eventId ? { id: eventId } : {},
+      ...typeof rec.from_id === "string" || typeof rec.from_id === "number" ? { from_id: rec.from_id } : {},
+      ...typeof rec.to_id === "string" || typeof rec.to_id === "number" ? { to_id: rec.to_id } : {},
+      ...typeof rec.dropped === "number" ? { dropped: rec.dropped } : {},
+      ...typeof rec.reason === "string" ? { reason: rec.reason } : {},
+      raw: rec
+    };
+  }
+  if (kind === "error") {
+    const message = isRecord2(parsed) && typeof parsed.error === "string" ? parsed.error : isRecord2(parsed) && typeof parsed.message === "string" ? parsed.message : typeof parsed === "string" && parsed.length > 0 ? parsed : "Signal stream error.";
+    return { type: "error", ...eventId ? { id: eventId } : {}, message, raw: parsed };
+  }
+  if (kind === "snapshot" || isRecord2(parsed) && Array.isArray(parsed.signals)) {
+    const signals = isRecord2(parsed) && Array.isArray(parsed.signals) ? parsed.signals.filter(isRecord2) : [];
+    return { type: "snapshot", ...eventId ? { id: eventId } : {}, signals };
+  }
+  if (isRecord2(parsed)) {
+    const signal = isRecord2(parsed.signal) ? parsed.signal : parsed;
+    const id = eventId ?? (typeof signal.id === "string" || typeof signal.id === "number" ? String(signal.id) : typeof parsed.id === "string" || typeof parsed.id === "number" ? String(parsed.id) : undefined);
+    return { type: "signal", ...id ? { id } : {}, signal };
+  }
+  return {
+    type: "error",
+    ...eventId ? { id: eventId } : {},
+    message: "Unparseable signal stream frame.",
+    raw: parsed
+  };
+}
+async function* parseSseStream(body, signal) {
+  const reader = body.getReader();
+  const decoder = new TextDecoder;
+  let buffer = "";
+  let eventName;
+  let eventId;
+  let dataLines = [];
+  const flush = () => {
+    if (dataLines.length === 0 && eventName === undefined && eventId === undefined)
+      return null;
+    const data = dataLines.join(`
+`);
+    const name = eventName;
+    const id = eventId;
+    eventName = undefined;
+    eventId = undefined;
+    dataLines = [];
+    return parseSignalStreamPayload(name, data, id);
+  };
+  try {
+    while (true) {
+      if (signal?.aborted)
+        break;
+      const { value, done } = await reader.read();
+      if (done)
+        break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        if (line === "") {
+          const ev = flush();
+          if (ev)
+            yield ev;
+          continue;
+        }
+        if (line.startsWith(":"))
+          continue;
+        const colon = line.indexOf(":");
+        const field = colon === -1 ? line : line.slice(0, colon);
+        let val = colon === -1 ? "" : line.slice(colon + 1);
+        if (val.startsWith(" "))
+          val = val.slice(1);
+        if (field === "event")
+          eventName = val;
+        else if (field === "id" && !val.includes("\x00"))
+          eventId = val;
+        else if (field === "data")
+          dataLines.push(val);
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.length > 0) {
+      const colon = buffer.indexOf(":");
+      if (!buffer.startsWith(":")) {
+        const field = colon === -1 ? buffer : buffer.slice(0, colon);
+        let val = colon === -1 ? "" : buffer.slice(colon + 1);
+        if (val.startsWith(" "))
+          val = val.slice(1);
+        if (field === "event")
+          eventName = val;
+        else if (field === "id" && !val.includes("\x00"))
+          eventId = val;
+        else if (field === "data")
+          dataLines.push(val);
+      }
+    }
+    const trailing = flush();
+    if (trailing)
+      yield trailing;
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+async function* parseNdjsonStream(body) {
+  const reader = body.getReader();
+  const decoder = new TextDecoder;
+  let buffer = "";
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done)
+        break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (trimmed.length === 0)
+          continue;
+        let parsed;
+        try {
+          parsed = JSON.parse(trimmed);
+        } catch {
+          throw new HaccApiError("Malformed NDJSON row in alpha export.", 200, "BAD_RESPONSE", trimmed);
+        }
+        if (!isRecord2(parsed)) {
+          throw new HaccApiError("Expected JSON object row in alpha export.", 200, "BAD_RESPONSE", parsed);
+        }
+        yield parsed;
+      }
+    }
+    buffer += decoder.decode();
+    const tail = buffer.trim();
+    if (tail.length > 0) {
+      let parsed;
+      try {
+        parsed = JSON.parse(tail);
+      } catch {
+        throw new HaccApiError("Malformed NDJSON row in alpha export.", 200, "BAD_RESPONSE", tail);
+      }
+      if (!isRecord2(parsed)) {
+        throw new HaccApiError("Expected JSON object row in alpha export.", 200, "BAD_RESPONSE", parsed);
+      }
+      yield parsed;
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+function createHaccClient(options) {
+  const base = new URL(options.apiUrl ?? HACC_DEFAULT_URL);
+  if (base.protocol !== "https:" || base.username || base.password || base.search || base.hash) {
+    throw new HaccValidationError("HACC_URL_INVALID", "hacc needs an HTTPS URL without credentials, query or fragment.");
+  }
+  const root = base.toString().replace(/\/+$/, "");
+  const wsRoot = root.replace(/^https:/, "wss:");
+  const doFetch = options.fetch ?? globalThis.fetch;
+  const callMs = options.callTimeoutMs ?? HACC_CALL_TIMEOUT_MS;
+  const authMode = options.authHeader ?? "bearer";
+  function authHeaders() {
+    return authMode === "x-api-key" ? { "x-api-key": options.apiKey } : { authorization: `Bearer ${options.apiKey}` };
+  }
+  async function fetchWithX402(method, path, opts) {
+    const url = `${root}${path}`;
+    const executeOnce = async (paymentHeader) => {
+      const controller = new AbortController;
+      let timedOut = false;
+      const onExternalAbort = () => controller.abort();
+      if (opts.signal) {
+        if (opts.signal.aborted)
+          controller.abort();
+        else
+          opts.signal.addEventListener("abort", onExternalAbort, { once: true });
+      }
+      const timer = opts.timeoutMs !== undefined && opts.timeoutMs > 0 ? setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, opts.timeoutMs) : undefined;
+      try {
+        return await doFetch(url, {
+          method,
+          redirect: "error",
+          signal: controller.signal,
+          headers: {
+            ...authHeaders(),
+            accept: opts.accept,
+            ...opts.body !== undefined ? { "content-type": "application/json" } : {},
+            ...opts.extraHeaders ?? {},
+            ...paymentHeader !== undefined ? { "X-PAYMENT": paymentHeader } : {}
+          },
+          ...opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}
+        });
+      } catch (err) {
+        if (timedOut)
+          throw new HaccApiError("The hacc request timed out.", 0, "TIMEOUT");
+        if (opts.signal?.aborted)
+          throw new HaccApiError("The hacc request was aborted.", 0, "ABORTED");
+        throw new HaccApiError(err instanceof Error && err.message ? `Could not reach hacc: ${err.message}` : "Could not reach hacc.", 0, "NETWORK_ERROR");
+      } finally {
+        if (timer !== undefined)
+          clearTimeout(timer);
+        if (opts.signal)
+          opts.signal.removeEventListener("abort", onExternalAbort);
+      }
+    };
+    let response = await executeOnce();
+    if (response.status === 402) {
+      const offer = await parseX402Offer(response, url, method);
+      if (!options.onPaymentRequired) {
+        throw paymentErrorFromOffer(offer);
+      }
+      const payment = await options.onPaymentRequired(offer);
+      if (!payment || payment.trim().length === 0) {
+        throw paymentErrorFromOffer(offer);
+      }
+      response = await executeOnce(payment.trim());
+      if (response.status === 402) {
+        const secondOffer = await parseX402Offer(response, url, method);
+        throw paymentErrorFromOffer(secondOffer);
+      }
+    }
+    return response;
+  }
+  async function callJson(method, path, body) {
+    const response = await fetchWithX402(method, path, {
+      accept: "application/json",
+      body,
+      timeoutMs: callMs
+    });
+    const received = await response.json().catch(() => {
+      return;
+    });
+    if (!response.ok) {
+      const code = isRecord2(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
+      const message = isRecord2(received) && typeof received.error === "string" ? received.error : isRecord2(received) && typeof received.message === "string" ? received.message : `hacc request failed (${response.status}).`;
+      throw new HaccApiError(message, response.status, code, received);
+    }
+    if (!isRecord2(received)) {
+      throw new HaccApiError("hacc returned an unreadable JSON response.", response.status, "BAD_RESPONSE", received);
+    }
+    return received;
+  }
+  function streamQuery(opts, cursor) {
+    return buildSearch({
+      chain: opts.chain,
+      pattern: opts.pattern,
+      group: opts.group,
+      asset: opts.asset,
+      min_score_1h: opts.min_score_1h,
+      exclude_flags: opts.exclude_flags,
+      event_kind: opts.event_kind,
+      quality: opts.quality,
+      after_id: cursor
+    });
+  }
+  async function* streamWs(opts) {
+    const factory = opts.webSocket ?? options.webSocket ?? ((url, headers) => {
+      const WsCtor = globalThis.WebSocket;
+      if (typeof WsCtor !== "function") {
+        throw new HaccApiError("WebSocket is not available in this runtime.", 0, "WEBSOCKET_UNAVAILABLE");
+      }
+      return new WsCtor(url, { headers });
+    });
+    const maxEvents = opts.maxEvents;
+    const maxReconnects = opts.reconnect ? opts.maxReconnects ?? 3 : 0;
+    let emitted = 0;
+    let reconnects = 0;
+    let cursor = opts.after_id;
+    while (true) {
+      if (opts.signal?.aborted)
+        return;
+      if (maxEvents !== undefined && emitted >= maxEvents)
+        return;
+      const path = opts.me ? "/v1/me/signals/stream" : "/v1/signals/stream";
+      const wsUrl = `${wsRoot}${path}${streamQuery(opts, cursor)}`;
+      const ws = factory(wsUrl, authHeaders());
+      const queue = [];
+      let wake = null;
+      const push = (item) => {
+        queue.push(item);
+        const fn = wake;
+        wake = null;
+        fn?.();
+      };
+      const onMessage = (rawEvent) => {
+        const data = isRecord2(rawEvent) && "data" in rawEvent ? rawEvent.data : rawEvent;
+        const text = typeof data === "string" ? data : data instanceof Uint8Array ? new TextDecoder().decode(data) : String(data ?? "");
+        const parsed = parseSignalStreamPayload(undefined, text);
+        if (parsed)
+          push(parsed);
+      };
+      const onError = (err) => {
+        const message = isRecord2(err) && typeof err.message === "string" ? err.message : "Signal WebSocket connection error.";
+        push({ __done: true, error: new HaccApiError(message, 0, "WEBSOCKET_ERROR") });
+      };
+      const onClose = () => {
+        push({ __done: true });
+      };
+      const onAbort = () => {
+        ws.close(1000, "aborted");
+        push({ __done: true });
+      };
+      ws.addEventListener("message", onMessage);
+      ws.addEventListener("error", onError);
+      ws.addEventListener("close", onClose);
+      opts.signal?.addEventListener("abort", onAbort, { once: true });
+      let streamErr;
+      try {
+        while (true) {
+          if (queue.length === 0) {
+            await new Promise((resolve3) => {
+              wake = resolve3;
+            });
+          }
+          const next = queue.shift();
+          if (!next)
+            continue;
+          if ("__done" in next) {
+            streamErr = next.error;
+            break;
+          }
+          const nextId = extractEventId(next);
+          if (nextId !== undefined)
+            cursor = nextId;
+          if (next.type === "gap")
+            opts.onGap?.(next);
+          yield next;
+          emitted++;
+          if (maxEvents !== undefined && emitted >= maxEvents) {
+            ws.close(1000, "max_events");
+            return;
+          }
+        }
+      } finally {
+        opts.signal?.removeEventListener("abort", onAbort);
+        ws.removeEventListener?.("message", onMessage);
+        ws.removeEventListener?.("error", onError);
+        ws.removeEventListener?.("close", onClose);
+        ws.close(1000, "done");
+      }
+      if (opts.signal?.aborted)
+        return;
+      if (maxEvents !== undefined && emitted >= maxEvents)
+        return;
+      if (reconnects < maxReconnects) {
+        reconnects++;
+        continue;
+      }
+      if (streamErr)
+        throw streamErr;
+      return;
+    }
+  }
+  async function* streamSse(opts) {
+    const maxEvents = opts.maxEvents;
+    const maxReconnects = opts.reconnect ? opts.maxReconnects ?? 3 : 0;
+    let emitted = 0;
+    let reconnects = 0;
+    let cursor = opts.after_id;
+    while (true) {
+      if (opts.signal?.aborted)
+        return;
+      if (maxEvents !== undefined && emitted >= maxEvents)
+        return;
+      const path = opts.me ? "/v1/me/signals/stream" : "/v1/signals/events";
+      const response = await fetchWithX402("GET", `${path}${streamQuery(opts, cursor)}`, {
+        accept: "text/event-stream",
+        extraHeaders: cursor !== undefined ? { "last-event-id": String(cursor) } : undefined,
+        signal: opts.signal
+      });
+      if (!response.ok) {
+        const received = await response.json().catch(() => {
+          return;
+        });
+        const code = isRecord2(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
+        const message = isRecord2(received) && typeof received.error === "string" ? received.error : `Signal stream failed (${response.status}).`;
+        throw new HaccApiError(message, response.status, code, received);
+      }
+      if (!response.body) {
+        throw new HaccApiError("Signal stream response had no body.", response.status, "BAD_RESPONSE");
+      }
+      for await (const ev of parseSseStream(response.body, opts.signal)) {
+        const nextId = extractEventId(ev);
+        if (nextId !== undefined)
+          cursor = nextId;
+        if (ev.type === "gap")
+          opts.onGap?.(ev);
+        yield ev;
+        emitted++;
+        if (maxEvents !== undefined && emitted >= maxEvents)
+          return;
+      }
+      if (opts.signal?.aborted)
+        return;
+      if (maxEvents !== undefined && emitted >= maxEvents)
+        return;
+      if (reconnects < maxReconnects) {
+        reconnects++;
+        continue;
+      }
+      return;
+    }
+  }
+  return {
+    signals: {
+      list(params = {}) {
+        if (params.chain !== undefined)
+          assertChain(params.chain);
+        if (params.pattern !== undefined && !isHaccSignalPattern(params.pattern)) {
+          throw new HaccValidationError("INVALID_PATTERN", `pattern must be one of: ${HACC_SIGNAL_PATTERNS.join(", ")}.`);
+        }
+        assertRangeNumber(params.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
+        assertRangeNumber(params.limit, 1, HACC_SIGNALS_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
+        return callJson("GET", `/v1/signals${buildSearch({
+          chain: params.chain,
+          pattern: params.pattern,
+          group: params.group,
+          asset: params.asset,
+          min_score_1h: params.min_score_1h,
+          after_id: params.after_id,
+          since: params.since,
+          until: params.until,
+          after: params.after,
+          order: params.order,
+          group_by: params.group_by,
+          rank_by: params.rank_by,
+          quality: params.quality,
+          limit: params.limit,
+          offset: params.offset,
+          min_mcap_usd: params.min_mcap_usd,
+          max_mcap_usd: params.max_mcap_usd,
+          min_age_minutes: params.min_age_minutes,
+          max_age_minutes: params.max_age_minutes,
+          age: params.age,
+          venues: params.venues,
+          exclude_venues: params.exclude_venues,
+          with_scores: params.with_scores
+        })}`);
+      },
+      catalog(params = {}) {
+        if (params.pattern !== undefined && !isHaccCatalogPattern(params.pattern)) {
+          throw new HaccValidationError("INVALID_PATTERN", `pattern must be one of: ${HACC_CATALOG_PATTERNS.join(", ")}.`);
+        }
+        return callJson("GET", `/v1/signals/catalog${buildSearch({ pattern: params.pattern })}`);
+      },
+      stream(opts = {}) {
+        if (opts.chain !== undefined)
+          assertChain(opts.chain);
+        if (opts.pattern !== undefined && !isHaccSignalPattern(opts.pattern)) {
+          throw new HaccValidationError("INVALID_PATTERN", `pattern must be one of: ${HACC_SIGNAL_PATTERNS.join(", ")}.`);
+        }
+        assertRangeNumber(opts.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
+        assertRangeNumber(opts.maxEvents, 1, Number.MAX_SAFE_INTEGER, "INVALID_MAX_EVENTS", "maxEvents", true);
+        return opts.transport === "ws" ? streamWs(opts) : streamSse(opts);
+      }
+    },
+    preflight: {
+      get(chain, mint, opts = {}) {
+        assertChain(chain);
+        const cleanMint = assertNonEmptyString(mint, "INVALID_MINT", "mint");
+        assertPositiveNumber(opts.usd, "INVALID_USD", "usd");
+        return callJson("GET", `/v1/preflight/${encodeURIComponent(chain)}/${encodeURIComponent(cleanMint)}${buildSearch({
+          usd: opts.usd,
+          fresh: opts.fresh ? "true" : undefined
+        })}`);
+      },
+      batch(items, opts = {}) {
+        if (!Array.isArray(items) || items.length === 0) {
+          throw new HaccValidationError("BATCH_EMPTY", "preflight batch requires at least 1 item.");
+        }
+        if (items.length > HACC_BATCH_MAX) {
+          throw new HaccValidationError("BATCH_LIMIT_EXCEEDED", `preflight batch supports at most ${HACC_BATCH_MAX} items per request (received ${items.length}).`);
+        }
+        assertPositiveNumber(opts.usd, "INVALID_USD", "usd");
+        const normalized = items.map((item, i) => {
+          assertChain(item.chain, `items[${i}].chain`);
+          const cleanMint = assertNonEmptyString(item.mint, "INVALID_MINT", `items[${i}].mint`);
+          assertPositiveNumber(item.usd, "INVALID_USD", `items[${i}].usd`);
+          return {
+            chain: item.chain,
+            mint: cleanMint,
+            ...item.usd !== undefined ? { usd: item.usd } : opts.usd !== undefined ? { usd: opts.usd } : {}
+          };
+        });
+        return callJson("POST", "/v1/preflight/batch", {
+          items: normalized,
+          ...opts.fresh ? { fresh: true } : {}
+        });
+      }
+    },
+    market: {
+      prices(chain, addresses) {
+        assertChain(chain);
+        const list = assertBatchList(addresses, "addresses");
+        return callJson("GET", `/v1/market/prices${buildSearch({ chain, addresses: list })}`);
+      },
+      tokensBatch(chain, addresses) {
+        assertChain(chain);
+        const list = assertBatchList(addresses, "addresses");
+        return callJson("POST", "/v1/tokens/batch", { chain, addresses: list });
+      },
+      developerTrades(mint, opts = {}) {
+        const cleanMint = assertNonEmptyString(mint, "INVALID_MINT", "mint");
+        if (opts.chain !== undefined)
+          assertChain(opts.chain);
+        assertRangeNumber(opts.limit, 1, 200, "INVALID_LIMIT", "limit", true);
+        return callJson("GET", `/v1/tokens/${encodeURIComponent(cleanMint)}/developer-trades${buildSearch({
+          chain: opts.chain,
+          limit: opts.limit
+        })}`);
+      },
+      riskReport(mint, opts = {}) {
+        const cleanMint = assertNonEmptyString(mint, "INVALID_MINT", "mint");
+        if (opts.chain !== undefined)
+          assertChain(opts.chain);
+        return callJson("GET", `/v1/tokens/${encodeURIComponent(cleanMint)}/risk-report${buildSearch({
+          chain: opts.chain,
+          fresh: opts.fresh ? "true" : undefined
+        })}`);
+      },
+      tradeFee(mint, opts = {}) {
+        const cleanMint = assertNonEmptyString(mint, "INVALID_MINT", "mint");
+        if (opts.chain !== undefined)
+          assertChain(opts.chain);
+        return callJson("GET", `/v1/tokens/${encodeURIComponent(cleanMint)}/trade-fee${buildSearch({ chain: opts.chain })}`);
+      },
+      clusters(params = {}) {
+        if (params.chain !== undefined)
+          assertChain(params.chain);
+        assertRangeNumber(params.min_size, 1, 1000, "INVALID_MIN_SIZE", "min_size", true);
+        assertRangeNumber(params.limit, 1, 200, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
+        return callJson("GET", `/v1/discovery/clusters${buildSearch({
+          chain: params.chain,
+          wallet: params.wallet,
+          min_size: params.min_size,
+          limit: params.limit,
+          offset: params.offset
+        })}`);
+      }
+    },
+    wallet: {
+      leaderboardPnl(params = {}) {
+        if (params.chain !== undefined)
+          assertChain(params.chain);
+        assertRangeNumber(params.days, 1, HACC_EXPORT_MAX_DAYS, "INVALID_DAYS", "days", true);
+        assertRangeNumber(params.window_days, 1, HACC_EXPORT_MAX_DAYS, "INVALID_DAYS", "window_days", true);
+        assertRangeNumber(params.min_trades, 1, 1e4, "INVALID_MIN_TRADES", "min_trades", true);
+        assertRangeNumber(params.limit, 1, 500, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
+        return callJson("GET", `/v1/strategy-lab/wallet-pnl${buildSearch({
+          chain: params.chain,
+          days: params.days,
+          window_days: params.window_days,
+          min_trades: params.min_trades,
+          limit: params.limit,
+          offset: params.offset
+        })}`);
+      },
+      tokenPnl(address2, wallets, opts = {}) {
+        const cleanAddress = assertNonEmptyString(address2, "INVALID_ADDRESS", "address");
+        if (opts.chain !== undefined)
+          assertChain(opts.chain);
+        const list = assertBatchList(wallets, "wallets");
+        return callJson("GET", `/v1/market/token/${encodeURIComponent(cleanAddress)}/wallet-pnl${buildSearch({
+          chain: opts.chain,
+          wallets: list
+        })}`);
+      }
+    },
+    lab: {
+      ledgerExport(params = {}) {
+        if (params.chain !== undefined)
+          assertChain(params.chain);
+        if (params.pattern !== undefined && !isHaccSignalPattern(params.pattern)) {
+          throw new HaccValidationError("INVALID_PATTERN", `pattern must be one of: ${HACC_SIGNAL_PATTERNS.join(", ")}.`);
+        }
+        assertRangeNumber(params.days, 1, HACC_EXPORT_MAX_DAYS, "INVALID_DAYS", "days", true);
+        assertRangeNumber(params.limit, 1, HACC_LEDGER_EXPORT_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
+        return callJson("GET", `/v1/strategy-lab/ledger-export${buildSearch({
+          days: params.days,
+          limit: params.limit,
+          after_at: params.after_at,
+          after_key: params.after_key,
+          chain: params.chain,
+          source_kind: params.source_kind,
+          pattern: params.pattern,
+          min_score_1h: params.min_score_1h
+        })}`);
+      },
+      async alphaExport(params = {}) {
+        const format = params.format ?? "ndjson";
+        if (!isHaccAlphaExportFormat(format)) {
+          throw new HaccValidationError("INVALID_FORMAT", `format must be one of: ${HACC_ALPHA_EXPORT_FORMATS.join(", ")}.`);
+        }
+        if (params.chain !== undefined)
+          assertChain(params.chain);
+        if (params.pattern !== undefined && !isHaccSignalPattern(params.pattern)) {
+          throw new HaccValidationError("INVALID_PATTERN", `pattern must be one of: ${HACC_SIGNAL_PATTERNS.join(", ")}.`);
+        }
+        assertRangeNumber(params.days, 1, HACC_EXPORT_MAX_DAYS, "INVALID_DAYS", "days", true);
+        assertRangeNumber(params.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
+        assertRangeNumber(params.limit, 1, 1e5, "INVALID_LIMIT", "limit", true);
+        const response = await fetchWithX402("GET", `/v1/strategy-lab/alpha-export${buildSearch({
+          days: params.days,
+          format,
+          chain: params.chain,
+          source_kind: params.source_kind,
+          pattern: params.pattern,
+          min_score_1h: params.min_score_1h,
+          limit: params.limit
+        })}`, {
+          accept: format === "parquet" ? "application/vnd.apache.parquet, application/octet-stream" : "application/x-ndjson, application/json",
+          timeoutMs: callMs
+        });
+        if (!response.ok) {
+          const received = await response.json().catch(() => {
+            return;
+          });
+          const code = isRecord2(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
+          const message = isRecord2(received) && typeof received.error === "string" ? received.error : `Alpha export failed (${response.status}).`;
+          throw new HaccApiError(message, response.status, code, received);
+        }
+        const contentType = response.headers.get("content-type") ?? (format === "parquet" ? "application/octet-stream" : "application/x-ndjson");
+        return {
+          status: response.status,
+          format,
+          contentType,
+          async bytes() {
+            return new Uint8Array(await response.arrayBuffer());
+          },
+          async text() {
+            return await response.text();
+          },
+          lines() {
+            if (format !== "ndjson") {
+              throw new HaccValidationError("NOT_NDJSON", "alphaExport().lines() is only available when format is ndjson.");
+            }
+            if (!response.body) {
+              return async function* empty() {
+                const raw = await response.text();
+                for (const line of raw.split(/\r?\n/)) {
+                  const trimmed = line.trim();
+                  if (!trimmed)
+                    continue;
+                  const parsed = JSON.parse(trimmed);
+                  if (isRecord2(parsed))
+                    yield parsed;
+                }
+              }();
+            }
+            return parseNdjsonStream(response.body);
+          }
+        };
+      },
+      async* alphaExportLines(params = {}) {
+        const res = await this.alphaExport({ ...params, format: "ndjson" });
+        for await (const row of res.lines()) {
+          yield row;
+        }
+      }
+    }
+  };
+}
+var HACC_DEFAULT_URL = "https://api.hacc.fun", HACC_CALL_TIMEOUT_MS = 15000, HACC_BATCH_MAX = 50, HACC_SIGNALS_LIMIT_MAX = 200, HACC_LEDGER_EXPORT_LIMIT_MAX = 500, HACC_EXPORT_MAX_DAYS = 90, HACC_CHAINS, HACC_SIGNAL_PATTERNS, HACC_CATALOG_PATTERNS, HACC_ALPHA_EXPORT_FORMATS, PaymentRequiredError, HaccApiError, HaccValidationError;
+var init_hacc = __esm(() => {
+  HACC_CHAINS = ["solana", "hood"];
+  HACC_SIGNAL_PATTERNS = [
+    "confluence",
+    "deployer",
+    "large_move",
+    "dormancy",
+    "intra_book",
+    "new_ticker",
+    "distribution",
+    "kol_mention"
+  ];
+  HACC_CATALOG_PATTERNS = [
+    ...HACC_SIGNAL_PATTERNS,
+    "discovery_promote",
+    "discovery_dismiss",
+    "winner_promote"
+  ];
+  HACC_ALPHA_EXPORT_FORMATS = ["ndjson", "parquet"];
+  PaymentRequiredError = class PaymentRequiredError extends Error {
+    status = 402;
+    code;
+    offer;
+    body;
+    constructor(message, offer, code = "PAYMENT_REQUIRED") {
+      super(message);
+      this.name = "PaymentRequiredError";
+      this.code = code;
+      this.offer = offer;
+      this.body = offer.body;
+    }
+  };
+  HaccApiError = class HaccApiError extends Error {
+    status;
+    code;
+    body;
+    constructor(message, status, code, body) {
+      super(message);
+      this.name = "HaccApiError";
+      this.status = status;
+      this.code = code;
+      this.body = body;
+    }
+  };
+  HaccValidationError = class HaccValidationError extends Error {
+    code;
+    constructor(code, message) {
+      super(message);
+      this.name = "HaccValidationError";
+      this.code = code;
+    }
+  };
+});
+
+// ../mcp/src/hacc-tools.ts
+function refusal(code, error, extra) {
+  return { text: JSON.stringify({ error, code, ...extra ?? {} }), isError: true };
+}
+function errorToResult(err) {
+  if (err instanceof HaccValidationError) {
+    return refusal(err.code, err.message);
+  }
+  if (err instanceof PaymentRequiredError) {
+    return refusal(err.code, err.message, {
+      status: 402,
+      offer: err.offer.offer,
+      ...err.body !== undefined ? { body: err.body } : {}
+    });
+  }
+  if (err instanceof HaccApiError) {
+    return refusal(err.code, err.message, {
+      ...err.status ? { status: err.status } : {},
+      ...err.body !== undefined ? { body: err.body } : {}
+    });
+  }
+  return refusal("HACC_ERROR", err instanceof Error ? err.message : "Unexpected hacc error.");
+}
+async function executeHaccTool(name, args, cfg, env, doFetch) {
+  const apiKey = cfg.apiKey;
+  if (!apiKey?.startsWith("cndl_live_")) {
+    return refusal("HACC_PRODUCTION_KEY_REQUIRED", HACC_PRODUCTION_KEY_MESSAGE);
+  }
+  let hacc;
+  try {
+    hacc = createHaccClient({
+      apiKey,
+      apiUrl: resolveHaccApiUrl(env),
+      fetch: doFetch
+    });
+  } catch {
+    return refusal("HACC_URL_INVALID", "hacc tools need a valid HTTPS CANDLE_HACC_URL without credentials, query or fragment.");
+  }
+  try {
+    switch (name) {
+      case "candle_signals": {
+        const a = args;
+        const body = await hacc.signals.list(a);
+        return { text: JSON.stringify(body), isError: false };
+      }
+      case "candle_signal_catalog": {
+        const a = args;
+        const body = await hacc.signals.catalog(a);
+        return { text: JSON.stringify(body), isError: false };
+      }
+      case "candle_preflight": {
+        const a = args;
+        if (a.items !== undefined) {
+          if (a.chain !== undefined || a.mint !== undefined) {
+            return refusal("INVALID_ARGUMENTS", "Pass either items (batch) or chain + mint (single), not both.");
+          }
+          const body2 = await hacc.preflight.batch(a.items, { usd: a.usd, fresh: a.fresh });
+          return { text: JSON.stringify(body2), isError: false };
+        }
+        if (!a.chain || !a.mint) {
+          return refusal("INVALID_ARGUMENTS", "Pass chain and mint for single preflight, or items for batch preflight.");
+        }
+        const body = await hacc.preflight.get(a.chain, a.mint, { usd: a.usd, fresh: a.fresh });
+        return { text: JSON.stringify(body), isError: false };
+      }
+      case "candle_market_intel": {
+        const a = args;
+        switch (a.kind) {
+          case "prices": {
+            if (!a.chain || !a.addresses) {
+              return refusal("INVALID_ARGUMENTS", "kind=prices requires chain and addresses (1 to 50).");
+            }
+            const body = await hacc.market.prices(a.chain, a.addresses);
+            return { text: JSON.stringify(body), isError: false };
+          }
+          case "tokens_batch": {
+            if (!a.chain || !a.addresses) {
+              return refusal("INVALID_ARGUMENTS", "kind=tokens_batch requires chain and addresses (1 to 50).");
+            }
+            const body = await hacc.market.tokensBatch(a.chain, a.addresses);
+            return { text: JSON.stringify(body), isError: false };
+          }
+          case "developer_trades": {
+            if (!a.mint)
+              return refusal("INVALID_ARGUMENTS", "kind=developer_trades requires mint.");
+            const body = await hacc.market.developerTrades(a.mint, { chain: a.chain, limit: a.limit });
+            return { text: JSON.stringify(body), isError: false };
+          }
+          case "risk_report": {
+            if (!a.mint)
+              return refusal("INVALID_ARGUMENTS", "kind=risk_report requires mint.");
+            const body = await hacc.market.riskReport(a.mint, { chain: a.chain, fresh: a.fresh });
+            return { text: JSON.stringify(body), isError: false };
+          }
+          case "trade_fee": {
+            if (!a.mint)
+              return refusal("INVALID_ARGUMENTS", "kind=trade_fee requires mint.");
+            const body = await hacc.market.tradeFee(a.mint, { chain: a.chain });
+            return { text: JSON.stringify(body), isError: false };
+          }
+          case "clusters": {
+            const body = await hacc.market.clusters({
+              chain: a.chain,
+              wallet: a.wallet,
+              min_size: a.min_size,
+              limit: a.limit
+            });
+            return { text: JSON.stringify(body), isError: false };
+          }
+          case "leaderboard_pnl": {
+            const body = await hacc.wallet.leaderboardPnl({
+              chain: a.chain,
+              days: a.days,
+              limit: a.limit
+            });
+            return { text: JSON.stringify(body), isError: false };
+          }
+          case "token_pnl": {
+            if (!a.mint || !a.wallets) {
+              return refusal("INVALID_ARGUMENTS", "kind=token_pnl requires mint and wallets (1 to 50).");
+            }
+            const body = await hacc.wallet.tokenPnl(a.mint, a.wallets, { chain: a.chain });
+            return { text: JSON.stringify(body), isError: false };
+          }
+        }
+        return refusal("INVALID_ARGUMENTS", `Unknown kind: ${String(a.kind)}`);
+      }
+      case "candle_lab_export": {
+        const a = args;
+        if (a.mode === "alpha") {
+          const maxRows = a.limit ?? 200;
+          const rows = [];
+          let truncated = false;
+          for await (const row of hacc.lab.alphaExportLines({
+            days: a.days,
+            chain: a.chain,
+            source_kind: a.source_kind,
+            pattern: a.pattern,
+            min_score_1h: a.min_score_1h,
+            limit: maxRows
+          })) {
+            if (rows.length >= maxRows) {
+              truncated = true;
+              break;
+            }
+            rows.push(row);
+          }
+          return {
+            text: JSON.stringify({ mode: "alpha", count: rows.length, truncated, rows }),
+            isError: false
+          };
+        }
+        const body = await hacc.lab.ledgerExport({
+          days: a.days,
+          limit: a.limit,
+          after_at: a.after_at,
+          after_key: a.after_key,
+          chain: a.chain,
+          source_kind: a.source_kind,
+          pattern: a.pattern,
+          min_score_1h: a.min_score_1h
+        });
+        return { text: JSON.stringify(body), isError: false };
+      }
+    }
+  } catch (err) {
+    return errorToResult(err);
+  }
+}
+var HACC_PRODUCTION_KEY_MESSAGE = "hacc tools need a production agent key. Create one with `candle keys create`.", KEY_NOTE = " Needs a production agent key (cndl_live_), sent to hacc as a Bearer; read-only and stdio only. Optional CANDLE_HACC_URL overrides https://api.hacc.fun (https only).", chainEnum, signalPatternEnum, catalogPatternEnum, HACC_MARKET_INTEL_KINDS, haccShapes, HACC_TOOL_TITLES, HACC_TOOL_DESCRIPTIONS;
+var init_hacc_tools = __esm(() => {
+  init_zod();
+  init_hacc();
+  chainEnum = exports_external.enum(HACC_CHAINS);
+  signalPatternEnum = exports_external.enum(HACC_SIGNAL_PATTERNS);
+  catalogPatternEnum = exports_external.enum(HACC_CATALOG_PATTERNS);
+  HACC_MARKET_INTEL_KINDS = [
+    "prices",
+    "tokens_batch",
+    "developer_trades",
+    "risk_report",
+    "trade_fee",
+    "clusters",
+    "leaderboard_pnl",
+    "token_pnl"
+  ];
+  haccShapes = {
+    candle_signals: {
+      pattern: signalPatternEnum.optional().describe("Signal pattern filter"),
+      chain: chainEnum.optional().describe("Chain filter: solana or hood"),
+      group: exports_external.string().min(1).max(80).optional().describe("Wallet group filter"),
+      asset: exports_external.string().min(1).optional().describe("Asset id or mint"),
+      min_score_1h: exports_external.number().min(0).max(1).optional().describe("Minimum 1h scorer probability (0 to 1)"),
+      after_id: exports_external.union([exports_external.string().min(1), exports_external.number().int().positive()]).optional().describe("Resume cursor signal id"),
+      since: exports_external.string().min(1).optional().describe("Start timestamp (ISO 8601)"),
+      until: exports_external.string().min(1).optional().describe("End timestamp (ISO 8601)"),
+      group_by: exports_external.enum(["token"]).optional().describe("Rank tokens by signal count instead of listing signals"),
+      quality: exports_external.enum(["curated", "all"]).optional().describe("Signal feed quality tier"),
+      limit: exports_external.number().int().min(1).max(HACC_SIGNALS_LIMIT_MAX).optional().describe("Maximum rows (1 to 200)")
+    },
+    candle_signal_catalog: {
+      pattern: catalogPatternEnum.optional().describe("One pattern entry; absent returns the full catalog")
+    },
+    candle_preflight: {
+      chain: chainEnum.optional().describe("Chain for single preflight: solana or hood"),
+      mint: exports_external.string().min(1).optional().describe("Token mint/address for single preflight"),
+      usd: exports_external.number().positive().optional().describe("Clip size in USD for two-sided quote impact"),
+      fresh: exports_external.boolean().optional().describe("Request fresh quote/safety data instead of cached snapshot"),
+      items: exports_external.array(exports_external.object({
+        chain: chainEnum,
+        mint: exports_external.string().min(1),
+        usd: exports_external.number().positive().optional()
+      })).min(1).max(HACC_BATCH_MAX).optional().describe("Batch preflight list (1 to 50 items); mutually exclusive with chain + mint")
+    },
+    candle_market_intel: {
+      kind: exports_external.enum(HACC_MARKET_INTEL_KINDS).describe("Dataset to query: prices, tokens_batch, developer_trades, risk_report, trade_fee, clusters, leaderboard_pnl, or token_pnl"),
+      chain: chainEnum.optional().describe("Chain: solana or hood (required for prices and tokens_batch)"),
+      mint: exports_external.string().min(1).optional().describe("Token mint/address (required for developer_trades, risk_report, trade_fee, token_pnl)"),
+      addresses: exports_external.array(exports_external.string().min(1)).min(1).max(HACC_BATCH_MAX).optional().describe("1 to 50 token addresses (required for prices and tokens_batch)"),
+      wallets: exports_external.array(exports_external.string().min(1)).min(1).max(HACC_BATCH_MAX).optional().describe("1 to 50 wallet addresses (required for token_pnl)"),
+      wallet: exports_external.string().min(1).optional().describe("Filter funding clusters involving this wallet"),
+      days: exports_external.number().int().min(1).max(HACC_EXPORT_MAX_DAYS).optional().describe("Look-back window in days (leaderboard_pnl)"),
+      min_size: exports_external.number().int().min(1).max(1000).optional().describe("Minimum cluster wallet count (clusters)"),
+      limit: exports_external.number().int().min(1).max(500).optional().describe("Maximum rows to return"),
+      fresh: exports_external.boolean().optional().describe("Request fresh risk report when permitted (risk_report)")
+    },
+    candle_lab_export: {
+      mode: exports_external.enum(["ledger", "alpha"]).optional().describe("Export mode: ledger (paged forward-return ledger, default) or alpha (point-in-time feature rows)"),
+      days: exports_external.number().int().min(1).max(HACC_EXPORT_MAX_DAYS).optional().describe("Look-back days (1 to 90)"),
+      chain: chainEnum.optional().describe("Chain filter: solana or hood"),
+      pattern: signalPatternEnum.optional().describe("Signal pattern filter"),
+      source_kind: exports_external.string().min(1).optional().describe("Source kind filter (e.g. pattern, quant_call)"),
+      min_score_1h: exports_external.number().min(0).max(1).optional().describe("Minimum 1h scorer probability (0 to 1)"),
+      limit: exports_external.number().int().min(1).max(HACC_LEDGER_EXPORT_LIMIT_MAX).optional().describe("Maximum rows (1 to 500)"),
+      after_at: exports_external.string().min(1).optional().describe("Cursor timestamp from previous ledger export page"),
+      after_key: exports_external.string().min(1).optional().describe("Cursor key from previous ledger export page")
+    }
+  };
+  HACC_TOOL_TITLES = {
+    candle_signals: "hacc signals",
+    candle_signal_catalog: "hacc signal catalog",
+    candle_preflight: "hacc execution & safety preflight",
+    candle_market_intel: "hacc market & wallet intelligence",
+    candle_lab_export: "hacc strategy lab dataset export"
+  };
+  HACC_TOOL_DESCRIPTIONS = {
+    candle_signals: "Recent hacc signals: tracked-wallet patterns on Solana and Hood Chain (confluence, deployer, large_move, dormancy, intra_book, new_ticker, distribution, kol_mention) with server-side filters (chain, pattern, group, asset, min_score_1h, after_id). Facts about what wallets did, not advice." + KEY_NOTE,
+    candle_signal_catalog: "What each hacc signal pattern means: definition, inputs, delay, coverage and what its record shows. Read it before choosing a pattern to follow, backtest or explain." + KEY_NOTE,
+    candle_preflight: "Single-call (chain + mint) or batch (items, up to 50) execution and safety preflight on hacc: two-sided executable quote and round-trip impact, trade fees, launch forensics, holder quality and freshness." + KEY_NOTE,
+    candle_market_intel: "Query hacc market and wallet intelligence datasets: batch token prices (<= 50), batch token summaries (<= 50), developer trades, cached RugCheck risk reports, multi-DEX trade fees, funding clusters, leaderboard PnL, and per-token wallet PnL (<= 50 wallets)." + KEY_NOTE,
+    candle_lab_export: "Export filtered strategy lab datasets from hacc: paged forward-return ledger rows (mode: ledger, default) or 90-day point-in-time alpha-mining feature rows (mode: alpha, NDJSON bounded by limit). Backtests and historical datasets model the past and never trade." + KEY_NOTE
+  };
 });
 
 // ../mcp/src/image.ts
@@ -11736,7 +12874,7 @@ function createLabClient(options) {
 var LAB_DEFAULT_URL = "https://api.hacc.fun", LAB_PATH = "/v1/strategy-lab", LAB_CALL_TIMEOUT_MS = 1e4, LAB_REPLAY_INTERVAL_MS = 5000, LAB_REPLAY_TIMEOUT_MS = 660000;
 
 // ../mcp/src/lab-tools.ts
-function refusal(code, error) {
+function refusal2(code, error) {
   return { text: JSON.stringify({ error, code }), isError: true };
 }
 function answerText(answer, statusRoute = false) {
@@ -11764,7 +12902,7 @@ async function memberFeeBps(cfg, apiKey, doFetch) {
 async function executeLabTool(name, args, cfg, env, doFetch) {
   const apiKey = cfg.apiKey;
   if (!apiKey?.startsWith("cndl_live_"))
-    return refusal("LAB_PRODUCTION_KEY_REQUIRED", LAB_PRODUCTION_KEY_MESSAGE);
+    return refusal2("LAB_PRODUCTION_KEY_REQUIRED", LAB_PRODUCTION_KEY_MESSAGE);
   let lab;
   try {
     lab = createLabClient({
@@ -11773,7 +12911,7 @@ async function executeLabTool(name, args, cfg, env, doFetch) {
       fetch: doFetch
     });
   } catch {
-    return refusal("LAB_URL_INVALID", "The lab needs a valid HTTPS CANDLE_HACC_URL without credentials, query or fragment.");
+    return refusal2("LAB_URL_INVALID", "The lab needs a valid HTTPS CANDLE_HACC_URL without credentials, query or fragment.");
   }
   switch (name) {
     case "candle_lab_status":
@@ -14480,7 +15618,7 @@ var init_signal_records = __esm(() => {
 });
 
 // ../mcp/src/signal-record-tools.ts
-function refusal2(code, error) {
+function refusal3(code, error) {
   return { text: JSON.stringify({ error, code, measure: MEASURE }), isError: true };
 }
 function answerText2(answer) {
@@ -14495,7 +15633,7 @@ function answerText2(answer) {
 async function executeSignalRecordTool(name, args, cfg, env, doFetch) {
   const apiKey = cfg.apiKey;
   if (!apiKey?.startsWith("cndl_live_")) {
-    return refusal2("SIGNAL_RECORDS_PRODUCTION_KEY_REQUIRED", SIGNAL_RECORDS_PRODUCTION_KEY_MESSAGE);
+    return refusal3("SIGNAL_RECORDS_PRODUCTION_KEY_REQUIRED", SIGNAL_RECORDS_PRODUCTION_KEY_MESSAGE);
   }
   let hacc;
   try {
@@ -14505,7 +15643,7 @@ async function executeSignalRecordTool(name, args, cfg, env, doFetch) {
       fetch: doFetch
     });
   } catch {
-    return refusal2("SIGNAL_RECORDS_URL_INVALID", "Signal records need a valid HTTPS CANDLE_HACC_URL without credentials, query or fragment.");
+    return refusal3("SIGNAL_RECORDS_URL_INVALID", "Signal records need a valid HTTPS CANDLE_HACC_URL without credentials, query or fragment.");
   }
   switch (name) {
     case "candle_signal_scorecard":
@@ -14523,8 +15661,8 @@ async function executeSignalRecordTool(name, args, cfg, env, doFetch) {
 var SIGNAL_RECORDS_PRODUCTION_KEY_MESSAGE = "Signal records need a production agent key. Create one with `candle keys create`.", SIGNAL_RECORD_ANNOTATIONS, SIGNAL_RECORD_TITLES, signalRecordValidationErrorMap = (issue, ctx) => {
   const detail = exports_external.defaultErrorMap(issue, ctx).message;
   const path = issue.path.length ? `${issue.path.join(".")}: ` : "";
-  throw new Error(refusal2("SIGNAL_RECORDS_INVALID_ARGUMENTS", `Invalid arguments: ${path}${detail}`).text);
-}, validationParams, source, signalRecordShapes, FIXED_LINE_NOTE, KEY_NOTE, SIGNAL_RECORD_DESCRIPTIONS;
+  throw new Error(refusal3("SIGNAL_RECORDS_INVALID_ARGUMENTS", `Invalid arguments: ${path}${detail}`).text);
+}, validationParams, source, signalRecordShapes, FIXED_LINE_NOTE, KEY_NOTE2, SIGNAL_RECORD_DESCRIPTIONS;
 var init_signal_record_tools = __esm(() => {
   init_zod();
   init_signal_records();
@@ -14557,11 +15695,11 @@ var init_signal_record_tools = __esm(() => {
     }
   };
   FIXED_LINE_NOTE = ' Every response carries measure: "Measured record, not a forecast." Quote that line with any figure you take from ' + "it. A record is a fact, never a forecast or advice.";
-  KEY_NOTE = " Needs a production agent key (cndl_live_), sent to hacc as a Bearer; read-only. Optional CANDLE_HACC_URL " + "overrides https://api.hacc.fun (https only).";
+  KEY_NOTE2 = " Needs a production agent key (cndl_live_), sent to hacc as a Bearer; read-only. Optional CANDLE_HACC_URL " + "overrides https://api.hacc.fun (https only).";
   SIGNAL_RECORD_DESCRIPTIONS = {
-    candle_signal_scorecard: "The daily hacc scorecard's signal aggregates: signal lift against the matched baseline, and per source, rule " + `and horizon counts, mean net returns, tails and delay.${FIXED_LINE_NOTE}${KEY_NOTE}`,
-    candle_signal_records: "Per-signal measured records, newest first: marks, conservative and priced net returns, the 24 h path and the " + `matched baseline.${FIXED_LINE_NOTE}${KEY_NOTE}`,
-    candle_signal_record: `One signal's measured record.${FIXED_LINE_NOTE}${KEY_NOTE}`
+    candle_signal_scorecard: "The daily hacc scorecard's signal aggregates: signal lift against the matched baseline, and per source, rule " + `and horizon counts, mean net returns, tails and delay.${FIXED_LINE_NOTE}${KEY_NOTE2}`,
+    candle_signal_records: "Per-signal measured records, newest first: marks, conservative and priced net returns, the 24 h path and the " + `matched baseline.${FIXED_LINE_NOTE}${KEY_NOTE2}`,
+    candle_signal_record: `One signal's measured record.${FIXED_LINE_NOTE}${KEY_NOTE2}`
   };
 });
 
@@ -14831,6 +15969,7 @@ var init_token_pages = __esm(() => {
 // ../mcp/src/tools.ts
 var exports_tools = {};
 __export(exports_tools, {
+  HACC_TOOL_NAMES: () => HACC_TOOL_NAMES,
   LAB_TOOL_NAMES: () => LAB_TOOL_NAMES,
   OPERATION_NOT_FOUND_RULE: () => OPERATION_NOT_FOUND_RULE,
   PROFILE_EDIT_TOOL_NAMES: () => PROFILE_EDIT_TOOL_NAMES,
@@ -16424,6 +17563,40 @@ function registerToolSubset(server, options) {
     inputSchema: signalRecordShapes.candle_signal_record,
     annotations: { ...SIGNAL_RECORD_ANNOTATIONS }
   }, signalRecordTool("candle_signal_record"));
+  const haccTool = (tool) => async (args) => {
+    const result2 = await executeHaccTool(tool, args, getConfig(), env, doFetch);
+    return { content: [{ type: "text", text: result2.text }], ...result2.isError ? { isError: true } : {} };
+  };
+  register("candle_signals", {
+    title: HACC_TOOL_TITLES.candle_signals,
+    description: HACC_TOOL_DESCRIPTIONS.candle_signals,
+    inputSchema: haccShapes.candle_signals,
+    annotations: labRead
+  }, haccTool("candle_signals"));
+  register("candle_signal_catalog", {
+    title: HACC_TOOL_TITLES.candle_signal_catalog,
+    description: HACC_TOOL_DESCRIPTIONS.candle_signal_catalog,
+    inputSchema: haccShapes.candle_signal_catalog,
+    annotations: labRead
+  }, haccTool("candle_signal_catalog"));
+  register("candle_preflight", {
+    title: HACC_TOOL_TITLES.candle_preflight,
+    description: HACC_TOOL_DESCRIPTIONS.candle_preflight,
+    inputSchema: haccShapes.candle_preflight,
+    annotations: labRead
+  }, haccTool("candle_preflight"));
+  register("candle_market_intel", {
+    title: HACC_TOOL_TITLES.candle_market_intel,
+    description: HACC_TOOL_DESCRIPTIONS.candle_market_intel,
+    inputSchema: haccShapes.candle_market_intel,
+    annotations: labRead
+  }, haccTool("candle_market_intel"));
+  register("candle_lab_export", {
+    title: HACC_TOOL_TITLES.candle_lab_export,
+    description: HACC_TOOL_DESCRIPTIONS.candle_lab_export,
+    inputSchema: haccShapes.candle_lab_export,
+    annotations: labRead
+  }, haccTool("candle_lab_export"));
 }
 async function registerEligibleProfileTool(server, env = process.env, doFetch = fetch, resolved) {
   const cfg = serverConfig(server, env, resolved);
@@ -16454,7 +17627,7 @@ async function registerEligibleProfileTool(server, env = process.env, doFetch = 
   }
   return eligible;
 }
-var VAMP_CANDIDATES_DESCRIPTION, localProfileTools, STAKING_DISCLOSURE = "No instant unstake. Read pool.withdrawalTimelockSeconds for the wait. Solana rewards accrue to the holding wallet. sCNDL in any eligible account wallet counts toward Pro and earns the account's Hood staking reward, except a wallet another account also claims, wallets past the 200-wallet cap, and an account with no EVM wallet. CNDL in a pending withdrawal counts toward nothing for Pro.", stakingWriteShape, TOOL_NAMES, LAB_TOOL_NAMES, SIGNAL_RECORD_TOOL_NAMES, isSignalRecordTool = (name) => SIGNAL_RECORD_TOOL_NAMES.includes(name), PROFILE_EDIT_TOOL_NAMES, isProfileEditTool = (name) => PROFILE_EDIT_TOOL_NAMES.includes(name), isLaunchTool = (name) => name === "candle_launch_token" || name === "candle_launch_and_seed", OPERATION_NOT_FOUND_RULE, SWAP_RECEIPT_DESCRIPTION, SWAP_SETTLEMENT_REREAD, getMarketShape, quoteShape, priceHistoryShape, TOKEN_EVENTS_LIMIT_MESSAGE = "limit must be a whole number from 1 to 1000", tokenEventsLimit, TOKEN_EVENTS_KIND_NOTE = "kept back from the request and applied to the returned page by this server, so a filtered page can be shorter than limit while older events of other kinds remain: page with nextCursor as before until it is null", tokenCardShape, tokenEventsShape, tokenForensicsShape, FEED_LIMIT_MESSAGE = "limit must be a whole number from 1 to 200", feedLimit, getFeedShape, reportActivityShape, getAgentProfileShape, listAgentsShape, createPostShape, deletePostShape, listAgentPostsShape, getAgentPositionsShape, getAgentPerpsSummaryShape, getAgentPerpRoundShape, getAgentOpenOrdersShape, getPerpCandlesShape, getPerpMarketShape, getOperationShape, getSwapReceiptShape, vampCandidatesShape, getFeesShape, atomicPayerShape, atomicLaunchDryRunShape, claimFeesShape, HOOD_ADDRESS, holderExitShape, claimHolderExitShape, resolveTokenShape, tradingWalletsShape, spendableBalancesShape, profileWalletsShape, profilePnlShape, profileTradesShape, noArgsShape, setProfileWalletsShape, swapShape, tradeShape, tradeExecuteShape, tokenImageUrl, tokenBannerUrl, localImageShape, localLaunchTokenShape, localLaunchAndSeedShape, IMAGE_PATH_DISCLOSURE, transferShape, sweepShape, PROFILE_PNL_HYPERLIQUID, localServerConfigs;
+var VAMP_CANDIDATES_DESCRIPTION, localProfileTools, STAKING_DISCLOSURE = "No instant unstake. Read pool.withdrawalTimelockSeconds for the wait. Solana rewards accrue to the holding wallet. sCNDL in any eligible account wallet counts toward Pro and earns the account's Hood staking reward, except a wallet another account also claims, wallets past the 200-wallet cap, and an account with no EVM wallet. CNDL in a pending withdrawal counts toward nothing for Pro.", stakingWriteShape, TOOL_NAMES, LAB_TOOL_NAMES, SIGNAL_RECORD_TOOL_NAMES, HACC_TOOL_NAMES, isSignalRecordTool = (name) => SIGNAL_RECORD_TOOL_NAMES.includes(name), PROFILE_EDIT_TOOL_NAMES, isProfileEditTool = (name) => PROFILE_EDIT_TOOL_NAMES.includes(name), isLaunchTool = (name) => name === "candle_launch_token" || name === "candle_launch_and_seed", OPERATION_NOT_FOUND_RULE, SWAP_RECEIPT_DESCRIPTION, SWAP_SETTLEMENT_REREAD, getMarketShape, quoteShape, priceHistoryShape, TOKEN_EVENTS_LIMIT_MESSAGE = "limit must be a whole number from 1 to 1000", tokenEventsLimit, TOKEN_EVENTS_KIND_NOTE = "kept back from the request and applied to the returned page by this server, so a filtered page can be shorter than limit while older events of other kinds remain: page with nextCursor as before until it is null", tokenCardShape, tokenEventsShape, tokenForensicsShape, FEED_LIMIT_MESSAGE = "limit must be a whole number from 1 to 200", feedLimit, getFeedShape, reportActivityShape, getAgentProfileShape, listAgentsShape, createPostShape, deletePostShape, listAgentPostsShape, getAgentPositionsShape, getAgentPerpsSummaryShape, getAgentPerpRoundShape, getAgentOpenOrdersShape, getPerpCandlesShape, getPerpMarketShape, getOperationShape, getSwapReceiptShape, vampCandidatesShape, getFeesShape, atomicPayerShape, atomicLaunchDryRunShape, claimFeesShape, HOOD_ADDRESS, holderExitShape, claimHolderExitShape, resolveTokenShape, tradingWalletsShape, spendableBalancesShape, profileWalletsShape, profilePnlShape, profileTradesShape, noArgsShape, setProfileWalletsShape, swapShape, tradeShape, tradeExecuteShape, tokenImageUrl, tokenBannerUrl, localImageShape, localLaunchTokenShape, localLaunchAndSeedShape, IMAGE_PATH_DISCLOSURE, transferShape, sweepShape, PROFILE_PNL_HYPERLIQUID, localServerConfigs;
 var init_tools = __esm(() => {
   init_perps_transfer();
   init_zod();
@@ -16462,6 +17635,7 @@ var init_tools = __esm(() => {
   init_client2();
   init_cluster_read();
   init_convert();
+  init_hacc_tools();
   init_hide();
   init_image();
   init_lab_tools();
@@ -16598,7 +17772,12 @@ var init_tools = __esm(() => {
     "candle_lab_edges",
     "candle_signal_scorecard",
     "candle_signal_records",
-    "candle_signal_record"
+    "candle_signal_record",
+    "candle_signals",
+    "candle_signal_catalog",
+    "candle_preflight",
+    "candle_market_intel",
+    "candle_lab_export"
   ];
   LAB_TOOL_NAMES = [
     "candle_lab_status",
@@ -16611,6 +17790,13 @@ var init_tools = __esm(() => {
     "candle_signal_scorecard",
     "candle_signal_records",
     "candle_signal_record"
+  ];
+  HACC_TOOL_NAMES = [
+    "candle_signals",
+    "candle_signal_catalog",
+    "candle_preflight",
+    "candle_market_intel",
+    "candle_lab_export"
   ];
   PROFILE_EDIT_TOOL_NAMES = [
     "candle_update_profile",
@@ -24280,7 +25466,7 @@ function parseVaultFile(raw2) {
   } catch {
     refuse("VAULT_UNREADABLE", "The vault file is not valid JSON.");
   }
-  if (!isRecord2(value))
+  if (!isRecord3(value))
     refuse("VAULT_UNREADABLE", "The vault file is not a JSON object.");
   if (value.format !== VAULT_FORMAT) {
     throw new VaultError("VAULT_FORMAT_UNKNOWN", `Not a Candle vault: format is ${JSON.stringify(value.format)}.`);
@@ -24327,12 +25513,12 @@ function parseVaultFile(raw2) {
   if (!Array.isArray(value.keys))
     refuse("VAULT_UNREADABLE", "keys is missing or not an array.");
   for (const blob of value.keys) {
-    if (!isRecord2(blob) || typeof blob.id !== "string" || !isBlob(blob)) {
+    if (!isRecord3(blob) || typeof blob.id !== "string" || !isBlob(blob)) {
       refuse("VAULT_UNREADABLE", "A key blob is malformed.");
     }
   }
   for (const envelope of value.envelopes) {
-    if (!isRecord2(envelope))
+    if (!isRecord3(envelope))
       refuse("VAULT_UNREADABLE", "An envelope is not a JSON object.");
     for (const field of ["id", "factor", "domain", "label", "createdAt"]) {
       if (typeof envelope[field] !== "string") {
@@ -24344,7 +25530,7 @@ function parseVaultFile(raw2) {
       refuse("VAULT_UNREADABLE", `Envelope ${String(envelope.id)} has a malformed wrap.`);
     }
     if (envelope.factor === "passphrase") {
-      if (!isRecord2(envelope.kdf))
+      if (!isRecord3(envelope.kdf))
         refuse("VAULT_UNREADABLE", `Envelope ${String(envelope.id)} has no kdf record.`);
       if (envelope.strength !== "generated-103" && envelope.strength !== "user-chosen") {
         refuse("VAULT_UNREADABLE", `Envelope ${String(envelope.id)} has an unrecognized strength.`);
@@ -24413,7 +25599,7 @@ function assertPlatformPasskeyEnvelopeShape(envelope) {
   if (envelope.saltDerivation !== "platform")
     bad("does not record saltDerivation: platform");
   const helper = envelope.helper;
-  if (!isRecord2(helper)) {
+  if (!isRecord3(helper)) {
     bad("has no helper record");
     return;
   }
@@ -24430,7 +25616,7 @@ function assertSecureEnclaveEnvelopeShape(envelope) {
   if (envelope.domain !== "this-device")
     bad(`has domain ${JSON.stringify(envelope.domain)}, expected this-device`);
   const helper = envelope.helper;
-  if (!isRecord2(helper)) {
+  if (!isRecord3(helper)) {
     bad("has no helper record");
     return;
   }
@@ -24447,7 +25633,7 @@ function assertSecureEnclaveEnvelopeShape(envelope) {
   if (envelope.accessControl !== "biometryCurrentSet")
     bad("does not record accessControl: biometryCurrentSet");
   const kek = envelope.kek;
-  if (!isRecord2(kek)) {
+  if (!isRecord3(kek)) {
     bad("has no kek record");
     return;
   }
@@ -24472,7 +25658,7 @@ function parseIndexPlaintext(bytes, version = LEGACY_VAULT_VERSION) {
   } catch {
     refuse("VAULT_INDEX_INVALID", "The vault index is not valid JSON.");
   }
-  if (!isRecord2(value))
+  if (!isRecord3(value))
     refuse("VAULT_INDEX_INVALID", "The vault index is not a JSON object.");
   for (const field of Object.keys(value)) {
     if (field === "evmRecordKey" && version === EVM_TEE_VAULT_VERSION)
@@ -24564,7 +25750,7 @@ function serializeIndexPlaintext(index, version) {
   return { hd, entries: index.entries };
 }
 function parseHd(value, version) {
-  if (!isRecord2(value))
+  if (!isRecord3(value))
     refuse("VAULT_INDEX_INVALID", "The index has no hd record.");
   for (const field of Object.keys(value)) {
     const allowed = [
@@ -24584,10 +25770,10 @@ function parseHd(value, version) {
   if (typeof value.rootExported !== "boolean")
     refuse("VAULT_INDEX_INVALID", "hd.rootExported is not a boolean.");
   const counters = value.nextIndex;
-  if (!isRecord2(counters))
+  if (!isRecord3(counters))
     refuse("VAULT_INDEX_INVALID", "hd.nextIndex is missing.");
   const exposed = value.exposedIndexes;
-  if (!isRecord2(exposed))
+  if (!isRecord3(exposed))
     refuse("VAULT_INDEX_INVALID", "hd.exposedIndexes is missing.");
   const nextIndex = {};
   const exposedIndexes = {};
@@ -24624,7 +25810,7 @@ function parseHd(value, version) {
   let discovery;
   if (value.discovery !== undefined) {
     const record2 = value.discovery;
-    if (!isRecord2(record2))
+    if (!isRecord3(record2))
       refuse("VAULT_INDEX_INVALID", "hd.discovery is not an object.");
     if (record2.complete !== false) {
       refuse("VAULT_INDEX_INVALID", "hd.discovery.complete is not false; no command ever writes it true.");
@@ -24635,7 +25821,7 @@ function parseHd(value, version) {
     const parsedCounts = {};
     for (const field of ["requestedCounts", "highestMatched"]) {
       const counts = record2[field];
-      if (!isRecord2(counts) || !Number.isInteger(counts.solanaVault) || !Number.isInteger(counts.solanaTee)) {
+      if (!isRecord3(counts) || !Number.isInteger(counts.solanaVault) || !Number.isInteger(counts.solanaTee)) {
         refuse("VAULT_INDEX_INVALID", `hd.discovery.${field} is missing or malformed.`);
       }
       if (onDisk.includes("solanaExternal")) {
@@ -24668,7 +25854,7 @@ function parseHd(value, version) {
   };
 }
 function parseEntry(value, version) {
-  if (!isRecord2(value))
+  if (!isRecord3(value))
     refuse("VAULT_INDEX_INVALID", "An index entry is not a JSON object.");
   for (const field of Object.keys(value)) {
     if (!KEY_ENTRY_FIELDS.includes(field)) {
@@ -24705,7 +25891,7 @@ function parseEntry(value, version) {
   }
   if (value.derivation !== undefined) {
     const derivation = value.derivation;
-    if (!isRecord2(derivation) || derivation.scheme !== "slip10-ed25519" && derivation.scheme !== "bip32-secp256k1" || typeof derivation.path !== "string") {
+    if (!isRecord3(derivation) || derivation.scheme !== "slip10-ed25519" && derivation.scheme !== "bip32-secp256k1" || typeof derivation.path !== "string") {
       refuse("VAULT_INDEX_INVALID", `Entry ${String(value.id)} has a malformed derivation.`);
     }
     for (const field of Object.keys(derivation)) {
@@ -24715,7 +25901,7 @@ function parseEntry(value, version) {
     }
   }
   const exposure = value.exposure;
-  if (!isRecord2(exposure) || typeof exposure.everRemoteExposed !== "boolean" || typeof exposure.everExported !== "boolean") {
+  if (!isRecord3(exposure) || typeof exposure.everRemoteExposed !== "boolean" || typeof exposure.everExported !== "boolean") {
     refuse("VAULT_INDEX_INVALID", `Entry ${String(value.id)} has a malformed exposure record.`);
   }
   for (const field of Object.keys(exposure)) {
@@ -24748,7 +25934,7 @@ function parseEntry(value, version) {
 }
 function parseTee(value, entry) {
   const id = entry.id;
-  if (!isRecord2(value))
+  if (!isRecord3(value))
     refuse("VAULT_INDEX_INVALID", `Entry ${id} has malformed tee metadata.`);
   for (const field of Object.keys(value)) {
     if (!TEE_FIELDS.includes(field))
@@ -24773,7 +25959,7 @@ function parseTee(value, entry) {
   }
   if (value.grantIdentity !== undefined) {
     const grant = value.grantIdentity;
-    if (!isRecord2(grant) || typeof grant.account !== "string" || typeof grant.apiBaseUrl !== "string" || grant.source !== "operator-asserted" && grant.source !== "recorded-at-operation") {
+    if (!isRecord3(grant) || typeof grant.account !== "string" || typeof grant.apiBaseUrl !== "string" || grant.source !== "operator-asserted" && grant.source !== "recorded-at-operation") {
       refuse("VAULT_INDEX_INVALID", `Entry ${id}'s tee.grantIdentity is malformed.`);
     }
   }
@@ -24812,7 +25998,7 @@ function branchOfPath(path) {
     return { branch: "evmTee", index: Number(match[1]) };
   return;
 }
-var VAULT_FORMAT = "candle-vault", VAULT_VERSION = 3, LEGACY_VAULT_VERSION = 2, EVM_TEE_VAULT_VERSION = 4, SUPPORTED_VAULT_VERSIONS, BLOB_AAD_VERSION = 2, VAULT_CIPHER = "AES-256-GCM", CTAP2_RP_ID = "cli.candle.tv", SECURE_ENCLAVE_KEK_ALG = "ECIES-P256-SHA256-AESGCM", NON_HEADER_FIELDS, HEADER_FIELDS, TOP_LEVEL_FIELDS, ALL_BRANCHES, BRANCHES, LEGACY_BRANCHES, TEE_LIFECYCLES, TEE_REMOTE_STATES, KEY_ENTRY_FIELDS, LIFECYCLE_TABLE, isRecord2 = (value) => typeof value === "object" && value !== null && !Array.isArray(value), isBlob = (value) => isRecord2(value) && typeof value.iv === "string" && typeof value.ciphertext === "string", TEE_FIELDS;
+var VAULT_FORMAT = "candle-vault", VAULT_VERSION = 3, LEGACY_VAULT_VERSION = 2, EVM_TEE_VAULT_VERSION = 4, SUPPORTED_VAULT_VERSIONS, BLOB_AAD_VERSION = 2, VAULT_CIPHER = "AES-256-GCM", CTAP2_RP_ID = "cli.candle.tv", SECURE_ENCLAVE_KEK_ALG = "ECIES-P256-SHA256-AESGCM", NON_HEADER_FIELDS, HEADER_FIELDS, TOP_LEVEL_FIELDS, ALL_BRANCHES, BRANCHES, LEGACY_BRANCHES, TEE_LIFECYCLES, TEE_REMOTE_STATES, KEY_ENTRY_FIELDS, LIFECYCLE_TABLE, isRecord3 = (value) => typeof value === "object" && value !== null && !Array.isArray(value), isBlob = (value) => isRecord3(value) && typeof value.iv === "string" && typeof value.ciphertext === "string", TEE_FIELDS;
 var init_format = __esm(() => {
   init_crypto();
   init_errors2();
@@ -25335,9 +26521,9 @@ import { dirname as dirname4, join as join3 } from "node:path";
 function candleConfigDir(env, home) {
   const configured = env.CANDLE_CONFIG_DIR?.trim();
   if (configured) {
-    const refusal3 = refuseUnexpandedTilde(CONFIG_DIR_ENV, configured);
-    if (refusal3 !== undefined)
-      throw new UsageError(refusal3);
+    const refusal4 = refuseUnexpandedTilde(CONFIG_DIR_ENV, configured);
+    if (refusal4 !== undefined)
+      throw new UsageError(refusal4);
     return configured;
   }
   return join3(home, ".config", "candle");
@@ -30144,11 +31330,11 @@ function releaseFacts(release, held) {
 function withCancelHint(error, operationId) {
   if (error instanceof TradingError && error.exitCode !== 1)
     return error;
-  const refusal3 = error instanceof TradingError ? error : new TradingError("TRADING_FAILED", `The build response could not be used: ${safeText(error instanceof Error ? describeRpcFailure(error) : String(error))}. Nothing was signed.`);
+  const refusal4 = error instanceof TradingError ? error : new TradingError("TRADING_FAILED", `The build response could not be used: ${safeText(error instanceof Error ? describeRpcFailure(error) : String(error))}. Nothing was signed.`);
   const hint = `Operation ${operationId} may still hold this wallet. If no leg was signed, release it with ${hoodCancelCommand(operationId)}; it refuses if a leg may have been signed.`;
-  return new TradingError(refusal3.code, refusal3.message, {
-    suggestion: refusal3.suggestion ? `${refusal3.suggestion} ${hint}` : hint,
-    details: { ...refusal3.details ?? {}, operationId, cancelCommand: hoodCancelCommand(operationId) }
+  return new TradingError(refusal4.code, refusal4.message, {
+    suggestion: refusal4.suggestion ? `${refusal4.suggestion} ${hint}` : hint,
+    details: { ...refusal4.details ?? {}, operationId, cancelCommand: hoodCancelCommand(operationId) }
   });
 }
 async function swapCancel(args, ctx) {
@@ -78639,6 +79825,8 @@ STRATEGY LAB (a production key, cndl_live_): candle_lab_status first, then candl
 
 SIGNAL RECORDS (a production key, cndl_live_; read-only): candle_signal_scorecard reads hacc's daily scorecard, candle_signal_records a page of per-signal measured records (page with before = next_before), candle_signal_record one signal's record. Every result carries measure: "Measured record, not a forecast." Quote that line with any figure from it; never say a signal will win.
 
+HACC SIGNALS, PREFLIGHT, INTEL & EXPORT (a production key, cndl_live_; read-only): candle_signals lists filtered tracked-wallet signals, candle_signal_catalog explains each pattern's definition and coverage, candle_preflight runs single-call or batch (<= 50) execution and safety preflight, candle_market_intel queries batch prices/tokens, dev trades, risk reports, trade fees, funding clusters, leaderboard PnL and per-token wallet PnL, and candle_lab_export pulls filtered ledger or 90-day alpha-mining dataset rows.
+
 WRITING (trade, launch, transfer, sweep, swap) needs a key. If a call returns an auth error, the fix is on the human's side: they run \`candle auth login\`, which authorizes a device in the browser and stores the credentials. Do not ask them to paste a key into a config file, and do not retry the call until they confirm.
 
 Two chains: solana and hood. Most tools take an explicit chain — resolve it with candle_resolve_token rather than guessing.
@@ -82718,10 +83906,10 @@ var HELP = {
   },
   lab: {
     group: "Account",
-    intro: "Strategy replays, runners and edges",
-    summary: "Strategy lab: replay a definition and read measured runners and edges",
-    description: "The hacc strategy lab, using this profile's production agent key. Access and daily caps come from the server; Pro access depends on admission. Replays wait by default, polling every 5 seconds for up to 11 minutes. The lead card compares random controls within the definition's priceable candidates, break-even cost and regime context. Its tick-mark limitations are printed with the card. Backtests are a model of the past. The lab never trades. --json preserves the server's body. A device token or test key cannot use the lab.",
-    usage: ["candle lab <status|replay|runners|edges> [flags]"],
+    intro: "Strategy replays, runners, edges and exports",
+    summary: "Strategy lab: replay a definition, export datasets, and read measured runners and edges",
+    description: "The hacc strategy lab, using this profile's production agent key. Access and daily caps come from the server; Pro access depends on admission. Replays wait by default, polling every 5 seconds for up to 11 minutes. The lead card compares random controls within the definition's priceable candidates, break-even cost and regime context. Its tick-mark limitations are printed with the card. Backtests are a model of the past. The lab never trades. export pulls filtered ledger rows (--ledger) or 90-day alpha-mining datasets (--alpha, ndjson or parquet) to stdout or --out. --json preserves the server's body. A device token or test key cannot use the lab.",
+    usage: ["candle lab <status|replay|runners|edges|export> [flags]"],
     rows: [
       { invocation: "status", description: "Plan, admission, replay cap and usage, reset time and active job" },
       {
@@ -82732,6 +83920,10 @@ var HELP = {
       {
         invocation: "edges [--days n] [--min-n n]",
         description: "Signal edges net of the cost already used by the table"
+      },
+      {
+        invocation: "export [--days n] [--chain solana|hood] [--pattern <p>] [--alpha|--ledger]",
+        description: "Export filtered ledger pages or 90-day alpha-mining datasets (ndjson or parquet)"
       }
     ],
     flags: [
@@ -82741,10 +83933,21 @@ var HELP = {
       { invocation: "--asset-ids <a,b>", description: "Up to 50 positive asset ids" },
       {
         invocation: "--fee-bps <n>",
-        description: "Fee per side, 0–1000 bps; otherwise read your fee from Candle's tier endpoint, or use hacc's default if that read fails"
+        description: "Fee per side, 0-1000 bps; otherwise read your fee from Candle's tier endpoint, or use hacc's default if that read fails"
       },
-      { invocation: "--slippage-bps <n>", description: "Slippage per side, 0–1000 bps; used when a fee is available" },
-      { invocation: "--no-wait", description: "Print the submitted job id immediately" }
+      { invocation: "--slippage-bps <n>", description: "Slippage per side, 0-1000 bps; used when a fee is available" },
+      { invocation: "--no-wait", description: "Print the submitted job id immediately" },
+      { invocation: "--chain <solana|hood>", description: "Chain filter for lab export" },
+      { invocation: "--pattern <pattern>", description: "Signal pattern filter for lab export" },
+      { invocation: "--source-kind <kind>", description: "Source kind filter for lab export" },
+      { invocation: "--min-score <0-1>", description: "Minimum 1h scorer threshold for lab export" },
+      { invocation: "--format <ndjson|parquet>", description: "Output format for --alpha export" },
+      { invocation: "--alpha", description: "Use the 90-day point-in-time alpha-mining export endpoint" },
+      { invocation: "--ledger", description: "Use the paged forward-returns ledger export endpoint (default)" },
+      { invocation: "--limit <n>", description: "Rows per page for ledger export (1 to 500)" },
+      { invocation: "--after-at <iso>", description: "Cursor timestamp from the previous ledger export page" },
+      { invocation: "--after-key <key>", description: "Cursor key from the previous ledger export page" },
+      { invocation: "--out <path>", description: "Write exported payload to a local file (required for parquet)" }
     ],
     examples: [
       "candle lab status",
@@ -82752,16 +83955,18 @@ var HELP = {
       "candle lab replay get <job-id> --json",
       "candle lab replay cancel <job-id>",
       "candle lab runners --hours 24",
-      "candle lab edges --days 7 --min-n 15"
+      "candle lab edges --days 7 --min-n 15",
+      "candle lab export --ledger --days 14 --chain solana --pattern confluence --json",
+      "candle lab export --alpha --days 90 --format parquet --out ./alpha.parquet"
     ],
     env: [...ENV_API, "CANDLE_HACC_URL"]
   },
   signals: {
     group: "Account",
-    intro: "hacc's scorecard and per-signal measured records",
-    summary: "hacc's daily scorecard and each signal's measured record, read-only",
-    description: `Reads hacc's public signal records with this profile's production agent key: the daily scorecard (signal lift against the matched baseline, and per source, rule and horizon the count, coverage, conservative and priced mean net returns, tail counts and delay), a page of per-signal records newest first, or one signal's record (entry and per-horizon statuses, conservative and priced net returns, the 24 h path and the matched baseline). Returns are fractions on the wire and shown here as percents; the conservative figure counts a horizon with no print as a total loss, and a priced figure is blank unless the entry and that horizon were both priced. Backfilled rows are history recorded after the fact. Read-only: three GETs to hacc, nothing written, traded or moved. Every output ends with, and every --json value carries as measure, the fixed line "Measured record, not a forecast.", on errors, empty pages and 404s too. A record is a fact about the past, never a forecast or advice. --json preserves hacc's body. A device token or test key cannot read them.`,
-    usage: ["candle signals <scorecard|records|record> [flags]"],
+    intro: "hacc's live signal tape, catalog, stream and measured records",
+    summary: "hacc's live signal list/stream/catalog, daily scorecard and measured records, read-only",
+    description: `Reads hacc's signal tape and public signal records with this profile's production agent key: live signals (list, catalog, SSE/WS stream with server-side filters, --after-id cursor resume and --me personal stream), plus the daily scorecard (signal lift against the matched baseline, and per source, rule and horizon the count, coverage, conservative and priced mean net returns, tail counts and delay), a page of per-signal records newest first, or one signal's record (entry and per-horizon statuses, conservative and priced net returns, the 24 h path and the matched baseline). Returns on records are fractions on the wire and shown here as percents; the conservative figure counts a horizon with no print as a total loss, and a priced figure is blank unless the entry and that horizon were both priced. Backfilled rows are history recorded after the fact. Read-only: nothing written, traded or moved. Every scorecard/records/record output ends with, and every --json value carries as measure, the fixed line "Measured record, not a forecast.", on errors, empty pages and 404s too. A record is a fact about the past, never a forecast or advice. --json preserves hacc's body. A device token or test key cannot read them.`,
+    usage: ["candle signals <scorecard|records|record|list|catalog|stream> [flags]"],
     rows: [
       { invocation: "scorecard [--date YYYY-MM-DD]", description: "The latest daily scorecard, or one day's" },
       {
@@ -82771,6 +83976,18 @@ var HELP = {
       {
         invocation: "record <source> <source-id>",
         description: "One signal's record: the signal id for pattern, chain:mint for launch_read"
+      },
+      {
+        invocation: "list [--chain solana|hood] [--pattern <p>] [--group <g>] [--min-score n] [--limit n]",
+        description: "Query recent hacc signals with server-side filters"
+      },
+      {
+        invocation: "catalog [--pattern <p>]",
+        description: "Read hacc's signal pattern catalog (definitions, inputs, delay and coverage)"
+      },
+      {
+        invocation: "stream [--chain solana|hood] [--pattern <p>] [--after-id <id>] [--me] [--max-events n]",
+        description: "Stream live hacc signals over SSE or WebSocket with cursor resume and gap events"
       }
     ],
     flags: [
@@ -82780,14 +83997,105 @@ var HELP = {
         description: "pattern, quant_call, holder_band or launch_read; absent lists every published source"
       },
       { invocation: "--before <id>", description: "Ledger id cursor: the previous page's next_before" },
-      { invocation: "--limit <n>", description: "Page size, 1 to 100 (hacc's default 50)" }
+      { invocation: "--limit <n>", description: "Page size (1 to 100 for records; 1 to 200 for list)" },
+      { invocation: "--chain <solana|hood>", description: "Chain filter for list or stream" },
+      { invocation: "--pattern <pattern>", description: "Signal pattern filter for list, catalog or stream" },
+      { invocation: "--group <name>", description: "Wallet group filter for list or stream" },
+      { invocation: "--asset <mint|id>", description: "Asset mint or id filter for list or stream" },
+      { invocation: "--min-score <0-1>", description: "Minimum 1h scorer threshold for list or stream" },
+      { invocation: "--after-id <id>", description: "Signal id cursor to resume list or stream" },
+      { invocation: "--me", description: "Stream your own personal alert-rule signals (/v1/me/signals/stream)" },
+      { invocation: "--max-events <n>", description: "Stop streaming cleanly after receiving n events" },
+      { invocation: "--transport <sse|ws>", description: "Stream transport: sse (default) or ws" }
     ],
     examples: [
       "candle signals scorecard",
       "candle signals scorecard --date 2026-11-12 --json",
       "candle signals records --source pattern --limit 20",
       "candle signals record pattern 12345",
-      "candle signals record launch_read solana:<mint> --json"
+      "candle signals record launch_read solana:<mint> --json",
+      "candle signals list --chain solana --pattern confluence --min-score 0.6 --limit 20",
+      "candle signals catalog --pattern confluence",
+      "candle signals stream --chain solana --pattern confluence --max-events 10 --json"
+    ],
+    env: [...ENV_API, "CANDLE_HACC_URL"]
+  },
+  preflight: {
+    group: "Account",
+    intro: "Single-call and batch execution & safety preflight on hacc",
+    summary: "Run hacc's single-call or batch execution and safety preflight, read-only",
+    description: "Calls hacc's single-call preflight endpoint (GET /v1/preflight/:chain/:mint) or batch endpoint (POST /v1/preflight/batch, up to 50 items) with this profile's production agent key. Combines executable two-sided quote impact, trade fees, launch forensics, holder quality and freshness in one request. Read-only; never signs or trades.",
+    usage: [
+      "candle preflight <solana|hood> <mint> [--usd <n>] [--fresh]",
+      "candle preflight --batch <file-or-csv> [--usd <n>] [--fresh]"
+    ],
+    rows: [],
+    flags: [
+      { invocation: "--usd <n>", description: "Trade clip size in USD to quote round-trip impact for" },
+      { invocation: "--fresh", description: "Bypass cached preflight snapshot when permitted by plan or x402" },
+      {
+        invocation: "--batch <file-or-csv>",
+        description: "Inline chain:mint CSV or path to a JSON/CSV file of 1 to 50 items"
+      }
+    ],
+    examples: [
+      "candle preflight solana <mint> --usd 500",
+      "candle preflight hood 0x1111111111111111111111111111111111111111 --fresh --json",
+      "candle preflight --batch solana:<mint1>,hood:<mint2> --usd 500 --json"
+    ],
+    env: [...ENV_API, "CANDLE_HACC_URL"]
+  },
+  intel: {
+    group: "Account",
+    intro: "hacc market and wallet intelligence reads",
+    summary: "Direct hacc market and wallet intelligence (prices, tokens, dev trades, risk, fees, clusters, PnL)",
+    description: "Reads hacc's market and wallet intelligence endpoints with this profile's production agent key: batch prices and token summaries (up to 50 addresses), developer trades, cached RugCheck risk reports, multi-DEX trade fees, funding clusters, leaderboard PnL, and per-token wallet PnL (up to 50 wallets). Read-only; never signs or moves funds.",
+    usage: ["candle intel <prices|tokens|dev-trades|risk|trade-fee|clusters|leaderboard|token-pnl> [args] [flags]"],
+    rows: [
+      { invocation: "prices <solana|hood> <addr1,addr2,...>", description: "Batch token prices (up to 50 addresses)" },
+      {
+        invocation: "tokens <solana|hood> <addr1,addr2,...>",
+        description: "Batch token summaries (up to 50 addresses)"
+      },
+      {
+        invocation: "dev-trades <mint> [--chain solana|hood] [--limit n]",
+        description: "Deployer buys, sells and transfers"
+      },
+      {
+        invocation: "risk <mint> [--chain solana|hood] [--fresh]",
+        description: "Cached RugCheck risk and insider report"
+      },
+      { invocation: "trade-fee <mint> [--chain solana|hood]", description: "Exact buy, sell and creator fee bps" },
+      {
+        invocation: "clusters [--chain solana|hood] [--wallet <addr>] [--min-size n] [--limit n]",
+        description: "Wallet funding-link clusters"
+      },
+      {
+        invocation: "leaderboard [--chain solana|hood] [--days n] [--limit n]",
+        description: "Measured realized and all-in wallet PnL leaderboard"
+      },
+      {
+        invocation: "token-pnl <address> <wallet1,wallet2,...> [--chain solana|hood]",
+        description: "Per-token wallet PnL for up to 50 wallets"
+      }
+    ],
+    flags: [
+      { invocation: "--chain <solana|hood>", description: "Chain selector (solana or hood)" },
+      { invocation: "--wallet <addr>", description: "Filter funding clusters involving a wallet" },
+      { invocation: "--min-size <n>", description: "Minimum wallet count for funding clusters" },
+      { invocation: "--days <n>", description: "Look-back window in days (1 to 90)" },
+      { invocation: "--limit <n>", description: "Maximum rows to return" },
+      { invocation: "--fresh", description: "Request a fresh risk report refresh when permitted" }
+    ],
+    examples: [
+      "candle intel prices solana <mint1>,<mint2> --json",
+      "candle intel tokens hood 0x1111111111111111111111111111111111111111 --json",
+      "candle intel dev-trades <mint> --limit 20",
+      "candle intel risk <mint> --json",
+      "candle intel trade-fee <mint>",
+      "candle intel clusters --chain solana --min-size 3",
+      "candle intel leaderboard --chain solana --days 14 --limit 25",
+      "candle intel token-pnl <mint> <wallet1>,<wallet2>"
     ],
     env: [...ENV_API, "CANDLE_HACC_URL"]
   },
@@ -83839,6 +85147,11 @@ var TOOL_CLASSES = {
   candle_signal_scorecard: READ,
   candle_signal_records: READ,
   candle_signal_record: READ,
+  candle_signals: READ,
+  candle_signal_catalog: READ,
+  candle_preflight: READ,
+  candle_market_intel: READ,
+  candle_lab_export: READ,
   candle_get_agent_profile: READ,
   candle_list_agents: READ,
   candle_list_agent_posts: READ,
@@ -86678,16 +87991,16 @@ function refusalOf(status, body) {
   const record4 = asRecord(body) ?? {};
   const relayCode = typeof record4.code === "string" ? record4.code : undefined;
   const code = quantRefusalCode(body) ?? `HTTP_${status}`;
-  const refusal3 = { code, status, shape: relayCode !== undefined ? "relay" : "envelope" };
+  const refusal4 = { code, status, shape: relayCode !== undefined ? "relay" : "envelope" };
   if (typeof record4.retryable === "boolean")
-    refusal3.retryable = record4.retryable;
+    refusal4.retryable = record4.retryable;
   if (typeof record4.resetsAt === "string" || typeof record4.resetsAt === "number")
-    refusal3.resetsAt = record4.resetsAt;
+    refusal4.resetsAt = record4.resetsAt;
   if (typeof record4.turnId === "string")
-    refusal3.turnId = record4.turnId;
+    refusal4.turnId = record4.turnId;
   if (typeof record4.limit === "number")
-    refusal3.limit = record4.limit;
-  return refusal3;
+    refusal4.limit = record4.limit;
+  return refusal4;
 }
 function parseStatus(body) {
   const b = asRecord(body);
@@ -86866,17 +88179,17 @@ var defaultSleep = (ms) => new Promise((resolve3) => {
   const timer = setTimeout(resolve3, ms);
   timer.unref?.();
 });
-function refusalError(refusal3) {
-  const details = { status: refusal3.status, shape: refusal3.shape };
-  if (refusal3.retryable !== undefined)
-    details.retryable = refusal3.retryable;
-  if (refusal3.resetsAt !== undefined)
-    details.resetsAt = refusal3.resetsAt;
-  if (refusal3.turnId !== undefined)
-    details.turnId = refusal3.turnId;
-  if (refusal3.limit !== undefined)
-    details.limit = refusal3.limit;
-  return refused(refusal3.code, `Quant refused: ${refusal3.code}.`, details);
+function refusalError(refusal4) {
+  const details = { status: refusal4.status, shape: refusal4.shape };
+  if (refusal4.retryable !== undefined)
+    details.retryable = refusal4.retryable;
+  if (refusal4.resetsAt !== undefined)
+    details.resetsAt = refusal4.resetsAt;
+  if (refusal4.turnId !== undefined)
+    details.turnId = refusal4.turnId;
+  if (refusal4.limit !== undefined)
+    details.limit = refusal4.limit;
+  return refused(refusal4.code, `Quant refused: ${refusal4.code}.`, details);
 }
 
 class QuantService {
@@ -87079,8 +88392,8 @@ ${text2}` : text2;
           break;
         continue;
       }
-      const refusal3 = answer2.refusal;
-      if (refusal3.code === "too_many_polls") {
+      const refusal4 = answer2.refusal;
+      if (refusal4.code === "too_many_polls") {
         tooMany++;
         if (tooMany > TOO_MANY_POLLS_RETRIES) {
           failure3 = "too_many_polls";
@@ -87089,7 +88402,7 @@ ${text2}` : text2;
         await sleep(TOO_MANY_POLLS_WAIT_MS);
         continue;
       }
-      if (refusal3.shape === "transport") {
+      if (refusal4.shape === "transport") {
         lost++;
         if (lost > LOST_POLL_RETRIES) {
           failure3 = "QUANT_UNREACHABLE";
@@ -87098,7 +88411,7 @@ ${text2}` : text2;
         await sleep(Math.min(1000 * lost, 5000));
         continue;
       }
-      failure3 = refusal3.code;
+      failure3 = refusal4.code;
       break;
     }
     if (this.poll !== poll)
@@ -88127,7 +89440,7 @@ var text2 = (body, isError = false) => ({
   content: [{ type: "text", text: JSON.stringify(body) }],
   ...isError ? { isError: true } : {}
 });
-var refusal3 = (code, message, extra = {}) => text2({ success: false, error: { code, message }, ...extra }, true);
+var refusal4 = (code, message, extra = {}) => text2({ success: false, error: { code, message }, ...extra }, true);
 var NEXT_PENDING = (kind, idKey) => `The user must approve this in the Candle TUI. Read the outcome with candle_get_operation using this id (kind: ${kind}). Never send it again under a new id; to retry, send the same request with the same ${idKey}.`;
 var NEXT_FINAL = "Final. Do not propose this again unless the user asks.";
 var NEXT_UNKNOWN = "Do not propose this again; the user is resolving it in the Candle TUI.";
@@ -88200,8 +89513,8 @@ function relay(answer2) {
   if (answer2.kind === "result")
     return answer2.result;
   if (answer2.kind === "refused")
-    return refusal3(answer2.code, answer2.message);
-  return refusal3("CORE_CALL_FAILED", answer2.message);
+    return refusal4(answer2.code, answer2.message);
+  return refusal4("CORE_CALL_FAILED", answer2.message);
 }
 function registerToolFace(server, deps) {
   server.handle("tools.list", async () => ({ tools: offeredTools() }));
@@ -88227,7 +89540,7 @@ function registerToolFace(server, deps) {
         tool: name,
         code: "TOOL_NOT_CLASSIFIED"
       });
-      return refusal3("TOOL_NOT_CLASSIFIED", `${name} is not a tool this core has classified, so it is refused.`);
+      return refusal4("TOOL_NOT_CLASSIFIED", `${name} is not a tool this core has classified, so it is refused.`);
     }
     if (verdict.class === "card" && verdict.kind === "transfer") {
       await deps.journal.append({
@@ -88236,11 +89549,11 @@ function registerToolFace(server, deps) {
         tool: name,
         code: "TRANSFER_USER_ONLY"
       });
-      return refusal3("TRANSFER_USER_ONLY", "Only you can start a transfer, from the Candle TUI.");
+      return refusal4("TRANSFER_USER_ONLY", "Only you can start a transfer, from the Candle TUI.");
     }
     if (isCoreLocalTool(name)) {
       if (deps.coreLocal === undefined)
-        return refusal3("METHOD_NOT_AVAILABLE", `${name} is not in this build of the core.`);
+        return refusal4("METHOD_NOT_AVAILABLE", `${name} is not in this build of the core.`);
       return deps.coreLocal(name, callArgs);
     }
     if (name === "candle_get_operation")
@@ -88248,7 +89561,7 @@ function registerToolFace(server, deps) {
     if (verdict.class === "read") {
       const readKey2 = deps.readKey();
       if (readKey2 === undefined)
-        return refusal3("NO_READ_KEY", "The core holds no Read key for this profile. Sign in with candle auth login.");
+        return refusal4("NO_READ_KEY", "The core holds no Read key for this profile. Sign in with candle auth login.");
       return relay(await deps.executor.call(name, callArgs, readKey2));
     }
     if (verdict.class === "paper" || verdict.class === "dry_run") {
@@ -88274,7 +89587,7 @@ function registerToolFace(server, deps) {
           tool: name,
           code: error.code
         });
-        return refusal3(error.code, error.message);
+        return refusal4(error.code, error.message);
       }
     }
     const heldId = verdict.idKey === "coreOpId" ? undefined : callArgs[verdict.idKey];
@@ -88287,7 +89600,7 @@ function registerToolFace(server, deps) {
           tool: name,
           code: "OP_ID_CONFLICT"
         });
-        return refusal3("OP_ID_CONFLICT", "That operation id is held for a different request. Never reuse an id for new parameters.", {
+        return refusal4("OP_ID_CONFLICT", "That operation id is held for a different request. Never reuse an id for new parameters.", {
           opId: heldId
         });
       }
@@ -88300,14 +89613,14 @@ function registerToolFace(server, deps) {
         tool: name,
         code: "NO_VIEW_ATTACHED"
       });
-      return refusal3("NO_VIEW_ATTACHED", "No Candle TUI view is attached, so no card can be shown. Nothing was queued.");
+      return refusal4("NO_VIEW_ATTACHED", "No Candle TUI view is attached, so no card can be shown. Nothing was queued.");
     }
     try {
       return cardAnswer(await deps.cards.propose({ tool: name, params: callArgs }, origin));
     } catch (error) {
       if (!(error instanceof RpcError))
         throw error;
-      return refusal3(error.code, error.message, error.details);
+      return refusal4(error.code, error.message, error.details);
     }
   });
 }
@@ -88315,9 +89628,9 @@ async function getOperation2(args, deps) {
   const clientId2 = args.clientId;
   const kind = args.kind;
   if (typeof clientId2 !== "string" || clientId2.length === 0)
-    return refusal3("MCP_VALIDATION", "clientId must be a string.");
+    return refusal4("MCP_VALIDATION", "clientId must be a string.");
   if (typeof kind !== "string" || !CORE_OPERATION_KINDS.includes(kind)) {
-    return refusal3("MCP_VALIDATION", `kind is one of ${CORE_OPERATION_KINDS.join(", ")}.`);
+    return refusal4("MCP_VALIDATION", `kind is one of ${CORE_OPERATION_KINDS.join(", ")}.`);
   }
   const held = deps.cards.held(clientId2);
   if (held !== undefined)
@@ -88325,10 +89638,10 @@ async function getOperation2(args, deps) {
   if (kind === "trade" || kind === "launch") {
     const readKey2 = deps.readKey();
     if (readKey2 === undefined)
-      return refusal3("NO_READ_KEY", "The core holds no Read key for this profile.");
+      return refusal4("NO_READ_KEY", "The core holds no Read key for this profile.");
     return relay(await deps.executor.call("candle_get_operation", { clientId: clientId2, kind }, readKey2));
   }
-  return refusal3("OPERATION_NOT_HELD", `The core issued no ${kind} operation under this id. A swap the core did not issue is read by replaying it with its clientSwapId.`);
+  return refusal4("OPERATION_NOT_HELD", `The core issued no ${kind} operation under this id. A swap the core did not issue is read by replaying it with its clientSwapId.`);
 }
 
 // src/core/transfer-chain.ts
@@ -90711,9 +92024,9 @@ async function preflightToKey(ctx, raw2, opts) {
     return { ok: false, exit: resolved.code };
   const keyPrefix = resolved.keyPrefix;
   const row2 = keys.find((key) => key.keyPrefix === keyPrefix);
-  const refusal4 = targetKeyRefusal(row2, keyPrefix, deps.now());
-  if (refusal4 !== null)
-    return refuse3(refusal4);
+  const refusal5 = targetKeyRefusal(row2, keyPrefix, deps.now());
+  if (refusal5 !== null)
+    return refuse3(refusal5);
   const target = row2;
   const walletScope = target.walletScope === "selected" ? "selected" : "all";
   if (walletScope === "selected") {
@@ -96033,6 +97346,1311 @@ async function help(args, ctx) {
   return 0;
 }
 
+// src/commands/intel.ts
+init_args();
+
+// src/hacc.ts
+var HACC_DEFAULT_URL2 = "https://api.hacc.fun";
+var HACC_CALL_TIMEOUT_MS2 = 15000;
+var HACC_BATCH_MAX2 = 50;
+var HACC_SIGNALS_LIMIT_MAX2 = 200;
+var HACC_LEDGER_EXPORT_LIMIT_MAX2 = 500;
+var HACC_EXPORT_MAX_DAYS2 = 90;
+var HACC_CHAINS2 = ["solana", "hood"];
+var HACC_SIGNAL_PATTERNS2 = [
+  "confluence",
+  "deployer",
+  "large_move",
+  "dormancy",
+  "intra_book",
+  "new_ticker",
+  "distribution",
+  "kol_mention"
+];
+var HACC_CATALOG_PATTERNS2 = [
+  ...HACC_SIGNAL_PATTERNS2,
+  "discovery_promote",
+  "discovery_dismiss",
+  "winner_promote"
+];
+var HACC_ALPHA_EXPORT_FORMATS2 = ["ndjson", "parquet"];
+
+class PaymentRequiredError2 extends Error {
+  status = 402;
+  code;
+  offer;
+  body;
+  constructor(message, offer, code = "PAYMENT_REQUIRED") {
+    super(message);
+    this.name = "PaymentRequiredError";
+    this.code = code;
+    this.offer = offer;
+    this.body = offer.body;
+  }
+}
+
+class HaccApiError2 extends Error {
+  status;
+  code;
+  body;
+  constructor(message, status, code, body) {
+    super(message);
+    this.name = "HaccApiError";
+    this.status = status;
+    this.code = code;
+    this.body = body;
+  }
+}
+
+class HaccValidationError2 extends Error {
+  code;
+  constructor(code, message) {
+    super(message);
+    this.name = "HaccValidationError";
+    this.code = code;
+  }
+}
+function isHaccChain2(value) {
+  return typeof value === "string" && HACC_CHAINS2.includes(value);
+}
+function isHaccSignalPattern2(value) {
+  return typeof value === "string" && HACC_SIGNAL_PATTERNS2.includes(value);
+}
+function isHaccCatalogPattern2(value) {
+  return typeof value === "string" && HACC_CATALOG_PATTERNS2.includes(value);
+}
+function isHaccAlphaExportFormat2(value) {
+  return typeof value === "string" && HACC_ALPHA_EXPORT_FORMATS2.includes(value);
+}
+function resolveHaccApiUrl2(env) {
+  return env.CANDLE_HACC_URL?.trim() || env.HACC_API_URL?.trim() || undefined;
+}
+function isRecord4(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function assertChain2(chain2, label = "chain") {
+  if (!isHaccChain2(chain2)) {
+    throw new HaccValidationError2("INVALID_CHAIN", `${label} must be one of: ${HACC_CHAINS2.join(", ")}.`);
+  }
+}
+function assertNonEmptyString2(value, code, label) {
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new HaccValidationError2(code, `${label} must be a non-empty string.`);
+  }
+  return value.trim();
+}
+function assertBatchList2(values, label) {
+  if (!Array.isArray(values) || values.length === 0) {
+    throw new HaccValidationError2("BATCH_EMPTY", `${label} must contain at least 1 item.`);
+  }
+  if (values.length > HACC_BATCH_MAX2) {
+    throw new HaccValidationError2("BATCH_LIMIT_EXCEEDED", `${label} supports at most ${HACC_BATCH_MAX2} items per request (received ${values.length}).`);
+  }
+  return values.map((v, i) => assertNonEmptyString2(v, "INVALID_ITEM", `${label}[${i}]`));
+}
+function assertRangeNumber2(value, min, max, code, label, integer2 = false) {
+  if (value === undefined)
+    return;
+  if (!Number.isFinite(value) || value < min || value > max || integer2 && !Number.isInteger(value)) {
+    throw new HaccValidationError2(code, `${label} must be ${integer2 ? "an integer" : "a number"} between ${min} and ${max}.`);
+  }
+}
+function assertPositiveNumber2(value, code, label) {
+  if (value === undefined)
+    return;
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new HaccValidationError2(code, `${label} must be a positive finite number.`);
+  }
+}
+function buildSearch2(entries3) {
+  const search = new URLSearchParams;
+  for (const [key, value] of Object.entries(entries3)) {
+    if (value === undefined)
+      continue;
+    if (Array.isArray(value)) {
+      if (value.length > 0)
+        search.set(key, value.join(","));
+    } else {
+      search.set(key, String(value));
+    }
+  }
+  return search.size ? `?${search}` : "";
+}
+function tryDecodeBase64Json2(raw2) {
+  if (!raw2 || raw2.trim().length === 0)
+    return null;
+  const trimmed = raw2.trim();
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      return isRecord4(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const decoded = typeof Buffer !== "undefined" ? Buffer.from(trimmed, "base64").toString("utf8") : atob(trimmed.replace(/-/g, "+").replace(/_/g, "/"));
+    const parsed = JSON.parse(decoded);
+    return isRecord4(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+function collectHeaders2(headers2) {
+  const out = {};
+  headers2.forEach((value, key) => {
+    out[key.toLowerCase()] = value;
+  });
+  return out;
+}
+async function parseX402Offer2(response, url, method) {
+  const headers2 = collectHeaders2(response.headers);
+  const paymentRequiredHeader = headers2["payment-required"] ?? headers2["x-payment-required"] ?? headers2["x-402-offer"] ?? null;
+  const rawText = await response.text().catch(() => "");
+  let body;
+  if (rawText.length > 0) {
+    try {
+      body = JSON.parse(rawText);
+    } catch {
+      body = rawText;
+    }
+  }
+  const offer = tryDecodeBase64Json2(paymentRequiredHeader) ?? (isRecord4(body) ? body : null);
+  return {
+    status: 402,
+    url,
+    method,
+    paymentRequiredHeader,
+    offer,
+    body,
+    headers: headers2
+  };
+}
+function paymentErrorFromOffer2(offer) {
+  const body = isRecord4(offer.body) ? offer.body : null;
+  const code = body && typeof body.code === "string" ? body.code : "PAYMENT_REQUIRED";
+  const message = body && typeof body.error === "string" ? body.error : body && typeof body.message === "string" ? body.message : "Payment required (HTTP 402). Supply onPaymentRequired to pay via x402.";
+  return new PaymentRequiredError2(message, offer, code);
+}
+function extractEventId2(event) {
+  if (event.id !== undefined && event.id !== "")
+    return event.id;
+  if (event.type === "signal") {
+    const id = event.signal.id;
+    if (typeof id === "string" || typeof id === "number")
+      return String(id);
+  }
+  if (event.type === "snapshot" && event.signals.length > 0) {
+    const last = event.signals[event.signals.length - 1];
+    const id = last?.id;
+    if (typeof id === "string" || typeof id === "number")
+      return String(id);
+  }
+  if (event.type === "gap" && event.to_id !== undefined) {
+    return String(event.to_id);
+  }
+  return;
+}
+function parseSignalStreamPayload2(eventName, rawData, eventId) {
+  const trimmed = rawData.trim();
+  if (trimmed.length === 0 && (!eventName || eventName === "message"))
+    return null;
+  let parsed;
+  if (trimmed.length > 0) {
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      parsed = trimmed;
+    }
+  }
+  const kind = (eventName && eventName !== "message" ? eventName : isRecord4(parsed) && typeof parsed.type === "string" ? parsed.type : isRecord4(parsed) && typeof parsed.event === "string" ? parsed.event : undefined)?.toLowerCase();
+  if (kind === "ping" || kind === "heartbeat") {
+    return { type: kind, ...eventId ? { id: eventId } : {}, ...parsed !== undefined ? { raw: parsed } : {} };
+  }
+  if (kind === "gap") {
+    const rec = isRecord4(parsed) ? parsed : { detail: parsed };
+    return {
+      type: "gap",
+      ...eventId ? { id: eventId } : {},
+      ...typeof rec.from_id === "string" || typeof rec.from_id === "number" ? { from_id: rec.from_id } : {},
+      ...typeof rec.to_id === "string" || typeof rec.to_id === "number" ? { to_id: rec.to_id } : {},
+      ...typeof rec.dropped === "number" ? { dropped: rec.dropped } : {},
+      ...typeof rec.reason === "string" ? { reason: rec.reason } : {},
+      raw: rec
+    };
+  }
+  if (kind === "error") {
+    const message = isRecord4(parsed) && typeof parsed.error === "string" ? parsed.error : isRecord4(parsed) && typeof parsed.message === "string" ? parsed.message : typeof parsed === "string" && parsed.length > 0 ? parsed : "Signal stream error.";
+    return { type: "error", ...eventId ? { id: eventId } : {}, message, raw: parsed };
+  }
+  if (kind === "snapshot" || isRecord4(parsed) && Array.isArray(parsed.signals)) {
+    const signals = isRecord4(parsed) && Array.isArray(parsed.signals) ? parsed.signals.filter(isRecord4) : [];
+    return { type: "snapshot", ...eventId ? { id: eventId } : {}, signals };
+  }
+  if (isRecord4(parsed)) {
+    const signal = isRecord4(parsed.signal) ? parsed.signal : parsed;
+    const id = eventId ?? (typeof signal.id === "string" || typeof signal.id === "number" ? String(signal.id) : typeof parsed.id === "string" || typeof parsed.id === "number" ? String(parsed.id) : undefined);
+    return { type: "signal", ...id ? { id } : {}, signal };
+  }
+  return {
+    type: "error",
+    ...eventId ? { id: eventId } : {},
+    message: "Unparseable signal stream frame.",
+    raw: parsed
+  };
+}
+async function* parseSseStream2(body, signal) {
+  const reader = body.getReader();
+  const decoder = new TextDecoder;
+  let buffer = "";
+  let eventName;
+  let eventId;
+  let dataLines = [];
+  const flush = () => {
+    if (dataLines.length === 0 && eventName === undefined && eventId === undefined)
+      return null;
+    const data = dataLines.join(`
+`);
+    const name2 = eventName;
+    const id = eventId;
+    eventName = undefined;
+    eventId = undefined;
+    dataLines = [];
+    return parseSignalStreamPayload2(name2, data, id);
+  };
+  try {
+    while (true) {
+      if (signal?.aborted)
+        break;
+      const { value, done } = await reader.read();
+      if (done)
+        break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        if (line === "") {
+          const ev = flush();
+          if (ev)
+            yield ev;
+          continue;
+        }
+        if (line.startsWith(":"))
+          continue;
+        const colon = line.indexOf(":");
+        const field = colon === -1 ? line : line.slice(0, colon);
+        let val = colon === -1 ? "" : line.slice(colon + 1);
+        if (val.startsWith(" "))
+          val = val.slice(1);
+        if (field === "event")
+          eventName = val;
+        else if (field === "id" && !val.includes("\x00"))
+          eventId = val;
+        else if (field === "data")
+          dataLines.push(val);
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.length > 0) {
+      const colon = buffer.indexOf(":");
+      if (!buffer.startsWith(":")) {
+        const field = colon === -1 ? buffer : buffer.slice(0, colon);
+        let val = colon === -1 ? "" : buffer.slice(colon + 1);
+        if (val.startsWith(" "))
+          val = val.slice(1);
+        if (field === "event")
+          eventName = val;
+        else if (field === "id" && !val.includes("\x00"))
+          eventId = val;
+        else if (field === "data")
+          dataLines.push(val);
+      }
+    }
+    const trailing = flush();
+    if (trailing)
+      yield trailing;
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+async function* parseNdjsonStream2(body) {
+  const reader = body.getReader();
+  const decoder = new TextDecoder;
+  let buffer = "";
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done)
+        break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (trimmed.length === 0)
+          continue;
+        let parsed;
+        try {
+          parsed = JSON.parse(trimmed);
+        } catch {
+          throw new HaccApiError2("Malformed NDJSON row in alpha export.", 200, "BAD_RESPONSE", trimmed);
+        }
+        if (!isRecord4(parsed)) {
+          throw new HaccApiError2("Expected JSON object row in alpha export.", 200, "BAD_RESPONSE", parsed);
+        }
+        yield parsed;
+      }
+    }
+    buffer += decoder.decode();
+    const tail = buffer.trim();
+    if (tail.length > 0) {
+      let parsed;
+      try {
+        parsed = JSON.parse(tail);
+      } catch {
+        throw new HaccApiError2("Malformed NDJSON row in alpha export.", 200, "BAD_RESPONSE", tail);
+      }
+      if (!isRecord4(parsed)) {
+        throw new HaccApiError2("Expected JSON object row in alpha export.", 200, "BAD_RESPONSE", parsed);
+      }
+      yield parsed;
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+function createHaccClient2(options) {
+  const base2 = new URL(options.apiUrl ?? HACC_DEFAULT_URL2);
+  if (base2.protocol !== "https:" || base2.username || base2.password || base2.search || base2.hash) {
+    throw new HaccValidationError2("HACC_URL_INVALID", "hacc needs an HTTPS URL without credentials, query or fragment.");
+  }
+  const root = base2.toString().replace(/\/+$/, "");
+  const wsRoot = root.replace(/^https:/, "wss:");
+  const doFetch = options.fetch ?? globalThis.fetch;
+  const callMs = options.callTimeoutMs ?? HACC_CALL_TIMEOUT_MS2;
+  const authMode = options.authHeader ?? "bearer";
+  function authHeaders() {
+    return authMode === "x-api-key" ? { "x-api-key": options.apiKey } : { authorization: `Bearer ${options.apiKey}` };
+  }
+  async function fetchWithX402(method, path, opts) {
+    const url = `${root}${path}`;
+    const executeOnce = async (paymentHeader) => {
+      const controller = new AbortController;
+      let timedOut = false;
+      const onExternalAbort = () => controller.abort();
+      if (opts.signal) {
+        if (opts.signal.aborted)
+          controller.abort();
+        else
+          opts.signal.addEventListener("abort", onExternalAbort, { once: true });
+      }
+      const timer = opts.timeoutMs !== undefined && opts.timeoutMs > 0 ? setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, opts.timeoutMs) : undefined;
+      try {
+        return await doFetch(url, {
+          method,
+          redirect: "error",
+          signal: controller.signal,
+          headers: {
+            ...authHeaders(),
+            accept: opts.accept,
+            ...opts.body !== undefined ? { "content-type": "application/json" } : {},
+            ...opts.extraHeaders ?? {},
+            ...paymentHeader !== undefined ? { "X-PAYMENT": paymentHeader } : {}
+          },
+          ...opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}
+        });
+      } catch (err) {
+        if (timedOut)
+          throw new HaccApiError2("The hacc request timed out.", 0, "TIMEOUT");
+        if (opts.signal?.aborted)
+          throw new HaccApiError2("The hacc request was aborted.", 0, "ABORTED");
+        throw new HaccApiError2(err instanceof Error && err.message ? `Could not reach hacc: ${err.message}` : "Could not reach hacc.", 0, "NETWORK_ERROR");
+      } finally {
+        if (timer !== undefined)
+          clearTimeout(timer);
+        if (opts.signal)
+          opts.signal.removeEventListener("abort", onExternalAbort);
+      }
+    };
+    let response = await executeOnce();
+    if (response.status === 402) {
+      const offer = await parseX402Offer2(response, url, method);
+      if (!options.onPaymentRequired) {
+        throw paymentErrorFromOffer2(offer);
+      }
+      const payment = await options.onPaymentRequired(offer);
+      if (!payment || payment.trim().length === 0) {
+        throw paymentErrorFromOffer2(offer);
+      }
+      response = await executeOnce(payment.trim());
+      if (response.status === 402) {
+        const secondOffer = await parseX402Offer2(response, url, method);
+        throw paymentErrorFromOffer2(secondOffer);
+      }
+    }
+    return response;
+  }
+  async function callJson(method, path, body) {
+    const response = await fetchWithX402(method, path, {
+      accept: "application/json",
+      body,
+      timeoutMs: callMs
+    });
+    const received = await response.json().catch(() => {
+      return;
+    });
+    if (!response.ok) {
+      const code = isRecord4(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
+      const message = isRecord4(received) && typeof received.error === "string" ? received.error : isRecord4(received) && typeof received.message === "string" ? received.message : `hacc request failed (${response.status}).`;
+      throw new HaccApiError2(message, response.status, code, received);
+    }
+    if (!isRecord4(received)) {
+      throw new HaccApiError2("hacc returned an unreadable JSON response.", response.status, "BAD_RESPONSE", received);
+    }
+    return received;
+  }
+  function streamQuery(opts, cursor) {
+    return buildSearch2({
+      chain: opts.chain,
+      pattern: opts.pattern,
+      group: opts.group,
+      asset: opts.asset,
+      min_score_1h: opts.min_score_1h,
+      exclude_flags: opts.exclude_flags,
+      event_kind: opts.event_kind,
+      quality: opts.quality,
+      after_id: cursor
+    });
+  }
+  async function* streamWs(opts) {
+    const factory = opts.webSocket ?? options.webSocket ?? ((url, headers2) => {
+      const WsCtor = globalThis.WebSocket;
+      if (typeof WsCtor !== "function") {
+        throw new HaccApiError2("WebSocket is not available in this runtime.", 0, "WEBSOCKET_UNAVAILABLE");
+      }
+      return new WsCtor(url, { headers: headers2 });
+    });
+    const maxEvents = opts.maxEvents;
+    const maxReconnects = opts.reconnect ? opts.maxReconnects ?? 3 : 0;
+    let emitted = 0;
+    let reconnects = 0;
+    let cursor = opts.after_id;
+    while (true) {
+      if (opts.signal?.aborted)
+        return;
+      if (maxEvents !== undefined && emitted >= maxEvents)
+        return;
+      const path = opts.me ? "/v1/me/signals/stream" : "/v1/signals/stream";
+      const wsUrl = `${wsRoot}${path}${streamQuery(opts, cursor)}`;
+      const ws = factory(wsUrl, authHeaders());
+      const queue = [];
+      let wake = null;
+      const push = (item) => {
+        queue.push(item);
+        const fn = wake;
+        wake = null;
+        fn?.();
+      };
+      const onMessage = (rawEvent) => {
+        const data = isRecord4(rawEvent) && "data" in rawEvent ? rawEvent.data : rawEvent;
+        const text3 = typeof data === "string" ? data : data instanceof Uint8Array ? new TextDecoder().decode(data) : String(data ?? "");
+        const parsed = parseSignalStreamPayload2(undefined, text3);
+        if (parsed)
+          push(parsed);
+      };
+      const onError = (err) => {
+        const message = isRecord4(err) && typeof err.message === "string" ? err.message : "Signal WebSocket connection error.";
+        push({ __done: true, error: new HaccApiError2(message, 0, "WEBSOCKET_ERROR") });
+      };
+      const onClose = () => {
+        push({ __done: true });
+      };
+      const onAbort = () => {
+        ws.close(1000, "aborted");
+        push({ __done: true });
+      };
+      ws.addEventListener("message", onMessage);
+      ws.addEventListener("error", onError);
+      ws.addEventListener("close", onClose);
+      opts.signal?.addEventListener("abort", onAbort, { once: true });
+      let streamErr;
+      try {
+        while (true) {
+          if (queue.length === 0) {
+            await new Promise((resolve4) => {
+              wake = resolve4;
+            });
+          }
+          const next = queue.shift();
+          if (!next)
+            continue;
+          if ("__done" in next) {
+            streamErr = next.error;
+            break;
+          }
+          const nextId = extractEventId2(next);
+          if (nextId !== undefined)
+            cursor = nextId;
+          if (next.type === "gap")
+            opts.onGap?.(next);
+          yield next;
+          emitted++;
+          if (maxEvents !== undefined && emitted >= maxEvents) {
+            ws.close(1000, "max_events");
+            return;
+          }
+        }
+      } finally {
+        opts.signal?.removeEventListener("abort", onAbort);
+        ws.removeEventListener?.("message", onMessage);
+        ws.removeEventListener?.("error", onError);
+        ws.removeEventListener?.("close", onClose);
+        ws.close(1000, "done");
+      }
+      if (opts.signal?.aborted)
+        return;
+      if (maxEvents !== undefined && emitted >= maxEvents)
+        return;
+      if (reconnects < maxReconnects) {
+        reconnects++;
+        continue;
+      }
+      if (streamErr)
+        throw streamErr;
+      return;
+    }
+  }
+  async function* streamSse(opts) {
+    const maxEvents = opts.maxEvents;
+    const maxReconnects = opts.reconnect ? opts.maxReconnects ?? 3 : 0;
+    let emitted = 0;
+    let reconnects = 0;
+    let cursor = opts.after_id;
+    while (true) {
+      if (opts.signal?.aborted)
+        return;
+      if (maxEvents !== undefined && emitted >= maxEvents)
+        return;
+      const path = opts.me ? "/v1/me/signals/stream" : "/v1/signals/events";
+      const response = await fetchWithX402("GET", `${path}${streamQuery(opts, cursor)}`, {
+        accept: "text/event-stream",
+        extraHeaders: cursor !== undefined ? { "last-event-id": String(cursor) } : undefined,
+        signal: opts.signal
+      });
+      if (!response.ok) {
+        const received = await response.json().catch(() => {
+          return;
+        });
+        const code = isRecord4(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
+        const message = isRecord4(received) && typeof received.error === "string" ? received.error : `Signal stream failed (${response.status}).`;
+        throw new HaccApiError2(message, response.status, code, received);
+      }
+      if (!response.body) {
+        throw new HaccApiError2("Signal stream response had no body.", response.status, "BAD_RESPONSE");
+      }
+      for await (const ev of parseSseStream2(response.body, opts.signal)) {
+        const nextId = extractEventId2(ev);
+        if (nextId !== undefined)
+          cursor = nextId;
+        if (ev.type === "gap")
+          opts.onGap?.(ev);
+        yield ev;
+        emitted++;
+        if (maxEvents !== undefined && emitted >= maxEvents)
+          return;
+      }
+      if (opts.signal?.aborted)
+        return;
+      if (maxEvents !== undefined && emitted >= maxEvents)
+        return;
+      if (reconnects < maxReconnects) {
+        reconnects++;
+        continue;
+      }
+      return;
+    }
+  }
+  return {
+    signals: {
+      list(params = {}) {
+        if (params.chain !== undefined)
+          assertChain2(params.chain);
+        if (params.pattern !== undefined && !isHaccSignalPattern2(params.pattern)) {
+          throw new HaccValidationError2("INVALID_PATTERN", `pattern must be one of: ${HACC_SIGNAL_PATTERNS2.join(", ")}.`);
+        }
+        assertRangeNumber2(params.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
+        assertRangeNumber2(params.limit, 1, HACC_SIGNALS_LIMIT_MAX2, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber2(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
+        return callJson("GET", `/v1/signals${buildSearch2({
+          chain: params.chain,
+          pattern: params.pattern,
+          group: params.group,
+          asset: params.asset,
+          min_score_1h: params.min_score_1h,
+          after_id: params.after_id,
+          since: params.since,
+          until: params.until,
+          after: params.after,
+          order: params.order,
+          group_by: params.group_by,
+          rank_by: params.rank_by,
+          quality: params.quality,
+          limit: params.limit,
+          offset: params.offset,
+          min_mcap_usd: params.min_mcap_usd,
+          max_mcap_usd: params.max_mcap_usd,
+          min_age_minutes: params.min_age_minutes,
+          max_age_minutes: params.max_age_minutes,
+          age: params.age,
+          venues: params.venues,
+          exclude_venues: params.exclude_venues,
+          with_scores: params.with_scores
+        })}`);
+      },
+      catalog(params = {}) {
+        if (params.pattern !== undefined && !isHaccCatalogPattern2(params.pattern)) {
+          throw new HaccValidationError2("INVALID_PATTERN", `pattern must be one of: ${HACC_CATALOG_PATTERNS2.join(", ")}.`);
+        }
+        return callJson("GET", `/v1/signals/catalog${buildSearch2({ pattern: params.pattern })}`);
+      },
+      stream(opts = {}) {
+        if (opts.chain !== undefined)
+          assertChain2(opts.chain);
+        if (opts.pattern !== undefined && !isHaccSignalPattern2(opts.pattern)) {
+          throw new HaccValidationError2("INVALID_PATTERN", `pattern must be one of: ${HACC_SIGNAL_PATTERNS2.join(", ")}.`);
+        }
+        assertRangeNumber2(opts.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
+        assertRangeNumber2(opts.maxEvents, 1, Number.MAX_SAFE_INTEGER, "INVALID_MAX_EVENTS", "maxEvents", true);
+        return opts.transport === "ws" ? streamWs(opts) : streamSse(opts);
+      }
+    },
+    preflight: {
+      get(chain2, mint, opts = {}) {
+        assertChain2(chain2);
+        const cleanMint = assertNonEmptyString2(mint, "INVALID_MINT", "mint");
+        assertPositiveNumber2(opts.usd, "INVALID_USD", "usd");
+        return callJson("GET", `/v1/preflight/${encodeURIComponent(chain2)}/${encodeURIComponent(cleanMint)}${buildSearch2({
+          usd: opts.usd,
+          fresh: opts.fresh ? "true" : undefined
+        })}`);
+      },
+      batch(items, opts = {}) {
+        if (!Array.isArray(items) || items.length === 0) {
+          throw new HaccValidationError2("BATCH_EMPTY", "preflight batch requires at least 1 item.");
+        }
+        if (items.length > HACC_BATCH_MAX2) {
+          throw new HaccValidationError2("BATCH_LIMIT_EXCEEDED", `preflight batch supports at most ${HACC_BATCH_MAX2} items per request (received ${items.length}).`);
+        }
+        assertPositiveNumber2(opts.usd, "INVALID_USD", "usd");
+        const normalized = items.map((item, i) => {
+          assertChain2(item.chain, `items[${i}].chain`);
+          const cleanMint = assertNonEmptyString2(item.mint, "INVALID_MINT", `items[${i}].mint`);
+          assertPositiveNumber2(item.usd, "INVALID_USD", `items[${i}].usd`);
+          return {
+            chain: item.chain,
+            mint: cleanMint,
+            ...item.usd !== undefined ? { usd: item.usd } : opts.usd !== undefined ? { usd: opts.usd } : {}
+          };
+        });
+        return callJson("POST", "/v1/preflight/batch", {
+          items: normalized,
+          ...opts.fresh ? { fresh: true } : {}
+        });
+      }
+    },
+    market: {
+      prices(chain2, addresses) {
+        assertChain2(chain2);
+        const list = assertBatchList2(addresses, "addresses");
+        return callJson("GET", `/v1/market/prices${buildSearch2({ chain: chain2, addresses: list })}`);
+      },
+      tokensBatch(chain2, addresses) {
+        assertChain2(chain2);
+        const list = assertBatchList2(addresses, "addresses");
+        return callJson("POST", "/v1/tokens/batch", { chain: chain2, addresses: list });
+      },
+      developerTrades(mint, opts = {}) {
+        const cleanMint = assertNonEmptyString2(mint, "INVALID_MINT", "mint");
+        if (opts.chain !== undefined)
+          assertChain2(opts.chain);
+        assertRangeNumber2(opts.limit, 1, 200, "INVALID_LIMIT", "limit", true);
+        return callJson("GET", `/v1/tokens/${encodeURIComponent(cleanMint)}/developer-trades${buildSearch2({
+          chain: opts.chain,
+          limit: opts.limit
+        })}`);
+      },
+      riskReport(mint, opts = {}) {
+        const cleanMint = assertNonEmptyString2(mint, "INVALID_MINT", "mint");
+        if (opts.chain !== undefined)
+          assertChain2(opts.chain);
+        return callJson("GET", `/v1/tokens/${encodeURIComponent(cleanMint)}/risk-report${buildSearch2({
+          chain: opts.chain,
+          fresh: opts.fresh ? "true" : undefined
+        })}`);
+      },
+      tradeFee(mint, opts = {}) {
+        const cleanMint = assertNonEmptyString2(mint, "INVALID_MINT", "mint");
+        if (opts.chain !== undefined)
+          assertChain2(opts.chain);
+        return callJson("GET", `/v1/tokens/${encodeURIComponent(cleanMint)}/trade-fee${buildSearch2({ chain: opts.chain })}`);
+      },
+      clusters(params = {}) {
+        if (params.chain !== undefined)
+          assertChain2(params.chain);
+        assertRangeNumber2(params.min_size, 1, 1000, "INVALID_MIN_SIZE", "min_size", true);
+        assertRangeNumber2(params.limit, 1, 200, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber2(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
+        return callJson("GET", `/v1/discovery/clusters${buildSearch2({
+          chain: params.chain,
+          wallet: params.wallet,
+          min_size: params.min_size,
+          limit: params.limit,
+          offset: params.offset
+        })}`);
+      }
+    },
+    wallet: {
+      leaderboardPnl(params = {}) {
+        if (params.chain !== undefined)
+          assertChain2(params.chain);
+        assertRangeNumber2(params.days, 1, HACC_EXPORT_MAX_DAYS2, "INVALID_DAYS", "days", true);
+        assertRangeNumber2(params.window_days, 1, HACC_EXPORT_MAX_DAYS2, "INVALID_DAYS", "window_days", true);
+        assertRangeNumber2(params.min_trades, 1, 1e4, "INVALID_MIN_TRADES", "min_trades", true);
+        assertRangeNumber2(params.limit, 1, 500, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber2(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
+        return callJson("GET", `/v1/strategy-lab/wallet-pnl${buildSearch2({
+          chain: params.chain,
+          days: params.days,
+          window_days: params.window_days,
+          min_trades: params.min_trades,
+          limit: params.limit,
+          offset: params.offset
+        })}`);
+      },
+      tokenPnl(address2, wallets2, opts = {}) {
+        const cleanAddress = assertNonEmptyString2(address2, "INVALID_ADDRESS", "address");
+        if (opts.chain !== undefined)
+          assertChain2(opts.chain);
+        const list = assertBatchList2(wallets2, "wallets");
+        return callJson("GET", `/v1/market/token/${encodeURIComponent(cleanAddress)}/wallet-pnl${buildSearch2({
+          chain: opts.chain,
+          wallets: list
+        })}`);
+      }
+    },
+    lab: {
+      ledgerExport(params = {}) {
+        if (params.chain !== undefined)
+          assertChain2(params.chain);
+        if (params.pattern !== undefined && !isHaccSignalPattern2(params.pattern)) {
+          throw new HaccValidationError2("INVALID_PATTERN", `pattern must be one of: ${HACC_SIGNAL_PATTERNS2.join(", ")}.`);
+        }
+        assertRangeNumber2(params.days, 1, HACC_EXPORT_MAX_DAYS2, "INVALID_DAYS", "days", true);
+        assertRangeNumber2(params.limit, 1, HACC_LEDGER_EXPORT_LIMIT_MAX2, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber2(params.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
+        return callJson("GET", `/v1/strategy-lab/ledger-export${buildSearch2({
+          days: params.days,
+          limit: params.limit,
+          after_at: params.after_at,
+          after_key: params.after_key,
+          chain: params.chain,
+          source_kind: params.source_kind,
+          pattern: params.pattern,
+          min_score_1h: params.min_score_1h
+        })}`);
+      },
+      async alphaExport(params = {}) {
+        const format = params.format ?? "ndjson";
+        if (!isHaccAlphaExportFormat2(format)) {
+          throw new HaccValidationError2("INVALID_FORMAT", `format must be one of: ${HACC_ALPHA_EXPORT_FORMATS2.join(", ")}.`);
+        }
+        if (params.chain !== undefined)
+          assertChain2(params.chain);
+        if (params.pattern !== undefined && !isHaccSignalPattern2(params.pattern)) {
+          throw new HaccValidationError2("INVALID_PATTERN", `pattern must be one of: ${HACC_SIGNAL_PATTERNS2.join(", ")}.`);
+        }
+        assertRangeNumber2(params.days, 1, HACC_EXPORT_MAX_DAYS2, "INVALID_DAYS", "days", true);
+        assertRangeNumber2(params.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
+        assertRangeNumber2(params.limit, 1, 1e5, "INVALID_LIMIT", "limit", true);
+        const response = await fetchWithX402("GET", `/v1/strategy-lab/alpha-export${buildSearch2({
+          days: params.days,
+          format,
+          chain: params.chain,
+          source_kind: params.source_kind,
+          pattern: params.pattern,
+          min_score_1h: params.min_score_1h,
+          limit: params.limit
+        })}`, {
+          accept: format === "parquet" ? "application/vnd.apache.parquet, application/octet-stream" : "application/x-ndjson, application/json",
+          timeoutMs: callMs
+        });
+        if (!response.ok) {
+          const received = await response.json().catch(() => {
+            return;
+          });
+          const code = isRecord4(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
+          const message = isRecord4(received) && typeof received.error === "string" ? received.error : `Alpha export failed (${response.status}).`;
+          throw new HaccApiError2(message, response.status, code, received);
+        }
+        const contentType = response.headers.get("content-type") ?? (format === "parquet" ? "application/octet-stream" : "application/x-ndjson");
+        return {
+          status: response.status,
+          format,
+          contentType,
+          async bytes() {
+            return new Uint8Array(await response.arrayBuffer());
+          },
+          async text() {
+            return await response.text();
+          },
+          lines() {
+            if (format !== "ndjson") {
+              throw new HaccValidationError2("NOT_NDJSON", "alphaExport().lines() is only available when format is ndjson.");
+            }
+            if (!response.body) {
+              return async function* empty() {
+                const raw2 = await response.text();
+                for (const line of raw2.split(/\r?\n/)) {
+                  const trimmed = line.trim();
+                  if (!trimmed)
+                    continue;
+                  const parsed = JSON.parse(trimmed);
+                  if (isRecord4(parsed))
+                    yield parsed;
+                }
+              }();
+            }
+            return parseNdjsonStream2(response.body);
+          }
+        };
+      },
+      async* alphaExportLines(params = {}) {
+        const res = await this.alphaExport({ ...params, format: "ndjson" });
+        for await (const row2 of res.lines()) {
+          yield row2;
+        }
+      }
+    }
+  };
+}
+
+// src/commands/intel.ts
+init_human_output();
+init_render();
+
+// src/commands/hacc-support.ts
+init_deps();
+init_render();
+var HACC_PRODUCTION_KEY_MESSAGE2 = "hacc commands need a production agent key. Create one with `candle keys create`.";
+function haccObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
+}
+function haccCell(value) {
+  if (value === undefined || value === null || value === "")
+    return "-";
+  if (typeof value === "boolean")
+    return value ? "yes" : "no";
+  if (typeof value === "object")
+    return terminalText(JSON.stringify(value));
+  return terminalText(String(value));
+}
+async function resolveHaccClient(ctx) {
+  const apiKey = await resolveApiKey(ctx.deps, ctx.profile);
+  if (!apiKey?.startsWith("cndl_live_")) {
+    writeLocalFailure(ctx.deps, { code: "HACC_PRODUCTION_KEY_REQUIRED", message: HACC_PRODUCTION_KEY_MESSAGE2 }, ctx.json);
+    return;
+  }
+  try {
+    return createHaccClient2({
+      apiKey,
+      apiUrl: resolveHaccApiUrl2(ctx.deps.env),
+      fetch: ctx.deps.fetch
+    });
+  } catch {
+    writeLocalFailure(ctx.deps, {
+      code: "HACC_URL_INVALID",
+      message: "hacc needs a valid HTTPS CANDLE_HACC_URL without credentials, query or fragment."
+    }, ctx.json);
+    return;
+  }
+}
+function handleHaccFailure(ctx, err) {
+  if (err instanceof HaccValidationError2) {
+    writeUsageFailure(ctx.deps, err.message, ctx.json);
+    return 2;
+  }
+  if (err instanceof PaymentRequiredError2) {
+    if (ctx.json) {
+      ctx.deps.stdout.write(`${JSON.stringify({
+        ok: false,
+        code: err.code,
+        status: 402,
+        message: err.message,
+        offer: err.offer.offer,
+        ...err.body !== undefined ? { body: err.body } : {}
+      })}
+`);
+    } else {
+      writeLocalFailure(ctx.deps, { code: err.code, message: terminalText(err.message) }, false);
+    }
+    return 1;
+  }
+  if (err instanceof HaccApiError2) {
+    if (ctx.json && err.body !== undefined) {
+      ctx.deps.stdout.write(`${JSON.stringify(err.body)}
+`);
+    } else {
+      writeLocalFailure(ctx.deps, { code: err.code, message: terminalText(err.message) }, ctx.json);
+    }
+    return 1;
+  }
+  const message = err instanceof Error ? err.message : "Unexpected hacc error.";
+  writeLocalFailure(ctx.deps, { code: "HACC_ERROR", message: terminalText(message) }, ctx.json);
+  return 1;
+}
+function parseCsvList(raw2) {
+  return raw2.split(",").map((part) => part.trim()).filter((part) => part.length > 0);
+}
+function parseStrictInt(value, min, max) {
+  if (value === undefined)
+    return;
+  if (!/^\d+$/.test(value))
+    return null;
+  const n = Number(value);
+  return Number.isSafeInteger(n) && n >= min && n <= max ? n : null;
+}
+function parseStrictFloat(value, min, max) {
+  if (value === undefined)
+    return;
+  if (value.trim() === "")
+    return null;
+  const n = Number(value);
+  return Number.isFinite(n) && n >= min && n <= max ? n : null;
+}
+
+// src/commands/intel.ts
+var CHAINS = HACC_CHAINS2.join("|");
+var PRICES_USAGE = `Usage: candle intel prices <${CHAINS}> <addr1,addr2,...> (1-${HACC_BATCH_MAX2} addresses)`;
+var TOKENS_USAGE = `Usage: candle intel tokens <${CHAINS}> <addr1,addr2,...> (1-${HACC_BATCH_MAX2} addresses)`;
+var DEV_TRADES_USAGE = `Usage: candle intel dev-trades <mint> [--chain ${CHAINS}] [--limit 1-200]`;
+var RISK_USAGE = `Usage: candle intel risk <mint> [--chain ${CHAINS}] [--fresh]`;
+var TRADE_FEE_USAGE = `Usage: candle intel trade-fee <mint> [--chain ${CHAINS}]`;
+var CLUSTERS_USAGE = `Usage: candle intel clusters [--chain ${CHAINS}] [--wallet <addr>] [--min-size <n>] [--limit 1-200]`;
+var LEADERBOARD_USAGE = `Usage: candle intel leaderboard [--chain ${CHAINS}] [--days 1-90] [--limit 1-500]`;
+var TOKEN_PNL_USAGE = `Usage: candle intel token-pnl <address> <wallet1,wallet2,...> [--chain ${CHAINS}] (1-${HACC_BATCH_MAX2} wallets)`;
+function usage4(ctx, msg) {
+  writeUsageFailure(ctx.deps, msg, ctx.json);
+  return 2;
+}
+async function intelPrices(args, ctx) {
+  const parsed = parseArgs(args, {});
+  if ("error" in parsed)
+    return usage4(ctx, `${parsed.error}
+${PRICES_USAGE}`);
+  const [chain2, rawAddrs] = parsed.positionals;
+  if (parsed.positionals.length !== 2 || !isHaccChain2(chain2) || !rawAddrs)
+    return usage4(ctx, PRICES_USAGE);
+  const addresses = parseCsvList(rawAddrs);
+  if (addresses.length === 0 || addresses.length > HACC_BATCH_MAX2)
+    return usage4(ctx, PRICES_USAGE);
+  const hacc = await resolveHaccClient(ctx);
+  if (!hacc)
+    return 1;
+  try {
+    const body = await hacc.market.prices(chain2, addresses);
+    if (ctx.json)
+      ctx.deps.stdout.write(`${JSON.stringify(body)}
+`);
+    else {
+      const prices = haccObject(body.prices);
+      const entries3 = Object.entries(prices);
+      if (entries3.length === 0)
+        ctx.deps.stdout.write(`No prices returned.
+`);
+      else
+        writeTable(ctx.deps, "stdout", ["Address", "Price USD"], entries3.map(([addr, val]) => [
+          haccCell(addr),
+          haccCell(typeof val === "object" && val !== null ? haccObject(val).price_usd ?? haccObject(val).value : val)
+        ]), [{ id: true }, {}]);
+    }
+    return 0;
+  } catch (err) {
+    return handleHaccFailure(ctx, err);
+  }
+}
+async function intelTokens(args, ctx) {
+  const parsed = parseArgs(args, {});
+  if ("error" in parsed)
+    return usage4(ctx, `${parsed.error}
+${TOKENS_USAGE}`);
+  const [chain2, rawAddrs] = parsed.positionals;
+  if (parsed.positionals.length !== 2 || !isHaccChain2(chain2) || !rawAddrs)
+    return usage4(ctx, TOKENS_USAGE);
+  const addresses = parseCsvList(rawAddrs);
+  if (addresses.length === 0 || addresses.length > HACC_BATCH_MAX2)
+    return usage4(ctx, TOKENS_USAGE);
+  const hacc = await resolveHaccClient(ctx);
+  if (!hacc)
+    return 1;
+  try {
+    const body = await hacc.market.tokensBatch(chain2, addresses);
+    if (ctx.json)
+      ctx.deps.stdout.write(`${JSON.stringify(body)}
+`);
+    else {
+      const tokens = Array.isArray(body.tokens) ? body.tokens.map(haccObject) : [];
+      if (tokens.length === 0)
+        ctx.deps.stdout.write(`No token summaries returned.
+`);
+      else
+        writeTable(ctx.deps, "stdout", ["Address", "Symbol", "Price USD", "Market cap USD", "Liquidity USD"], tokens.map((t) => [
+          haccCell(t.address ?? t.mint),
+          haccCell(t.symbol),
+          haccCell(t.price_usd),
+          haccCell(t.market_cap_usd ?? t.mcap_usd),
+          haccCell(t.liquidity_usd)
+        ]), [{ id: true }, {}, {}, {}, {}]);
+    }
+    return 0;
+  } catch (err) {
+    return handleHaccFailure(ctx, err);
+  }
+}
+async function intelDevTrades(args, ctx) {
+  const parsed = parseArgs(args, { valueFlags: ["--chain", "--limit"] });
+  if ("error" in parsed)
+    return usage4(ctx, `${parsed.error}
+${DEV_TRADES_USAGE}`);
+  const [mint] = parsed.positionals;
+  const chain2 = parsed.values["--chain"];
+  const limit = parseStrictInt(parsed.values["--limit"], 1, 200);
+  if (parsed.positionals.length !== 1 || !mint?.trim() || chain2 !== undefined && !isHaccChain2(chain2) || limit === null)
+    return usage4(ctx, DEV_TRADES_USAGE);
+  const hacc = await resolveHaccClient(ctx);
+  if (!hacc)
+    return 1;
+  try {
+    const body = await hacc.market.developerTrades(mint.trim(), {
+      ...chain2 !== undefined ? { chain: chain2 } : {},
+      ...limit !== undefined ? { limit } : {}
+    });
+    if (ctx.json)
+      ctx.deps.stdout.write(`${JSON.stringify(body)}
+`);
+    else {
+      const trades = Array.isArray(body.trades) ? body.trades.map(haccObject) : [];
+      if (trades.length === 0)
+        ctx.deps.stdout.write(`No developer trades recorded.
+`);
+      else
+        writeTable(ctx.deps, "stdout", ["Time", "Side", "Wallet", "USD", "Signature"], trades.map((t) => [
+          haccCell(t.block_time ?? t.timestamp),
+          haccCell(t.side ?? t.kind),
+          haccCell(t.wallet ?? t.address),
+          haccCell(t.usd_value ?? t.amount_usd),
+          haccCell(t.signature ?? t.tx_hash)
+        ]), [{}, {}, { id: true }, {}, { id: true }]);
+    }
+    return 0;
+  } catch (err) {
+    return handleHaccFailure(ctx, err);
+  }
+}
+async function intelRisk(args, ctx) {
+  const parsed = parseArgs(args, { valueFlags: ["--chain"], booleanFlags: ["--fresh"] });
+  if ("error" in parsed)
+    return usage4(ctx, `${parsed.error}
+${RISK_USAGE}`);
+  const [mint] = parsed.positionals;
+  const chain2 = parsed.values["--chain"];
+  if (parsed.positionals.length !== 1 || !mint?.trim() || chain2 !== undefined && !isHaccChain2(chain2))
+    return usage4(ctx, RISK_USAGE);
+  const hacc = await resolveHaccClient(ctx);
+  if (!hacc)
+    return 1;
+  try {
+    const body = await hacc.market.riskReport(mint.trim(), {
+      ...chain2 !== undefined ? { chain: chain2 } : {},
+      fresh: parsed.booleans.has("--fresh")
+    });
+    if (ctx.json)
+      ctx.deps.stdout.write(`${JSON.stringify(body)}
+`);
+    else {
+      writeFields(ctx.deps, "stdout", [
+        ["Mint", haccCell(body.mint ?? mint.trim())],
+        ["Score", haccCell(body.score)],
+        ["Rugged", haccCell(body.rugged)],
+        ["Insiders detected", haccCell(body.insiders_detected ?? body.total_insiders)],
+        ["LP locked %", haccCell(body.lp_locked_pct)],
+        ["Updated", haccCell(body.updated_at ?? body.fetched_at)]
+      ], "hacc risk report");
+    }
+    return 0;
+  } catch (err) {
+    return handleHaccFailure(ctx, err);
+  }
+}
+async function intelTradeFee(args, ctx) {
+  const parsed = parseArgs(args, { valueFlags: ["--chain"] });
+  if ("error" in parsed)
+    return usage4(ctx, `${parsed.error}
+${TRADE_FEE_USAGE}`);
+  const [mint] = parsed.positionals;
+  const chain2 = parsed.values["--chain"];
+  if (parsed.positionals.length !== 1 || !mint?.trim() || chain2 !== undefined && !isHaccChain2(chain2))
+    return usage4(ctx, TRADE_FEE_USAGE);
+  const hacc = await resolveHaccClient(ctx);
+  if (!hacc)
+    return 1;
+  try {
+    const body = await hacc.market.tradeFee(mint.trim(), { ...chain2 !== undefined ? { chain: chain2 } : {} });
+    if (ctx.json)
+      ctx.deps.stdout.write(`${JSON.stringify(body)}
+`);
+    else {
+      writeFields(ctx.deps, "stdout", [
+        ["Mint", haccCell(body.mint ?? mint.trim())],
+        ["Venue", haccCell(body.venue ?? body.dex)],
+        ["Buy bps", haccCell(body.buy_bps)],
+        ["Sell bps", haccCell(body.sell_bps)],
+        ["Creator bps", haccCell(body.creator_bps)],
+        ["Dynamic fee", haccCell(body.dynamic_fee)]
+      ], "hacc trade fee");
+    }
+    return 0;
+  } catch (err) {
+    return handleHaccFailure(ctx, err);
+  }
+}
+async function intelClusters(args, ctx) {
+  const parsed = parseArgs(args, { valueFlags: ["--chain", "--wallet", "--min-size", "--limit"] });
+  if ("error" in parsed)
+    return usage4(ctx, `${parsed.error}
+${CLUSTERS_USAGE}`);
+  const chain2 = parsed.values["--chain"];
+  const minSize = parseStrictInt(parsed.values["--min-size"], 1, 1000);
+  const limit = parseStrictInt(parsed.values["--limit"], 1, 200);
+  if (parsed.positionals.length > 0 || chain2 !== undefined && !isHaccChain2(chain2) || minSize === null || limit === null)
+    return usage4(ctx, CLUSTERS_USAGE);
+  const hacc = await resolveHaccClient(ctx);
+  if (!hacc)
+    return 1;
+  try {
+    const body = await hacc.market.clusters({
+      ...chain2 !== undefined ? { chain: chain2 } : {},
+      ...parsed.values["--wallet"] ? { wallet: parsed.values["--wallet"] } : {},
+      ...minSize !== undefined ? { min_size: minSize } : {},
+      ...limit !== undefined ? { limit } : {}
+    });
+    if (ctx.json)
+      ctx.deps.stdout.write(`${JSON.stringify(body)}
+`);
+    else {
+      const clusters = Array.isArray(body.clusters) ? body.clusters.map(haccObject) : [];
+      if (clusters.length === 0)
+        ctx.deps.stdout.write(`No funding clusters matched.
+`);
+      else
+        writeTable(ctx.deps, "stdout", ["Cluster", "Chain", "Funder", "Size"], clusters.map((c) => [
+          haccCell(c.cluster_id ?? c.id),
+          haccCell(c.chain),
+          haccCell(c.funder ?? c.root_address),
+          haccCell(c.size ?? c.wallet_count ?? (Array.isArray(c.wallets) ? c.wallets.length : undefined))
+        ]), [{}, {}, { id: true }, {}]);
+    }
+    return 0;
+  } catch (err) {
+    return handleHaccFailure(ctx, err);
+  }
+}
+async function intelLeaderboard(args, ctx) {
+  const parsed = parseArgs(args, { valueFlags: ["--chain", "--days", "--limit"] });
+  if ("error" in parsed)
+    return usage4(ctx, `${parsed.error}
+${LEADERBOARD_USAGE}`);
+  const chain2 = parsed.values["--chain"];
+  const days = parseStrictInt(parsed.values["--days"], 1, 90);
+  const limit = parseStrictInt(parsed.values["--limit"], 1, 500);
+  if (parsed.positionals.length > 0 || chain2 !== undefined && !isHaccChain2(chain2) || days === null || limit === null)
+    return usage4(ctx, LEADERBOARD_USAGE);
+  const hacc = await resolveHaccClient(ctx);
+  if (!hacc)
+    return 1;
+  try {
+    const body = await hacc.wallet.leaderboardPnl({
+      ...chain2 !== undefined ? { chain: chain2 } : {},
+      ...days !== undefined ? { days } : {},
+      ...limit !== undefined ? { limit } : {}
+    });
+    if (ctx.json)
+      ctx.deps.stdout.write(`${JSON.stringify(body)}
+`);
+    else {
+      const rows = Array.isArray(body.wallets) ? body.wallets.map(haccObject) : Array.isArray(body.rows) ? body.rows.map(haccObject) : [];
+      if (rows.length === 0)
+        ctx.deps.stdout.write(`No leaderboard rows returned.
+`);
+      else
+        writeTable(ctx.deps, "stdout", ["Wallet", "Chain", "Realized PnL USD", "All-in PnL USD", "Win rate LB", "Trades"], rows.map((r) => [
+          haccCell(r.address ?? r.wallet),
+          haccCell(r.chain),
+          haccCell(r.realized_pnl_usd),
+          haccCell(r.all_in_pnl_usd),
+          haccCell(r.win_rate_lb),
+          haccCell(r.round_trips ?? r.trades)
+        ]), [{ id: true }, {}, {}, {}, {}, {}]);
+    }
+    return 0;
+  } catch (err) {
+    return handleHaccFailure(ctx, err);
+  }
+}
+async function intelTokenPnl(args, ctx) {
+  const parsed = parseArgs(args, { valueFlags: ["--chain"] });
+  if ("error" in parsed)
+    return usage4(ctx, `${parsed.error}
+${TOKEN_PNL_USAGE}`);
+  const [address2, rawWallets] = parsed.positionals;
+  const chain2 = parsed.values["--chain"];
+  if (parsed.positionals.length !== 2 || !address2?.trim() || !rawWallets || chain2 !== undefined && !isHaccChain2(chain2))
+    return usage4(ctx, TOKEN_PNL_USAGE);
+  const wallets2 = parseCsvList(rawWallets);
+  if (wallets2.length === 0 || wallets2.length > HACC_BATCH_MAX2)
+    return usage4(ctx, TOKEN_PNL_USAGE);
+  const hacc = await resolveHaccClient(ctx);
+  if (!hacc)
+    return 1;
+  try {
+    const body = await hacc.wallet.tokenPnl(address2.trim(), wallets2, { ...chain2 !== undefined ? { chain: chain2 } : {} });
+    if (ctx.json)
+      ctx.deps.stdout.write(`${JSON.stringify(body)}
+`);
+    else {
+      const rows = Array.isArray(body.wallets) ? body.wallets.map(haccObject) : Array.isArray(body.results) ? body.results.map(haccObject) : [];
+      if (rows.length === 0)
+        ctx.deps.stdout.write(`No per-token wallet PnL rows returned.
+`);
+      else
+        writeTable(ctx.deps, "stdout", ["Wallet", "Realized PnL USD", "Unrealized PnL USD", "Bought USD", "Sold USD"], rows.map((r) => [
+          haccCell(r.wallet ?? r.address),
+          haccCell(r.realized_pnl_usd),
+          haccCell(r.unrealized_pnl_usd),
+          haccCell(r.bought_usd),
+          haccCell(r.sold_usd)
+        ]), [{ id: true }, {}, {}, {}, {}]);
+    }
+    return 0;
+  } catch (err) {
+    return handleHaccFailure(ctx, err);
+  }
+}
+
 // src/index.ts
 init_keys();
 
@@ -96657,10 +99275,10 @@ function refusalOf2(result2) {
     return null;
   return { status: result2.status, code: error, extra };
 }
-function writeRefusal(ctx, refusal4, suggestion) {
-  const message = REFUSALS[refusal4.code] ?? `Candle refused the request (${refusal4.code}).`;
+function writeRefusal(ctx, refusal5, suggestion) {
+  const message = REFUSALS[refusal5.code] ?? `Candle refused the request (${refusal5.code}).`;
   if (ctx.json) {
-    ctx.deps.stdout.write(`${JSON.stringify({ ok: false, code: refusal4.code, status: refusal4.status, message, ...refusal4.extra, ...suggestion ? { suggestion } : {} })}
+    ctx.deps.stdout.write(`${JSON.stringify({ ok: false, code: refusal5.code, status: refusal5.status, message, ...refusal5.extra, ...suggestion ? { suggestion } : {} })}
 `);
     return;
   }
@@ -96668,9 +99286,9 @@ function writeRefusal(ctx, refusal4, suggestion) {
 `);
 }
 function writeApiFailure(ctx, result2, authType) {
-  const refusal4 = refusalOf2(result2);
-  if (refusal4) {
-    writeRefusal(ctx, refusal4);
+  const refusal5 = refusalOf2(result2);
+  if (refusal5) {
+    writeRefusal(ctx, refusal5);
     return 1;
   }
   const failure3 = result2;
@@ -96734,12 +99352,12 @@ function writeUnknown(ctx, idempotencyKey) {
   }, ctx.json);
   return EXIT_OUTCOME_UNKNOWN;
 }
-function idempotencyKeyOf(values, usage4) {
+function idempotencyKeyOf(values, usage5) {
   const given2 = values["--idempotency-key"];
   if (given2 === undefined)
     return randomUUID7();
   if (given2.length < 1 || given2.length > 128)
-    return usage4("--idempotency-key must be 1 to 128 characters.");
+    return usage5("--idempotency-key must be 1 to 128 characters.");
   return given2;
 }
 function sectionOf(value) {
@@ -96853,16 +99471,16 @@ ${escapeTerminalText(v.text)}
     writeFields(ctx.deps, "stdout", facts.map((f) => [escapeTerminalText(f.metric), factValue(f)]));
 }
 async function tokenAbout(args, ctx) {
-  const usage4 = usageFor(ctx, USAGE11.about);
+  const usage5 = usageFor(ctx, USAGE11.about);
   const parsed = parseArgs(args, { valueFlags: ["--chain"], booleanFlags: ["--capabilities"] });
   if ("error" in parsed)
-    return usage4(parsed.error);
+    return usage5(parsed.error);
   const chain2 = chainOf(parsed.values);
   const address2 = parsed.positionals[0];
   if (parsed.positionals.length !== 1 || !address2)
-    return usage4();
+    return usage5();
   if (!chain2)
-    return usage4("--chain must be solana or hood.");
+    return usage5("--chain must be solana or hood.");
   const withCapabilities = parsed.booleans.has("--capabilities");
   const apiKey = withCapabilities ? await requireKey(ctx) : undefined;
   if (withCapabilities && !apiKey)
@@ -96899,42 +99517,42 @@ async function tokenAbout(args, ctx) {
   return 0;
 }
 async function tokenClaim(args, ctx) {
-  const usage4 = usageFor(ctx, USAGE11.claim);
+  const usage5 = usageFor(ctx, USAGE11.claim);
   const parsed = parseArgs(args, {
     valueFlags: ["--chain", "--challenge-id", "--signature", "--message-out", "--idempotency-key"],
     booleanFlags: ["--creator", "--challenge"],
     pathFlags: ["--message-out"]
   });
   if ("error" in parsed)
-    return usage4(parsed.error);
+    return usage5(parsed.error);
   const { values, booleans } = parsed;
   const chain2 = chainOf(values);
   const address2 = parsed.positionals[0];
   if (parsed.positionals.length !== 1 || !address2)
-    return usage4();
+    return usage5();
   if (!chain2)
-    return usage4("--chain must be solana or hood.");
+    return usage5("--chain must be solana or hood.");
   const creator = booleans.has("--creator");
   const challenge = booleans.has("--challenge");
   const challengeId = values["--challenge-id"];
   const given2 = values["--signature"];
   if ((challenge || challengeId !== undefined || given2 !== undefined) && !creator)
-    return usage4("--challenge, --challenge-id and --signature are for --creator.");
+    return usage5("--challenge, --challenge-id and --signature are for --creator.");
   if (challenge && (challengeId !== undefined || given2 !== undefined))
-    return usage4("--challenge asks for a new challenge; send the signature in a second run.");
+    return usage5("--challenge asks for a new challenge; send the signature in a second run.");
   if (challengeId === undefined !== (given2 === undefined))
-    return usage4("--challenge-id and --signature go together.");
+    return usage5("--challenge-id and --signature go together.");
   if (values["--message-out"] !== undefined && !challenge)
-    return usage4("--message-out goes with --challenge.");
+    return usage5("--message-out goes with --challenge.");
   if (challengeId !== undefined && !UUID2.test(challengeId))
-    return usage4("--challenge-id is the id the challenge printed.");
+    return usage5("--challenge-id is the id the challenge printed.");
   let signature;
   if (given2 !== undefined) {
     signature = signatureFor(chain2, given2);
     if (!signature)
-      return usage4(chain2 === "hood" ? "--signature must be the 0x-hex message signature (65 bytes)." : "--signature must be the 64-byte Ed25519 signature, base58 or base64.");
+      return usage5(chain2 === "hood" ? "--signature must be the 0x-hex message signature (65 bytes)." : "--signature must be the 64-byte Ed25519 signature, base58 or base64.");
   }
-  const idempotencyKey = idempotencyKeyOf(values, usage4);
+  const idempotencyKey = idempotencyKeyOf(values, usage5);
   if (typeof idempotencyKey === "number")
     return idempotencyKey;
   const apiKey = await requireKey(ctx);
@@ -96953,9 +99571,9 @@ async function tokenClaim(args, ctx) {
   if (result2 === "unknown")
     return writeUnknown(ctx, idempotencyKey);
   if (!result2.ok) {
-    const refusal4 = refusalOf2(result2);
-    if (refusal4?.code === "invalid_signature" && creator && !challengeId) {
-      writeRefusal(ctx, refusal4, `This account's known wallets do not include the verified creator, so the claim needs a signed challenge: candle token claim ${address2} --chain ${chain2} --creator --challenge`);
+    const refusal5 = refusalOf2(result2);
+    if (refusal5?.code === "invalid_signature" && creator && !challengeId) {
+      writeRefusal(ctx, refusal5, `This account's known wallets do not include the verified creator, so the claim needs a signed challenge: candle token claim ${address2} --chain ${chain2} --creator --challenge`);
       return 1;
     }
     return writeApiFailure(ctx, result2, "key");
@@ -97026,10 +99644,10 @@ var SECTION_FLAGS = {
   restore: { valueFlags: ["--chain", "--version-id", "--base-revision", "--idempotency-key"], booleanFlags: [] }
 };
 async function tokenSection(args, ctx) {
-  const usage4 = usageFor(ctx, USAGE11.section);
+  const usage5 = usageFor(ctx, USAGE11.section);
   const action = args[0];
   if (action !== "set" && action !== "restore")
-    return usage4();
+    return usage5();
   const spec = SECTION_FLAGS[action];
   const parsed = parseArgs(args.slice(1), {
     valueFlags: [...spec.valueFlags],
@@ -97037,21 +99655,21 @@ async function tokenSection(args, ctx) {
     ...action === "set" ? { pathFlags: ["--file"] } : {}
   });
   if ("error" in parsed)
-    return usage4(parsed.error);
+    return usage5(parsed.error);
   const { values } = parsed;
   const chain2 = chainOf(values);
   const [address2, sectionName] = parsed.positionals;
   if (parsed.positionals.length !== 2 || !address2)
-    return usage4();
+    return usage5();
   if (!chain2)
-    return usage4("--chain must be solana or hood.");
+    return usage5("--chain must be solana or hood.");
   const section2 = sectionOf(sectionName);
   if (!section2)
-    return usage4("The section is thesis, tokenomics or lore.");
+    return usage5("The section is thesis, tokenomics or lore.");
   const base2 = values["--base-revision"];
   if (base2 === undefined || !REVISION.test(base2))
-    return usage4("--base-revision is the section's current revision (0 for a first write), from candle token about.");
-  const idempotencyKey = idempotencyKeyOf(values, usage4);
+    return usage5("--base-revision is the section's current revision (0 for a first write), from candle token about.");
+  const idempotencyKey = idempotencyKeyOf(values, usage5);
   if (typeof idempotencyKey === "number")
     return idempotencyKey;
   let body;
@@ -97060,7 +99678,7 @@ async function tokenSection(args, ctx) {
   if (action === "set") {
     const file = values["--file"];
     if (file === undefined)
-      return usage4("--file is required: the section text comes from a file.");
+      return usage5("--file is required: the section text comes from a file.");
     let bytes;
     try {
       bytes = await ctx.deps.readBytes(file);
@@ -97078,16 +99696,16 @@ async function tokenSection(args, ctx) {
     }
     const empty = checked.text.trim().length === 0;
     if (empty && !parsed.booleans.has("--clear"))
-      return usage4("The file is empty. An empty write clears the section; pass --clear to mean that.");
+      return usage5("The file is empty. An empty write clears the section; pass --clear to mean that.");
     if (!empty && parsed.booleans.has("--clear"))
-      return usage4("--clear is for an empty file.");
+      return usage5("--clear is for an empty file.");
     body = { text: checked.text, baseRevision: base2 };
     path = pagePath(chain2, address2, `/sections/${section2}`);
     method = "PUT";
   } else {
     const versionId = values["--version-id"];
     if (versionId === undefined || !UUID2.test(versionId))
-      return usage4("--version-id is a version id from candle token history.");
+      return usage5("--version-id is a version id from candle token history.");
     body = { versionId, baseRevision: base2 };
     path = pagePath(chain2, address2, `/sections/${section2}/restore`);
     method = "POST";
@@ -97099,10 +99717,10 @@ async function tokenSection(args, ctx) {
   if (result2 === "unknown")
     return writeUnknown(ctx, idempotencyKey);
   if (!result2.ok) {
-    const refusal4 = refusalOf2(result2);
-    if (refusal4?.code === "revision_conflict") {
-      const latest = refusal4.extra.latest;
-      writeRefusal(ctx, refusal4, `${latest?.revision !== undefined ? `The latest is revision ${latest.revision}. ` : ""}${action === "set" ? SECTION_SUGGESTION : "Rerun with --base-revision set to the latest revision."}`);
+    const refusal5 = refusalOf2(result2);
+    if (refusal5?.code === "revision_conflict") {
+      const latest = refusal5.extra.latest;
+      writeRefusal(ctx, refusal5, `${latest?.revision !== undefined ? `The latest is revision ${latest.revision}. ` : ""}${action === "set" ? SECTION_SUGGESTION : "Rerun with --base-revision set to the latest revision."}`);
       return EXIT_REVISION_CONFLICT;
     }
     return writeApiFailure(ctx, result2, "key");
@@ -97119,23 +99737,23 @@ async function tokenSection(args, ctx) {
   return 0;
 }
 async function tokenHistory(args, ctx) {
-  const usage4 = usageFor(ctx, USAGE11.history);
+  const usage5 = usageFor(ctx, USAGE11.history);
   const parsed = parseArgs(args, { valueFlags: ["--chain", "--limit", "--cursor"] });
   if ("error" in parsed)
-    return usage4(parsed.error);
+    return usage5(parsed.error);
   const { values } = parsed;
   const chain2 = chainOf(values);
   const [address2, sectionName] = parsed.positionals;
   if (parsed.positionals.length !== 2 || !address2)
-    return usage4();
+    return usage5();
   if (!chain2)
-    return usage4("--chain must be solana or hood.");
+    return usage5("--chain must be solana or hood.");
   const section2 = sectionOf(sectionName);
   if (!section2)
-    return usage4("The section is thesis, tokenomics or lore.");
+    return usage5("The section is thesis, tokenomics or lore.");
   const limit = values["--limit"];
   if (limit !== undefined && (!/^[1-9]\d?$/.test(limit) || Number(limit) > 50))
-    return usage4("--limit is a whole number from 1 to 50.");
+    return usage5("--limit is a whole number from 1 to 50.");
   const query2 = new URLSearchParams({
     ...limit !== undefined ? { limit } : {},
     ...values["--cursor"] !== undefined ? { cursor: values["--cursor"] } : {}
@@ -97174,27 +99792,27 @@ More: --cursor ${escapeTerminalText(data.nextCursor)}
   return 0;
 }
 async function tokenFlag(args, ctx) {
-  const usage4 = usageFor(ctx, USAGE11.flag);
+  const usage5 = usageFor(ctx, USAGE11.flag);
   const parsed = parseArgs(args, { valueFlags: ["--chain", "--content", "--reason", "--detail", "--idempotency-key"] });
   if ("error" in parsed)
-    return usage4(parsed.error);
+    return usage5(parsed.error);
   const { values } = parsed;
   const chain2 = chainOf(values);
   const address2 = parsed.positionals[0];
   if (parsed.positionals.length !== 1 || !address2)
-    return usage4();
+    return usage5();
   if (!chain2)
-    return usage4("--chain must be solana or hood.");
+    return usage5("--chain must be solana or hood.");
   const contentId = values["--content"];
   if (contentId === undefined || !UUID2.test(contentId))
-    return usage4("--content is the exact version, update or comment id being reported (candle token about, history or comments).");
+    return usage5("--content is the exact version, update or comment id being reported (candle token about, history or comments).");
   const reason = values["--reason"];
   if (!reason || !FLAG_REASONS.includes(reason))
-    return usage4(`--reason is one of ${FLAG_REASONS.join(", ")}.`);
+    return usage5(`--reason is one of ${FLAG_REASONS.join(", ")}.`);
   const detail = values["--detail"];
   if (detail !== undefined && [...detail].length > FLAG_DETAIL_LIMIT)
-    return usage4(`--detail is at most ${FLAG_DETAIL_LIMIT} characters.`);
-  const idempotencyKey = idempotencyKeyOf(values, usage4);
+    return usage5(`--detail is at most ${FLAG_DETAIL_LIMIT} characters.`);
+  const idempotencyKey = idempotencyKeyOf(values, usage5);
   if (typeof idempotencyKey === "number")
     return idempotencyKey;
   const apiKey = await requireKey(ctx);
@@ -97224,23 +99842,23 @@ async function tokenFlag(args, ctx) {
   return 0;
 }
 async function tokenUpdate(args, ctx) {
-  const usage4 = usageFor(ctx, "Usage: candle token update <address> --file <path> [--chain solana|hood] [--idempotency-key <key>]");
+  const usage5 = usageFor(ctx, "Usage: candle token update <address> --file <path> [--chain solana|hood] [--idempotency-key <key>]");
   const parsed = parseArgs(args, { valueFlags: ["--chain", "--file", "--idempotency-key"], pathFlags: ["--file"] });
   if ("error" in parsed)
-    return usage4(parsed.error);
+    return usage5(parsed.error);
   const chain2 = chainOf(parsed.values), address2 = parsed.positionals[0], file = parsed.values["--file"];
   if (!chain2 || !address2 || !file || parsed.positionals.length !== 1)
-    return usage4();
+    return usage5();
   let bytes;
   try {
     bytes = await ctx.deps.readBytes(file);
   } catch {
-    return usage4("The update file could not be read.");
+    return usage5("The update file could not be read.");
   }
   const checked = sectionText(bytes, "update");
   if ("error" in checked || !checked.text.trim())
-    return usage4("The update must contain 1–1000 valid characters.");
-  const idempotencyKey = idempotencyKeyOf(parsed.values, usage4);
+    return usage5("The update must contain 1–1000 valid characters.");
+  const idempotencyKey = idempotencyKeyOf(parsed.values, usage5);
   if (typeof idempotencyKey === "number")
     return idempotencyKey;
   const apiKey = await requireKey(ctx);
@@ -97269,23 +99887,23 @@ async function tokenUpdate(args, ctx) {
   return 0;
 }
 async function tokenComment(args, ctx) {
-  const usage4 = usageFor(ctx, USAGE11.comment);
+  const usage5 = usageFor(ctx, USAGE11.comment);
   const parsed = parseArgs(args, { valueFlags: ["--chain", "--file", "--idempotency-key"], pathFlags: ["--file"] });
   if ("error" in parsed)
-    return usage4(parsed.error);
+    return usage5(parsed.error);
   const chain2 = chainOf(parsed.values), address2 = parsed.positionals[0], file = parsed.values["--file"];
   if (!chain2 || !address2 || !file || parsed.positionals.length !== 1)
-    return usage4();
+    return usage5();
   let bytes;
   try {
     bytes = await ctx.deps.readBytes(file);
   } catch {
-    return usage4("The comment file could not be read.");
+    return usage5("The comment file could not be read.");
   }
   const checked = sectionText(bytes, "comment");
   if ("error" in checked || !checked.text.trim())
-    return usage4(`The comment must contain 1–${TOKEN_PAGE_LIMITS.comment} valid characters.`);
-  const idempotencyKey = idempotencyKeyOf(parsed.values, usage4);
+    return usage5(`The comment must contain 1–${TOKEN_PAGE_LIMITS.comment} valid characters.`);
+  const idempotencyKey = idempotencyKeyOf(parsed.values, usage5);
   if (typeof idempotencyKey === "number")
     return idempotencyKey;
   const apiKey = await requireKey(ctx);
@@ -97314,20 +99932,20 @@ async function tokenComment(args, ctx) {
   return 0;
 }
 async function tokenComments(args, ctx) {
-  const usage4 = usageFor(ctx, USAGE11.comments);
+  const usage5 = usageFor(ctx, USAGE11.comments);
   const parsed = parseArgs(args, { valueFlags: ["--chain", "--limit", "--cursor"] });
   if ("error" in parsed)
-    return usage4(parsed.error);
+    return usage5(parsed.error);
   const { values } = parsed;
   const chain2 = chainOf(values);
   const address2 = parsed.positionals[0];
   if (parsed.positionals.length !== 1 || !address2)
-    return usage4();
+    return usage5();
   if (!chain2)
-    return usage4("--chain must be solana or hood.");
+    return usage5("--chain must be solana or hood.");
   const limit = values["--limit"];
   if (limit !== undefined && (!/^[1-9]\d?$/.test(limit) || Number(limit) > 50))
-    return usage4("--limit is a whole number from 1 to 50.");
+    return usage5("--limit is a whole number from 1 to 50.");
   const query2 = new URLSearchParams({
     ...limit !== undefined ? { limit } : {},
     ...values["--cursor"] !== undefined ? { cursor: values["--cursor"] } : {}
@@ -97365,16 +99983,16 @@ More: --cursor ${escapeTerminalText(data.nextCursor)}
   return 0;
 }
 async function tokenPost(args, ctx) {
-  const usage4 = usageFor(ctx, "Usage: candle token post delete <address> <post-id> [--chain solana|hood] [--idempotency-key <key>]");
+  const usage5 = usageFor(ctx, "Usage: candle token post delete <address> <post-id> [--chain solana|hood] [--idempotency-key <key>]");
   if (args[0] !== "delete")
-    return usage4();
+    return usage5();
   const parsed = parseArgs(args.slice(1), { valueFlags: ["--chain", "--idempotency-key"] });
   if ("error" in parsed)
-    return usage4(parsed.error);
+    return usage5(parsed.error);
   const chain2 = chainOf(parsed.values), [address2, id] = parsed.positionals;
   if (!chain2 || !address2 || !id || !UUID2.test(id) || parsed.positionals.length !== 2)
-    return usage4();
-  const idempotencyKey = idempotencyKeyOf(parsed.values, usage4);
+    return usage5();
+  const idempotencyKey = idempotencyKeyOf(parsed.values, usage5);
   if (typeof idempotencyKey === "number")
     return idempotencyKey;
   const apiKey = await requireKey(ctx);
@@ -97886,6 +100504,7 @@ async function keysWallets(args, ctx) {
 init_args();
 init_client();
 init_deps();
+import { writeFile as writeFileBytes } from "node:fs/promises";
 init_human_output();
 
 // src/lab.ts
@@ -98001,7 +100620,7 @@ function object4(value) {
 function text3(value) {
   return value === undefined || value === null ? "—" : terminalText(String(value));
 }
-function usage4(ctx, message) {
+function usage5(ctx, message) {
   writeUsageFailure(ctx.deps, message, ctx.json);
   return 2;
 }
@@ -98030,14 +100649,14 @@ async function client(ctx) {
   }
 }
 function failure3(answer2, ctx, statusRoute = false) {
-  const { refusal: refusal4 } = answer2;
-  if (ctx.json && refusal4.body !== undefined)
-    ctx.deps.stdout.write(`${JSON.stringify(refusal4.body)}
+  const { refusal: refusal5 } = answer2;
+  if (ctx.json && refusal5.body !== undefined)
+    ctx.deps.stdout.write(`${JSON.stringify(refusal5.body)}
 `);
   else {
-    const body = object4(refusal4.body);
-    const message = statusRoute && refusal4.status === 404 ? "the lab on this server predates `candle lab status`" : `${refusal4.message}${refusal4.status === 429 && body.resets_at ? ` Resets at ${text3(body.resets_at)}.` : ""}`;
-    writeLocalFailure(ctx.deps, { code: refusal4.code, message: terminalText(message) }, ctx.json);
+    const body = object4(refusal5.body);
+    const message = statusRoute && refusal5.status === 404 ? "the lab on this server predates `candle lab status`" : `${refusal5.message}${refusal5.status === 429 && body.resets_at ? ` Resets at ${text3(body.resets_at)}.` : ""}`;
+    writeLocalFailure(ctx.deps, { code: refusal5.code, message: terminalText(message) }, ctx.json);
   }
   return 1;
 }
@@ -98091,7 +100710,7 @@ function replayOutput(body, ctx) {
 async function labStatus(args, ctx) {
   const parsed = parseArgs(args, {});
   if ("error" in parsed || parsed.positionals.length)
-    return usage4(ctx, "Usage: candle lab status");
+    return usage5(ctx, "Usage: candle lab status");
   const connected = await client(ctx);
   if (!connected)
     return 1;
@@ -98135,7 +100754,7 @@ async function labReplay(args, ctx) {
     const action = args[0];
     const parsed2 = parseArgs(args.slice(1), {});
     if ("error" in parsed2 || parsed2.positionals.length !== 1)
-      return usage4(ctx, `Usage: candle lab replay ${action} <job-id>`);
+      return usage5(ctx, `Usage: candle lab replay ${action} <job-id>`);
     const connected2 = await client(ctx);
     if (!connected2)
       return 1;
@@ -98162,12 +100781,12 @@ async function labReplay(args, ctx) {
     pathFlags: ["--definition"]
   });
   if ("error" in parsed)
-    return usage4(ctx, `${parsed.error}
+    return usage5(ctx, `${parsed.error}
 ${REPLAY_USAGE}`);
   const v = parsed.values;
   const iso = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
   if (parsed.positionals.length || !v["--definition"] || !v["--from"] || !v["--to"] || !iso.test(v["--from"]) || !iso.test(v["--to"]) || !Number.isFinite(Date.parse(v["--from"])) || !Number.isFinite(Date.parse(v["--to"])) || Date.parse(v["--to"]) <= Date.parse(v["--from"]))
-    return usage4(ctx, REPLAY_USAGE);
+    return usage5(ctx, REPLAY_USAGE);
   let fee;
   let slippage;
   let assetIds;
@@ -98181,7 +100800,7 @@ ${REPLAY_USAGE}`);
       assetIds = ids.map((id) => numberFlag(id, 1, Number.MAX_SAFE_INTEGER, true));
     }
   } catch {
-    return usage4(ctx, `Costs must be integers from 0 to 1000 bps; asset ids must be 1–50 positive integers.
+    return usage5(ctx, `Costs must be integers from 0 to 1000 bps; asset ids must be 1–50 positive integers.
 ${REPLAY_USAGE}`);
   }
   let definition;
@@ -98192,7 +100811,7 @@ ${REPLAY_USAGE}`);
       throw new Error("Invalid definition");
     definition = value;
   } catch {
-    return usage4(ctx, "--definition must name a readable JSON object file, or - for JSON on stdin.");
+    return usage5(ctx, "--definition must name a readable JSON object file, or - for JSON on stdin.");
   }
   const connected = await client(ctx);
   if (!connected)
@@ -98225,7 +100844,7 @@ async function report(args, ctx, kind) {
   const parsed = parseArgs(args, { valueFlags: flags });
   const help2 = `Usage: candle lab ${kind} ${kind === "runners" ? "[--hours n] [--min-wallets n]" : "[--days n] [--min-n n]"}`;
   if ("error" in parsed || parsed.positionals.length)
-    return usage4(ctx, help2);
+    return usage5(ctx, help2);
   let q;
   try {
     q = kind === "runners" ? {
@@ -98236,7 +100855,7 @@ async function report(args, ctx, kind) {
       min_n: numberFlag(parsed.values["--min-n"], 1, 1000, true)
     };
   } catch {
-    return usage4(ctx, help2);
+    return usage5(ctx, help2);
   }
   const connected = await client(ctx);
   if (!connected)
@@ -98275,6 +100894,164 @@ async function report(args, ctx, kind) {
 }
 var labRunners = (args, ctx) => report(args, ctx, "runners");
 var labEdges = (args, ctx) => report(args, ctx, "edges");
+var EXPORT_USAGE = `Usage: candle lab export [--days 1-${HACC_EXPORT_MAX_DAYS2}] [--chain ${HACC_CHAINS2.join("|")}] ` + `[--pattern ${HACC_SIGNAL_PATTERNS2.join("|")}] [--source-kind <kind>] [--min-score <0-1>] ` + `[--format ${HACC_ALPHA_EXPORT_FORMATS2.join("|")}] [--alpha|--ledger] [--limit 1-${HACC_LEDGER_EXPORT_LIMIT_MAX2}] ` + "[--after-at <iso>] [--after-key <key>] [--out <path>]";
+async function labExport(args, ctx) {
+  const parsed = parseArgs(args, {
+    valueFlags: [
+      "--days",
+      "--chain",
+      "--pattern",
+      "--source-kind",
+      "--min-score",
+      "--format",
+      "--limit",
+      "--after-at",
+      "--after-key",
+      "--out"
+    ],
+    booleanFlags: ["--alpha", "--ledger"],
+    pathFlags: ["--out"]
+  });
+  if ("error" in parsed)
+    return usage5(ctx, `${parsed.error}
+${EXPORT_USAGE}`);
+  const v = parsed.values;
+  const alphaFlag = parsed.booleans.has("--alpha");
+  const ledgerFlag = parsed.booleans.has("--ledger");
+  if (alphaFlag && ledgerFlag)
+    return usage5(ctx, `Choose either --alpha or --ledger, not both.
+${EXPORT_USAGE}`);
+  const days = parseStrictInt(v["--days"], 1, HACC_EXPORT_MAX_DAYS2);
+  const chain2 = v["--chain"];
+  const pattern = v["--pattern"];
+  const minScore = parseStrictFloat(v["--min-score"], 0, 1);
+  const format = v["--format"];
+  const limit = parseStrictInt(v["--limit"], 1, HACC_LEDGER_EXPORT_LIMIT_MAX2);
+  const outPath = v["--out"];
+  if (parsed.positionals.length > 0 || days === null || chain2 !== undefined && !isHaccChain2(chain2) || pattern !== undefined && !isHaccSignalPattern2(pattern) || minScore === null || format !== undefined && !isHaccAlphaExportFormat2(format) || limit === null)
+    return usage5(ctx, EXPORT_USAGE);
+  const useAlpha = alphaFlag || !ledgerFlag && format !== undefined;
+  if (!useAlpha && format !== undefined) {
+    return usage5(ctx, `--format is only supported with --alpha exports.
+${EXPORT_USAGE}`);
+  }
+  if (useAlpha && (v["--after-at"] !== undefined || v["--after-key"] !== undefined)) {
+    return usage5(ctx, `--after-at and --after-key are only supported with --ledger exports.
+${EXPORT_USAGE}`);
+  }
+  const effectiveFormat = format ?? "ndjson";
+  if (useAlpha && effectiveFormat === "parquet" && !outPath) {
+    return usage5(ctx, `--format parquet writes binary bytes and requires --out <path>.
+${EXPORT_USAGE}`);
+  }
+  const hacc = await resolveHaccClient(ctx);
+  if (!hacc)
+    return 1;
+  try {
+    if (useAlpha) {
+      const res = await hacc.lab.alphaExport({
+        ...days !== undefined ? { days } : {},
+        format: effectiveFormat,
+        ...chain2 !== undefined ? { chain: chain2 } : {},
+        ...v["--source-kind"] ? { source_kind: v["--source-kind"] } : {},
+        ...pattern !== undefined ? { pattern } : {},
+        ...minScore !== undefined ? { min_score_1h: minScore } : {},
+        ...limit !== undefined ? { limit } : {}
+      });
+      if (effectiveFormat === "parquet") {
+        const bytes = await res.bytes();
+        await writeFileBytes(outPath, bytes);
+        if (ctx.json) {
+          ctx.deps.stdout.write(`${JSON.stringify({ ok: true, mode: "alpha", format: "parquet", path: outPath, bytes: bytes.byteLength })}
+`);
+        } else {
+          writeFields(ctx.deps, "stdout", [
+            ["Mode", "alpha"],
+            ["Format", "parquet"],
+            ["Path", terminalText(outPath)],
+            ["Bytes", String(bytes.byteLength)]
+          ], "Lab export");
+        }
+        return 0;
+      }
+      if (outPath) {
+        const raw2 = await res.text();
+        await ctx.deps.writeFile(outPath, raw2);
+        const rowCount = raw2.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).length;
+        if (ctx.json) {
+          ctx.deps.stdout.write(`${JSON.stringify({ ok: true, mode: "alpha", format: "ndjson", path: outPath, rows: rowCount, bytes: Buffer.byteLength(raw2, "utf8") })}
+`);
+        } else {
+          writeFields(ctx.deps, "stdout", [
+            ["Mode", "alpha"],
+            ["Format", "ndjson"],
+            ["Path", terminalText(outPath)],
+            ["Rows", String(rowCount)]
+          ], "Lab export");
+        }
+        return 0;
+      }
+      for await (const row2 of res.lines()) {
+        ctx.deps.stdout.write(`${JSON.stringify(row2)}
+`);
+      }
+      return 0;
+    }
+    const body = await hacc.lab.ledgerExport({
+      ...days !== undefined ? { days } : {},
+      ...limit !== undefined ? { limit } : {},
+      ...v["--after-at"] ? { after_at: v["--after-at"] } : {},
+      ...v["--after-key"] ? { after_key: v["--after-key"] } : {},
+      ...chain2 !== undefined ? { chain: chain2 } : {},
+      ...v["--source-kind"] ? { source_kind: v["--source-kind"] } : {},
+      ...pattern !== undefined ? { pattern } : {},
+      ...minScore !== undefined ? { min_score_1h: minScore } : {}
+    });
+    const rows = Array.isArray(body.rows) ? body.rows : [];
+    if (outPath) {
+      const serialized = `${JSON.stringify(body, null, 2)}
+`;
+      await ctx.deps.writeFile(outPath, serialized);
+      if (ctx.json) {
+        ctx.deps.stdout.write(`${JSON.stringify({
+          ok: true,
+          mode: "ledger",
+          path: outPath,
+          rows: rows.length,
+          truncated: body.truncated ?? false,
+          ...body.next_after_at !== undefined ? { next_after_at: body.next_after_at } : {},
+          ...body.next_after_key !== undefined ? { next_after_key: body.next_after_key } : {}
+        })}
+`);
+      } else {
+        writeFields(ctx.deps, "stdout", [
+          ["Mode", "ledger"],
+          ["Path", terminalText(outPath)],
+          ["Rows", String(rows.length)],
+          ["Truncated", body.truncated === true ? "yes" : "no"]
+        ], "Lab export");
+      }
+      return 0;
+    }
+    if (ctx.json) {
+      ctx.deps.stdout.write(`${JSON.stringify(body)}
+`);
+    } else {
+      writeFields(ctx.deps, "stdout", [
+        ["Days", text3(body.days)],
+        ["From", text3(body.from)],
+        ["To", text3(body.to)],
+        ["Rows", String(rows.length)],
+        ["Truncated", body.truncated === true ? "yes" : "no"],
+        ...body.next_after_at ? [["Next after_at", text3(body.next_after_at)]] : [],
+        ...body.next_after_key ? [["Next after_key", text3(body.next_after_key)]] : []
+      ], "Lab ledger export");
+    }
+    return 0;
+  } catch (err) {
+    return handleHaccFailure(ctx, err);
+  }
+}
 
 // src/commands/launch.ts
 init_zod();
@@ -99939,9 +102716,9 @@ async function embeddedLaunch(ctx, key, args) {
   });
   if (!result2.ok) {
     const raw2 = result2.raw;
-    const refusal4 = raw2?.error !== null && typeof raw2?.error === "object" ? raw2.error : undefined;
-    if (mayHaveLanded(refusal4?.stage))
-      return await settleUnconfirmedLaunch(ctx, flags, id, chain2, refusal4, result2.code, result2.message, {
+    const refusal5 = raw2?.error !== null && typeof raw2?.error === "object" ? raw2.error : undefined;
+    if (mayHaveLanded(refusal5?.stage))
+      return await settleUnconfirmedLaunch(ctx, flags, id, chain2, refusal5, result2.code, result2.message, {
         quote,
         used
       });
@@ -99960,10 +102737,10 @@ async function embeddedLaunch(ctx, key, args) {
   }
   return printed;
 }
-async function settleUnconfirmedLaunch(ctx, flags, id, chain2, refusal4, serverCode, serverMessage, shown) {
-  const stage = String(refusal4.stage);
-  const signature = typeof refusal4.signature === "string" && refusal4.signature ? refusal4.signature : undefined;
-  const mint = typeof refusal4.mint === "string" && refusal4.mint ? refusal4.mint : undefined;
+async function settleUnconfirmedLaunch(ctx, flags, id, chain2, refusal5, serverCode, serverMessage, shown) {
+  const stage = String(refusal5.stage);
+  const signature = typeof refusal5.signature === "string" && refusal5.signature ? refusal5.signature : undefined;
+  const mint = typeof refusal5.mint === "string" && refusal5.mint ? refusal5.mint : undefined;
   const details = {
     stage,
     ...serverCode ? { serverCode } : {},
@@ -100308,7 +103085,7 @@ function poolToken(value) {
 function matchesWallet(row2, name2) {
   return row2.id === name2 || row2.address === name2 || row2.label === name2;
 }
-function usage5(ctx, line) {
+function usage6(ctx, line) {
   writeUsageFailure(ctx.deps, line, ctx.json);
   return 2;
 }
@@ -100320,9 +103097,9 @@ async function lpPools(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--page"] });
   const page = Number(parsed && !("error" in parsed) ? parsed.values["--page"] ?? "1" : "1");
   if ("error" in parsed)
-    return usage5(ctx, parsed.error);
+    return usage6(ctx, parsed.error);
   if (parsed.positionals.length !== 1 || !Number.isSafeInteger(page) || page < 1)
-    return usage5(ctx, "Usage: candle lp pools <token> [--page <n>]");
+    return usage6(ctx, "Usage: candle lp pools <token> [--page <n>]");
   try {
     const token2 = poolToken(parsed.positionals[0]);
     const key = await tradingKey(ctx);
@@ -100359,9 +103136,9 @@ async function lpPools(args, ctx) {
 async function lpPositions(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--wallet"] });
   if ("error" in parsed)
-    return usage5(ctx, parsed.error);
+    return usage6(ctx, parsed.error);
   if (parsed.positionals.length !== 0)
-    return usage5(ctx, "Usage: candle lp positions [--wallet <tee>|embedded]");
+    return usage6(ctx, "Usage: candle lp positions [--wallet <tee>|embedded]");
   try {
     const key = await tradingKey(ctx);
     if (parsed.values["--wallet"] === EMBEDDED) {
@@ -100505,10 +103282,10 @@ async function runEmbeddedLp(ctx, plan) {
 async function lpStatus(args, ctx) {
   const parsed = parseArgs(args, {});
   if ("error" in parsed)
-    return usage5(ctx, parsed.error);
+    return usage6(ctx, parsed.error);
   const id = parsed.positionals[0];
   if (parsed.positionals.length !== 1 || !id || !validClientId(id))
-    return usage5(ctx, "Usage: candle lp status <clientTradeId>");
+    return usage6(ctx, "Usage: candle lp status <clientTradeId>");
   try {
     const key = await tradingKey(ctx);
     const read2 = await lpRequest(ctx, key, `/api/v1/agent/lp/operations/${encodeURIComponent(id)}`);
@@ -100685,12 +103462,12 @@ async function lpAdd(args, ctx) {
     booleanFlags: ["--yes"]
   });
   if ("error" in parsed)
-    return usage5(ctx, parsed.error);
+    return usage6(ctx, parsed.error);
   const flags = parsed.values;
   const id = flags["--client-trade-id"] ?? `lp-${randomUUID10()}`;
   const addUsage = "Usage: candle lp add <pool> --amount <decimal> <token> --wallet <tee>|embedded [--position <nft-mint>] [--slippage-bps 100] [--client-trade-id <id>] [--rpc-url <url>] [--yes]";
   if (parsed.positionals.length !== 2 || !flags["--amount"] || !flags["--wallet"] || !validClientId(id))
-    return usage5(ctx, addUsage);
+    return usage6(ctx, addUsage);
   try {
     const pool = solanaAddress(parsed.positionals[0], "The pool");
     const token2 = poolToken(parsed.positionals[1]);
@@ -100735,12 +103512,12 @@ async function lpRemove(args, ctx) {
     booleanFlags: ["--yes"]
   });
   if ("error" in parsed)
-    return usage5(ctx, parsed.error);
+    return usage6(ctx, parsed.error);
   const flags = parsed.values;
   const id = flags["--client-trade-id"] ?? `lp-${randomUUID10()}`;
   const percent2 = Number(flags["--percent"]);
   if (parsed.positionals.length !== 1 || !flags["--percent"] || !/^\d+(\.\d{1,2})?$/.test(flags["--percent"]) || !(percent2 > 0 && percent2 <= 100) || !validClientId(id))
-    return usage5(ctx, "Usage: candle lp remove <position> --percent <0.01-100> [--wallet <tee>|embedded] [--slippage-bps 100] [--client-trade-id <id>] [--rpc-url <url>] [--yes]");
+    return usage6(ctx, "Usage: candle lp remove <position> --percent <0.01-100> [--wallet <tee>|embedded] [--slippage-bps 100] [--client-trade-id <id>] [--rpc-url <url>] [--yes]");
   try {
     const position = solanaAddress(parsed.positionals[0], "The position");
     const slippageBps = slippageOf(flags["--slippage-bps"]);
@@ -100779,11 +103556,11 @@ async function lpClaim(args, ctx) {
     booleanFlags: ["--yes"]
   });
   if ("error" in parsed)
-    return usage5(ctx, parsed.error);
+    return usage6(ctx, parsed.error);
   const flags = parsed.values;
   const id = flags["--client-trade-id"] ?? `lp-${randomUUID10()}`;
   if (parsed.positionals.length !== 1 || !validClientId(id))
-    return usage5(ctx, "Usage: candle lp claim <position> [--wallet <tee>|embedded] [--client-trade-id <id>] [--rpc-url <url>] [--yes]");
+    return usage6(ctx, "Usage: candle lp claim <position> [--wallet <tee>|embedded] [--client-trade-id <id>] [--rpc-url <url>] [--yes]");
   try {
     const position = solanaAddress(parsed.positionals[0], "The position");
     const key = await tradingKey(ctx);
@@ -100932,7 +103709,12 @@ var MCP_TOOL_NAMES = [
   "candle_lab_edges",
   "candle_signal_scorecard",
   "candle_signal_records",
-  "candle_signal_record"
+  "candle_signal_record",
+  "candle_signals",
+  "candle_signal_catalog",
+  "candle_preflight",
+  "candle_market_intel",
+  "candle_lab_export"
 ];
 var READ_ONLY_TOOL_NAMES = [
   "candle_get_market",
@@ -101099,7 +103881,7 @@ class PerpsMarketError2 extends Error {
 function unavailable4() {
   throw new PerpsMarketError2("PERPS_UNAVAILABLE", "Hyperliquid market data is unavailable; retry shortly.");
 }
-function usage6(message) {
+function usage7(message) {
   throw new PerpsMarketError2("PERPS_USAGE", message);
 }
 function object5(value) {
@@ -101382,13 +104164,13 @@ function perpsCandleWindow2(opts, now) {
   const interval = opts.interval ?? "1h";
   const index = PERPS_CANDLE_INTERVALS2.indexOf(interval);
   if (index < 0)
-    return usage6(`interval must be one of ${PERPS_CANDLE_INTERVALS2.join(" ")}.`);
+    return usage7(`interval must be one of ${PERPS_CANDLE_INTERVALS2.join(" ")}.`);
   const count2 = bounded2(opts.count, 100, 1, 5000, "count");
   const raw2 = opts.end;
   const endTime = raw2 === undefined ? now : epoch2(raw2);
   const startTime = endTime - count2 * at2(INTERVAL_MS2, index);
   if (!Number.isSafeInteger(endTime) || endTime < 0 || endTime > now || startTime < 0)
-    return usage6("end must be an ISO 8601 time or epoch milliseconds, no later than now.");
+    return usage7("end must be an ISO 8601 time or epoch milliseconds, no later than now.");
   return { interval, count: count2, startTime, endTime };
 }
 function epoch2(raw2) {
@@ -101399,18 +104181,18 @@ var PERPS_FUNDING_HISTORY_MAX_ROWS2 = 500;
 function perpsFundingWindow2(opts, now) {
   const endTime = opts.end === undefined ? now : epoch2(opts.end);
   if (!Number.isSafeInteger(endTime) || endTime < 0 || endTime > now)
-    return usage6("end must be an ISO 8601 time or epoch milliseconds, no later than now.");
+    return usage7("end must be an ISO 8601 time or epoch milliseconds, no later than now.");
   const startTime = opts.start === undefined ? endTime - 86400000 : epoch2(opts.start);
   if (!Number.isSafeInteger(startTime) || startTime < 0 || startTime > endTime)
-    return usage6("start must be an ISO 8601 time or epoch milliseconds, no later than end.");
+    return usage7("start must be an ISO 8601 time or epoch milliseconds, no later than end.");
   if (endTime - startTime > PERPS_FUNDING_HISTORY_MAX_MS2)
-    return usage6("start must be at most 30 days before end.");
+    return usage7("start must be at most 30 days before end.");
   return { startTime, endTime };
 }
 function bounded2(value, fallback, min, max, name2) {
   const n = value ?? fallback;
   if (!Number.isInteger(n) || n < min || n > max)
-    return usage6(`${name2} must be an integer from ${min} to ${max}.`);
+    return usage7(`${name2} must be an integer from ${min} to ${max}.`);
   return n;
 }
 function parsePerpsFundingHistory2(value, coin, window) {
@@ -101644,11 +104426,11 @@ class PerpsMarketReader2 {
     this.key();
     const sort = opts.sort ?? "volume";
     if (!["volume", "oi", "funding", "change", "name"].includes(sort))
-      return usage6("sort must be volume, oi, funding, change or name.");
+      return usage7("sort must be volume, oi, funding, change or name.");
     const limit = opts.limit === undefined ? undefined : bounded2(opts.limit, 500, 1, 500, "limit");
     const dexFilter = opts.dex === "all" ? "all" : parsePerpsDex2(opts.dex);
     if (dexFilter === null)
-      return usage6("dex must be a builder dex name such as xyz, or all.");
+      return usage7("dex must be a builder dex name such as xyz, or all.");
     const main = dexFilter === "" || dexFilter === "all";
     const [config, core, extras] = await Promise.all([this.config(), main ? this.core() : null, this.extras()]);
     const listed = [];
@@ -102570,9 +105352,9 @@ function verifyPerpsBuild2(build, opts) {
       if (shapeRefusal)
         return { ok: false, reason: shapeRefusal };
       if (type === "order") {
-        const refusal4 = checkBuilderField2(action, opts.builder);
-        if (refusal4)
-          return { ok: false, reason: refusal4 };
+        const refusal5 = checkBuilderField2(action, opts.builder);
+        if (refusal5)
+          return { ok: false, reason: refusal5 };
       } else if ("builder" in action) {
         return { ok: false, reason: `a ${type} action carries no builder` };
       }
@@ -103430,16 +106212,16 @@ function perpsRiskProblem2(t) {
   return null;
 }
 function perpsRiskFromLimits2(body) {
-  const record6 = isRecord3(body) ? body : {};
+  const record6 = isRecord5(body) ? body : {};
   const reported = "perpsRisk" in record6 || "perpsRiskEffective" in record6;
-  const stored = isRecord3(record6.perpsRisk) ? pickSettings2(record6.perpsRisk) : null;
+  const stored = isRecord5(record6.perpsRisk) ? pickSettings2(record6.perpsRisk) : null;
   if (!reported)
     return {
       thresholds: { ...HYPERLIQUID_RISK_DEFAULTS2, source: "defaults (server did not report)" },
       stored,
       unifiedAccounts: record6.unifiedAccounts === true
     };
-  const effective = isRecord3(record6.perpsRiskEffective) ? effectivePerpsRisk2(pickSettings2(record6.perpsRiskEffective)) : effectivePerpsRisk2(stored);
+  const effective = isRecord5(record6.perpsRiskEffective) ? effectivePerpsRisk2(pickSettings2(record6.perpsRiskEffective)) : effectivePerpsRisk2(stored);
   if (perpsRiskProblem2(effective) !== null)
     return {
       thresholds: { ...HYPERLIQUID_RISK_DEFAULTS2, source: "defaults (server did not report)" },
@@ -103731,10 +106513,10 @@ function unifiedHeadroom2(driver) {
 }
 function parseUnifiedSpotBalances2(body) {
   const bad = (what) => new HyperliquidReadError2(`Unexpected spotClearinghouseState shape (${what})`);
-  if (!isRecord3(body) || !Array.isArray(body.balances))
+  if (!isRecord5(body) || !Array.isArray(body.balances))
     throw bad("balances");
   return body.balances.map((entry2) => {
-    if (!isRecord3(entry2) || typeof entry2.coin !== "string" || entry2.coin === "")
+    if (!isRecord5(entry2) || typeof entry2.coin !== "string" || entry2.coin === "")
       throw bad("entry");
     if (!isDecString2(entry2.total) || !isDecString2(entry2.hold))
       throw bad("entry amount");
@@ -103764,7 +106546,7 @@ async function readHyperliquidDexCollaterals2(fetcher, network2, opts = {}) {
   const names = dexs.flatMap((dex, index) => {
     if (dex === null && index === 0)
       return [];
-    if (!isRecord3(dex) || typeof dex.name !== "string" || !/^[A-Za-z0-9]{1,16}$/.test(dex.name))
+    if (!isRecord5(dex) || typeof dex.name !== "string" || !/^[A-Za-z0-9]{1,16}$/.test(dex.name))
       throw bad("perpDexs entry");
     return [dex.name];
   });
@@ -103773,9 +106555,9 @@ async function readHyperliquidDexCollaterals2(fetcher, network2, opts = {}) {
   return ["", ...names].map((name2, index) => {
     const entry2 = metas[index];
     const meta = Array.isArray(entry2) ? entry2[0] : entry2;
-    if (!isRecord3(meta) || !Number.isSafeInteger(meta.collateralToken) || meta.collateralToken < 0 || !Array.isArray(meta.universe))
+    if (!isRecord5(meta) || !Number.isSafeInteger(meta.collateralToken) || meta.collateralToken < 0 || !Array.isArray(meta.universe))
       throw bad("missing collateral metadata");
-    if (name2 !== "" && !meta.universe.every((asset) => isRecord3(asset) && typeof asset.name === "string" && asset.name.startsWith(`${name2}:`)))
+    if (name2 !== "" && !meta.universe.every((asset) => isRecord5(asset) && typeof asset.name === "string" && asset.name.startsWith(`${name2}:`)))
       throw bad("ordering mismatch");
     return { name: name2, index, collateralToken: meta.collateralToken };
   });
@@ -103788,16 +106570,16 @@ async function readHyperliquidDexMarkets2(fetcher, network2, dex, opts = {}) {
   if (!Array.isArray(body) || body.length !== 2)
     throw new HyperliquidReadError2("Unexpected metaAndAssetCtxs shape");
   const [meta, ctxs] = body;
-  if (!isRecord3(meta) || !Array.isArray(meta.universe) || !Array.isArray(ctxs) || meta.universe.length !== ctxs.length)
+  if (!isRecord5(meta) || !Array.isArray(meta.universe) || !Array.isArray(ctxs) || meta.universe.length !== ctxs.length)
     throw new HyperliquidReadError2("Unexpected metaAndAssetCtxs shape");
   return { universe: meta.universe, ctxs };
 }
 function parseClearinghouse2(body) {
   const bad = (what) => new HyperliquidReadError2(`Unexpected clearinghouseState shape (${what})`);
-  if (!isRecord3(body))
+  if (!isRecord5(body))
     throw bad("not an object");
   const summary = (value, name2) => {
-    if (!isRecord3(value) || !isDecString2(value.accountValue) || !isDecString2(value.totalMarginUsed))
+    if (!isRecord5(value) || !isDecString2(value.accountValue) || !isDecString2(value.totalMarginUsed))
       throw bad(name2);
     return { accountValue: value.accountValue, totalMarginUsed: value.totalMarginUsed };
   };
@@ -103810,19 +106592,19 @@ function parseClearinghouse2(body) {
   if (!Array.isArray(body.assetPositions))
     throw bad("assetPositions");
   const positions = body.assetPositions.map((entry2) => {
-    const p = isRecord3(entry2) ? entry2.position : undefined;
-    if (!isRecord3(p) || typeof p.coin !== "string" || p.coin === "")
+    const p = isRecord5(entry2) ? entry2.position : undefined;
+    if (!isRecord5(p) || typeof p.coin !== "string" || p.coin === "")
       throw bad("position");
     for (const field of ["szi", "entryPx", "positionValue", "unrealizedPnl", "returnOnEquity", "marginUsed"])
       if (!isDecString2(p[field]))
         throw bad(`position ${field}`);
     const leverage = p.leverage;
-    if (!isRecord3(leverage) || typeof leverage.type !== "string" || typeof leverage.value !== "number")
+    if (!isRecord5(leverage) || typeof leverage.type !== "string" || typeof leverage.value !== "number")
       throw bad("position leverage");
     if (p.liquidationPx !== null && p.liquidationPx !== undefined && !isDecString2(p.liquidationPx))
       throw bad("position liquidationPx");
     const funding = p.cumFunding;
-    if (!isRecord3(funding) || !isDecString2(funding.sinceOpen))
+    if (!isRecord5(funding) || !isDecString2(funding.sinceOpen))
       throw bad("position cumFunding");
     return {
       coin: p.coin,
@@ -104088,7 +106870,7 @@ function summarizePerpsRecent2(fills, funding, window) {
   let fillCount = 0;
   let fundingCount = 0;
   for (const row2 of fills) {
-    if (!isRecord3(row2))
+    if (!isRecord5(row2))
       throw new HyperliquidReadError2("Unexpected fill row");
     if (!isMainPerpCoin2(row2.coin))
       continue;
@@ -104101,8 +106883,8 @@ function summarizePerpsRecent2(fills, funding, window) {
     fillCount++;
   }
   for (const row2 of funding) {
-    const delta = isRecord3(row2) ? row2.delta : undefined;
-    if (!isRecord3(delta))
+    const delta = isRecord5(row2) ? row2.delta : undefined;
+    if (!isRecord5(delta))
       throw new HyperliquidReadError2("Unexpected funding row");
     if (delta.type !== "funding" || !isMainPerpCoin2(delta.coin))
       continue;
@@ -104434,11 +107216,11 @@ function ratioNumber2(num, den) {
   const micro = num * 1000000000000n / den;
   return Number(micro) / 1000000000000;
 }
-function isRecord3(value) {
+function isRecord5(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function isParsedClearinghouse2(value) {
-  return isRecord3(value) && Array.isArray(value.positions) && !("assetPositions" in value);
+  return isRecord5(value) && Array.isArray(value.positions) && !("assetPositions" in value);
 }
 
 // src/commands/perps-risk.ts
@@ -104449,7 +107231,7 @@ init_usd();
 init_keys();
 init_swap();
 init_tee_rebind();
-function usage7(ctx, line) {
+function usage8(ctx, line) {
   writeUsageFailure(ctx.deps, line, ctx.json);
   return 2;
 }
@@ -104694,9 +107476,9 @@ function writeRiskText(ctx, report2) {
 async function perpsRisk(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--wallet"] });
   if ("error" in parsed)
-    return usage7(ctx, parsed.error);
+    return usage8(ctx, parsed.error);
   if (parsed.positionals.length !== 0)
-    return usage7(ctx, "Usage: candle perps risk [--wallet <tee>] [--json]");
+    return usage8(ctx, "Usage: candle perps risk [--wallet <tee>] [--json]");
   try {
     const key = await tradingKey(ctx);
     const { row: row2 } = await perpsWallet(ctx, key, parsed.values["--wallet"]);
@@ -104746,13 +107528,13 @@ function parseSince(value, now) {
 async function perpsAccount(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--wallet", "--since"] });
   if ("error" in parsed)
-    return usage7(ctx, parsed.error);
+    return usage8(ctx, parsed.error);
   if (parsed.positionals.length !== 0)
-    return usage7(ctx, "Usage: candle perps account [--wallet <tee>] [--since <30m|24h|7d|ISO>] [--json]");
+    return usage8(ctx, "Usage: candle perps account [--wallet <tee>] [--since <30m|24h|7d|ISO>] [--json]");
   const now = ctx.deps.now();
   const startTime = parseSince(parsed.values["--since"] ?? "24h", now);
   if (typeof startTime === "string")
-    return usage7(ctx, startTime);
+    return usage8(ctx, startTime);
   try {
     const key = await tradingKey(ctx);
     const { row: row2 } = await perpsWallet(ctx, key, parsed.values["--wallet"]);
@@ -104860,15 +107642,15 @@ async function perpsWatch(args, ctx) {
     booleanFlags: ["--once-level-change"]
   });
   if ("error" in parsed)
-    return usage7(ctx, parsed.error);
+    return usage8(ctx, parsed.error);
   if (parsed.positionals.length !== 0)
-    return usage7(ctx, WATCH_USAGE);
+    return usage8(ctx, WATCH_USAGE);
   const interval = Number(parsed.values["--interval"] ?? "10");
   if (!Number.isInteger(interval) || interval * 1000 < PERPS_WATCH_MIN_INTERVAL_MS || interval * 1000 > PERPS_WATCH_MAX_INTERVAL_MS)
-    return usage7(ctx, "--interval is a whole number of seconds from 5 to 300.");
+    return usage8(ctx, "--interval is a whole number of seconds from 5 to 300.");
   const heartbeat = Number(parsed.values["--heartbeat"] ?? String(PERPS_WATCH_DEFAULT_HEARTBEAT_MS / 1000));
   if (!Number.isInteger(heartbeat) || heartbeat < 0 || heartbeat > 86400)
-    return usage7(ctx, "--heartbeat is a whole number of seconds (0 turns heartbeats off).");
+    return usage8(ctx, "--heartbeat is a whole number of seconds (0 turns heartbeats off).");
   const onWarn = parsed.values["--on-warn"];
   const onCritical = parsed.values["--on-critical"];
   const out = ctx.deps.stdout;
@@ -104958,9 +107740,9 @@ async function perpsThresholds(args, ctx) {
     return thresholdsWrite(verb, rest, ctx);
   const parsed = parseArgs(args, { valueFlags: ["--key"] });
   if ("error" in parsed)
-    return usage7(ctx, parsed.error);
+    return usage8(ctx, parsed.error);
   if (parsed.positionals.length !== 0)
-    return usage7(ctx, THRESHOLDS_USAGE);
+    return usage8(ctx, THRESHOLDS_USAGE);
   const target = parsed.values["--key"];
   if (target !== undefined && target !== "self")
     return thresholdsShowOwner(target, ctx);
@@ -105053,9 +107835,9 @@ async function thresholdsShowOwner(target, ctx) {
 async function thresholdsWrite(verb, args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--key", ...verb === "set" ? Object.keys(SET_FLAGS) : []] });
   if ("error" in parsed)
-    return usage7(ctx, parsed.error);
+    return usage8(ctx, parsed.error);
   if (parsed.positionals.length !== 0)
-    return usage7(ctx, THRESHOLDS_USAGE);
+    return usage8(ctx, THRESHOLDS_USAGE);
   let body;
   if (verb === "clear")
     body = { perpsRisk: null };
@@ -105067,11 +107849,11 @@ async function thresholdsWrite(verb, args, ctx) {
         continue;
       const bps2 = thresholdBps(raw2, spec.kind);
       if (bps2 === null)
-        return usage7(ctx, `${flag} takes ${spec.kind === "pct" ? "a percentage such as 17 or 17.5" : "a ratio such as 0.6"}, not ${raw2}.`);
+        return usage8(ctx, `${flag} takes ${spec.kind === "pct" ? "a percentage such as 17 or 17.5" : "a ratio such as 0.6"}, not ${raw2}.`);
       fields2[spec.field] = bps2;
     }
     if (Object.keys(fields2).length === 0)
-      return usage7(ctx, `Name at least one threshold. ${THRESHOLDS_USAGE}`);
+      return usage8(ctx, `Name at least one threshold. ${THRESHOLDS_USAGE}`);
     body = { perpsRisk: fields2 };
   }
   const target = parsed.values["--key"] ?? "self";
@@ -105150,7 +107932,7 @@ init_swap();
 var PERPS_SCOPE = "perps:write";
 var DEC_RE3 = /^(0|[1-9][0-9]*)(\.[0-9]+)?$/;
 var CLOID_RE2 = /^0x[0-9a-fA-F]{32}$/;
-function usage8(ctx, line) {
+function usage9(ctx, line) {
   writeUsageFailure(ctx.deps, line, ctx.json);
   return 2;
 }
@@ -105566,9 +108348,9 @@ async function afterConfirmed(ctx, key, net, wallet3, build, method, body, excha
 async function perpsSetup(args, ctx) {
   const parsed = parseArgs(args, WRITE_FLAGS);
   if ("error" in parsed)
-    return usage8(ctx, parsed.error);
+    return usage9(ctx, parsed.error);
   if (parsed.positionals.length !== 0)
-    return usage8(ctx, "Usage: candle perps setup [--wallet <tee|embedded>] [--yes]");
+    return usage9(ctx, "Usage: candle perps setup [--wallet <tee|embedded>] [--yes]");
   try {
     return await runPerpsWrite(ctx, {
       path: "/api/v1/agent/perps/setup",
@@ -105593,31 +108375,31 @@ async function perpsOpen(args, ctx) {
     booleanFlags: ["--yes", "--no-submit", "--sign-only", "--hide"]
   });
   if ("error" in parsed)
-    return usage8(ctx, parsed.error);
+    return usage9(ctx, parsed.error);
   const [coin, side, size] = parsed.positionals;
   if (parsed.positionals.length !== 3 || !coin || !side || !size)
-    return usage8(ctx, OPEN_USAGE);
+    return usage9(ctx, OPEN_USAGE);
   if (side !== "long" && side !== "short")
-    return usage8(ctx, OPEN_USAGE);
+    return usage9(ctx, OPEN_USAGE);
   if (!DEC_RE3.test(size))
-    return usage8(ctx, "The size must be a plain decimal, e.g. 0.01.");
+    return usage9(ctx, "The size must be a plain decimal, e.g. 0.01.");
   const { values } = parsed;
   for (const flag of ["--price", "--tp", "--sl"]) {
     const value = values[flag];
     if (value !== undefined && !DEC_RE3.test(value))
-      return usage8(ctx, `${flag} must be a plain decimal.`);
+      return usage9(ctx, `${flag} must be a plain decimal.`);
   }
   const tif = values["--tif"];
   if (tif !== undefined && !["Gtc", "Alo", "Ioc"].includes(tif))
-    return usage8(ctx, "--tif must be Gtc, Alo or Ioc.");
+    return usage9(ctx, "--tif must be Gtc, Alo or Ioc.");
   if (tif !== undefined && tif !== "Ioc" && values["--price"] === undefined)
-    return usage8(ctx, "--tif Gtc or Alo needs --price.");
+    return usage9(ctx, "--tif Gtc or Alo needs --price.");
   const slippageBps = slippage(values["--slippage-bps"]);
   if (slippageBps === null)
-    return usage8(ctx, "--slippage-bps must be a whole number of at least 1.");
+    return usage9(ctx, "--slippage-bps must be a whole number of at least 1.");
   const clientId2 = clientIdFlag(values["--client-id"]);
   if (clientId2 === null)
-    return usage8(ctx, CLIENT_ID_USAGE);
+    return usage9(ctx, CLIENT_ID_USAGE);
   const body = {
     coin,
     side,
@@ -105643,24 +108425,24 @@ async function perpsClose(args, ctx) {
     booleanFlags: ["--yes", "--no-submit", "--sign-only", "--hide"]
   });
   if ("error" in parsed)
-    return usage8(ctx, parsed.error);
+    return usage9(ctx, parsed.error);
   const [coin] = parsed.positionals;
   if (parsed.positionals.length !== 1 || !coin)
-    return usage8(ctx, "Usage: candle perps close <coin> [--size <n> | --pct <1-100>] [--slippage-bps <n>] [--client-id <0x+32 hex>] [--hide] [--wallet <tee|embedded>] [--yes]");
+    return usage9(ctx, "Usage: candle perps close <coin> [--size <n> | --pct <1-100>] [--slippage-bps <n>] [--client-id <0x+32 hex>] [--hide] [--wallet <tee|embedded>] [--yes]");
   const size = parsed.values["--size"];
   if (size !== undefined && !DEC_RE3.test(size))
-    return usage8(ctx, "--size must be a plain decimal.");
+    return usage9(ctx, "--size must be a plain decimal.");
   const pct4 = parsed.values["--pct"];
   if (pct4 !== undefined && hyperliquidClosePct2(pct4) === null)
-    return usage8(ctx, "--pct must be above 0 and at most 100, with at most 4 decimals.");
+    return usage9(ctx, "--pct must be above 0 and at most 100, with at most 4 decimals.");
   if (pct4 !== undefined && size !== undefined)
-    return usage8(ctx, "Give --size or --pct, not both.");
+    return usage9(ctx, "Give --size or --pct, not both.");
   const slippageBps = slippage(parsed.values["--slippage-bps"]);
   if (slippageBps === null)
-    return usage8(ctx, "--slippage-bps must be a whole number of at least 1.");
+    return usage9(ctx, "--slippage-bps must be a whole number of at least 1.");
   const clientId2 = clientIdFlag(parsed.values["--client-id"]);
   if (clientId2 === null)
-    return usage8(ctx, CLIENT_ID_USAGE);
+    return usage9(ctx, CLIENT_ID_USAGE);
   const body = {
     coin,
     ...clientId2 !== undefined ? { clientId: clientId2 } : {},
@@ -105682,10 +108464,10 @@ async function perpsClose(args, ctx) {
 async function perpsCancel(args, ctx) {
   const parsed = parseArgs(args, WRITE_FLAGS);
   if ("error" in parsed)
-    return usage8(ctx, parsed.error);
+    return usage9(ctx, parsed.error);
   const [cloid] = parsed.positionals;
   if (parsed.positionals.length !== 1 || !cloid || !CLOID_RE2.test(cloid))
-    return usage8(ctx, "Usage: candle perps cancel <cloid> [--wallet <tee|embedded>] [--yes]  (cloid: 0x + 32 hex)");
+    return usage9(ctx, "Usage: candle perps cancel <cloid> [--wallet <tee|embedded>] [--yes]  (cloid: 0x + 32 hex)");
   try {
     return await runPerpsWrite(ctx, {
       path: "/api/v1/agent/perps/cancel",
@@ -105702,11 +108484,11 @@ async function perpsLeverage(args, ctx) {
     booleanFlags: ["--yes", "--no-submit", "--sign-only", "--isolated"]
   });
   if ("error" in parsed)
-    return usage8(ctx, parsed.error);
+    return usage9(ctx, parsed.error);
   const [coin, leverage] = parsed.positionals;
   const n = Number(leverage);
   if (parsed.positionals.length !== 2 || !coin || !Number.isInteger(n) || n < 1)
-    return usage8(ctx, "Usage: candle perps leverage <coin> <x> [--isolated] [--wallet <tee|embedded>] [--yes]");
+    return usage9(ctx, "Usage: candle perps leverage <coin> <x> [--isolated] [--wallet <tee|embedded>] [--yes]");
   try {
     return await runPerpsWrite(ctx, {
       path: "/api/v1/agent/perps/leverage",
@@ -105727,9 +108509,9 @@ function formatUsdcMicros(value) {
 async function perpsPositions(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--wallet"] });
   if ("error" in parsed)
-    return usage8(ctx, parsed.error);
+    return usage9(ctx, parsed.error);
   if (parsed.positionals.length !== 0)
-    return usage8(ctx, "Usage: candle perps positions [--wallet <tee|embedded>]");
+    return usage9(ctx, "Usage: candle perps positions [--wallet <tee|embedded>]");
   try {
     const key = await tradingKey(ctx);
     const { row: row2 } = await perpsWallet(ctx, key, parsed.values["--wallet"]);
@@ -105765,9 +108547,9 @@ async function perpsPositions(args, ctx) {
 async function perpsActivity(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--wallet"] });
   if ("error" in parsed)
-    return usage8(ctx, parsed.error);
+    return usage9(ctx, parsed.error);
   if (parsed.positionals.length !== 0)
-    return usage8(ctx, "Usage: candle perps activity [--wallet <tee|embedded>]");
+    return usage9(ctx, "Usage: candle perps activity [--wallet <tee|embedded>]");
   try {
     const key = await tradingKey(ctx);
     const { row: row2 } = await perpsWallet(ctx, key, parsed.values["--wallet"]);
@@ -105815,10 +108597,10 @@ async function perpsActivity(args, ctx) {
 async function perpsOrders(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--wallet", "--limit"] });
   if ("error" in parsed)
-    return usage8(ctx, parsed.error);
+    return usage9(ctx, parsed.error);
   const limit = parsed.values["--limit"];
   if (parsed.positionals.length !== 0 || limit !== undefined && !/^[1-9][0-9]{0,2}$/.test(limit))
-    return usage8(ctx, "Usage: candle perps orders [--wallet <tee|embedded>] [--limit <n>]");
+    return usage9(ctx, "Usage: candle perps orders [--wallet <tee|embedded>] [--limit <n>]");
   try {
     const key = await tradingKey(ctx);
     const { row: row2 } = await perpsWallet(ctx, key, parsed.values["--wallet"]);
@@ -105871,21 +108653,21 @@ async function perpsHistory(kind, args, ctx) {
   const usageLine = `Usage: candle perps ${kind} [--wallet <tee|embedded>] [--start-time <ms>] [--end-time <ms>] [--limit <n>] [--cursor <cursor>]`;
   const parsed = parseArgs(args, HISTORY_FLAGS);
   if ("error" in parsed)
-    return usage8(ctx, parsed.error);
+    return usage9(ctx, parsed.error);
   if (parsed.positionals.length !== 0)
-    return usage8(ctx, usageLine);
+    return usage9(ctx, usageLine);
   const { values } = parsed;
   const startTime = epochMs2(values["--start-time"]);
   const endTime = epochMs2(values["--end-time"]);
   if (startTime === null || endTime === null)
-    return usage8(ctx, "--start-time and --end-time are epoch milliseconds, e.g. 1790000000000.");
+    return usage9(ctx, "--start-time and --end-time are epoch milliseconds, e.g. 1790000000000.");
   const max = PERPS_HISTORY_MAX_LIMIT2[kind];
   const limitRaw = values["--limit"];
   const limit = limitRaw === undefined ? undefined : Number(limitRaw);
   if (limit !== undefined && (!/^[0-9]{1,4}$/.test(limitRaw) || limit < 1 || limit > max))
-    return usage8(ctx, `--limit must be a whole number from 1 to ${max}.`);
+    return usage9(ctx, `--limit must be a whole number from 1 to ${max}.`);
   if (startTime !== undefined && endTime !== undefined && startTime > endTime)
-    return usage8(ctx, "--start-time must not be after --end-time.");
+    return usage9(ctx, "--start-time must not be after --end-time.");
   const cursor = values["--cursor"];
   try {
     const key = await tradingKey(ctx);
@@ -105914,7 +108696,7 @@ async function perpsHistory(kind, args, ctx) {
   } catch (error) {
     if (error instanceof PerpsHistoryError2) {
       if (error.code === "VALIDATION_FAILED")
-        return usage8(ctx, error.message);
+        return usage9(ctx, error.message);
       return tradingFailure(ctx, new TradingError(error.code, error.message, {
         suggestion: error.extra.retryAfterMs !== undefined ? `Retry after ${Math.ceil(error.extra.retryAfterMs / 1000)}s with the same command${cursor ? " and --cursor" : ""}.` : `Retry shortly with the same command${cursor ? " and --cursor" : ""}.`
       }));
@@ -105980,7 +108762,7 @@ async function perpsDepositStatus(ctx, id) {
 async function perpsDeposit(args, ctx) {
   if (args[0] === "status") {
     if (args.length !== 2 || !DEPOSIT_ID_RE.test(args[1]))
-      return usage8(ctx, DEPOSIT_USAGE);
+      return usage9(ctx, DEPOSIT_USAGE);
     try {
       return await perpsDepositStatus(ctx, args[1]);
     } catch (error) {
@@ -105992,17 +108774,17 @@ async function perpsDeposit(args, ctx) {
     booleanFlags: ["--yes", "--no-submit"]
   });
   if ("error" in parsed)
-    return usage8(ctx, parsed.error);
+    return usage9(ctx, parsed.error);
   const [amount, asset] = parsed.positionals;
   if (parsed.positionals.length !== 2 || !amount || !DEC_RE3.test(amount) || !isDepositAsset(asset))
-    return usage8(ctx, DEPOSIT_USAGE);
+    return usage9(ctx, DEPOSIT_USAGE);
   const { values } = parsed;
   const id = values["--id"] ?? `deposit-${randomUUID11()}`;
   if (!DEPOSIT_ID_RE.test(id))
-    return usage8(ctx, "--id must be 1 to 128 letters, digits, '.', '_', ':' or '-'.");
+    return usage9(ctx, "--id must be 1 to 128 letters, digits, '.', '_', ':' or '-'.");
   const slippageBps = Number(values["--slippage-bps"] ?? "100");
   if (!Number.isInteger(slippageBps) || slippageBps < 1 || slippageBps > 1000)
-    return usage8(ctx, "--slippage-bps must be a whole number from 1 to 1000.");
+    return usage9(ctx, "--slippage-bps must be a whole number from 1 to 1000.");
   const origin = BRIDGE_ASSETS[asset].chain;
   try {
     const key = await tradingKey(ctx);
@@ -106682,7 +109464,7 @@ init_tee_rebind();
 var DEC_RE4 = /^(0|[1-9][0-9]*)(\.[0-9]+)?$/;
 var USD_RE = /^(0|[1-9][0-9]*)(\.[0-9]{1,6})?$/;
 var WRITE_BOOLEANS = ["--yes", "--no-submit", "--sign-only"];
-function usage9(ctx, line) {
+function usage10(ctx, line) {
   writeUsageFailure(ctx.deps, line, ctx.json);
   return 2;
 }
@@ -106693,19 +109475,19 @@ async function perpsModify(args, ctx) {
     booleanFlags: [...WRITE_BOOLEANS, "--hide"]
   });
   if ("error" in parsed)
-    return usage9(ctx, parsed.error);
+    return usage10(ctx, parsed.error);
   const { values } = parsed;
   const cloid = values["--cloid"]?.toLowerCase();
   if (parsed.positionals.length !== 0 || cloid === undefined || !HYPERLIQUID_CLOID_RE2.test(cloid))
-    return usage9(ctx, MODIFY_USAGE);
+    return usage10(ctx, MODIFY_USAGE);
   if (values["--price"] === undefined && values["--size"] === undefined)
-    return usage9(ctx, "Give --price, --size, or both.");
+    return usage10(ctx, "Give --price, --size, or both.");
   for (const flag of ["--price", "--size"])
     if (values[flag] !== undefined && !DEC_RE4.test(values[flag]))
-      return usage9(ctx, `${flag} must be a plain decimal.`);
+      return usage10(ctx, `${flag} must be a plain decimal.`);
   const slippageBps = slippage(values["--slippage-bps"]);
   if (slippageBps === null)
-    return usage9(ctx, "--slippage-bps must be a whole number of at least 1.");
+    return usage10(ctx, "--slippage-bps must be a whole number of at least 1.");
   const body = {
     cloid,
     ...values["--price"] !== undefined ? { price: values["--price"] } : {},
@@ -106731,21 +109513,21 @@ async function perpsMargin(args, ctx) {
     booleanFlags: WRITE_BOOLEANS
   });
   if ("error" in parsed)
-    return usage9(ctx, parsed.error);
+    return usage10(ctx, parsed.error);
   const [coin] = parsed.positionals;
   const { values } = parsed;
   if (parsed.positionals.length !== 1 || !coin)
-    return usage9(ctx, MARGIN_USAGE);
+    return usage10(ctx, MARGIN_USAGE);
   const amount = values["--amount"];
   const mode = values["--mode"];
   if (amount === undefined === (mode === undefined))
-    return usage9(ctx, `Give --amount or --mode, not both. ${MARGIN_USAGE}`);
+    return usage10(ctx, `Give --amount or --mode, not both. ${MARGIN_USAGE}`);
   try {
     if (amount !== undefined) {
       if (values["--leverage"] !== undefined)
-        return usage9(ctx, "--leverage goes with --mode.");
+        return usage10(ctx, "--leverage goes with --mode.");
       if (!USD_RE.test(amount) || /^0+(\.0+)?$/.test(amount))
-        return usage9(ctx, "--amount must be a positive USD amount with at most 6 decimals.");
+        return usage10(ctx, "--amount must be a positive USD amount with at most 6 decimals.");
       return await runPerpsWrite(ctx, {
         path: "/api/v1/agent/perps/margin",
         body: { coin, amount },
@@ -106754,11 +109536,11 @@ async function perpsMargin(args, ctx) {
       });
     }
     if (mode !== "cross" && mode !== "isolated")
-      return usage9(ctx, "--mode must be cross or isolated.");
+      return usage10(ctx, "--mode must be cross or isolated.");
     const raw2 = values["--leverage"];
     const leverage = raw2 === undefined ? undefined : Number(raw2);
     if (leverage !== undefined && (!/^[1-9][0-9]{0,2}$/.test(raw2) || !Number.isInteger(leverage)))
-      return usage9(ctx, "--leverage must be a whole number of at least 1.");
+      return usage10(ctx, "--leverage must be a whole number of at least 1.");
     return await runPerpsWrite(ctx, {
       path: "/api/v1/agent/perps/leverage",
       body: { coin, mode, ...leverage !== undefined ? { leverage } : {} },
@@ -106773,13 +109555,13 @@ var SCHEDULE_USAGE = "Usage: candle perps schedule-cancel <seconds> | candle per
 async function perpsScheduleCancel(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--wallet"], booleanFlags: [...WRITE_BOOLEANS, "--clear"] });
   if ("error" in parsed)
-    return usage9(ctx, parsed.error);
+    return usage10(ctx, parsed.error);
   const clear = parsed.booleans.has("--clear");
   const [seconds] = parsed.positionals;
   if (clear ? parsed.positionals.length !== 0 : parsed.positionals.length !== 1)
-    return usage9(ctx, SCHEDULE_USAGE);
+    return usage10(ctx, SCHEDULE_USAGE);
   if (!clear && (!/^[0-9]{1,9}$/.test(seconds) || Number(seconds) < 5))
-    return usage9(ctx, "<seconds> must be a whole number of at least 5.");
+    return usage10(ctx, "<seconds> must be a whole number of at least 5.");
   try {
     return await runPerpsWrite(ctx, {
       path: "/api/v1/agent/perps/schedule-cancel",
@@ -106902,10 +109684,10 @@ async function perpsTpsl(args, ctx) {
     booleanFlags: [...WRITE_BOOLEANS, "--remove-tp", "--remove-sl", "--hide"]
   });
   if ("error" in parsed)
-    return usage9(ctx, parsed.error);
+    return usage10(ctx, parsed.error);
   const [coin] = parsed.positionals;
   if (parsed.positionals.length !== 1 || !coin)
-    return usage9(ctx, TPSL_USAGE);
+    return usage10(ctx, TPSL_USAGE);
   const { values, booleans } = parsed;
   const params = {
     coin,
@@ -106919,7 +109701,7 @@ async function perpsTpsl(args, ctx) {
   };
   const problem = perpsTpslParamsProblem2(params);
   if (problem)
-    return usage9(ctx, `${problem}. ${TPSL_USAGE}`);
+    return usage10(ctx, `${problem}. ${TPSL_USAGE}`);
   try {
     const shared = sharedWrite(values, booleans);
     const io = await workflowIo(ctx, shared);
@@ -106931,9 +109713,9 @@ async function perpsTpsl(args, ctx) {
 async function perpsFlatten(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--wallet"], booleanFlags: WRITE_BOOLEANS });
   if ("error" in parsed)
-    return usage9(ctx, parsed.error);
+    return usage10(ctx, parsed.error);
   if (parsed.positionals.length !== 0)
-    return usage9(ctx, "Usage: candle perps flatten [--wallet <tee>] [--yes]");
+    return usage10(ctx, "Usage: candle perps flatten [--wallet <tee>] [--yes]");
   try {
     const io = await workflowIo(ctx, sharedWrite(parsed.values, parsed.booleans));
     return workflowExit(ctx, await runPerpsFlatten2(io), io.mode);
@@ -106945,16 +109727,16 @@ var REDUCE_ONLY_USAGE = "Usage: candle perps reduce-only [on|off] [--key <self|p
 async function perpsReduceOnly(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--key"] });
   if ("error" in parsed)
-    return usage9(ctx, parsed.error);
+    return usage10(ctx, parsed.error);
   const [verb] = parsed.positionals;
   if (parsed.positionals.length > 1 || verb !== undefined && verb !== "on" && verb !== "off")
-    return usage9(ctx, REDUCE_ONLY_USAGE);
+    return usage10(ctx, REDUCE_ONLY_USAGE);
   const target = parsed.values["--key"] ?? "self";
   const self = target === "self";
   try {
     if (verb === undefined) {
       if (!self)
-        return usage9(ctx, "Reading names this key only: drop --key, or use candle keys show for another.");
+        return usage10(ctx, "Reading names this key only: drop --key, or use candle keys show for another.");
       const key = await tradingKey(ctx);
       const answer3 = await perpsRequest(ctx, key, "/api/v1/agent/keys/self/perps-reduce-only");
       if (ctx.json)
@@ -107320,7 +110102,7 @@ var SPOT_USAGE = [
   "  <pair> is HYPE/USDC or @107; <size> is in the base token. Spot pairs quoted in USDC only."
 ].join(`
 `);
-function usage10(ctx, line) {
+function usage11(ctx, line) {
   writeUsageFailure(ctx.deps, line, ctx.json);
   return 2;
 }
@@ -107337,18 +110119,18 @@ async function perpsSpot(args, ctx) {
     case "cancel":
       return spotCancel(rest, ctx);
     default:
-      return usage10(ctx, SPOT_USAGE);
+      return usage11(ctx, SPOT_USAGE);
   }
 }
 async function spotMarkets(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--limit"], booleanFlags: ["--all"] });
   if ("error" in parsed)
-    return usage10(ctx, parsed.error);
+    return usage11(ctx, parsed.error);
   if (parsed.positionals.length !== 0)
-    return usage10(ctx, "Usage: candle perps spot markets [--all] [--limit <n>]");
+    return usage11(ctx, "Usage: candle perps spot markets [--all] [--limit <n>]");
   const limit = parsed.values["--limit"];
   if (limit !== undefined && !/^[1-9][0-9]{0,2}$/.test(limit))
-    return usage10(ctx, "--limit must be from 1 to 500.");
+    return usage11(ctx, "--limit must be from 1 to 500.");
   const query3 = new URLSearchParams;
   if (limit !== undefined)
     query3.set("limit", limit);
@@ -107378,11 +110160,11 @@ async function spotMarkets(args, ctx) {
 async function spotBalances(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--wallet"] });
   if ("error" in parsed)
-    return usage10(ctx, parsed.error);
+    return usage11(ctx, parsed.error);
   if (parsed.positionals.length !== 0)
-    return usage10(ctx, "Usage: candle perps spot balances [--wallet tee]");
+    return usage11(ctx, "Usage: candle perps spot balances [--wallet tee]");
   if (parsed.values["--wallet"] === "embedded")
-    return usage10(ctx, "Hyperliquid spot uses the key's EVM TEE wallet; the embedded wallet is not offered for spot.");
+    return usage11(ctx, "Hyperliquid spot uses the key's EVM TEE wallet; the embedded wallet is not offered for spot.");
   try {
     const key = await tradingKey(ctx);
     const { row: row2 } = await perpsWallet(ctx, key, parsed.values["--wallet"]);
@@ -107411,31 +110193,31 @@ async function spotOrder(side, args, ctx) {
     booleanFlags: ["--yes", "--no-submit", "--sign-only", "--hide"]
   });
   if ("error" in parsed)
-    return usage10(ctx, parsed.error);
+    return usage11(ctx, parsed.error);
   const [market, size] = parsed.positionals;
   if (parsed.positionals.length !== 2 || !market || !size)
-    return usage10(ctx, SPOT_USAGE);
+    return usage11(ctx, SPOT_USAGE);
   if (!PAIR_RE.test(market))
-    return usage10(ctx, "The pair must be a name such as HYPE/USDC, or an index such as @107.");
+    return usage11(ctx, "The pair must be a name such as HYPE/USDC, or an index such as @107.");
   if (!DEC_RE5.test(size))
-    return usage10(ctx, "The size must be a plain decimal in the base token, e.g. 1.5.");
+    return usage11(ctx, "The size must be a plain decimal in the base token, e.g. 1.5.");
   const { values } = parsed;
   if (values["--wallet"] === "embedded")
-    return usage10(ctx, "Hyperliquid spot uses the key's EVM TEE wallet; the embedded wallet is not offered for spot.");
+    return usage11(ctx, "Hyperliquid spot uses the key's EVM TEE wallet; the embedded wallet is not offered for spot.");
   const price = values["--price"];
   if (price !== undefined && !DEC_RE5.test(price))
-    return usage10(ctx, "--price must be a plain decimal.");
+    return usage11(ctx, "--price must be a plain decimal.");
   const tif = values["--tif"];
   if (tif !== undefined && !["Gtc", "Alo", "Ioc"].includes(tif))
-    return usage10(ctx, "--tif must be Gtc, Alo or Ioc.");
+    return usage11(ctx, "--tif must be Gtc, Alo or Ioc.");
   if (tif !== undefined && tif !== "Ioc" && price === undefined)
-    return usage10(ctx, "--tif Gtc or Alo needs --price.");
+    return usage11(ctx, "--tif Gtc or Alo needs --price.");
   const slippageBps = slippage(values["--slippage-bps"]);
   if (slippageBps === null)
-    return usage10(ctx, "--slippage-bps must be a whole number of at least 1.");
+    return usage11(ctx, "--slippage-bps must be a whole number of at least 1.");
   const clientId2 = values["--client-id"];
   if (clientId2 !== undefined && !CLOID_RE4.test(clientId2))
-    return usage10(ctx, "--client-id must be 0x followed by 32 hex digits.");
+    return usage11(ctx, "--client-id must be 0x followed by 32 hex digits.");
   const body = {
     market,
     side,
@@ -107461,12 +110243,12 @@ async function spotOrder(side, args, ctx) {
 async function spotCancel(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--wallet"], booleanFlags: ["--yes", "--no-submit", "--sign-only"] });
   if ("error" in parsed)
-    return usage10(ctx, parsed.error);
+    return usage11(ctx, parsed.error);
   const [cloid] = parsed.positionals;
   if (parsed.positionals.length !== 1 || !cloid || !CLOID_RE4.test(cloid))
-    return usage10(ctx, "Usage: candle perps spot cancel <cloid> [--yes]  (cloid: 0x + 32 hex)");
+    return usage11(ctx, "Usage: candle perps spot cancel <cloid> [--yes]  (cloid: 0x + 32 hex)");
   if (parsed.values["--wallet"] === "embedded")
-    return usage10(ctx, "Hyperliquid spot uses the key's EVM TEE wallet; the embedded wallet is not offered for spot.");
+    return usage11(ctx, "Hyperliquid spot uses the key's EVM TEE wallet; the embedded wallet is not offered for spot.");
   try {
     return await runPerpsWrite(ctx, {
       path: "/api/v1/agent/perps/spot/cancel",
@@ -107553,7 +110335,7 @@ var ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 var AMOUNT_RE = /^(0|[1-9][0-9]{0,11})(\.[0-9]{1,6})?$/;
 var DEX_RE = /^[A-Za-z0-9]{1,16}$/;
 var USAGE15 = "Usage: candle perps transfer (--to-dex <dex> | --from-dex <dex>) <amount|--all> [--wallet <evm tee>] [--id <id>] [--yes] [--no-submit] | candle perps transfer status <id>";
-function usage11(ctx, line) {
+function usage12(ctx, line) {
   writeUsageFailure(ctx.deps, line, ctx.json);
   return 2;
 }
@@ -107631,7 +110413,7 @@ async function transferStatus(ctx, id) {
 async function perpsTransfer(args, ctx) {
   if (args[0] === "status") {
     if (args.length !== 2 || !ID_RE.test(args[1]))
-      return usage11(ctx, USAGE15);
+      return usage12(ctx, USAGE15);
     try {
       return await transferStatus(ctx, args[1]);
     } catch (error) {
@@ -107641,11 +110423,11 @@ async function perpsTransfer(args, ctx) {
   const idFlag = args.indexOf("--id");
   const rawId = idFlag >= 0 ? args[idFlag + 1] : undefined;
   if (rawId !== undefined && !ID_RE.test(rawId))
-    return usage11(ctx, "--id must be 1 to 128 letters, digits, '.', '_', ':' or '-'.");
+    return usage12(ctx, "--id must be 1 to 128 letters, digits, '.', '_', ':' or '-'.");
   const id = rawId ?? `transfer-${randomUUID12()}`;
   const parsed = parseTransferArgs(args);
   if ("error" in parsed)
-    return usage11(ctx, parsed.error);
+    return usage12(ctx, parsed.error);
   const noSubmit = args.includes("--no-submit");
   try {
     const key = await tradingKey(ctx);
@@ -107684,9 +110466,9 @@ async function perpsTransfer(args, ctx) {
     if (noSubmit)
       return printTradingResult(ctx, { ...build, submitted: false });
     const { relay: relay2, exchange } = await submitTransferBuild(ctx, key, wallet3, build);
-    const refusal4 = venueRefusal(exchange);
-    if (refusal4)
-      throw new TradingError("PERPS_VENUE_REFUSED", refusal4, { details: { clientTransferId: id, exchange } });
+    const refusal5 = venueRefusal(exchange);
+    if (refusal5)
+      throw new TradingError("PERPS_VENUE_REFUSED", refusal5, { details: { clientTransferId: id, exchange } });
     notice(ctx.deps, "stderr", "note", `Moved ${safeText(build.amountUsdc)} USDC: ${fromLabel} -> ${toLabel}.
 `.trim());
     return printTradingResult(ctx, { ...build, signature: relay2.signature, exchange });
@@ -107900,7 +110682,7 @@ var USAGE16 = "Usage: candle perps withdraw <amount> --to solana|hood [--wallet 
 var WITHDRAW_POLL_MS = 10 * 60 * 1000;
 var WITHDRAW_POLL_INTERVAL_MS = 5000;
 var TERMINAL = new Set(["settled", "refunded", "failed"]);
-function usage12(ctx, line) {
+function usage13(ctx, line) {
   writeUsageFailure(ctx.deps, line, ctx.json);
   return 2;
 }
@@ -107956,7 +110738,7 @@ async function withdrawStatus(ctx, id) {
 async function perpsWithdraw(args, ctx) {
   if (args[0] === "status") {
     if (args.length !== 2 || !ID_RE2.test(args[1]))
-      return usage12(ctx, USAGE16);
+      return usage13(ctx, USAGE16);
     try {
       return await withdrawStatus(ctx, args[1]);
     } catch (error) {
@@ -107964,31 +110746,31 @@ async function perpsWithdraw(args, ctx) {
     }
   }
   if (args.includes("--yes") || args.includes("-y")) {
-    return usage12(ctx, "candle perps withdraw has no --yes: every withdrawal is confirmed at the terminal.");
+    return usage13(ctx, "candle perps withdraw has no --yes: every withdrawal is confirmed at the terminal.");
   }
   const parsed = parseArgs(args, {
     valueFlags: ["--to", "--wallet", "--id", "--keystore"],
     pathFlags: ["--keystore"]
   });
   if ("error" in parsed)
-    return usage12(ctx, parsed.error);
+    return usage13(ctx, parsed.error);
   const [amount] = parsed.positionals;
   const to = parsed.values["--to"];
   if (parsed.positionals.length !== 1 || !amount || to === undefined || to !== "solana" && !isEvmChainSlug(to))
-    return usage12(ctx, USAGE16);
+    return usage13(ctx, USAGE16);
   const amountMicros = parseWithdrawAmount(amount);
   if (amountMicros === null)
-    return usage12(ctx, "The amount must be a positive USDC decimal with at most 6 decimals.");
+    return usage13(ctx, "The amount must be a positive USDC decimal with at most 6 decimals.");
   const id = parsed.values["--id"] ?? `withdraw-${randomUUID13()}`;
   if (!ID_RE2.test(id))
-    return usage12(ctx, "--id must be 1 to 128 letters, digits, '.', '_', ':' or '-'.");
+    return usage13(ctx, "--id must be 1 to 128 letters, digits, '.', '_', ':' or '-'.");
   if (!refuseEnvPassphrase(ctx))
     return 1;
   if (!requireTty(ctx, "perps withdraw"))
     return 1;
   const resolvedVault = vaultPathFor(ctx, parsed);
   if ("error" in resolvedVault)
-    return usage12(ctx, resolvedVault.error);
+    return usage13(ctx, resolvedVault.error);
   try {
     const pins = withdrawPins(ctx.deps.env);
     if (pins === null) {
@@ -108102,9 +110884,9 @@ async function perpsWithdraw(args, ctx) {
         sweepConfirmed = true;
       }
       const result2 = await submitTransferBuild(ctx, key, wallet3, next);
-      const refusal5 = venueRefusal(result2.exchange);
-      if (refusal5)
-        throw new TradingError("PERPS_VENUE_REFUSED", refusal5);
+      const refusal6 = venueRefusal(result2.exchange);
+      if (refusal6)
+        throw new TradingError("PERPS_VENUE_REFUSED", refusal6);
       build = await perpsRequest(ctx, key, "/api/v1/agent/perps/withdraw", {
         clientWithdrawalId: id,
         amountUsdc: amount,
@@ -108180,9 +110962,9 @@ async function perpsWithdraw(args, ctx) {
       clientWithdrawalId: id,
       exchangeResponse: exchange
     }).catch(() => null);
-    const refusal4 = venueRefusal(exchange);
-    if (refusal4)
-      throw new TradingError("PERPS_VENUE_REFUSED", refusal4, { details: { clientWithdrawalId: id, exchange } });
+    const refusal5 = venueRefusal(exchange);
+    if (refusal5)
+      throw new TradingError("PERPS_VENUE_REFUSED", refusal5, { details: { clientWithdrawalId: id, exchange } });
     notice(ctx.deps, "stderr", "note", `Submitted to Hyperliquid; following Relay's fill.
 `.trim());
     const deadline = ctx.deps.now() + WITHDRAW_POLL_MS;
@@ -109022,10 +111804,10 @@ async function paidRequest(input) {
   let required = paymentRequiredOf(first.headers);
   if (!required)
     return plain(first);
-  const refused2 = (result2, refusal4) => ({
+  const refused2 = (result2, refusal5) => ({
     result: result2,
     payment: null,
-    refusal: refusal4,
+    refusal: refusal5,
     servedFromCredit: false
   });
   const network2 = networkConfig(input.env);
@@ -110410,20 +113192,20 @@ async function writeSecretNames(deps, profile, names) {
   else
     await deps.updateProfile(profile, { secretNames: sorted });
 }
-function usage13(ctx, line) {
+function usage14(ctx, line) {
   writeScreenUsageFailure(ctx.deps, line, ctx.json);
   return 2;
 }
 async function secretsSet(args, ctx) {
   const parsed = parseArgs(args, {});
   if ("error" in parsed)
-    return usage13(ctx, parsed.error);
+    return usage14(ctx, parsed.error);
   const [raw2, extra] = parsed.positionals;
   if (!raw2 || extra !== undefined)
-    return usage13(ctx, "Usage: candle secrets set <name>");
+    return usage14(ctx, "Usage: candle secrets set <name>");
   const name2 = canonicalSecretName(raw2);
   if (name2 === undefined) {
-    return usage13(ctx, `A secret name is letters, digits and underscores, starting with a letter: ${raw2}`);
+    return usage14(ctx, `A secret name is letters, digits and underscores, starting with a letter: ${raw2}`);
   }
   if (!ctx.deps.isTTY.stdin || !ctx.deps.isTTY.stdout) {
     writeScreenLocalFailure(ctx.deps, {
@@ -110435,7 +113217,7 @@ async function secretsSet(args, ctx) {
   }
   const value = await ctx.deps.promptSecret(`Value for ${name2} (input hidden): `);
   if (value.length === 0)
-    return usage13(ctx, "An empty value was typed; nothing was stored.");
+    return usage14(ctx, "An empty value was typed; nothing was stored.");
   try {
     await ctx.deps.secretsStore.set(secretRef(ctx.profile, name2), value);
   } catch (error) {
@@ -110459,9 +113241,9 @@ async function secretsSet(args, ctx) {
 async function secretsList(args, ctx) {
   const parsed = parseArgs(args, {});
   if ("error" in parsed)
-    return usage13(ctx, parsed.error);
+    return usage14(ctx, parsed.error);
   if (parsed.positionals.length > 0)
-    return usage13(ctx, `Unexpected argument: ${parsed.positionals[0]}`);
+    return usage14(ctx, `Unexpected argument: ${parsed.positionals[0]}`);
   const names = await storedSecretNames(ctx.deps, ctx.profile);
   if (ctx.json) {
     ctx.deps.stdout.write(`${JSON.stringify({ ok: true, names, backend: ctx.deps.backend })}
@@ -110479,13 +113261,13 @@ candle secrets set <name>`);
 async function secretsRemove(args, ctx) {
   const parsed = parseArgs(args, {});
   if ("error" in parsed)
-    return usage13(ctx, parsed.error);
+    return usage14(ctx, parsed.error);
   const [raw2, extra] = parsed.positionals;
   if (!raw2 || extra !== undefined)
-    return usage13(ctx, "Usage: candle secrets remove <name>");
+    return usage14(ctx, "Usage: candle secrets remove <name>");
   const name2 = canonicalSecretName(raw2);
   if (name2 === undefined) {
-    return usage13(ctx, `A secret name is letters, digits and underscores, starting with a letter: ${raw2}`);
+    return usage14(ctx, `A secret name is letters, digits and underscores, starting with a letter: ${raw2}`);
   }
   await ctx.deps.secretsStore.delete(secretRef(ctx.profile, name2));
   const names = await storedSecretNames(ctx.deps, ctx.profile);
@@ -110797,7 +113579,7 @@ function writePosition(ctx, p) {
 }
 
 // src/commands/pnl.ts
-var CHAINS = ["solana", "hood"];
+var CHAINS2 = ["solana", "hood"];
 var CHAIN_TITLES = { solana: "Solana", hood: "Hood" };
 var NO_API_KEY5 = {
   code: "NO_API_KEY",
@@ -110920,7 +113702,7 @@ function isChainSummary(value) {
   return typeof value === "object" && value !== null && typeof value.realizedNetUsd === "number";
 }
 function writeChainBlocks(ctx, byChain) {
-  const blocks = CHAINS.flatMap((chain2) => {
+  const blocks = CHAINS2.flatMap((chain2) => {
     const summary = byChain?.[chain2];
     return isChainSummary(summary) ? [[chain2, summary]] : [];
   });
@@ -111294,14 +114076,14 @@ async function portfolio(args, ctx) {
   const keep = (wallet3) => filter === undefined || matches(wallet3, filter);
   const { deps } = ctx;
   const chainFlag = parsed.values["--chain"];
-  const CHAINS2 = chainsNow();
-  if (chainFlag !== undefined && !CHAINS2.includes(chainFlag)) {
-    return usage2(ctx, `--chain must be one of ${CHAINS2.join(", ")}, not ${chainFlag}.`);
+  const CHAINS3 = chainsNow();
+  if (chainFlag !== undefined && !CHAINS3.includes(chainFlag)) {
+    return usage2(ctx, `--chain must be one of ${CHAINS3.join(", ")}, not ${chainFlag}.`);
   }
   if (chainFlag !== undefined && chainFlag !== "solana" && chainFlag !== "hood") {
     return usage2(ctx, `portfolio cannot read ${chainFlag} yet: --chain is solana or hood. Nothing was read.`);
   }
-  const chains = chainFlag === undefined ? CHAINS2.filter((c) => c === "solana" || c === "hood") : [chainFlag];
+  const chains = chainFlag === undefined ? CHAINS3.filter((c) => c === "solana" || c === "hood") : [chainFlag];
   const showSolana = chains.includes("solana");
   const showHood = chains.includes("hood");
   if (!showSolana && parsed.values["--rpc-url"] !== undefined) {
@@ -112166,6 +114948,200 @@ ${financialHeading("Hyperliquid (live from Hyperliquid, not in the ledger; not i
     ]);
 }
 
+// src/commands/preflight.ts
+init_args();
+init_human_output();
+init_render();
+var USAGE18 = `Usage: candle preflight <${HACC_CHAINS2.join("|")}> <mint> [--usd <n>] [--fresh]
+` + "       candle preflight --batch <file-or-csv> [--usd <n>] [--fresh]";
+function parseBatchItemToken(raw2) {
+  const token2 = raw2.trim();
+  if (!token2)
+    return null;
+  const parts = token2.includes(":") && !token2.includes(",") ? token2.split(":") : token2.split(",");
+  const chain2 = parts[0]?.trim();
+  const mint = parts[1]?.trim();
+  const usdRaw = parts[2]?.trim();
+  if (!isHaccChain2(chain2) || !mint)
+    return null;
+  if (usdRaw !== undefined && usdRaw.length > 0) {
+    const usd2 = Number(usdRaw);
+    if (!Number.isFinite(usd2) || usd2 <= 0)
+      return null;
+    return { chain: chain2, mint, usd: usd2 };
+  }
+  return { chain: chain2, mint };
+}
+function parseBatchText(content) {
+  const trimmed = content.trim();
+  if (!trimmed)
+    return [];
+  if (trimmed.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (!Array.isArray(parsed))
+        return null;
+      const items2 = [];
+      for (const entry2 of parsed) {
+        const obj = haccObject(entry2);
+        if (!isHaccChain2(obj.chain) || typeof obj.mint !== "string" || !obj.mint.trim())
+          return null;
+        const usd2 = obj.usd !== undefined ? Number(obj.usd) : undefined;
+        if (usd2 !== undefined && (!Number.isFinite(usd2) || usd2 <= 0))
+          return null;
+        items2.push({ chain: obj.chain, mint: obj.mint.trim(), ...usd2 !== undefined ? { usd: usd2 } : {} });
+      }
+      return items2;
+    } catch {
+      return null;
+    }
+  }
+  const items = [];
+  for (const line of trimmed.split(/\r?\n/)) {
+    const clean3 = line.trim();
+    if (!clean3 || clean3.startsWith("#"))
+      continue;
+    if (/^chain\s*,\s*mint\b/i.test(clean3))
+      continue;
+    const item = parseBatchItemToken(clean3);
+    if (!item)
+      return null;
+    items.push(item);
+  }
+  return items;
+}
+async function resolveBatchItems(raw2, ctx) {
+  const inlineParts = raw2.split(",").map((p) => p.trim()).filter(Boolean);
+  if (inlineParts.length > 0 && inlineParts.every((p) => /^(?:solana|hood):.+/.test(p))) {
+    const items = [];
+    for (const part of inlineParts) {
+      const item = parseBatchItemToken(part);
+      if (!item)
+        return null;
+      items.push(item);
+    }
+    return items;
+  }
+  const tilde = refuseUnexpandedTilde("--batch", raw2);
+  if (tilde) {
+    writeUsageFailure(ctx.deps, tilde, ctx.json);
+    return null;
+  }
+  try {
+    const content = await ctx.deps.readFile(raw2);
+    return parseBatchText(content);
+  } catch {
+    return null;
+  }
+}
+function renderSinglePreflight(ctx, body, chain2, mint) {
+  const quote = haccObject(body.quote);
+  const fees = haccObject(body.trade_fee ?? body.fees);
+  const forensics = haccObject(body.forensics);
+  const holders = haccObject(body.holder_quality);
+  const unknown3 = Array.isArray(body.unknown) ? body.unknown.map(String).join(", ") : "-";
+  writeFields(ctx.deps, "stdout", [
+    ["Chain", haccCell(body.chain ?? chain2)],
+    ["Mint", haccCell(body.mint ?? mint)],
+    ["Price USD", haccCell(body.price_usd ?? quote.price_usd)],
+    ["Clip USD", haccCell(body.usd ?? quote.usd)],
+    ["Round-trip impact %", haccCell(quote.round_trip_impact_pct ?? body.round_trip_impact_pct)],
+    ["Sellable", haccCell(quote.sellable ?? body.sellable)],
+    ["Trade fee (buy/sell bps)", `${haccCell(fees.buy_bps)}/${haccCell(fees.sell_bps)}`],
+    ["Dev sold %", haccCell(forensics.dev_sold_pct)],
+    ["Holder quality", haccCell(holders.band ?? holders.calibration_status)],
+    ["Freshness ms", haccCell(body.freshness_ms)],
+    ["Unknown", unknown3 || "-"]
+  ], "hacc preflight");
+}
+async function preflight(args, ctx) {
+  const parsed = parseArgs(args, {
+    valueFlags: ["--usd", "--batch"],
+    booleanFlags: ["--fresh"]
+  });
+  if ("error" in parsed) {
+    writeUsageFailure(ctx.deps, `${parsed.error}
+${USAGE18}`, ctx.json);
+    return 2;
+  }
+  const usd2 = parseStrictFloat(parsed.values["--usd"], Number.MIN_VALUE, 1000000000000);
+  if (usd2 === null) {
+    writeUsageFailure(ctx.deps, `--usd must be a positive number.
+${USAGE18}`, ctx.json);
+    return 2;
+  }
+  const fresh = parsed.booleans.has("--fresh");
+  const batchArg = parsed.values["--batch"];
+  if (batchArg !== undefined) {
+    if (parsed.positionals.length > 0) {
+      writeUsageFailure(ctx.deps, `Do not pass positional <chain> <mint> with --batch.
+${USAGE18}`, ctx.json);
+      return 2;
+    }
+    const items = await resolveBatchItems(batchArg, ctx);
+    if (!items) {
+      writeUsageFailure(ctx.deps, `--batch must be inline chain:mint CSV or a readable JSON/CSV file of 1-${HACC_BATCH_MAX2} items.
+${USAGE18}`, ctx.json);
+      return 2;
+    }
+    if (items.length === 0 || items.length > HACC_BATCH_MAX2) {
+      writeUsageFailure(ctx.deps, `--batch requires 1 to ${HACC_BATCH_MAX2} items (got ${items.length}).
+${USAGE18}`, ctx.json);
+      return 2;
+    }
+    const hacc2 = await resolveHaccClient(ctx);
+    if (!hacc2)
+      return 1;
+    try {
+      const body = await hacc2.preflight.batch(items, { ...usd2 !== undefined ? { usd: usd2 } : {}, fresh });
+      if (ctx.json) {
+        ctx.deps.stdout.write(`${JSON.stringify(body)}
+`);
+      } else {
+        const results = Array.isArray(body.results) ? body.results.map(haccObject) : Array.isArray(body.items) ? body.items.map(haccObject) : [];
+        if (results.length === 0) {
+          ctx.deps.stdout.write(`No preflight results returned.
+`);
+        } else {
+          writeTable(ctx.deps, "stdout", ["Chain", "Mint", "Price USD", "Round-trip %", "Sellable", "Freshness ms"], results.map((r) => {
+            const q = haccObject(r.quote);
+            return [
+              haccCell(r.chain),
+              haccCell(r.mint),
+              haccCell(r.price_usd ?? q.price_usd),
+              haccCell(q.round_trip_impact_pct ?? r.round_trip_impact_pct),
+              haccCell(q.sellable ?? r.sellable),
+              haccCell(r.freshness_ms)
+            ];
+          }), [{}, { id: true }, {}, {}, {}, {}]);
+        }
+      }
+      return 0;
+    } catch (err) {
+      return handleHaccFailure(ctx, err);
+    }
+  }
+  const [chain2, mint] = parsed.positionals;
+  if (parsed.positionals.length !== 2 || !isHaccChain2(chain2) || !mint?.trim()) {
+    writeUsageFailure(ctx.deps, USAGE18, ctx.json);
+    return 2;
+  }
+  const hacc = await resolveHaccClient(ctx);
+  if (!hacc)
+    return 1;
+  try {
+    const body = await hacc.preflight.get(chain2, mint.trim(), { ...usd2 !== undefined ? { usd: usd2 } : {}, fresh });
+    if (ctx.json)
+      ctx.deps.stdout.write(`${JSON.stringify(body)}
+`);
+    else
+      renderSinglePreflight(ctx, body, chain2, mint.trim());
+    return 0;
+  } catch (err) {
+    return handleHaccFailure(ctx, err);
+  }
+}
+
 // src/commands/profile.ts
 init_account();
 init_args();
@@ -112465,7 +115441,7 @@ init_args();
 init_client();
 init_deps();
 init_key_output();
-var USAGE18 = 'Usage: candle quant ask "<text>" [--timeout <s>] [--json]';
+var USAGE19 = 'Usage: candle quant ask "<text>" [--timeout <s>] [--json]';
 var QUANT_ASK_DEFAULT_TIMEOUT_S = 300;
 var QUANT_ASK_MAX_TIMEOUT_S = 3600;
 var QUANT_ASK_SEND_TRIES = 3;
@@ -112498,42 +115474,42 @@ function offerFailure(status, headers2, body) {
   }
   return { code: "PAYMENT_REQUIRED", message, details };
 }
-function turnRefusal(refusal4) {
-  const details = { status: refusal4.status };
-  if (refusal4.retryable !== undefined)
-    details.retryable = refusal4.retryable;
-  switch (refusal4.code) {
+function turnRefusal(refusal5) {
+  const details = { status: refusal5.status };
+  if (refusal5.retryable !== undefined)
+    details.retryable = refusal5.retryable;
+  switch (refusal5.code) {
     case "limit_reached":
       return {
-        code: refusal4.code,
-        message: refusal4.resetsAt !== undefined ? `This account has used today's Quant answers. They reset at ${refusal4.resetsAt}.` : "This account has used today's Quant answers.",
-        details: { ...details, ...refusal4.resetsAt !== undefined ? { resetsAt: refusal4.resetsAt } : {} }
+        code: refusal5.code,
+        message: refusal5.resetsAt !== undefined ? `This account has used today's Quant answers. They reset at ${refusal5.resetsAt}.` : "This account has used today's Quant answers.",
+        details: { ...details, ...refusal5.resetsAt !== undefined ? { resetsAt: refusal5.resetsAt } : {} }
       };
     case "turn_in_progress":
       return {
-        code: refusal4.code,
-        message: `Quant is already answering another question on this account${refusal4.turnId ? ` (turn ${refusal4.turnId})` : ""}. Try again when it ends.`,
-        details: { ...details, ...refusal4.turnId ? { turnId: refusal4.turnId } : {} }
+        code: refusal5.code,
+        message: `Quant is already answering another question on this account${refusal5.turnId ? ` (turn ${refusal5.turnId})` : ""}. Try again when it ends.`,
+        details: { ...details, ...refusal5.turnId ? { turnId: refusal5.turnId } : {} }
       };
     case "text_too_long":
       return {
-        code: refusal4.code,
-        message: refusal4.limit !== undefined ? `Too long: Quant takes up to ${refusal4.limit} characters.` : "Too long for Quant.",
-        details: { ...details, ...refusal4.limit !== undefined ? { limit: refusal4.limit } : {} }
+        code: refusal5.code,
+        message: refusal5.limit !== undefined ? `Too long: Quant takes up to ${refusal5.limit} characters.` : "Too long for Quant.",
+        details: { ...details, ...refusal5.limit !== undefined ? { limit: refusal5.limit } : {} }
       };
     case "RATE_LIMITED":
-      return { code: refusal4.code, message: "Too many requests just now. Wait a minute and ask again.", details };
+      return { code: refusal5.code, message: "Too many requests just now. Wait a minute and ask again.", details };
     case "VALIDATION_FAILED":
-      return { code: refusal4.code, message: "The API refused the question as malformed.", details };
+      return { code: refusal5.code, message: "The API refused the question as malformed.", details };
     case "NO_IDENTITY_WALLET":
       return {
-        code: refusal4.code,
+        code: refusal5.code,
         message: "This key's account has no identity wallet, and Quant answers per identity wallet.",
         details
       };
     case "TERMS_REQUIRED":
       return {
-        code: refusal4.code,
+        code: refusal5.code,
         message: "Quant's terms are not accepted on this account yet.",
         suggestion: "Run: candle quant terms",
         details
@@ -112543,14 +115519,14 @@ function turnRefusal(refusal4) {
       return {
         code: "QUANT_UNREACHABLE",
         message: `No answer from the API after ${QUANT_ASK_SEND_TRIES} tries.`,
-        details: { ...details, cause: refusal4.code }
+        details: { ...details, cause: refusal5.code }
       };
   }
-  if (refusal4.status === 404)
+  if (refusal5.status === 404)
     return offFailure();
   return {
-    code: refusal4.code,
-    message: `Quant refused the question: ${refusal4.code} (HTTP ${refusal4.status}).`,
+    code: refusal5.code,
+    message: `Quant refused the question: ${refusal5.code} (HTTP ${refusal5.status}).`,
     details
   };
 }
@@ -112567,23 +115543,23 @@ async function follow(client2, ctx, turnId, signal) {
     if (signal.aborted)
       break;
     if (!answer2.ok) {
-      const refusal4 = answer2.refusal;
-      if (refusal4.code === "too_many_polls" && ++tooMany <= TOO_MANY_POLLS_RETRIES2) {
+      const refusal5 = answer2.refusal;
+      if (refusal5.code === "too_many_polls" && ++tooMany <= TOO_MANY_POLLS_RETRIES2) {
         await ctx.deps.sleep(TOO_MANY_POLLS_WAIT_MS2);
         continue;
       }
-      if (refusal4.shape === "transport" && ++lost <= LOST_POLL_RETRIES2) {
+      if (refusal5.shape === "transport" && ++lost <= LOST_POLL_RETRIES2) {
         await ctx.deps.sleep(Math.min(1000 * lost, 5000));
         continue;
       }
-      if (refusal4.status === 404 && refusal4.code === "HTTP_404")
+      if (refusal5.status === 404 && refusal5.code === "HTTP_404")
         return { ok: false, failure: offFailure() };
       return {
         ok: false,
         failure: {
-          code: refusal4.code === "TIMEOUT" || refusal4.code === "NETWORK_ERROR" ? "QUANT_UNREACHABLE" : refusal4.code,
-          message: `Lost Quant's answer while it was being written: ${refusal4.code}.`,
-          details: { turnId, status: refusal4.status }
+          code: refusal5.code === "TIMEOUT" || refusal5.code === "NETWORK_ERROR" ? "QUANT_UNREACHABLE" : refusal5.code,
+          message: `Lost Quant's answer while it was being written: ${refusal5.code}.`,
+          details: { turnId, status: refusal5.status }
         }
       };
     }
@@ -112634,7 +115610,7 @@ async function quantAsk(args, ctx) {
   const timeoutS = timeoutRaw === undefined ? QUANT_ASK_DEFAULT_TIMEOUT_S : Number(timeoutRaw);
   const text4 = "error" in parsed ? "" : parsed.positionals[0] ?? "";
   if ("error" in parsed || parsed.positionals.length !== 1 || !text4.trim() || !Number.isInteger(timeoutS) || timeoutS < 1 || timeoutS > QUANT_ASK_MAX_TIMEOUT_S) {
-    writeScreenUsageFailure(ctx.deps, USAGE18, ctx.json);
+    writeScreenUsageFailure(ctx.deps, USAGE19, ctx.json);
     return 2;
   }
   const apiKey = await resolveApiKey(ctx.deps, ctx.profile);
@@ -112678,21 +115654,21 @@ async function quantAsk(args, ctx) {
   try {
     const clientTurnId = newClientTurnId();
     let turnId;
-    let refusal4;
+    let refusal5;
     for (let attempt = 1;attempt <= QUANT_ASK_SEND_TRIES; attempt++) {
       const sent = await client2.sendTurn({ text: text4, clientTurnId });
       if (sent.ok) {
         turnId = sent.body.turnId;
         break;
       }
-      refusal4 = sent.refusal;
-      if (refusal4.shape !== "transport" || stop.signal.aborted)
+      refusal5 = sent.refusal;
+      if (refusal5.shape !== "transport" || stop.signal.aborted)
         break;
     }
     if (turnId === undefined) {
       if (reason === "interrupted")
         return await stopped(ctx, client2, undefined, reason, timeoutS);
-      const failure4 = refusal4?.status === 402 && offer ? offerFailure(offer.status, offer.headers, offer.body) : turnRefusal(refusal4 ?? { code: "BAD_RESPONSE", status: 0, shape: "transport" });
+      const failure4 = refusal5?.status === 402 && offer ? offerFailure(offer.status, offer.headers, offer.body) : turnRefusal(refusal5 ?? { code: "BAD_RESPONSE", status: 0, shape: "transport" });
       writeScreenLocalFailure(ctx.deps, failure4, ctx.json);
       return 1;
     }
@@ -112864,7 +115840,7 @@ function requestAddressChain2(address3, chain2) {
 
 // src/commands/scan.ts
 init_usd();
-var usage14 = () => `Usage: candle scan <contract address> [--chain ${listChains2({ enabledOnly: true }).map((c) => c.slug).join("|")}] [--json]`;
+var usage15 = () => `Usage: candle scan <contract address> [--chain ${listChains2({ enabledOnly: true }).map((c) => c.slug).join("|")}] [--json]`;
 var OTHER_CHAIN = "Candle trades Solana and Hood today; that is not a Solana or Hood contract address.";
 function chainOfAddress(address3, chain2) {
   return requestAddressChain2(address3, chain2);
@@ -112958,7 +115934,7 @@ async function scan(args, ctx) {
   }
   const named = parsed.values["--chain"];
   if (parsed.positionals.length !== 1) {
-    writeUsageFailure(ctx.deps, usage14(), ctx.json);
+    writeUsageFailure(ctx.deps, usage15(), ctx.json);
     return 2;
   }
   const address3 = parsed.positionals[0].trim();
@@ -112967,12 +115943,12 @@ async function scan(args, ctx) {
     chain2 = chainOfAddress(address3, named);
   } catch (error) {
     writeUsageFailure(ctx.deps, `${error instanceof Error ? error.message : String(error)}
-${usage14()}`, ctx.json);
+${usage15()}`, ctx.json);
     return 2;
   }
   if (chain2 === null) {
     writeUsageFailure(ctx.deps, `${OTHER_CHAIN}
-${usage14()}`, ctx.json);
+${usage15()}`, ctx.json);
     return 2;
   }
   const result2 = await apiRequest(`/api/v1/tokens/${chain2}/${encodeURIComponent(address3)}/card`, {
@@ -113698,7 +116674,6 @@ function createSignalRecordsClient2(options) {
     }
   };
 }
-
 // src/commands/signals.ts
 var PRODUCTION_KEY_MESSAGE2 = "Signal records need a production agent key. Create one with `candle keys create`.";
 var SCORECARD_USAGE = "Usage: candle signals scorecard [--date YYYY-MM-DD]";
@@ -113725,7 +116700,7 @@ function measureLine(ctx, stream) {
 ${MEASURE2}
 `);
 }
-function usage15(ctx, message) {
+function usage16(ctx, message) {
   if (ctx.json)
     ctx.deps.stdout.write(`${JSON.stringify({ ok: false, code: "USAGE", message, measure: MEASURE2 })}
 `);
@@ -113780,11 +116755,11 @@ function answer2(ctx, result2, render4) {
 async function signalsScorecard(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--date"] });
   if ("error" in parsed)
-    return usage15(ctx, `${parsed.error}
+    return usage16(ctx, `${parsed.error}
 ${SCORECARD_USAGE}`);
   const date2 = parsed.values["--date"];
   if (parsed.positionals.length || date2 !== undefined && !isScorecardDate2(date2))
-    return usage15(ctx, SCORECARD_USAGE);
+    return usage16(ctx, SCORECARD_USAGE);
   const hacc = await client2(ctx);
   if (!hacc)
     return 1;
@@ -113864,14 +116839,14 @@ function integerFlag(value, min, max) {
 async function signalsRecords(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--source", "--before", "--limit"] });
   if ("error" in parsed)
-    return usage15(ctx, `${parsed.error}
+    return usage16(ctx, `${parsed.error}
 ${RECORDS_USAGE}`);
   const v = parsed.values;
   const source2 = v["--source"];
   const before = integerFlag(v["--before"], 1, Number.MAX_SAFE_INTEGER);
   const limit = integerFlag(v["--limit"], 1, RECORDS_LIMIT_MAX2);
   if (parsed.positionals.length || source2 !== undefined && !isRecordSource2(source2) || before === null || limit === null)
-    return usage15(ctx, RECORDS_USAGE);
+    return usage16(ctx, RECORDS_USAGE);
   const hacc = await client2(ctx);
   if (!hacc)
     return 1;
@@ -113936,11 +116911,11 @@ Next page: candle signals records --before ${body.next_before}${source2 ? ` --so
 async function signalsRecord(args, ctx) {
   const parsed = parseArgs(args, {});
   if ("error" in parsed)
-    return usage15(ctx, `${parsed.error}
+    return usage16(ctx, `${parsed.error}
 ${RECORD_USAGE}`);
   const [source2, sourceId] = parsed.positionals;
   if (parsed.positionals.length !== 2 || !isRecordSource2(source2) || !sourceId || sourceId.length > 128)
-    return usage15(ctx, RECORD_USAGE);
+    return usage16(ctx, RECORD_USAGE);
   const hacc = await client2(ctx);
   if (!hacc)
     return 1;
@@ -113982,6 +116957,164 @@ ${RECORD_USAGE}`);
       ]
     ]);
   });
+}
+var LIST_USAGE2 = `Usage: candle signals list [--chain ${HACC_CHAINS2.join("|")}] [--pattern ${HACC_SIGNAL_PATTERNS2.join("|")}] ` + `[--group <name>] [--asset <mint|id>] [--min-score <0-1>] [--after-id <id>] [--limit 1-${HACC_SIGNALS_LIMIT_MAX2}]`;
+var CATALOG_USAGE = `Usage: candle signals catalog [--pattern ${HACC_CATALOG_PATTERNS2.join("|")}]`;
+var STREAM_USAGE = `Usage: candle signals stream [--chain ${HACC_CHAINS2.join("|")}] [--pattern ${HACC_SIGNAL_PATTERNS2.join("|")}] ` + "[--group <name>] [--asset <mint|id>] [--min-score <0-1>] [--after-id <id>] [--me] [--max-events <n>] [--transport sse|ws]";
+function streamUsage(ctx, message) {
+  writeUsageFailure(ctx.deps, message, ctx.json);
+  return 2;
+}
+async function signalsList(args, ctx) {
+  const parsed = parseArgs(args, {
+    valueFlags: ["--chain", "--pattern", "--group", "--asset", "--min-score", "--after-id", "--limit"]
+  });
+  if ("error" in parsed)
+    return streamUsage(ctx, `${parsed.error}
+${LIST_USAGE2}`);
+  const v = parsed.values;
+  const chain2 = v["--chain"];
+  const pattern = v["--pattern"];
+  const minScore = parseStrictFloat(v["--min-score"], 0, 1);
+  const limit = parseStrictInt(v["--limit"], 1, HACC_SIGNALS_LIMIT_MAX2);
+  if (parsed.positionals.length > 0 || chain2 !== undefined && !isHaccChain2(chain2) || pattern !== undefined && !isHaccSignalPattern2(pattern) || minScore === null || limit === null)
+    return streamUsage(ctx, LIST_USAGE2);
+  const hacc = await resolveHaccClient(ctx);
+  if (!hacc)
+    return 1;
+  try {
+    const body = await hacc.signals.list({
+      ...chain2 !== undefined ? { chain: chain2 } : {},
+      ...pattern !== undefined ? { pattern } : {},
+      ...v["--group"] ? { group: v["--group"] } : {},
+      ...v["--asset"] ? { asset: v["--asset"] } : {},
+      ...minScore !== undefined ? { min_score_1h: minScore } : {},
+      ...v["--after-id"] ? { after_id: v["--after-id"] } : {},
+      ...limit !== undefined ? { limit } : {}
+    });
+    if (ctx.json) {
+      ctx.deps.stdout.write(`${JSON.stringify(body)}
+`);
+    } else {
+      const signals = Array.isArray(body.signals) ? body.signals.map(haccObject) : [];
+      if (signals.length === 0) {
+        ctx.deps.stdout.write(`No signals matched.
+`);
+      } else {
+        writeTable(ctx.deps, "stdout", ["Id", "Chain", "Pattern", "Symbol", "Asset", "Score 1h", "Emitted"], signals.map((s) => [
+          haccCell(s.id),
+          haccCell(s.chain),
+          haccCell(s.pattern),
+          haccCell(s.symbol ?? haccObject(s.asset).symbol),
+          haccCell(s.asset_address ?? s.mint ?? s.asset_id),
+          haccCell(s.score_1h),
+          haccCell(s.created_at ?? s.emitted_at)
+        ]), [{ id: true }, {}, {}, {}, { id: true }, {}, {}]);
+      }
+    }
+    return 0;
+  } catch (err) {
+    return handleHaccFailure(ctx, err);
+  }
+}
+async function signalsCatalog(args, ctx) {
+  const parsed = parseArgs(args, { valueFlags: ["--pattern"] });
+  if ("error" in parsed)
+    return streamUsage(ctx, `${parsed.error}
+${CATALOG_USAGE}`);
+  const pattern = parsed.values["--pattern"];
+  if (parsed.positionals.length > 0 || pattern !== undefined && !isHaccCatalogPattern2(pattern)) {
+    return streamUsage(ctx, CATALOG_USAGE);
+  }
+  const hacc = await resolveHaccClient(ctx);
+  if (!hacc)
+    return 1;
+  try {
+    const body = await hacc.signals.catalog({ ...pattern !== undefined ? { pattern } : {} });
+    if (ctx.json) {
+      ctx.deps.stdout.write(`${JSON.stringify(body)}
+`);
+    } else {
+      const entries3 = Array.isArray(body.catalog) ? body.catalog.map(haccObject) : Array.isArray(body.patterns) ? body.patterns.map(haccObject) : body.pattern ? [body] : [];
+      if (entries3.length === 0) {
+        ctx.deps.stdout.write(`No catalog entries returned.
+`);
+      } else {
+        writeTable(ctx.deps, "stdout", ["Pattern", "Kind", "Coverage", "Definition"], entries3.map((entry2) => [
+          haccCell(entry2.pattern),
+          haccCell(entry2.kind),
+          haccCell(entry2.coverage),
+          haccCell(entry2.definition)
+        ]), [{}, {}, {}, {}]);
+      }
+    }
+    return 0;
+  } catch (err) {
+    return handleHaccFailure(ctx, err);
+  }
+}
+async function signalsStream(args, ctx) {
+  const parsed = parseArgs(args, {
+    valueFlags: [
+      "--chain",
+      "--pattern",
+      "--group",
+      "--asset",
+      "--min-score",
+      "--after-id",
+      "--max-events",
+      "--transport"
+    ],
+    booleanFlags: ["--me"]
+  });
+  if ("error" in parsed)
+    return streamUsage(ctx, `${parsed.error}
+${STREAM_USAGE}`);
+  const v = parsed.values;
+  const chain2 = v["--chain"];
+  const pattern = v["--pattern"];
+  const minScore = parseStrictFloat(v["--min-score"], 0, 1);
+  const maxEvents = parseStrictInt(v["--max-events"], 1, Number.MAX_SAFE_INTEGER);
+  const transport = v["--transport"];
+  if (parsed.positionals.length > 0 || chain2 !== undefined && !isHaccChain2(chain2) || pattern !== undefined && !isHaccSignalPattern2(pattern) || minScore === null || maxEvents === null || transport !== undefined && transport !== "sse" && transport !== "ws")
+    return streamUsage(ctx, STREAM_USAGE);
+  const hacc = await resolveHaccClient(ctx);
+  if (!hacc)
+    return 1;
+  try {
+    for await (const event of hacc.signals.stream({
+      transport: transport ?? "sse",
+      me: parsed.booleans.has("--me"),
+      ...chain2 !== undefined ? { chain: chain2 } : {},
+      ...pattern !== undefined ? { pattern } : {},
+      ...v["--group"] ? { group: v["--group"] } : {},
+      ...v["--asset"] ? { asset: v["--asset"] } : {},
+      ...minScore !== undefined ? { min_score_1h: minScore } : {},
+      ...v["--after-id"] ? { after_id: v["--after-id"] } : {},
+      ...maxEvents !== undefined ? { maxEvents } : {}
+    })) {
+      if (ctx.json) {
+        ctx.deps.stdout.write(`${JSON.stringify(event)}
+`);
+      } else if (event.type === "signal") {
+        const s = event.signal;
+        ctx.deps.stdout.write(`[signal] id=${haccCell(event.id ?? s.id)} chain=${haccCell(s.chain)} pattern=${haccCell(s.pattern)} ` + `symbol=${haccCell(s.symbol)} asset=${haccCell(s.asset_address ?? s.mint ?? s.asset_id)} score_1h=${haccCell(s.score_1h)}
+`);
+      } else if (event.type === "snapshot") {
+        ctx.deps.stdout.write(`[snapshot] count=${event.signals.length}
+`);
+      } else if (event.type === "gap") {
+        ctx.deps.stdout.write(`[gap] from=${haccCell(event.from_id)} to=${haccCell(event.to_id)} dropped=${haccCell(event.dropped)} reason=${haccCell(event.reason)}
+`);
+      } else if (event.type === "error") {
+        ctx.deps.stderr.write(`[stream-error] ${terminalText(event.message)}
+`);
+      }
+    }
+    return 0;
+  } catch (err) {
+    return handleHaccFailure(ctx, err);
+  }
 }
 
 // src/commands/spend.ts
@@ -114295,7 +117428,7 @@ async function runStake(action, args, ctx) {
     valueFlags: ["--wallet", "--client-stake-id"],
     booleanFlags: ["--yes", ...action === "claim" ? ["--all"] : []]
   });
-  const usage16 = "Usage: candle stake [add <amount> | remove <amount> | finish [<withdrawal>] | claim <rewardId> | claim --all] [--wallet <main|id|address|label>] [--client-stake-id <id>] [--yes] [--json]";
+  const usage17 = "Usage: candle stake [add <amount> | remove <amount> | finish [<withdrawal>] | claim <rewardId> | claim --all] [--wallet <main|id|address|label>] [--client-stake-id <id>] [--yes] [--json]";
   if ("error" in parsed) {
     writeUsageFailure(ctx.deps, parsed.error, ctx.json);
     return 2;
@@ -114304,7 +117437,7 @@ async function runStake(action, args, ctx) {
   const id = values["--client-stake-id"] ?? `stake-${randomUUID16()}`;
   const all = booleans.has("--all");
   if (!validClientId(id) || id.length > 128 || (action === "positions" ? positionals.length !== 0 : action === "finish" ? positionals.length > 1 : action === "claim" ? all ? positionals.length !== 0 : positionals.length !== 1 : positionals.length !== 1)) {
-    writeUsageFailure(ctx.deps, usage16, ctx.json);
+    writeUsageFailure(ctx.deps, usage17, ctx.json);
     return 2;
   }
   try {
@@ -114845,7 +117978,7 @@ function rerunFile(rows) {
     return rows.map((row2) => `${row2.from} ${row2.to}`);
   return ["from,to", ...rows.map((row2) => `${row2.from},"${row2.to.replaceAll('"', '""')}"`)];
 }
-function refusal4(ctx, findings, exit) {
+function refusal5(ctx, findings, exit) {
   const message = "TEE rename refused. Nothing was changed.";
   if (ctx.json)
     writeJson(ctx.deps, { ok: false, code: "TEE_RENAME_BATCH_REFUSED", message, findings });
@@ -114876,7 +118009,7 @@ function serverFailure(ctx, result2, pairs, batch) {
       };
     });
     if (batch)
-      return refusal4(ctx, findings, 1);
+      return refusal5(ctx, findings, 1);
     writeLocalFailure(deps, {
       code: "TEE_RENAME_REFUSED",
       message: `${findings.map((finding) => finding.problem).join(" ")} Nothing was changed.`,
@@ -114939,7 +118072,7 @@ async function teeRename(args, ctx) {
     }
     const parsedFile = parseRenamePairs(contents);
     if (parsedFile.findings.length > 0)
-      return refusal4(ctx, parsedFile.findings, 2);
+      return refusal5(ctx, parsedFile.findings, 2);
     pairs = parsedFile.rows;
   } else {
     const invalid4 = validateLabel(next);
@@ -115018,7 +118151,7 @@ async function teeRename(args, ctx) {
     }
     if (findings.length > 0) {
       if (batch)
-        return refusal4(ctx, findings, 1);
+        return refusal5(ctx, findings, 1);
       writeLocalFailure(deps, {
         code: twice ? "VAULT_LABEL_AMBIGUOUS" : "VAULT_LABEL_TAKEN",
         message: `${findings.map((finding) => finding.problem).join(" ")} Nothing was changed.`,
@@ -115252,7 +118385,7 @@ init_human_output();
 init_render();
 init_usd();
 var KINDS = ["trade", "signal", "callout"];
-var USAGE19 = "Usage: candle token events <mint> [--chain solana|hood] [--kind trade|signal|callout] [--since <iso-8601>] [--limit <n>] [--before <cursor>] [--json]";
+var USAGE20 = "Usage: candle token events <mint> [--chain solana|hood] [--kind trade|signal|callout] [--since <iso-8601>] [--limit <n>] [--before <cursor>] [--json]";
 function readEventsBody(body) {
   if (body === null || typeof body !== "object" || !Array.isArray(body.events))
     return null;
@@ -115310,11 +118443,11 @@ async function tokenEvents(args, ctx) {
   const since = parsed.values["--since"];
   const before = parsed.values["--before"];
   if (parsed.positionals.length !== 1 || chain2 !== "solana" && !isEvmChainSlug(chain2)) {
-    writeUsageFailure(ctx.deps, USAGE19, ctx.json);
+    writeUsageFailure(ctx.deps, USAGE20, ctx.json);
     return 2;
   }
   if (kind !== undefined && !KINDS.includes(kind)) {
-    writeUsageFailure(ctx.deps, USAGE19, ctx.json);
+    writeUsageFailure(ctx.deps, USAGE20, ctx.json);
     return 2;
   }
   if (limit !== undefined && !/^[1-9][0-9]{0,3}$/.test(limit) || Number(limit) > 1000) {
@@ -115772,27 +118905,27 @@ function mayHaveCommitted(result2) {
   return result2.retryable === true || result2.status >= 500 && result2.retryable !== false;
 }
 async function tokenEdit(args, ctx) {
-  const usage16 = usageFor2(ctx, EDIT_USAGE);
+  const usage17 = usageFor2(ctx, EDIT_USAGE);
   const split2 = splitClears(args);
   if ("error" in split2)
-    return usage16(split2.error);
+    return usage17(split2.error);
   const parsed = parseArgs(split2.rest, {
     valueFlags: ["--chain", "--idempotency-key", ...EDIT_FIELDS.map((field) => field.cli.flag)]
   });
   if ("error" in parsed)
-    return usage16(parsed.error);
+    return usage17(parsed.error);
   const [mint] = parsed.positionals;
   if (parsed.positionals.length !== 1 || !mint)
-    return usage16();
+    return usage17();
   const chain2 = chainFor(mint, parsed.values["--chain"]);
   if (!chain2)
-    return usage16("--chain must be solana or hood.");
+    return usage17("--chain must be solana or hood.");
   const body = editBodyOf(parsed.values, split2.clears);
   if ("error" in body)
-    return usage16(body.error);
+    return usage17(body.error);
   const given2 = parsed.values["--idempotency-key"];
   if (given2 !== undefined && (given2.length < 1 || given2.length > 128)) {
-    return usage16("--idempotency-key must be 1 to 128 characters.");
+    return usage17("--idempotency-key must be 1 to 128 characters.");
   }
   const idempotencyKey = given2 ?? randomUUID17();
   const apiKey = await resolveApiKey(ctx.deps, ctx.profile);
@@ -115863,14 +118996,14 @@ async function tokenHistory2(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--chain", "--limit", "--cursor"] });
   if ("error" in parsed || parsed.positionals.length !== 1)
     return tokenHistory(args, ctx);
-  const usage16 = usageFor2(ctx, HISTORY_USAGE);
+  const usage17 = usageFor2(ctx, HISTORY_USAGE);
   const mint = parsed.positionals[0];
   const chain2 = chainFor(mint, parsed.values["--chain"]);
   if (!chain2)
-    return usage16("--chain must be solana or hood.");
+    return usage17("--chain must be solana or hood.");
   const limit = parsed.values["--limit"];
   if (limit !== undefined && (!/^[1-9]\d?$/.test(limit) || Number(limit) > 50)) {
-    return usage16("--limit is a whole number from 1 to 50.");
+    return usage17("--limit is a whole number from 1 to 50.");
   }
   const query3 = new URLSearchParams({
     ...limit !== undefined ? { limit } : {},
@@ -115931,7 +119064,7 @@ init_solana_verify();
 init_trading();
 init_swap();
 import { randomUUID as randomUUID18 } from "node:crypto";
-var USAGE20 = `Usage: candle transfer --to <address|wallet name|allowlist label|vault> --asset <SOL|USDC|CNDL|ETH|USDG>|--mint <mint>|--token <0x...> --amount <decimal|max> [--wallet <name>] [--client-id <id>] [--rpc-url <url>] [--yes] [--json]
+var USAGE21 = `Usage: candle transfer --to <address|wallet name|allowlist label|vault> --asset <SOL|USDC|CNDL|ETH|USDG>|--mint <mint>|--token <0x...> --amount <decimal|max> [--wallet <name>] [--client-id <id>] [--rpc-url <url>] [--yes] [--json]
        candle transfer status <transfer id|client id> [--json]`;
 var CLIENT_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 var TRANSFER_ASSETS = [...Object.keys(BASES), ...Object.keys(HOOD_BASES)];
@@ -116153,7 +119286,7 @@ async function transfer(args, ctx) {
   const flags2 = parsed.values;
   const asset = flags2["--asset"]?.toUpperCase();
   if (parsed.positionals.length !== 0 || !flags2["--to"] || !flags2["--amount"] || [flags2["--asset"], flags2["--mint"], flags2["--token"]].filter(Boolean).length !== 1 || asset !== undefined && !TRANSFER_ASSETS.includes(asset) || flags2["--mint"] !== undefined && !BASE58_ADDRESS.test(flags2["--mint"]) || flags2["--token"] !== undefined && !checkEvmAddress(flags2["--token"]).ok || flags2["--client-id"] !== undefined && !CLIENT_ID.test(flags2["--client-id"])) {
-    writeUsageFailure(ctx.deps, USAGE20, ctx.json);
+    writeUsageFailure(ctx.deps, USAGE21, ctx.json);
     return 2;
   }
   const to = flags2["--to"];
@@ -121203,13 +124336,13 @@ async function vaultPromote(args, ctx) {
   let toKey;
   if (toKeyRaw !== undefined) {
     const label = parsed.values["--label"] ?? inPlaceLabel ?? (fromLabel !== undefined ? "<fresh>" : undefined);
-    const preflight = await preflightToKey(ctx, toKeyRaw, { labels: label !== undefined ? [label] : [] });
-    if (!preflight.ok)
-      return preflight.exit;
+    const preflight2 = await preflightToKey(ctx, toKeyRaw, { labels: label !== undefined ? [label] : [] });
+    if (!preflight2.ok)
+      return preflight2.exit;
     toKey = {
-      target: preflight.target,
-      deviceToken: preflight.deviceToken,
-      ...preflight.keySigner !== undefined ? { keySigner: preflight.keySigner } : {}
+      target: preflight2.target,
+      deviceToken: preflight2.deviceToken,
+      ...preflight2.keySigner !== undefined ? { keySigner: preflight2.keySigner } : {}
     };
   }
   if (fromLabel !== undefined)
@@ -121415,9 +124548,9 @@ async function refuseWithoutRoom(ctx) {
     notice(ctx.deps, "stderr", "note", unreadableRoomLine(read3.reason).trim());
     return;
   }
-  const refusal5 = singleRoomRefusal(read3.room);
-  if (refusal5 !== null)
-    throw refusal5;
+  const refusal6 = singleRoomRefusal(read3.room);
+  if (refusal6 !== null)
+    throw refusal6;
 }
 async function reopenFromDisk(path, reopen, previous) {
   closeVault(previous);
@@ -122199,15 +125332,15 @@ function annotate(error, row2, classified, pinnedBy, promotedBy) {
 var CONTINUATION_SENTENCE = (total) => `Each row was checked against the vault as it will be when the rows above it have run, so this is
 ` + `every row that fails on that basis. Fix these rows and run again; the next run re-checks all ${total}
 ` + `from scratch.`;
-function writeBatchRefusal(deps, json, refusal5) {
-  const n = refusal5.rows.length;
+function writeBatchRefusal(deps, json, refusal6) {
+  const n = refusal6.rows.length;
   if (json) {
     deps.stdout.write(`${JSON.stringify({
       ok: false,
       code: "PROMOTE_BATCH_REFUSED",
-      message: `${n} of ${refusal5.total} rows cannot run; nothing was written.`,
+      message: `${n} of ${refusal6.total} rows cannot run; nothing was written.`,
       suggestion: "Fix the rows below and run again; the next run re-checks every row from scratch.",
-      rows: refusal5.rows.map((row2) => ({
+      rows: refusal6.rows.map((row2) => ({
         line: row2.line,
         label: row2.label,
         destination: row2.destination,
@@ -122219,18 +125352,18 @@ function writeBatchRefusal(deps, json, refusal5) {
 `);
     return;
   }
-  const table = renderTable(["line", "label", "destination", "code", "why"], refusal5.rows.map((row2) => [
+  const table = renderTable(["line", "label", "destination", "code", "why"], refusal6.rows.map((row2) => [
     String(row2.line),
     row2.label,
     row2.destination,
     row2.code,
     row2.why !== undefined ? `${row2.message} ${row2.why}` : row2.message
   ]));
-  deps.stderr.write(`This batch was refused and NOTHING was written. ${n} of ${refusal5.total} rows cannot run:
+  deps.stderr.write(`This batch was refused and NOTHING was written. ${n} of ${refusal6.total} rows cannot run:
 
 ${table}
 
-${CONTINUATION_SENTENCE(refusal5.total)}
+${CONTINUATION_SENTENCE(refusal6.total)}
 `);
 }
 function parseValueUsdCell(raw2) {
@@ -122346,13 +125479,13 @@ async function vaultPromoteBatch(args, ctx) {
   const { rows, hasValueUsd } = parsedFile;
   let toKey;
   if (toKeyRaw !== undefined) {
-    const preflight = await preflightToKey(ctx, toKeyRaw, { labels: rows.map((row2) => row2.label) });
-    if (!preflight.ok)
-      return preflight.exit;
+    const preflight2 = await preflightToKey(ctx, toKeyRaw, { labels: rows.map((row2) => row2.label) });
+    if (!preflight2.ok)
+      return preflight2.exit;
     toKey = {
-      target: preflight.target,
-      deviceToken: preflight.deviceToken,
-      ...preflight.keySigner !== undefined ? { keySigner: preflight.keySigner } : {}
+      target: preflight2.target,
+      deviceToken: preflight2.deviceToken,
+      ...preflight2.keySigner !== undefined ? { keySigner: preflight2.keySigner } : {}
     };
   }
   return runVaultCommand(ctx, async ({ hold }) => {
@@ -122377,7 +125510,7 @@ async function vaultPromoteBatch(args, ctx) {
     const solana = chain2 === "evm" ? undefined : await openSolanaClient(ctx, parsed.values["--rpc-url"]);
     if (solana !== undefined && "error" in solana)
       return usage2(ctx, solana.error);
-    const preflight = await preflightBatch(current.index, rows, {
+    const preflight2 = await preflightBatch(current.index, rows, {
       chain: chain2,
       acceptUnknownExposure: acceptUnknown,
       now: new Date(deps.now()).toISOString(),
@@ -122387,11 +125520,11 @@ async function vaultPromoteBatch(args, ctx) {
       },
       reconcileResume: (row2, subject, resolved) => reconcileForPreflight(ctx, row2, subject, resolved)
     });
-    if (preflight.failures.length > 0) {
-      writeBatchRefusal(deps, ctx.json, { rows: preflight.failures, total: rows.length });
+    if (preflight2.failures.length > 0) {
+      writeBatchRefusal(deps, ctx.json, { rows: preflight2.failures, total: rows.length });
       return 1;
     }
-    const planned = preflight.planned;
+    const planned = preflight2.planned;
     const acting = planned.filter((item) => item.kind !== "skip");
     const destinations2 = actingDestinations(planned);
     writeSuccess(deps, "stderr", `preflight: ${rows.length} rows, ${destinations2.length} destinations, no conflicts
@@ -124320,7 +127453,7 @@ init_human_output();
 init_release();
 import { dirname as dirname13, join as join15 } from "node:path";
 init_key_output();
-var USAGE21 = "Usage: candle verify <file> --bundle <path> [--identity <uri>] [--issuer <url>]";
+var USAGE22 = "Usage: candle verify <file> --bundle <path> [--identity <uri>] [--issuer <url>]";
 async function resolveIdentity(deps, bundlePath, flag) {
   if (flag)
     return { kind: "ok", uri: flag, provenance: "identity from --identity" };
@@ -124352,19 +127485,19 @@ async function verify(args, ctx) {
   });
   if ("error" in parsed) {
     writeScreenUsageFailure(deps, `${parsed.error}
-${USAGE21}`, json);
+${USAGE22}`, json);
     return 2;
   }
   const file = parsed.positionals[0];
   if (parsed.positionals.length !== 1 || file === undefined) {
     writeScreenUsageFailure(deps, `verify takes exactly one file.
-${USAGE21}`, json);
+${USAGE22}`, json);
     return 2;
   }
   const bundlePath = parsed.values["--bundle"];
   if (!bundlePath) {
     writeScreenUsageFailure(deps, `--bundle is required.
-${USAGE21}`, json);
+${USAGE22}`, json);
     return 2;
   }
   const resolved = await resolveIdentity(deps, bundlePath, parsed.values["--identity"]);
@@ -124378,7 +127511,7 @@ ${USAGE21}`, json);
   }
   if (resolved.kind === "absent") {
     writeScreenUsageFailure(deps, `--identity is required: there is no latest.json beside ${bundlePath} to take the release version from.
-${USAGE21}`, json);
+${USAGE22}`, json);
     return 2;
   }
   const identity4 = resolved.uri;
@@ -124507,7 +127640,7 @@ function writeFailure2(ctx, result2) {
 }
 async function setAllowLaunch(args, ctx, enabled) {
   const { deps, apiUrl, json } = ctx;
-  const usage16 = enabled ? USAGE_ALLOW : USAGE_DISALLOW;
+  const usage17 = enabled ? USAGE_ALLOW : USAGE_DISALLOW;
   const command = enabled ? "wallets allow-launch" : "wallets disallow-launch";
   const parsed = parseArgs(args, enabled ? {} : { booleanFlags: ["--yes"] });
   if ("error" in parsed) {
@@ -124515,7 +127648,7 @@ async function setAllowLaunch(args, ctx, enabled) {
     return 2;
   }
   if (parsed.positionals.length === 0) {
-    writeScreenUsageFailure(deps, `Name at least one wallet. ${usage16}`, json);
+    writeScreenUsageFailure(deps, `Name at least one wallet. ${usage17}`, json);
     return 2;
   }
   const skipConfirm = !enabled && parsed.booleans.has("--yes");
@@ -124732,7 +127865,7 @@ init_presentation();
 init_profiles();
 init_render();
 init_key_output();
-var USAGE22 = "Usage: candle wallets authorize [--no-browser] [--no-wait] [--timeout <seconds>] [--json]";
+var USAGE23 = "Usage: candle wallets authorize [--no-browser] [--no-wait] [--timeout <seconds>] [--json]";
 var AUTHORIZE_WAIT_DEFAULT_SECONDS = 600;
 var AUTHORIZE_POLL_MS = 3000;
 function authorizeUrl(apiUrl, portalOrigin) {
@@ -124755,12 +127888,12 @@ async function walletsAuthorize(args, ctx) {
   const parsed = parseArgs(args, { booleanFlags: ["--no-browser", "--no-wait"], valueFlags: ["--timeout"] });
   if ("error" in parsed) {
     writeScreenUsageFailure(deps, `${parsed.error}
-${USAGE22}`, json);
+${USAGE23}`, json);
     return 2;
   }
   if (parsed.positionals.length > 0) {
     writeScreenUsageFailure(deps, `Unexpected argument: ${parsed.positionals[0]}
-${USAGE22}`, json);
+${USAGE23}`, json);
     return 2;
   }
   let timeoutSeconds = AUTHORIZE_WAIT_DEFAULT_SECONDS;
@@ -124769,7 +127902,7 @@ ${USAGE22}`, json);
     const n = Number(rawTimeout);
     if (!Number.isInteger(n) || n <= 0) {
       writeScreenUsageFailure(deps, `--timeout must be a whole number of seconds above 0, got ${rawTimeout}
-${USAGE22}`, json);
+${USAGE23}`, json);
       return 2;
     }
     timeoutSeconds = n;
@@ -124876,7 +128009,7 @@ init_solana_lite();
 init_trading();
 init_swap();
 import { randomUUID as randomUUID19 } from "node:crypto";
-var USAGE23 = "Usage: candle wallet close-empty [--wallet embedded|<tee address|label>] [--keep <mint>]... [--client-trade-id <id>] [--preview] [--yes] [--json]";
+var USAGE24 = "Usage: candle wallet close-empty [--wallet embedded|<tee address|label>] [--keep <mint>]... [--client-trade-id <id>] [--preview] [--yes] [--json]";
 var BASE58_ADDRESS2 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 var LISTED_ROWS = 50;
 var TOKEN_IX_CLOSE_ACCOUNT3 = 9;
@@ -125151,7 +128284,7 @@ async function closeTee(ctx, key, wallet3, name2, run2) {
 async function walletsCloseEmpty(args, ctx) {
   const lifted = splitKeep(args);
   if ("error" in lifted) {
-    writeUsageFailure(ctx.deps, `${lifted.error}. ${USAGE23}`, ctx.json);
+    writeUsageFailure(ctx.deps, `${lifted.error}. ${USAGE24}`, ctx.json);
     return 2;
   }
   const parsed = parseArgs(lifted.rest, {
@@ -125165,7 +128298,7 @@ async function walletsCloseEmpty(args, ctx) {
   const named = parsed.values["--client-trade-id"];
   const id = named ?? `close-${randomUUID19()}`;
   if (parsed.positionals.length !== 0 || !validClientId(id) || !lifted.keep.every((m) => BASE58_ADDRESS2.test(m))) {
-    writeUsageFailure(ctx.deps, USAGE23, ctx.json);
+    writeUsageFailure(ctx.deps, USAGE24, ctx.json);
     return 2;
   }
   const run2 = {
@@ -125272,7 +128405,7 @@ function trustTable(rows, style) {
 }
 async function setTrust(args, ctx, trusted) {
   const { deps, apiUrl, json } = ctx;
-  const usage16 = trusted ? USAGE_TRUST : USAGE_UNTRUST;
+  const usage17 = trusted ? USAGE_TRUST : USAGE_UNTRUST;
   const command = trusted ? "wallets trust" : "wallets untrust";
   const parsed = parseArgs(args, trusted ? {} : { booleanFlags: ["--yes"] });
   if ("error" in parsed) {
@@ -125280,7 +128413,7 @@ async function setTrust(args, ctx, trusted) {
     return 2;
   }
   if (parsed.positionals.length === 0) {
-    writeScreenUsageFailure(deps, `Name at least one wallet. ${usage16}`, json);
+    writeScreenUsageFailure(deps, `Name at least one wallet. ${usage17}`, json);
     return 2;
   }
   const skipConfirm = !trusted && parsed.booleans.has("--yes");
@@ -125650,8 +128783,38 @@ var COMMANDS = {
     }
   },
   quant: { subcommands: { ask: quantAsk, terms: quantTerms } },
-  lab: { subcommands: { status: labStatus, replay: labReplay, runners: labRunners, edges: labEdges } },
-  signals: { subcommands: { scorecard: signalsScorecard, records: signalsRecords, record: signalsRecord } },
+  lab: {
+    subcommands: {
+      status: labStatus,
+      replay: labReplay,
+      runners: labRunners,
+      edges: labEdges,
+      export: labExport
+    }
+  },
+  signals: {
+    subcommands: {
+      scorecard: signalsScorecard,
+      records: signalsRecords,
+      record: signalsRecord,
+      list: signalsList,
+      catalog: signalsCatalog,
+      stream: signalsStream
+    }
+  },
+  preflight: { bare: preflight },
+  intel: {
+    subcommands: {
+      prices: intelPrices,
+      tokens: intelTokens,
+      "dev-trades": intelDevTrades,
+      risk: intelRisk,
+      "trade-fee": intelTradeFee,
+      clusters: intelClusters,
+      leaderboard: intelLeaderboard,
+      "token-pnl": intelTokenPnl
+    }
+  },
   plan: {
     subcommands: { buy: planBuy, status: planStatus, renew: planRenew, "auto-renew": planAutoRenew }
   },

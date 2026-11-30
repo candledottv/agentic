@@ -202,6 +202,11 @@ signs up.
 | | `candle_lab_replay_result` | yes, production | read one replay job; read the lead card first. Backtests are a model of the past; the lab never trades |
 | | `candle_lab_runners` | yes, production | the lab's runners table |
 | | `candle_lab_edges` | yes, production | the lab's edges table, net of the round-trip cost it states |
+| | `candle_lab_export` | yes, production | filtered ledger rows (`mode: "ledger"`) or 90-day alpha-mining NDJSON rows (`mode: "alpha"`); read-only, local server only |
+| **Signals, preflight & intel (hacc)** | `candle_signals` | yes, production | recent tracked-wallet signals on Solana and Hood with server-side filters (`chain`, `pattern`, `group`, `asset`, `min_score_1h`, `after_id`, `limit`); read-only, local server only |
+| | `candle_signal_catalog` | yes, production | signal pattern definitions, inputs, delay, coverage and record notes; read-only, local server only |
+| | `candle_preflight` | yes, production | single-call (`chain` + `mint`) or batch (`items`, up to 50) execution and safety preflight; read-only, local server only |
+| | `candle_market_intel` | yes, production | market and wallet intelligence (`prices`, `tokens_batch`, `developer_trades`, `risk_report`, `trade_fee`, `clusters`, `leaderboard_pnl`, `token_pnl`, batch up to 50); read-only, local server only |
 
 The three signal record tools are source only until the next release and are absent from the hosted
 connector. The CLI equivalents are `candle signals scorecard [--date YYYY-MM-DD]`,

@@ -62,6 +62,12 @@ export const TOOL_CLASSES: Readonly<Record<string, ToolClass>> = {
   candle_signal_scorecard: READ,
   candle_signal_records: READ,
   candle_signal_record: READ,
+  // Wave 2 PR 4: hacc signals, catalog, preflight, market/wallet intel and dataset export. Read-only.
+  candle_signals: READ,
+  candle_signal_catalog: READ,
+  candle_preflight: READ,
+  candle_market_intel: READ,
+  candle_lab_export: READ,
   candle_get_agent_profile: READ,
   candle_list_agents: READ,
   candle_list_agent_posts: READ,

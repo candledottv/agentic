@@ -40,3 +40,15 @@ test("lab client is exported from the SDK root", () => {
   const missing = declared.filter((name) => !new RegExp(`\\b${name}\\b`).test(index)).sort()
   expect(missing).toEqual([])
 })
+
+// Wave 2 PR 4: the full hacc client is a public export, beside the CLI and MCP copies.
+test("hacc client is exported from the SDK root", () => {
+  const index = readFileSync(join(import.meta.dir, "index.ts"), "utf8")
+  const hacc = readFileSync(join(import.meta.dir, "hacc.ts"), "utf8")
+  const declared = [...hacc.matchAll(/^export (?:async )?(?:interface|type|const|class|function\*?) (\w+)/gm)].map(
+    (m) => m[1] as string,
+  )
+  expect(declared.length).toBeGreaterThan(0)
+  const missing = declared.filter((name) => !new RegExp(`\\b${name}\\b`).test(index)).sort()
+  expect(missing).toEqual([])
+})

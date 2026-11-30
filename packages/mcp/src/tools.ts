@@ -57,6 +57,7 @@ import { chainSchema } from "./chain-registry"
 import { keyedRedirectGuard, type RequestConfig, resolveConfig, withClientSurface } from "./client"
 import { CLUSTER_READ_DESCRIPTION, readTokenClusters, tokenClustersShape } from "./cluster-read"
 import { decimalToRaw, QUOTE_DECIMALS } from "./convert"
+import { executeHaccTool, HACC_TOOL_DESCRIPTIONS, HACC_TOOL_TITLES, type HaccToolName, haccShapes } from "./hacc-tools"
 import {
   hideEchoedText,
   hideField,
@@ -312,6 +313,13 @@ export const TOOL_NAMES = [
   "candle_signal_scorecard",
   "candle_signal_records",
   "candle_signal_record",
+  // Wave 2 PR 4: full hacc signals, catalog, preflight, market/wallet intel and dataset export
+  // over a production agent key, read-only, stdio only. Never registered on the hosted server.
+  "candle_signals",
+  "candle_signal_catalog",
+  "candle_preflight",
+  "candle_market_intel",
+  "candle_lab_export",
 ] as const
 
 export type ToolName = (typeof TOOL_NAMES)[number]
@@ -331,6 +339,15 @@ export const SIGNAL_RECORD_TOOL_NAMES = [
   "candle_signal_records",
   "candle_signal_record",
 ] as const satisfies readonly (ToolName & SignalRecordToolName)[]
+
+/** Wave 2 hacc intelligence, signals, preflight and dataset export tools. Local only: hosted never proxies hacc. */
+export const HACC_TOOL_NAMES = [
+  "candle_signals",
+  "candle_signal_catalog",
+  "candle_preflight",
+  "candle_market_intel",
+  "candle_lab_export",
+] as const satisfies readonly (ToolName & HaccToolName)[]
 const isSignalRecordTool = (name: ToolName): name is SignalRecordToolName =>
   (SIGNAL_RECORD_TOOL_NAMES as readonly ToolName[]).includes(name)
 
@@ -394,6 +411,7 @@ type RestToolName = Exclude<
   | "candle_perps_transfer"
   | LabToolName
   | SignalRecordToolName
+  | HaccToolName
 >
 
 /**
@@ -4046,6 +4064,68 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
       annotations: { ...SIGNAL_RECORD_ANNOTATIONS },
     },
     signalRecordTool("candle_signal_record"),
+  )
+
+  // Wave 2 PR 4: full hacc signals, catalog, preflight, market/wallet intel and dataset export,
+  // called directly from this machine with the configured production key (hacc-tools.ts).
+  const haccTool = (tool: HaccToolName) => async (args: Record<string, unknown>) => {
+    const result = await executeHaccTool(tool, args, getConfig(), env, doFetch)
+    return { content: [{ type: "text" as const, text: result.text }], ...(result.isError ? { isError: true } : {}) }
+  }
+
+  register(
+    "candle_signals",
+    {
+      title: HACC_TOOL_TITLES.candle_signals,
+      description: HACC_TOOL_DESCRIPTIONS.candle_signals,
+      inputSchema: haccShapes.candle_signals,
+      annotations: labRead,
+    },
+    haccTool("candle_signals"),
+  )
+
+  register(
+    "candle_signal_catalog",
+    {
+      title: HACC_TOOL_TITLES.candle_signal_catalog,
+      description: HACC_TOOL_DESCRIPTIONS.candle_signal_catalog,
+      inputSchema: haccShapes.candle_signal_catalog,
+      annotations: labRead,
+    },
+    haccTool("candle_signal_catalog"),
+  )
+
+  register(
+    "candle_preflight",
+    {
+      title: HACC_TOOL_TITLES.candle_preflight,
+      description: HACC_TOOL_DESCRIPTIONS.candle_preflight,
+      inputSchema: haccShapes.candle_preflight,
+      annotations: labRead,
+    },
+    haccTool("candle_preflight"),
+  )
+
+  register(
+    "candle_market_intel",
+    {
+      title: HACC_TOOL_TITLES.candle_market_intel,
+      description: HACC_TOOL_DESCRIPTIONS.candle_market_intel,
+      inputSchema: haccShapes.candle_market_intel,
+      annotations: labRead,
+    },
+    haccTool("candle_market_intel"),
+  )
+
+  register(
+    "candle_lab_export",
+    {
+      title: HACC_TOOL_TITLES.candle_lab_export,
+      description: HACC_TOOL_DESCRIPTIONS.candle_lab_export,
+      inputSchema: haccShapes.candle_lab_export,
+      annotations: labRead,
+    },
+    haccTool("candle_lab_export"),
   )
 }
 

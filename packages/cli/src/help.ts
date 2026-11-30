@@ -1212,11 +1212,11 @@ export const HELP: Record<string, Topic> = {
   },
   lab: {
     group: "Account",
-    intro: "Strategy replays, runners and edges",
-    summary: "Strategy lab: replay a definition and read measured runners and edges",
+    intro: "Strategy replays, runners, edges and exports",
+    summary: "Strategy lab: replay a definition, export datasets, and read measured runners and edges",
     description:
-      "The hacc strategy lab, using this profile's production agent key. Access and daily caps come from the server; Pro access depends on admission. Replays wait by default, polling every 5 seconds for up to 11 minutes. The lead card compares random controls within the definition's priceable candidates, break-even cost and regime context. Its tick-mark limitations are printed with the card. Backtests are a model of the past. The lab never trades. --json preserves the server's body. A device token or test key cannot use the lab.",
-    usage: ["candle lab <status|replay|runners|edges> [flags]"],
+      "The hacc strategy lab, using this profile's production agent key. Access and daily caps come from the server; Pro access depends on admission. Replays wait by default, polling every 5 seconds for up to 11 minutes. The lead card compares random controls within the definition's priceable candidates, break-even cost and regime context. Its tick-mark limitations are printed with the card. Backtests are a model of the past. The lab never trades. export pulls filtered ledger rows (--ledger) or 90-day alpha-mining datasets (--alpha, ndjson or parquet) to stdout or --out. --json preserves the server's body. A device token or test key cannot use the lab.",
+    usage: ["candle lab <status|replay|runners|edges|export> [flags]"],
     rows: [
       { invocation: "status", description: "Plan, admission, replay cap and usage, reset time and active job" },
       {
@@ -1228,6 +1228,10 @@ export const HELP: Record<string, Topic> = {
         invocation: "edges [--days n] [--min-n n]",
         description: "Signal edges net of the cost already used by the table",
       },
+      {
+        invocation: "export [--days n] [--chain solana|hood] [--pattern <p>] [--alpha|--ledger]",
+        description: "Export filtered ledger pages or 90-day alpha-mining datasets (ndjson or parquet)",
+      },
     ],
     flags: [
       { invocation: "--definition <file|->", description: "Strategy definition as a JSON object; - reads stdin" },
@@ -1237,10 +1241,21 @@ export const HELP: Record<string, Topic> = {
       {
         invocation: "--fee-bps <n>",
         description:
-          "Fee per side, 0–1000 bps; otherwise read your fee from Candle's tier endpoint, or use hacc's default if that read fails",
+          "Fee per side, 0-1000 bps; otherwise read your fee from Candle's tier endpoint, or use hacc's default if that read fails",
       },
-      { invocation: "--slippage-bps <n>", description: "Slippage per side, 0–1000 bps; used when a fee is available" },
+      { invocation: "--slippage-bps <n>", description: "Slippage per side, 0-1000 bps; used when a fee is available" },
       { invocation: "--no-wait", description: "Print the submitted job id immediately" },
+      { invocation: "--chain <solana|hood>", description: "Chain filter for lab export" },
+      { invocation: "--pattern <pattern>", description: "Signal pattern filter for lab export" },
+      { invocation: "--source-kind <kind>", description: "Source kind filter for lab export" },
+      { invocation: "--min-score <0-1>", description: "Minimum 1h scorer threshold for lab export" },
+      { invocation: "--format <ndjson|parquet>", description: "Output format for --alpha export" },
+      { invocation: "--alpha", description: "Use the 90-day point-in-time alpha-mining export endpoint" },
+      { invocation: "--ledger", description: "Use the paged forward-returns ledger export endpoint (default)" },
+      { invocation: "--limit <n>", description: "Rows per page for ledger export (1 to 500)" },
+      { invocation: "--after-at <iso>", description: "Cursor timestamp from the previous ledger export page" },
+      { invocation: "--after-key <key>", description: "Cursor key from the previous ledger export page" },
+      { invocation: "--out <path>", description: "Write exported payload to a local file (required for parquet)" },
     ],
     examples: [
       "candle lab status",
@@ -1249,16 +1264,18 @@ export const HELP: Record<string, Topic> = {
       "candle lab replay cancel <job-id>",
       "candle lab runners --hours 24",
       "candle lab edges --days 7 --min-n 15",
+      "candle lab export --ledger --days 14 --chain solana --pattern confluence --json",
+      "candle lab export --alpha --days 90 --format parquet --out ./alpha.parquet",
     ],
     env: [...ENV_API, "CANDLE_HACC_URL"],
   },
   signals: {
     group: "Account",
-    intro: "hacc's scorecard and per-signal measured records",
-    summary: "hacc's daily scorecard and each signal's measured record, read-only",
+    intro: "hacc's live signal tape, catalog, stream and measured records",
+    summary: "hacc's live signal list/stream/catalog, daily scorecard and measured records, read-only",
     description:
-      "Reads hacc's public signal records with this profile's production agent key: the daily scorecard (signal lift against the matched baseline, and per source, rule and horizon the count, coverage, conservative and priced mean net returns, tail counts and delay), a page of per-signal records newest first, or one signal's record (entry and per-horizon statuses, conservative and priced net returns, the 24 h path and the matched baseline). Returns are fractions on the wire and shown here as percents; the conservative figure counts a horizon with no print as a total loss, and a priced figure is blank unless the entry and that horizon were both priced. Backfilled rows are history recorded after the fact. Read-only: three GETs to hacc, nothing written, traded or moved. Every output ends with, and every --json value carries as measure, the fixed line \"Measured record, not a forecast.\", on errors, empty pages and 404s too. A record is a fact about the past, never a forecast or advice. --json preserves hacc's body. A device token or test key cannot read them.",
-    usage: ["candle signals <scorecard|records|record> [flags]"],
+      "Reads hacc's signal tape and public signal records with this profile's production agent key: live signals (list, catalog, SSE/WS stream with server-side filters, --after-id cursor resume and --me personal stream), plus the daily scorecard (signal lift against the matched baseline, and per source, rule and horizon the count, coverage, conservative and priced mean net returns, tail counts and delay), a page of per-signal records newest first, or one signal's record (entry and per-horizon statuses, conservative and priced net returns, the 24 h path and the matched baseline). Returns on records are fractions on the wire and shown here as percents; the conservative figure counts a horizon with no print as a total loss, and a priced figure is blank unless the entry and that horizon were both priced. Backfilled rows are history recorded after the fact. Read-only: nothing written, traded or moved. Every scorecard/records/record output ends with, and every --json value carries as measure, the fixed line \"Measured record, not a forecast.\", on errors, empty pages and 404s too. A record is a fact about the past, never a forecast or advice. --json preserves hacc's body. A device token or test key cannot read them.",
+    usage: ["candle signals <scorecard|records|record|list|catalog|stream> [flags]"],
     rows: [
       { invocation: "scorecard [--date YYYY-MM-DD]", description: "The latest daily scorecard, or one day's" },
       {
@@ -1269,6 +1286,18 @@ export const HELP: Record<string, Topic> = {
         invocation: "record <source> <source-id>",
         description: "One signal's record: the signal id for pattern, chain:mint for launch_read",
       },
+      {
+        invocation: "list [--chain solana|hood] [--pattern <p>] [--group <g>] [--min-score n] [--limit n]",
+        description: "Query recent hacc signals with server-side filters",
+      },
+      {
+        invocation: "catalog [--pattern <p>]",
+        description: "Read hacc's signal pattern catalog (definitions, inputs, delay and coverage)",
+      },
+      {
+        invocation: "stream [--chain solana|hood] [--pattern <p>] [--after-id <id>] [--me] [--max-events n]",
+        description: "Stream live hacc signals over SSE or WebSocket with cursor resume and gap events",
+      },
     ],
     flags: [
       { invocation: "--date <YYYY-MM-DD>", description: "A calendar day; absent reads the latest scorecard" },
@@ -1277,7 +1306,16 @@ export const HELP: Record<string, Topic> = {
         description: "pattern, quant_call, holder_band or launch_read; absent lists every published source",
       },
       { invocation: "--before <id>", description: "Ledger id cursor: the previous page's next_before" },
-      { invocation: "--limit <n>", description: "Page size, 1 to 100 (hacc's default 50)" },
+      { invocation: "--limit <n>", description: "Page size (1 to 100 for records; 1 to 200 for list)" },
+      { invocation: "--chain <solana|hood>", description: "Chain filter for list or stream" },
+      { invocation: "--pattern <pattern>", description: "Signal pattern filter for list, catalog or stream" },
+      { invocation: "--group <name>", description: "Wallet group filter for list or stream" },
+      { invocation: "--asset <mint|id>", description: "Asset mint or id filter for list or stream" },
+      { invocation: "--min-score <0-1>", description: "Minimum 1h scorer threshold for list or stream" },
+      { invocation: "--after-id <id>", description: "Signal id cursor to resume list or stream" },
+      { invocation: "--me", description: "Stream your own personal alert-rule signals (/v1/me/signals/stream)" },
+      { invocation: "--max-events <n>", description: "Stop streaming cleanly after receiving n events" },
+      { invocation: "--transport <sse|ws>", description: "Stream transport: sse (default) or ws" },
     ],
     examples: [
       "candle signals scorecard",
@@ -1285,6 +1323,90 @@ export const HELP: Record<string, Topic> = {
       "candle signals records --source pattern --limit 20",
       "candle signals record pattern 12345",
       "candle signals record launch_read solana:<mint> --json",
+      "candle signals list --chain solana --pattern confluence --min-score 0.6 --limit 20",
+      "candle signals catalog --pattern confluence",
+      "candle signals stream --chain solana --pattern confluence --max-events 10 --json",
+    ],
+    env: [...ENV_API, "CANDLE_HACC_URL"],
+  },
+  preflight: {
+    group: "Account",
+    intro: "Single-call and batch execution & safety preflight on hacc",
+    summary: "Run hacc's single-call or batch execution and safety preflight, read-only",
+    description:
+      "Calls hacc's single-call preflight endpoint (GET /v1/preflight/:chain/:mint) or batch endpoint (POST /v1/preflight/batch, up to 50 items) with this profile's production agent key. Combines executable two-sided quote impact, trade fees, launch forensics, holder quality and freshness in one request. Read-only; never signs or trades.",
+    usage: [
+      "candle preflight <solana|hood> <mint> [--usd <n>] [--fresh]",
+      "candle preflight --batch <file-or-csv> [--usd <n>] [--fresh]",
+    ],
+    rows: [],
+    flags: [
+      { invocation: "--usd <n>", description: "Trade clip size in USD to quote round-trip impact for" },
+      { invocation: "--fresh", description: "Bypass cached preflight snapshot when permitted by plan or x402" },
+      {
+        invocation: "--batch <file-or-csv>",
+        description: "Inline chain:mint CSV or path to a JSON/CSV file of 1 to 50 items",
+      },
+    ],
+    examples: [
+      "candle preflight solana <mint> --usd 500",
+      "candle preflight hood 0x1111111111111111111111111111111111111111 --fresh --json",
+      "candle preflight --batch solana:<mint1>,hood:<mint2> --usd 500 --json",
+    ],
+    env: [...ENV_API, "CANDLE_HACC_URL"],
+  },
+  intel: {
+    group: "Account",
+    intro: "hacc market and wallet intelligence reads",
+    summary: "Direct hacc market and wallet intelligence (prices, tokens, dev trades, risk, fees, clusters, PnL)",
+    description:
+      "Reads hacc's market and wallet intelligence endpoints with this profile's production agent key: batch prices and token summaries (up to 50 addresses), developer trades, cached RugCheck risk reports, multi-DEX trade fees, funding clusters, leaderboard PnL, and per-token wallet PnL (up to 50 wallets). Read-only; never signs or moves funds.",
+    usage: ["candle intel <prices|tokens|dev-trades|risk|trade-fee|clusters|leaderboard|token-pnl> [args] [flags]"],
+    rows: [
+      { invocation: "prices <solana|hood> <addr1,addr2,...>", description: "Batch token prices (up to 50 addresses)" },
+      {
+        invocation: "tokens <solana|hood> <addr1,addr2,...>",
+        description: "Batch token summaries (up to 50 addresses)",
+      },
+      {
+        invocation: "dev-trades <mint> [--chain solana|hood] [--limit n]",
+        description: "Deployer buys, sells and transfers",
+      },
+      {
+        invocation: "risk <mint> [--chain solana|hood] [--fresh]",
+        description: "Cached RugCheck risk and insider report",
+      },
+      { invocation: "trade-fee <mint> [--chain solana|hood]", description: "Exact buy, sell and creator fee bps" },
+      {
+        invocation: "clusters [--chain solana|hood] [--wallet <addr>] [--min-size n] [--limit n]",
+        description: "Wallet funding-link clusters",
+      },
+      {
+        invocation: "leaderboard [--chain solana|hood] [--days n] [--limit n]",
+        description: "Measured realized and all-in wallet PnL leaderboard",
+      },
+      {
+        invocation: "token-pnl <address> <wallet1,wallet2,...> [--chain solana|hood]",
+        description: "Per-token wallet PnL for up to 50 wallets",
+      },
+    ],
+    flags: [
+      { invocation: "--chain <solana|hood>", description: "Chain selector (solana or hood)" },
+      { invocation: "--wallet <addr>", description: "Filter funding clusters involving a wallet" },
+      { invocation: "--min-size <n>", description: "Minimum wallet count for funding clusters" },
+      { invocation: "--days <n>", description: "Look-back window in days (1 to 90)" },
+      { invocation: "--limit <n>", description: "Maximum rows to return" },
+      { invocation: "--fresh", description: "Request a fresh risk report refresh when permitted" },
+    ],
+    examples: [
+      "candle intel prices solana <mint1>,<mint2> --json",
+      "candle intel tokens hood 0x1111111111111111111111111111111111111111 --json",
+      "candle intel dev-trades <mint> --limit 20",
+      "candle intel risk <mint> --json",
+      "candle intel trade-fee <mint>",
+      "candle intel clusters --chain solana --min-size 3",
+      "candle intel leaderboard --chain solana --days 14 --limit 25",
+      "candle intel token-pnl <mint> <wallet1>,<wallet2>",
     ],
     env: [...ENV_API, "CANDLE_HACC_URL"],
   },

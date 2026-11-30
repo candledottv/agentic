@@ -200,7 +200,9 @@ anyone signs up for anything.
 | `candle_perps_book` | yes, any scope | one market's order book; read-only, no signer, local server only |
 | `candle_perps_candles` | yes, any scope | one market's candles; read-only, no signer, local server only |
 
-**Strategy lab (hacc), local server only, a production key:** `candle_lab_status` first; `candle_lab_replay` returns a job id at once and `candle_lab_replay_result` reads it (no more often than every 5 seconds; read the lead card first); `candle_lab_runners` and `candle_lab_edges` read its tables. The plan decides access, and a refusal's `code` (`lab_plan`, `lab_quota`, `lab_active`, `lab_busy`) says why. Backtests are a model of the past; the lab never trades.
+**Strategy lab (hacc), local server only, a production key:** `candle_lab_status` first; `candle_lab_replay` returns a job id at once and `candle_lab_replay_result` reads it (no more often than every 5 seconds; read the lead card first); `candle_lab_runners` and `candle_lab_edges` read its tables; `candle_lab_export` exports filtered ledger rows or 90-day alpha-mining dataset rows. The plan decides access, and a refusal's `code` (`lab_plan`, `lab_quota`, `lab_active`, `lab_busy`) says why. Backtests are a model of the past; the lab never trades.
+
+**Signals, preflight and market intel (hacc), local server only, a production key:** `candle_signals` queries filtered tracked-wallet signals (`candle signals list` / `candle signals stream`); `candle_signal_catalog` describes each pattern (`candle signals catalog`); `candle_preflight` runs single-call or batch (up to 50) execution and safety preflight (`candle preflight`); `candle_market_intel` reads batch prices/tokens, deployer trades, risk reports, trade fees, funding clusters, leaderboard PnL and per-token wallet PnL (`candle intel`). Read-only and absent from the hosted connector.
 
 **Measured signals (hacc), local server only, a production key, source only until the next release:**
 `candle_signal_scorecard` reads daily aggregates (latest or `date`); `candle_signal_records` pages

@@ -10,8 +10,17 @@
  */
 import { parseArgs } from "../args"
 import { type CommandContext, resolveApiKey } from "../deps"
+import {
+  HACC_CATALOG_PATTERNS,
+  HACC_CHAINS,
+  HACC_SIGNAL_PATTERNS,
+  HACC_SIGNALS_LIMIT_MAX,
+  isHaccCatalogPattern,
+  isHaccChain,
+  isHaccSignalPattern,
+} from "../hacc"
 import { writeFields, writeTable } from "../human-output"
-import { terminalText } from "../render"
+import { terminalText, writeUsageFailure } from "../render"
 import {
   createSignalRecordsClient,
   isRecordSource,
@@ -24,6 +33,14 @@ import {
   type SignalRecordsClient,
 } from "../signal-records"
 import { terminalLines } from "../terminal-text"
+import {
+  haccCell,
+  haccObject,
+  handleHaccFailure,
+  parseStrictFloat,
+  parseStrictInt,
+  resolveHaccClient,
+} from "./hacc-support"
 
 const PRODUCTION_KEY_MESSAGE = "Signal records need a production agent key. Create one with `candle keys create`."
 const SCORECARD_USAGE = "Usage: candle signals scorecard [--date YYYY-MM-DD]"
@@ -336,4 +353,191 @@ export async function signalsRecord(args: string[], ctx: CommandContext): Promis
       ],
     ])
   })
+}
+
+const LIST_USAGE =
+  `Usage: candle signals list [--chain ${HACC_CHAINS.join("|")}] [--pattern ${HACC_SIGNAL_PATTERNS.join("|")}] ` +
+  `[--group <name>] [--asset <mint|id>] [--min-score <0-1>] [--after-id <id>] [--limit 1-${HACC_SIGNALS_LIMIT_MAX}]`
+const CATALOG_USAGE = `Usage: candle signals catalog [--pattern ${HACC_CATALOG_PATTERNS.join("|")}]`
+const STREAM_USAGE =
+  `Usage: candle signals stream [--chain ${HACC_CHAINS.join("|")}] [--pattern ${HACC_SIGNAL_PATTERNS.join("|")}] ` +
+  "[--group <name>] [--asset <mint|id>] [--min-score <0-1>] [--after-id <id>] [--me] [--max-events <n>] [--transport sse|ws]"
+
+function streamUsage(ctx: CommandContext, message: string): number {
+  writeUsageFailure(ctx.deps, message, ctx.json)
+  return 2
+}
+
+export async function signalsList(args: string[], ctx: CommandContext): Promise<number> {
+  const parsed = parseArgs(args, {
+    valueFlags: ["--chain", "--pattern", "--group", "--asset", "--min-score", "--after-id", "--limit"],
+  })
+  if ("error" in parsed) return streamUsage(ctx, `${parsed.error}\n${LIST_USAGE}`)
+  const v = parsed.values
+  const chain = v["--chain"]
+  const pattern = v["--pattern"]
+  const minScore = parseStrictFloat(v["--min-score"], 0, 1)
+  const limit = parseStrictInt(v["--limit"], 1, HACC_SIGNALS_LIMIT_MAX)
+  if (
+    parsed.positionals.length > 0 ||
+    (chain !== undefined && !isHaccChain(chain)) ||
+    (pattern !== undefined && !isHaccSignalPattern(pattern)) ||
+    minScore === null ||
+    limit === null
+  )
+    return streamUsage(ctx, LIST_USAGE)
+
+  const hacc = await resolveHaccClient(ctx)
+  if (!hacc) return 1
+  try {
+    const body = await hacc.signals.list({
+      ...(chain !== undefined ? { chain } : {}),
+      ...(pattern !== undefined ? { pattern } : {}),
+      ...(v["--group"] ? { group: v["--group"] } : {}),
+      ...(v["--asset"] ? { asset: v["--asset"] } : {}),
+      ...(minScore !== undefined ? { min_score_1h: minScore } : {}),
+      ...(v["--after-id"] ? { after_id: v["--after-id"] } : {}),
+      ...(limit !== undefined ? { limit } : {}),
+    })
+    if (ctx.json) {
+      ctx.deps.stdout.write(`${JSON.stringify(body)}\n`)
+    } else {
+      const signals = Array.isArray(body.signals) ? body.signals.map(haccObject) : []
+      if (signals.length === 0) {
+        ctx.deps.stdout.write("No signals matched.\n")
+      } else {
+        writeTable(
+          ctx.deps,
+          "stdout",
+          ["Id", "Chain", "Pattern", "Symbol", "Asset", "Score 1h", "Emitted"],
+          signals.map((s) => [
+            haccCell(s.id),
+            haccCell(s.chain),
+            haccCell(s.pattern),
+            haccCell(s.symbol ?? haccObject(s.asset).symbol),
+            haccCell(s.asset_address ?? s.mint ?? s.asset_id),
+            haccCell(s.score_1h),
+            haccCell(s.created_at ?? s.emitted_at),
+          ]),
+          [{ id: true }, {}, {}, {}, { id: true }, {}, {}],
+        )
+      }
+    }
+    return 0
+  } catch (err) {
+    return handleHaccFailure(ctx, err)
+  }
+}
+
+export async function signalsCatalog(args: string[], ctx: CommandContext): Promise<number> {
+  const parsed = parseArgs(args, { valueFlags: ["--pattern"] })
+  if ("error" in parsed) return streamUsage(ctx, `${parsed.error}\n${CATALOG_USAGE}`)
+  const pattern = parsed.values["--pattern"]
+  if (parsed.positionals.length > 0 || (pattern !== undefined && !isHaccCatalogPattern(pattern))) {
+    return streamUsage(ctx, CATALOG_USAGE)
+  }
+  const hacc = await resolveHaccClient(ctx)
+  if (!hacc) return 1
+  try {
+    const body = await hacc.signals.catalog({ ...(pattern !== undefined ? { pattern } : {}) })
+    if (ctx.json) {
+      ctx.deps.stdout.write(`${JSON.stringify(body)}\n`)
+    } else {
+      const entries = Array.isArray(body.catalog)
+        ? body.catalog.map(haccObject)
+        : Array.isArray(body.patterns)
+          ? body.patterns.map(haccObject)
+          : body.pattern
+            ? [body]
+            : []
+      if (entries.length === 0) {
+        ctx.deps.stdout.write("No catalog entries returned.\n")
+      } else {
+        writeTable(
+          ctx.deps,
+          "stdout",
+          ["Pattern", "Kind", "Coverage", "Definition"],
+          entries.map((entry) => [
+            haccCell(entry.pattern),
+            haccCell(entry.kind),
+            haccCell(entry.coverage),
+            haccCell(entry.definition),
+          ]),
+          [{}, {}, {}, {}],
+        )
+      }
+    }
+    return 0
+  } catch (err) {
+    return handleHaccFailure(ctx, err)
+  }
+}
+
+export async function signalsStream(args: string[], ctx: CommandContext): Promise<number> {
+  const parsed = parseArgs(args, {
+    valueFlags: [
+      "--chain",
+      "--pattern",
+      "--group",
+      "--asset",
+      "--min-score",
+      "--after-id",
+      "--max-events",
+      "--transport",
+    ],
+    booleanFlags: ["--me"],
+  })
+  if ("error" in parsed) return streamUsage(ctx, `${parsed.error}\n${STREAM_USAGE}`)
+  const v = parsed.values
+  const chain = v["--chain"]
+  const pattern = v["--pattern"]
+  const minScore = parseStrictFloat(v["--min-score"], 0, 1)
+  const maxEvents = parseStrictInt(v["--max-events"], 1, Number.MAX_SAFE_INTEGER)
+  const transport = v["--transport"]
+  if (
+    parsed.positionals.length > 0 ||
+    (chain !== undefined && !isHaccChain(chain)) ||
+    (pattern !== undefined && !isHaccSignalPattern(pattern)) ||
+    minScore === null ||
+    maxEvents === null ||
+    (transport !== undefined && transport !== "sse" && transport !== "ws")
+  )
+    return streamUsage(ctx, STREAM_USAGE)
+
+  const hacc = await resolveHaccClient(ctx)
+  if (!hacc) return 1
+  try {
+    for await (const event of hacc.signals.stream({
+      transport: transport ?? "sse",
+      me: parsed.booleans.has("--me"),
+      ...(chain !== undefined ? { chain } : {}),
+      ...(pattern !== undefined ? { pattern } : {}),
+      ...(v["--group"] ? { group: v["--group"] } : {}),
+      ...(v["--asset"] ? { asset: v["--asset"] } : {}),
+      ...(minScore !== undefined ? { min_score_1h: minScore } : {}),
+      ...(v["--after-id"] ? { after_id: v["--after-id"] } : {}),
+      ...(maxEvents !== undefined ? { maxEvents } : {}),
+    })) {
+      if (ctx.json) {
+        ctx.deps.stdout.write(`${JSON.stringify(event)}\n`)
+      } else if (event.type === "signal") {
+        const s = event.signal
+        ctx.deps.stdout.write(
+          `[signal] id=${haccCell(event.id ?? s.id)} chain=${haccCell(s.chain)} pattern=${haccCell(s.pattern)} ` +
+            `symbol=${haccCell(s.symbol)} asset=${haccCell(s.asset_address ?? s.mint ?? s.asset_id)} score_1h=${haccCell(s.score_1h)}\n`,
+        )
+      } else if (event.type === "snapshot") {
+        ctx.deps.stdout.write(`[snapshot] count=${event.signals.length}\n`)
+      } else if (event.type === "gap") {
+        ctx.deps.stdout.write(
+          `[gap] from=${haccCell(event.from_id)} to=${haccCell(event.to_id)} dropped=${haccCell(event.dropped)} reason=${haccCell(event.reason)}\n`,
+        )
+      } else if (event.type === "error") {
+        ctx.deps.stderr.write(`[stream-error] ${terminalText(event.message)}\n`)
+      }
+    }
+    return 0
+  } catch (err) {
+    return handleHaccFailure(ctx, err)
+  }
 }
