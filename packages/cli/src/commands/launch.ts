@@ -224,7 +224,7 @@ function buyNotice(buy: LaunchBuy | undefined, chain: TradeChain): string {
     return "Launch creates the token only. Make the first buy with a separate candle swap. Price impact does not apply to creation.\n"
   return chain === "hood"
     ? `Launch creates the token, then spends ${buy.display} on a first buy on the new curve, as the last leg. Candle reserves the buy against this key's spend window before any leg is signed. If the buy leg never lands, the token exists with no first buy. Price impact does not apply to creation.\n`
-    : `Launch creates the token, then spends ${buy.display} on a first buy from the same wallet as its own transaction. Both go to Candle as one Jito bundle: the launch and the first buy land together or not at all. The bundle pays a Jito tip from this wallet, inside the launch transaction. Candle reserves both against this key's spend window before anything is signed. Price impact does not apply to creation.\n`
+    : `Launch creates the token, then spends ${buy.display} on a first buy from the same wallet as its own transaction. Both go to Candle as one Jito bundle: the launch and the first buy land together or not at all. The bundle pays a Jito tip from this wallet, inside the first buy's transaction (or the launch transaction when the first buy is not server-signed). Candle reserves both against this key's spend window before anything is signed. Price impact does not apply to creation.\n`
 }
 
 /**

@@ -41,6 +41,22 @@ import {
 } from "./solana-lite"
 
 const NATIVE_MINT = "So11111111111111111111111111111111111111112"
+/**
+ * BE-4529: Jito's eight published tip accounts. A System transfer to one of them is the bundle's
+ * tip: counted in the wallet's SOL, never read as the tier fee. Candle puts it in the launch leg, or
+ * (since API BE-4529) in the creator's own first-buy leg, the bundle's last creator-signed leg.
+ */
+const JITO_TIP_ACCOUNTS = new Set([
+  "96gYZGLnJYVFmbjzopPSU6QiEV5fGqZNyN9nmNhvrZU5",
+  "HFqU5x63VTqvQss8hp11i4wVV8bD44PvwucfZ2bU7gRe",
+  "Cw8CFyM9FkoMi7K7Crf6HNQqf4uEMzpKw6QNghXLvLkY",
+  "ADaUMid9yfUytqMBgopwjb2DTLSokTSzL1zt6iGPaS49",
+  "DfXygSm4jCyNCybVYYK6DwvWqjKee8pbDmJGcLWNDXjh",
+  "ADuUkR4vqLUMWXxW9gh6D6L8pMSawimctcNZ5pGwDcEt",
+  "DttWaMuVvTiduZRnguLF7jNxTgiMBZ1hyAumKUiL2KRL",
+  "3AVi9Tg9Uo68tJfuvoKvqKNWKkC5wPdSSdeBnizKZ6jT",
+])
+const isTip = (t: { to: string | undefined }) => t.to !== undefined && JITO_TIP_ACCOUNTS.has(t.to)
 /** Solana's base fee per signature, which the fee payer pays for every signer. */
 const LAMPORTS_PER_SIGNATURE = 5_000n
 /** A rent-exempt SPL token account (165 bytes) at the mainnet schedule. */
@@ -220,12 +236,17 @@ export function readLaunchBundle(args: {
     const wrapAccount = encodePubkey(associatedTokenAddress(decodePubkey(args.wallet), decodePubkey(NATIVE_MINT)))
     const wrapped = buy.systemTransfers.filter((t) => t.to === wrapAccount).reduce((sum, t) => sum + t.lamports, 0n)
     if (wrapped !== args.buyRaw) throw new BundleReadError("leg 1 does not wrap the confirmed --buy")
-    feeRaw = buy.systemTransfers.filter((t) => t.to !== wrapAccount).reduce((sum, t) => sum + t.lamports, 0n)
+    feeRaw = buy.systemTransfers
+      .filter((t) => t.to !== wrapAccount && !isTip(t))
+      .reduce((sum, t) => sum + t.lamports, 0n)
     quoteRaw = 0n
   } else {
-    if (buy.systemTransfers.length) throw new BundleReadError("leg 1 moves SOL on a token-quoted buy")
+    if (buy.systemTransfers.some((t) => !isTip(t))) throw new BundleReadError("leg 1 moves SOL on a token-quoted buy")
     feeRaw = buy.tokenOut
     quoteRaw = args.buyRaw + buy.tokenOut + launch.tokenOut
   }
+  // One tip per bundle, in either leg (BE-4529).
+  if ([...launch.systemTransfers, ...buy.systemTransfers].filter(isTip).length > 1)
+    throw new BundleReadError("the bundle pays more than one Jito tip")
   return { lamports: launch.lamports + buy.lamports + registerLamports, quoteRaw, feeRaw }
 }

@@ -12,6 +12,8 @@ import {
   expectedLamports,
   FIXTURE_CURVE_PROGRAM,
   FIXTURE_TALLY_RENT,
+  FIXTURE_TIP,
+  FIXTURE_TIP_ACCOUNT,
   FIXTURE_USDC,
   type LegOptions,
   launchLeg,
@@ -218,4 +220,37 @@ describe("BE-1721: an atomic TEE launch's legs, read before signing", () => {
       expect(run).toThrow(BundleReadError)
       expect(run).toThrow(message)
     })
+})
+
+describe("BE-4529: the Jito tip in the creator's first-buy leg", () => {
+  test("SOL: the same lamports as with the tip in the launch leg, and the tip is not the fee", () => {
+    const moved = { ...sol, tipInBuy: true }
+    expect(read(moved)).toEqual({ lamports: expectedLamports(sol), quoteRaw: 0n, feeRaw: 100_000n })
+    expect(read(moved).lamports).toBe(read(sol).lamports)
+  })
+
+  test("USDC: a tip is the one SOL transfer a token-quoted buy leg may make", () => {
+    const moved = { ...usdc, tipInBuy: true }
+    expect(read(moved)).toEqual({ lamports: expectedLamports(usdc), quoteRaw: 2_525_000n, feeRaw: 25_000n })
+  })
+
+  test("with rules: register_buyer, the swap and the tip", () => {
+    const moved = { ...sol, tipInBuy: true, register: {} }
+    expect(read(moved, { rules: true })).toEqual({
+      lamports: expectedLamports({ ...sol, register: {} }),
+      quoteRaw: 0n,
+      feeRaw: 100_000n,
+    })
+  })
+
+  test("refused: two tips in one bundle", () => {
+    const twice = {
+      ...sol,
+      tipInBuy: true,
+      extraBuy: (w: import("@solana/web3.js").PublicKey) => [
+        SystemProgram.transfer({ fromPubkey: w, toPubkey: FIXTURE_TIP_ACCOUNT, lamports: FIXTURE_TIP }),
+      ],
+    }
+    expect(() => read(twice)).toThrow(BundleReadError)
+  })
 })

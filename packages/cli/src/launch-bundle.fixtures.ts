@@ -31,6 +31,8 @@ export const FIXTURE_CURVE_PROGRAM = new PublicKey("6wXTwJwdtA5RhNu6VyYnBzrV51Tb
 export const FIXTURE_USDC = new PublicKey("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v")
 export const FIXTURE_REIMBURSEMENT = 26_126_320n
 export const FIXTURE_TIP = 100_000n
+/** One of Jito's published tip accounts. */
+export const FIXTURE_TIP_ACCOUNT = new PublicKey("3AVi9Tg9Uo68tJfuvoKvqKNWKkC5wPdSSdeBnizKZ6jT")
 export const FIXTURE_RENT = 2_039_280n
 /** An 82-byte `BuyerTally`'s rent, which the creator's `register_buyer` pays. */
 export const FIXTURE_TALLY_RENT = 1_461_600n
@@ -49,6 +51,8 @@ export interface LegOptions {
   extraBuy?: (wallet: PublicKey) => TransactionInstruction[]
   /** Another fee payer for the launch leg. */
   launchPayer?: string
+  /** BE-4529: the Jito tip rides in the buy leg (to a published tip account), not the launch leg. */
+  tipInBuy?: boolean
   /** BE-2899: a `register_buyer` ahead of the swap, as a launch with rules builds it. */
   register?: {
     /** Proof nodes; the creator's own has none. */
@@ -105,7 +109,9 @@ export function launchLeg(opts: LegOptions): string {
   const instructions = [
     SystemProgram.transfer({ fromPubkey: payer, toPubkey: authority, lamports: FIXTURE_REIMBURSEMENT }),
     initializePool,
-    SystemProgram.transfer({ fromPubkey: payer, toPubkey: Keypair.generate().publicKey, lamports: FIXTURE_TIP }),
+    ...(opts.tipInBuy
+      ? []
+      : [SystemProgram.transfer({ fromPubkey: payer, toPubkey: Keypair.generate().publicKey, lamports: FIXTURE_TIP })]),
   ]
   if (opts.quote === "USDC") {
     const treasury = Keypair.generate().publicKey
@@ -187,6 +193,9 @@ export function buyLeg(opts: LegOptions): string {
         ]
       : []),
     ...(opts.extraBuy?.(wallet) ?? []),
+    ...(opts.tipInBuy
+      ? [SystemProgram.transfer({ fromPubkey: wallet, toPubkey: FIXTURE_TIP_ACCOUNT, lamports: FIXTURE_TIP })]
+      : []),
   ]
   return serialize(
     new TransactionMessage({ payerKey: wallet, recentBlockhash: BLOCKHASH, instructions }).compileToV0Message(),

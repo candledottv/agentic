@@ -208,7 +208,7 @@ var init_api_key_file = __esm(() => {
 });
 
 // src/version.ts
-var CLI_VERSION = "0.13.54";
+var CLI_VERSION = "0.13.55";
 
 // src/client.ts
 function withCliClientSurface(doFetch) {
@@ -101848,6 +101848,17 @@ init_human_output();
 init_solana_alt();
 init_solana_lite();
 var NATIVE_MINT2 = "So11111111111111111111111111111111111111112";
+var JITO_TIP_ACCOUNTS = new Set([
+  "96gYZGLnJYVFmbjzopPSU6QiEV5fGqZNyN9nmNhvrZU5",
+  "HFqU5x63VTqvQss8hp11i4wVV8bD44PvwucfZ2bU7gRe",
+  "Cw8CFyM9FkoMi7K7Crf6HNQqf4uEMzpKw6QNghXLvLkY",
+  "ADaUMid9yfUytqMBgopwjb2DTLSokTSzL1zt6iGPaS49",
+  "DfXygSm4jCyNCybVYYK6DwvWqjKee8pbDmJGcLWNDXjh",
+  "ADuUkR4vqLUMWXxW9gh6D6L8pMSawimctcNZ5pGwDcEt",
+  "DttWaMuVvTiduZRnguLF7jNxTgiMBZ1hyAumKUiL2KRL",
+  "3AVi9Tg9Uo68tJfuvoKvqKNWKkC5wPdSSdeBnizKZ6jT"
+]);
+var isTip = (t) => t.to !== undefined && JITO_TIP_ACCOUNTS.has(t.to);
 var LAMPORTS_PER_SIGNATURE = 5000n;
 var TOKEN_ACCOUNT_RENT_LAMPORTS = 2039280n;
 var BUYER_TALLY_RENT_LAMPORTS = 1461600n;
@@ -101984,14 +101995,16 @@ function readLaunchBundle(args) {
     const wrapped = buy.systemTransfers.filter((t) => t.to === wrapAccount).reduce((sum, t) => sum + t.lamports, 0n);
     if (wrapped !== args.buyRaw)
       throw new BundleReadError("leg 1 does not wrap the confirmed --buy");
-    feeRaw = buy.systemTransfers.filter((t) => t.to !== wrapAccount).reduce((sum, t) => sum + t.lamports, 0n);
+    feeRaw = buy.systemTransfers.filter((t) => t.to !== wrapAccount && !isTip(t)).reduce((sum, t) => sum + t.lamports, 0n);
     quoteRaw = 0n;
   } else {
-    if (buy.systemTransfers.length)
+    if (buy.systemTransfers.some((t) => !isTip(t)))
       throw new BundleReadError("leg 1 moves SOL on a token-quoted buy");
     feeRaw = buy.tokenOut;
     quoteRaw = args.buyRaw + buy.tokenOut + launch.tokenOut;
   }
+  if ([...launch.systemTransfers, ...buy.systemTransfers].filter(isTip).length > 1)
+    throw new BundleReadError("the bundle pays more than one Jito tip");
   return { lamports: launch.lamports + buy.lamports + registerLamports, quoteRaw, feeRaw };
 }
 
@@ -102414,7 +102427,7 @@ function buyNotice(buy, chain2) {
     return `Launch creates the token only. Make the first buy with a separate candle swap. Price impact does not apply to creation.
 `;
   return chain2 === "hood" ? `Launch creates the token, then spends ${buy.display} on a first buy on the new curve, as the last leg. Candle reserves the buy against this key's spend window before any leg is signed. If the buy leg never lands, the token exists with no first buy. Price impact does not apply to creation.
-` : `Launch creates the token, then spends ${buy.display} on a first buy from the same wallet as its own transaction. Both go to Candle as one Jito bundle: the launch and the first buy land together or not at all. The bundle pays a Jito tip from this wallet, inside the launch transaction. Candle reserves both against this key's spend window before anything is signed. Price impact does not apply to creation.
+` : `Launch creates the token, then spends ${buy.display} on a first buy from the same wallet as its own transaction. Both go to Candle as one Jito bundle: the launch and the first buy land together or not at all. The bundle pays a Jito tip from this wallet, inside the first buy's transaction (or the launch transaction when the first buy is not server-signed). Candle reserves both against this key's spend window before anything is signed. Price impact does not apply to creation.
 `;
 }
 function flagChain(flags) {
