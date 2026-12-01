@@ -136,6 +136,7 @@ import { tokenForensics, tokenVampCandidates } from "./commands/token-paid"
 import { transfer } from "./commands/transfer"
 import { tui } from "./commands/tui"
 import { update } from "./commands/update"
+import { updates } from "./commands/updates"
 import { vaultBackup, vaultVerifyBackup } from "./commands/vault-backup"
 import { vaultDemote } from "./commands/vault-demote"
 import { vaultExportKey } from "./commands/vault-export-key"
@@ -583,6 +584,7 @@ const COMMANDS: Record<string, CommandRoute> = {
   setup: { bare: setup },
   verify: { bare: verify },
   update: { bare: update },
+  updates: { bare: updates },
   // D1/D7 (BE-238). Both are in the table so the drift test sees them and so `ROUTED_COMMANDS`
   // covers them, but neither is dispatched from the walk at the bottom of `runCommand`: they are
   // answered earlier, before any config is read. See the comment at that branch.
@@ -694,6 +696,7 @@ export const NEVER_GUARDED = new Set([
   // login, since it is how a person stops payments; the credit read is the key's own account.
   "spend",
   "update",
+  "updates",
   "help",
   "completion",
   // R6 (P3-AD-10): Candle is never a party to what these do. `external`, `sign`, `secrets` and

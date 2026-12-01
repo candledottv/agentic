@@ -92,6 +92,7 @@ export const MCP_TOOL_NAMES = [
   "candle_get_perp_candles",
   "candle_get_perp_market",
   "candle_get_plans",
+  "candle_updates",
   "candle_report_activity",
   "candle_trade",
   "candle_trade_execute",
@@ -218,6 +219,7 @@ export const READ_ONLY_TOOL_NAMES = [
   "candle_holder_exit",
   "candle_resolve_token",
   "candle_get_plans",
+  "candle_updates",
 ] as const
 
 /**

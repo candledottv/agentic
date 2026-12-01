@@ -132,6 +132,7 @@ import {
 } from "./token-metadata"
 import { buildTokenPageRequest, isTokenPageTool, tokenPageRelay, tokenPageShapes } from "./token-pages"
 import { noteVersionHeaders } from "./update-notice"
+import { readCandleUpdates, updatesToolShape } from "./updates"
 
 /**
  * candle_vamp_candidates' description, shared word for word with the hosted server
@@ -227,6 +228,7 @@ export const TOOL_NAMES = [
   "candle_get_perp_market",
   // BE-723 (Plans v2 P6): the served plan table, keyless.
   "candle_get_plans",
+  "candle_updates",
   "candle_trade",
   // BE-2657: the second half of a candle_trade built with deferExecution.
   "candle_trade_execute",
@@ -399,6 +401,7 @@ export function resolveToolAllowlist(env: Record<string, string | undefined>): S
  */
 type RestToolName = Exclude<
   ToolName,
+  | "candle_updates"
   | "candle_trade"
   | "candle_launch_and_seed"
   | "candle_sweep"
@@ -2850,6 +2853,20 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
         ],
       }
     },
+  )
+
+  register(
+    "candle_updates",
+    {
+      title: "Candle product updates",
+      description:
+        "Reads verified published Candle product updates from https://candle.tv/updates.json. No key needed. Reads only. " +
+        "Supports filtering by surface/audience (all, traders, developers, agents, web, cli, mcp, tui), tier (all, headline, notable), " +
+        "and limit (1 to 50). Returns the parsed JSON payload and a Markdown summary.",
+      inputSchema: updatesToolShape,
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    },
+    (args) => readCandleUpdates(args, env, doFetch),
   )
 
   register(

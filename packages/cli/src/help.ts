@@ -91,6 +91,10 @@ export const ENVIRONMENT: EnvVar[] = [
     description: "hacc base URL for the strategy lab and signal records (default https://api.hacc.fun); HTTPS only",
   },
   {
+    name: "CANDLE_UPDATES_URL",
+    description: "Product updates JSON feed URL (default https://candle.tv/updates.json); HTTPS only",
+  },
+  {
     name: "CANDLE_X402_NETWORK",
     description: "The network per-use x402 payments are made on: mainnet (default) or devnet, for tests",
   },
@@ -2088,6 +2092,24 @@ export const HELP: Record<string, Topic> = {
     ],
     examples: ["candle update", "candle update --check", "candle update --to cli-v0.11.0"],
     env: ["CANDLE_NO_UPDATE_NOTIFIER"],
+  },
+  updates: {
+    group: "Maintain",
+    intro: "Read recent verified Candle product updates",
+    summary: "Show recent Candle product updates from candle.tv/updates.json",
+    description:
+      "Fetches published product updates from https://candle.tv/updates.json with no credentials required. Filter by surface or audience with --surface and cap results with --limit, or pass --json for structured output.",
+    usage: ["candle updates [--limit <n>] [--surface <name>] [--json]"],
+    rows: [],
+    flags: [
+      { invocation: "--limit <n>", description: "Maximum number of updates to show (1 to 50; default 10)" },
+      {
+        invocation: "--surface <name>",
+        description: "Filter by surface or audience: all, traders, developers, agents, web, cli, mcp, or tui",
+      },
+    ],
+    examples: ["candle updates", "candle updates --surface cli --limit 5", "candle updates --json"],
+    env: ["CANDLE_UPDATES_URL"],
   },
   verify: {
     group: "Maintain",

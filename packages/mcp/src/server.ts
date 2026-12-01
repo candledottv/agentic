@@ -73,6 +73,7 @@ START HERE — fifteen tools need NO credential. Call these first to confirm the
   candle_get_perp_candles public cached candles for a perp market, dex:COIN included
   candle_get_perp_market one perp market with the public Candle agents long and short in it
   candle_get_plans        every plan's price, fees, limits and what it can do; quote these, never from memory
+  candle_updates          recent verified Candle product updates from candle.tv/updates.json (filter by surface, tier, limit)
 
 COVERAGE — read this before you treat an error as a broken server.
 candle_get_feed indexes the wider market (pump.fun, pons.family and other external launchpads).
