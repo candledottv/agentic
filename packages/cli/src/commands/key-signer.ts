@@ -57,6 +57,7 @@ import { apiKeyPrefix, printIdentity } from "../profiles"
 import { formatTime } from "../render"
 import { pemToStoredSigner, storedSignerToPem, walletSignerRef } from "../secret-store"
 import { chunkWallets } from "../vault/promote-to-key"
+import { keySignerPhrase, ownerOf, type WalletOwner } from "../wallet-owner"
 import {
   writeScreenFailure as writeFailure,
   writeScreenLocalFailure as writeLocalFailure,
@@ -77,7 +78,7 @@ import {
 const USAGE_TEE_SIGNER =
   "Usage: candle tee signer new --key <prefix|label> [--out <pem>] [--force] [--no-wait] [--json] | candle tee signer status --key <prefix|label> [--json] | candle tee signer remove --key <prefix|label> [--json]"
 const USAGE_KEYS_SIGNER =
-  "Usage: candle keys signer approve <code> --key <prefix|label> [--reject] | candle keys signer move <prefix|label> [--to-key <prefix|label>] [--json]"
+  "Usage: candle keys signer approve <code> --key <prefix|label> [--reject] | candle keys signer move <prefix|label> [--to-key <prefix|label>] [--dry-run] [--strict] [--json]"
 
 /** How often `tee signer new` reads the key's signer while it waits for the owner. */
 export const SIGNER_POLL_MS = 5_000
@@ -504,18 +505,40 @@ async function teeSignerStatus(args: string[], ctx: CommandContext): Promise<num
   }
   await printIdentity(ctx)
   const apiKey = await resolveApiKey(deps, ctx.profile)
-  if (!apiKey) {
+  const deviceToken = await resolveDeviceToken(deps, ctx.profile)
+  if (!apiKey && !deviceToken) {
     writeLocalFailure(deps, { code: "NO_API_KEY", message: "tee signer status needs this key's API key." }, json)
     return 1
   }
-  const read = await readSigner(ctx, "self", { apiKey })
-  if (!read.ok) return writeSignerReadFailure(ctx, read)
-  const view = read.body as SignerView
   const keyRaw = parsed.values["--key"]
-  if (keyRaw !== view.keyPrefix && keyRaw !== view.keyLabel) {
+  let view: SignerView
+  const own = apiKey ? await readSigner(ctx, "self", { apiKey }) : null
+  if (own !== null && !own.ok && !deviceToken) return writeSignerReadFailure(ctx, own)
+  const ownView = own?.ok ? (own.body as SignerView) : null
+  if (ownView !== null && (keyRaw === ownView.keyPrefix || keyRaw === ownView.keyLabel)) {
+    view = ownView
+  } else if (deviceToken) {
+    // F6: the owner's profile (the device token) reads any key's signer on the account.
+    const target = await resolveTargetKey(ctx, deviceToken, keyRaw, { codePrefix: "KEY_SIGNER" })
+    if (!target.ok) return target.code
+    const other = await readSigner(ctx, target.keyPrefix, { deviceToken })
+    if (!other.ok) {
+      if (other.status === 404 && other.code === undefined) {
+        writeLocalFailure(deps, unsupported, json)
+        return 1
+      }
+      writeFailure(deps, other, { apiUrl: ctx.apiUrl, authType: "device" }, json)
+      return 1
+    }
+    view = other.body as SignerView
+  } else {
     writeLocalFailure(
       deps,
-      { code: "KEY_SIGNER_KEY_MISMATCH", message: `This API key is ${view.keyPrefix}, not ${keyRaw}.` },
+      {
+        code: "KEY_SIGNER_KEY_MISMATCH",
+        message: `This API key is ${ownView?.keyPrefix}, not ${keyRaw}.`,
+        suggestion: "Use the device token (the owner's profile) to read another key's signer.",
+      },
       json,
     )
     return 1
@@ -586,6 +609,7 @@ function reportApproved(
 ): number {
   const { deps, json } = ctx
   const { onSigner, legacy, moving } = view.wallets
+  const foreign = view.wallets.foreign ?? []
   if (json) {
     deps.stdout.write(
       `${JSON.stringify({
@@ -603,6 +627,7 @@ function reportApproved(
           onSigner: onSigner.map((w) => w.id),
           legacy: legacy.map((w) => w.id),
           moving: moving.map((w) => w.id),
+          ...(foreign.length > 0 ? { foreign: foreign.map((w) => w.id) } : {}),
         },
       })}\n`,
     )
@@ -622,6 +647,11 @@ function reportApproved(
   if (legacy.length > 0) {
     lines.push(
       `${plural(legacy.length, "wallet")} keep${legacy.length === 1 ? "s" : ""} a per-wallet signer on the machine that promoted ${legacy.length === 1 ? "it" : "them"} until candle keys signer move ${entry.keyPrefix} runs there: ${legacy.map(name).join(", ")}`,
+    )
+  }
+  if (foreign.length > 0) {
+    lines.push(
+      `${plural(foreign.length, "wallet")} ${foreign.length === 1 ? "is" : "are"} bound to this key but owned by another key's signer, and ${foreign.length === 1 ? "trades" : "trade"} only from the machine holding it until candle keys signer move ${entry.keyPrefix} runs there: ${foreign.map(name).join(", ")}`,
     )
   }
   writeSuccess(deps, "stdout", "Key signer approved")
@@ -841,9 +871,71 @@ async function keysSignerApprove(args: string[], ctx: CommandContext): Promise<n
 interface MoveOutcome {
   walletId: string
   label: string | null
-  state: "moved" | "already" | "failed" | "not-here"
+  state: "moved" | "already" | "failed" | "not-here" | "would-move"
   code?: string
   message?: string
+  /** The wallet's real owner (F1), for a wallet this machine cannot move. */
+  owner?: WalletOwner
+}
+
+/** How a wallet this machine cannot move is named: by whose signer owns it, when the server said. */
+function ownedBy(owner: WalletOwner | undefined): string {
+  if (owner?.kind === "key-signer") return `owned by ${keySignerPhrase(owner)}`
+  if (owner?.kind === "per-wallet") return "owned by a per-wallet signer"
+  return "owned by a signer this machine does not hold"
+}
+
+/**
+ * `keys signer move --dry-run` (F7): what a move on THIS machine would do, with nothing signed,
+ * nothing relayed and no slot deleted. Exit 0, or 1 with `--strict` when a wallet is not here.
+ */
+function reportDryRun(
+  ctx: CommandContext,
+  report: {
+    source: string
+    target: { keyPrefix: string; fingerprint: string }
+    onSigner: Array<{ walletId: string; label: string | null }>
+    outcomes: MoveOutcome[]
+    strict: boolean
+  },
+): number {
+  const { deps, json } = ctx
+  const would = report.outcomes.filter((o) => o.state === "would-move")
+  const notHere = report.outcomes.filter((o) => o.state === "not-here")
+  const exit = report.strict && notHere.length > 0 ? 1 : 0
+  if (json) {
+    deps.stdout.write(
+      `${JSON.stringify({
+        ok: exit === 0,
+        command: "keys signer move",
+        dryRun: true,
+        keyPrefix: report.source,
+        target: report.target,
+        wouldMove: would.map((o) => o.walletId),
+        alreadyOnSigner: report.onSigner.map((o) => o.walletId),
+        notOnThisMachine: notHere.map((o) => o.walletId),
+        owners: Object.fromEntries(notHere.flatMap((o) => (o.owner ? [[o.walletId, o.owner]] : []))),
+      })}\n`,
+    )
+    return exit
+  }
+  writeFields(
+    deps,
+    "stdout",
+    [
+      ["Key", report.source],
+      ["Fingerprint", report.target.fingerprint],
+      ["Would move", would.length],
+      ["Already on the signer", report.onSigner.length],
+      ["Not on this machine", notHere.length],
+    ],
+    "Signer move (dry run, nothing signed or changed)",
+  )
+  const label = (o: { walletId: string; label: string | null }) => o.label ?? o.walletId
+  for (const o of would) notice(deps, "stdout", "note", `would move ${label(o)}`)
+  for (const o of report.onSigner) notice(deps, "stdout", "note", `already on the signer: ${label(o)}`)
+  for (const o of notHere) notice(deps, "stdout", "warning", `not on this machine (${ownedBy(o.owner)}): ${label(o)}`)
+  return exit
 }
 
 /**
@@ -861,7 +953,11 @@ interface MoveOutcome {
  */
 async function keysSignerMove(args: string[], ctx: CommandContext): Promise<number> {
   const { deps, json } = ctx
-  const parsed = parseArgs(args, { valueFlags: ["--to-key"], keyPrefixValueFlags: ["--to-key"] })
+  const parsed = parseArgs(args, {
+    valueFlags: ["--to-key"],
+    keyPrefixValueFlags: ["--to-key"],
+    booleanFlags: ["--dry-run", "--strict"],
+  })
   if ("error" in parsed) {
     writeUsageFailure(deps, `${parsed.error}. ${USAGE_KEYS_SIGNER}`, json)
     return 2
@@ -872,6 +968,16 @@ async function keysSignerMove(args: string[], ctx: CommandContext): Promise<numb
     return 2
   }
   const toKeyRaw = parsed.values["--to-key"]
+  const dryRun = parsed.booleans.has("--dry-run")
+  const strict = parsed.booleans.has("--strict")
+  if (dryRun && toKeyRaw !== undefined) {
+    writeUsageFailure(
+      deps,
+      `--dry-run previews the move onto the key's own signer. To preview a move to another key, run candle tee rebind, which shows the preview before it asks. ${USAGE_KEYS_SIGNER}`,
+      json,
+    )
+    return 2
+  }
 
   await printIdentity(ctx)
   const apiKey = await resolveApiKey(deps, ctx.profile)
@@ -930,7 +1036,7 @@ async function keysSignerMove(args: string[], ctx: CommandContext): Promise<numb
       writeLocalFailure(deps, DEVICE_TOKEN_REQUIRED, json)
       return 1
     }
-    return moveToLiveKey(ctx, deviceToken, source, toKeyRaw)
+    return moveToLiveKey(ctx, deviceToken, source, toKeyRaw, strict)
   }
 
   const read = await readSigner(ctx, "apiKey" in auth ? "self" : source, auth)
@@ -956,10 +1062,31 @@ async function keysSignerMove(args: string[], ctx: CommandContext): Promise<numb
 
   const outcomes: MoveOutcome[] = []
   const used: LocalSigner[] = []
-  for (const wallet of [...view.wallets.legacy, ...view.wallets.moving]) {
+  // `foreign` wallets are bound here but owned by another key's signer: this is the command that
+  // moves them, from the machine holding that signer.
+  const candidates = [...view.wallets.legacy, ...view.wallets.moving, ...(view.wallets.foreign ?? [])]
+  if (dryRun) {
+    for (const wallet of candidates) {
+      const signer = await localSignerFor(deps, wallet.id, wallet.signerQuorumId)
+      outcomes.push({
+        walletId: wallet.id,
+        label: wallet.label ?? null,
+        state: signer === null ? "not-here" : "would-move",
+        ...(signer === null ? { owner: ownerOf(wallet) } : {}),
+      })
+    }
+    return reportDryRun(ctx, {
+      source,
+      target: { keyPrefix: source, fingerprint: active.fingerprint },
+      onSigner: view.wallets.onSigner.map((w) => ({ walletId: w.id, label: w.label ?? null })),
+      outcomes,
+      strict,
+    })
+  }
+  for (const wallet of candidates) {
     const signer = await localSignerFor(deps, wallet.id, wallet.signerQuorumId)
     if (signer === null) {
-      outcomes.push({ walletId: wallet.id, label: wallet.label ?? null, state: "not-here" })
+      outcomes.push({ walletId: wallet.id, label: wallet.label ?? null, state: "not-here", owner: ownerOf(wallet) })
       continue
     }
     const relayed = await relayOwner(
@@ -1009,6 +1136,7 @@ async function keysSignerMove(args: string[], ctx: CommandContext): Promise<numb
     alreadyOn: view.wallets.onSigner.length,
     outcomes,
     cleanup,
+    strict,
   })
 }
 
@@ -1018,6 +1146,7 @@ async function moveToLiveKey(
   deviceToken: string,
   source: string,
   toKeyRaw: string,
+  strict = false,
 ): Promise<number> {
   const { deps, json } = ctx
   const target = await resolveTargetKey(ctx, deviceToken, toKeyRaw, { codePrefix: "KEY_SIGNER" })
@@ -1089,6 +1218,7 @@ async function moveToLiveKey(
     alreadyOn: 0,
     outcomes,
     cleanup,
+    strict,
   })
 }
 
@@ -1239,13 +1369,15 @@ function reportMove(
     alreadyOn: number
     outcomes: MoveOutcome[]
     cleanup: Cleanup
+    /** `--strict`: a wallet this machine could not move is a failure (exit 1). */
+    strict?: boolean
   },
 ): number {
   const { deps, json } = ctx
   const count = (state: MoveOutcome["state"]) => report.outcomes.filter((o) => o.state === state)
   const failed = count("failed")
   const notHere = count("not-here")
-  const exit = failed.length > 0 ? 1 : 0
+  const exit = failed.length > 0 || (report.strict === true && notHere.length > 0) ? 1 : 0
   if (json) {
     deps.stdout.write(
       `${JSON.stringify({
@@ -1284,7 +1416,7 @@ function reportMove(
   }
   if (notHere.length > 0) {
     lines.push(
-      `${plural(notHere.length, "wallet")} ${notHere.length === 1 ? "is" : "are"} owned by a signer this machine does not hold; run this on the machine that holds it: ${notHere.map((o) => o.label ?? o.walletId).join(", ")}`,
+      `${plural(notHere.length, "wallet")} ${notHere.length === 1 ? "is" : "are"} owned by a signer this machine does not hold; run this on the machine that holds it: ${notHere.map((o) => `${o.label ?? o.walletId}${o.owner ? ` (${ownedBy(o.owner)})` : ""}`).join(", ")}`,
     )
   }
   for (const slot of report.cleanup.deleted) lines.push(`Deleted ${slot}: no wallet is left on it.`)

@@ -26,6 +26,7 @@ import {
 import { activeSigner, localSignerFor, readSigner, type SignerView } from "./key-signers"
 import { openSolanaClient, rateLimitedMessage, rateLimitedSuggestion, type SolanaClient } from "./solana-endpoint"
 import type { SolanaRpcError } from "./solana-lite"
+import { ownerOf, recoveryLine, repairLine, type WalletOwner } from "./wallet-owner"
 
 /**
  * BE-2674 (R28): the exit code for a user decline. A confirmation prompt answered with anything
@@ -103,6 +104,8 @@ const walletSchema = z.object({
   privyWalletId: z.string().optional(),
   /** Key signers (5.3): the wallet's owner quorum. Absent from an API that predates it. */
   signerQuorumId: z.string().optional(),
+  /** SWAR-136 F1: who owns it across the account. Absent from an API that predates it; read through `ownerOf`. */
+  owner: z.unknown().optional(),
 })
 const walletPageSchema = z.object({
   keyPrefix: z.string().optional(),
@@ -553,10 +556,12 @@ export async function inspectTradingWallet(
 }
 
 /**
- * 5.3: `SIGNER_UNAVAILABLE` names what is missing. A wallet on its key's active signer is traded
- * from the machine holding that signer; one still on a previous signer of the key waits on
- * `keys signer move` from the machine holding that one; anything else is a per-wallet signer on
- * the machine that promoted it. The key's signer is read only here, on the failure path.
+ * 5.3: `SIGNER_UNAVAILABLE` names what is missing, and since SWAR-136 it names the REAL owner. The
+ * server's `owner` (read across every key's signers on the account) decides the text; the key's own
+ * signer view carries it per wallet too, so the failure path needs no extra route. Only a wallet
+ * whose owner is a per-wallet quorum is described as a signer "on the machine that promoted it".
+ * An API that sends no `owner` keeps the older text, built from the bound key's signer alone.
+ * Every case ends with the way out when the owning machine is gone.
  */
 async function signerUnavailableMessage(
   ctx: CommandContext,
@@ -564,24 +569,71 @@ async function signerUnavailableMessage(
   key: { apiKey: string; keyPrefix?: string } | undefined,
 ): Promise<string> {
   const name = row.label ? `${row.label} (${row.id})` : row.id
+  const recovery = recoveryLine(row)
   const fallback = `This machine does not hold the signer that owns wallet ${name}. Use the machine that enabled it.`
-  if (key === undefined || !row.signerQuorumId) return fallback
+  // No recorded quorum: Candle cannot say who owns it, and never names a machine.
+  if (!row.signerQuorumId) return `Candle cannot tell which signer owns wallet ${row.label ?? row.id}.\n${recovery}`
+  if (key === undefined) {
+    const known = ownerOf(row)
+    return known ? ownerMessage(known, name, row, undefined, null) : `${fallback}\n${recovery}`
+  }
   const read = await readSigner(ctx, "self", { apiKey: key.apiKey })
-  if (!read.ok) return fallback
+  if (!read.ok)
+    return ownerOf(row)
+      ? ownerMessage(ownerOf(row) as WalletOwner, name, row, key.keyPrefix, null)
+      : `${fallback}\n${recovery}`
   const view = read.body as SignerView
   const prefix = view.keyPrefix ?? key.keyPrefix ?? "this key"
   const active = activeSigner(view)
+  const owner = ownerOf(row) ?? viewOwner(view, row.id)
+  if (owner) return ownerMessage(owner, name, row, prefix, active)
   if (active !== null && active.signerQuorumId === row.signerQuorumId) {
-    return `Wallet ${name} is owned by key ${prefix}'s signer (${active.fingerprint}), which is on another machine. Trade it there, or run candle tee signer new --key ${prefix} here and move the wallets to it.`
+    return `Wallet ${name} is owned by key ${prefix}'s signer (${active.fingerprint}), which is on another machine. Trade it there, or run candle tee signer new --key ${prefix} here and move the wallets to it.\n${recovery}`
   }
   if (view.wallets?.moving?.some((wallet) => wallet.id === row.id)) {
-    return `Wallet ${name} is owned by a previous signer of key ${prefix}, which this machine does not hold; run candle keys signer move ${prefix} on the machine that does.`
+    return `Wallet ${name} is owned by a previous signer of key ${prefix}, which this machine does not hold; run candle keys signer move ${prefix} on the machine that does.\n${recovery}`
   }
+  return `${perWalletMessage(name, prefix, active)}\n${recovery}`
+}
+
+/** The `owner` the bound key's own signer view reports for a wallet, when the API sends one. */
+function viewOwner(view: SignerView, walletId: string): WalletOwner | undefined {
+  const wallets = [
+    ...(view.wallets?.onSigner ?? []),
+    ...(view.wallets?.legacy ?? []),
+    ...(view.wallets?.moving ?? []),
+    ...(view.wallets?.foreign ?? []),
+  ]
+  return ownerOf(wallets.find((wallet) => wallet.id === walletId))
+}
+
+function perWalletMessage(name: string, prefix: string, active: ReturnType<typeof activeSigner>): string {
   return `Wallet ${name} is owned by a signer this machine does not hold: its per-wallet signer is on the machine that promoted it${
     active !== null
       ? `. Run candle keys signer move ${prefix} there to move it onto key ${prefix}'s signer (${active.fingerprint})`
       : ""
   }.`
+}
+
+function ownerMessage(
+  owner: WalletOwner,
+  name: string,
+  row: WalletRow,
+  prefix: string | undefined,
+  active: ReturnType<typeof activeSigner>,
+): string {
+  const recovery = recoveryLine(row)
+  const home = prefix ?? "this key"
+  if (owner.kind === "unknown")
+    return `Candle cannot tell which signer owns wallet ${row.label ?? row.id}.\n${recovery}`
+  if (owner.kind === "per-wallet") return `${perWalletMessage(name, home, active)}\n${recovery}`
+  if (owner.keyPrefix !== prefix) {
+    return `Wallet ${name} is owned by key ${owner.keyPrefix}'s signer ${owner.fingerprint}, which this machine does not hold. ${repairLine(home, owner)}\n${recovery}`
+  }
+  if (owner.state === "active") {
+    return `Wallet ${name} is owned by key ${home}'s signer (${owner.fingerprint}), which is on another machine. Trade it there, or run candle tee signer new --key ${home} here and move the wallets to it.\n${recovery}`
+  }
+  return `Wallet ${name} is owned by a previous signer of key ${home}, which this machine does not hold; run candle keys signer move ${home} on the machine that does.\n${recovery}`
 }
 /**
  * Resolve one TEE wallet by id, address or label. The launch rail's resolver: a launch pays from a

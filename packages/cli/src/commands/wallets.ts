@@ -24,13 +24,14 @@ import { type ApiResult, apiRequest } from "../client"
 import type { CommandContext, Deps } from "../deps"
 import { resolveApiKey } from "../deps"
 import { writeFields, writeSuccess } from "../human-output"
-import { localKeySigners } from "../key-signers"
+import { localKeySigners, localSignerFor } from "../key-signers"
 import { heading, notice, symbols, terminalStyle } from "../presentation"
 import { printIdentity } from "../profiles"
 import { renderTable } from "../render"
 import { type SecretStore, walletSignerRef } from "../secret-store"
 import { parseSolanaSecret, type WalletChain } from "../wallet-import"
 import { runImportFlow } from "../wallet-import-flow"
+import { ownerCell, ownerOf } from "../wallet-owner"
 import {
   writeScreenFailure as writeFailure,
   writeScreenLocalFailure as writeLocalFailure,
@@ -72,6 +73,8 @@ interface LinkedWalletRow {
   addedVia?: "agent" | "session"
   /** BE-329: set when the owner marked the wallet trusted (`wallets trust`). */
   trustedAt?: number
+  /** SWAR-136 F1: a TEE wallet's real owner across the account. Absent from an API that predates it. */
+  owner?: unknown
 }
 
 /**
@@ -281,6 +284,64 @@ async function probeSignerStates(
   return { states, ...(storeError !== undefined ? { storeError } : {}) }
 }
 
+/** What `wallet --all --json` reports per TEE wallet: the server's owner, and whether this machine holds it. */
+export interface WalletOwnerEntry {
+  kind: "key-signer" | "per-wallet" | "unknown"
+  keyPrefix?: string
+  fingerprint?: string
+  state?: string
+  here: boolean
+}
+
+/**
+ * F5: `owners[id]` for every row the server sent an `owner` for. `here` asks `localSignerFor`, and
+ * counts only a signer of the owner's own kind: a stale per-wallet slot left beside a wallet that a
+ * key signer owns now does not make that signer "here".
+ */
+async function ownersOf(
+  deps: Deps,
+  rows: LinkedWalletRow[],
+): Promise<{ owners: Map<string, WalletOwnerEntry>; storeError?: string }> {
+  const out = new Map<string, WalletOwnerEntry>()
+  let storeError: string | undefined
+  for (const row of rows) {
+    const owner = ownerOf(row)
+    if (owner === undefined || typeof row._id !== "string") continue
+    // An unreadable secret store means "not held here", never a failed listing.
+    let held: Awaited<ReturnType<typeof localSignerFor>> = null
+    try {
+      held = await localSignerFor(deps, row._id, row.signerQuorumId)
+    } catch (error) {
+      storeError ??= error instanceof Error ? error.message : String(error)
+    }
+    const here =
+      owner.kind === "key-signer" ? held?.kind === "key" : owner.kind === "per-wallet" && held?.kind === "legacy"
+    out.set(
+      row._id,
+      owner.kind === "key-signer"
+        ? { kind: owner.kind, keyPrefix: owner.keyPrefix, fingerprint: owner.fingerprint, state: owner.state, here }
+        : { kind: owner.kind, here },
+    )
+  }
+  return { owners: out, storeError }
+}
+
+/** The `Owner` cell: `key VOZ4ti6Z`, `per-wallet`, `unknown`, with `(here)` when held locally. */
+function ownerColumn(entry: WalletOwnerEntry | undefined): string | undefined {
+  if (entry === undefined) return undefined
+  return ownerCell(
+    entry.kind === "key-signer"
+      ? {
+          kind: "key-signer",
+          keyPrefix: entry.keyPrefix as string,
+          fingerprint: entry.fingerprint as string,
+          state: entry.state as "active",
+        }
+      : { kind: entry.kind },
+    entry.here,
+  )
+}
+
 /** The `Signer` cell for a row: `none` on a revoked wallet has nothing to say, so it prints `-`. */
 function signerCell(state: SignerState | undefined, row: LinkedWalletRow): string {
   if (state === undefined || (state === "none" && row.revokedAt)) return "-"
@@ -337,7 +398,11 @@ export async function wallets(args: string[], ctx: CommandContext): Promise<numb
   const keySignerQuorums = new Set(
     (await localKeySigners(deps)).flatMap((entry) => (entry.signerQuorumId ? [entry.signerQuorumId] : [])),
   )
-  const { states: signerStates, storeError } = await probeSignerStates(linkedRows, deps.store, keySignerQuorums)
+  const probed = await probeSignerStates(linkedRows, deps.store, keySignerQuorums)
+  const signerStates = probed.states
+  const { owners, storeError: ownersStoreError } = await ownersOf(deps, linkedRows)
+  // One warning for the store, whichever read hit it first.
+  const storeError = probed.storeError ?? ownersStoreError
   // On STDERR in both modes: a warning must never land in the middle of the JSON document
   // stdout is contracted to carry, and it is not a failure of the listing either way.
   if (storeError !== undefined) {
@@ -369,6 +434,7 @@ export async function wallets(args: string[], ctx: CommandContext): Promise<numb
           continueCursor: listing.continueCursor,
         },
         signers: Object.fromEntries(signerStates),
+        owners: Object.fromEntries(owners),
         walletCount: linkedRows.length,
         truncated: listing.incomplete !== undefined,
       })}\n`,
@@ -433,6 +499,7 @@ export async function wallets(args: string[], ctx: CommandContext): Promise<numb
           ["Revoked", wallet.revokedAt ? "yes" : "no"],
           ["Trusted", trustedCell(wallet) === "-" ? undefined : trustedCell(wallet)],
           ["Signer", cells[index] === "-" ? undefined : cells[index]],
+          ["Owner", ownerColumn(owners.get(wallet._id))],
         ])
         deps.stdout.write("\n")
       }
@@ -442,7 +509,17 @@ export async function wallets(args: string[], ctx: CommandContext): Promise<numb
           // "Kind" rather than a bare TEE flag: the column has to be readable by someone who does
           // not know what Ember is, and "tee" / "linked" is the distinction that decides which
           // wallets `candle swap --wallet` and `candle launch --wallet` will accept.
-          ["Id", "Wallet", "Address", "Label", "Kind", "Revoked", "Trusted", "Signer"],
+          [
+            "Id",
+            "Wallet",
+            "Address",
+            "Label",
+            "Kind",
+            "Revoked",
+            "Trusted",
+            "Signer",
+            ...(owners.size > 0 ? ["Owner"] : []),
+          ],
           linkedRows.map((wallet, index) => [
             wallet._id,
             wallet.chain,
@@ -452,6 +529,7 @@ export async function wallets(args: string[], ctx: CommandContext): Promise<numb
             wallet.revokedAt ? "yes" : "no",
             trustedCell(wallet) === "-" ? symbols(style).missing : trustedCell(wallet),
             cells[index] === "-" ? symbols(style).missing : (cells[index] ?? symbols(style).missing),
+            ...(owners.size > 0 ? [ownerColumn(owners.get(wallet._id)) ?? symbols(style).missing] : []),
           ]),
           {
             ...tableOptions,
@@ -464,6 +542,7 @@ export async function wallets(args: string[], ctx: CommandContext): Promise<numb
               { priority: 1 },
               { priority: 3 },
               { priority: 6 },
+              ...(owners.size > 0 ? [{ priority: 7 }] : []),
             ],
           },
         )}\n`,

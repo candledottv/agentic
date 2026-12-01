@@ -115,6 +115,7 @@ import {
   withKeystoreLock,
   writeKeystoreFile,
 } from "../wallet-keystore"
+import { ownerCell, ownerHere, ownerOf, type WalletOwner } from "../wallet-owner"
 import { tradingFailure } from "./swap"
 import { namesEvmWallet, teeDisableEvm, teeSweepEvm } from "./tee-evm"
 import { teeStatusEvm } from "./tee-status-evm"
@@ -682,7 +683,7 @@ export async function teeNew(args: string[], ctx: CommandContext): Promise<numbe
 
   if (json) {
     deps.stdout.write(
-      `${JSON.stringify({ address: wallet.address, index, label, keystore: path, state: "local-only" })}\n`,
+      `${JSON.stringify({ address: wallet.address, index, label, keystore: path, state: "local-only", keyOnlyOnThisMachine: true })}\n`,
     )
     return 0
   }
@@ -698,6 +699,12 @@ export async function teeNew(args: string[], ctx: CommandContext): Promise<numbe
     "New TEE wallet",
   )
   notice(deps, "stdout", "note", `Sealed to ${path} and verified to restore.\n`.trim())
+  notice(
+    deps,
+    "stdout",
+    "warning",
+    `This wallet's key exists only in ${path} on this machine. If this machine is lost, the wallet cannot be swept. Copy ${path} somewhere safe, or use a vault wallet instead: candle vault new-key --chain solana, then candle vault promote.`,
+  )
   notice(
     deps,
     "stdout",
@@ -1073,6 +1080,8 @@ interface LifecycleResponse {
   sweptAt?: number | null
   /** Ember 4c (4c-ED-10): open bridges into or out of the wallet; null when unread, absent on an older API. */
   bridges?: unknown
+  /** SWAR-136 F1: the wallet's real owner across the account. Absent on an older API. */
+  owner?: unknown
 }
 
 async function readLifecycle(
@@ -1158,6 +1167,9 @@ export async function teeStatus(args: string[], ctx: CommandContext): Promise<nu
         const lifecycle = await readLifecycle(ctx, apiKey, entry.linkedWalletId)
         if (lifecycle.ok) {
           report.server = lifecycle.body
+          // F5: the real owner, and whether this machine holds that signer. Absent on an older API.
+          const owner = ownerOf(lifecycle.body)
+          if (owner !== undefined) report.owner = { ...owner, here: await ownerHere(deps, owner, entry.linkedWalletId) }
         } else {
           report.server = { error: lifecycle.result.message ?? `HTTP ${lifecycle.result.status}` }
         }
@@ -1229,6 +1241,8 @@ export async function teeStatus(args: string[], ctx: CommandContext): Promise<nu
         ])
         if (server.evidenceObservedAt)
           writeFields(deps, "stdout", [["Evidence at", formatTime(server.evidenceObservedAt)]])
+        const owner = report.owner as (WalletOwner & { here: boolean }) | undefined
+        if (owner !== undefined) writeFields(deps, "stdout", [["Owner", ownerCell(owner, owner.here)]])
       }
     }
     const balances = report.balances as

@@ -34,6 +34,7 @@ import { apiKeyPrefix, candleEnvironment, effectiveProfileFields, printIdentity 
 import { errorEnvelope, formatTime, renderTable, writeLocalFailure, writeUsageFailure } from "../render"
 import { walletSignerRef } from "../secret-store"
 import { CONFIRM_WORD, shortAddress } from "../vault/promote-support"
+import { keySignerPhrase, ownerOf, recoveryLine, repairLine, type WalletOwner } from "../wallet-owner"
 import { type KeyRow, labelCell } from "./keys"
 import { refuseEnvPassphrase } from "./tee"
 
@@ -87,6 +88,8 @@ export interface RebindResponse {
   }
   rebound: RebindPreviewRow[]
   unchanged: Array<{ id: string; address: string; label: string | null }>
+  /** SWAR-136 F1: each named wallet's real owner, on a preview. Absent from an API that predates it. */
+  owners?: Record<string, unknown>
   /**
    * Key signers (5.5), when the target has an active signer. The preview names the wallets whose
    * owner changes with the binding, and the owner each holds now; the commit reports which owner
@@ -177,36 +180,72 @@ export const RELAY_SIGNER_LINE =
 /**
  * The owner lines for a binding-only rebind (the target has no signer, so no owner changes; spec
  * 5.5 and the BE-419 PASS note). A wallet on a key signer stays owned by it and trades from the
- * machine holding THAT signer, not "the machine that promoted it", so each source key is read and
- * its wallets are named by what owns them. Only legacy per-wallet wallets get RELAY_SIGNER_LINE.
- * A source whose signer cannot be read is described the old way.
+ * machine holding THAT signer, not "the machine that promoted it". With the server's `owners`
+ * (SWAR-136 F1) each wallet is named by what owns it NOW, so a wallet lent C to G to L and back to
+ * C is named by L's signer, not by C's. Without them (an older API) each source key is read and its
+ * wallets are named by what that key's signer owns. Only per-wallet owners get RELAY_SIGNER_LINE.
  */
 export async function ownerLines(
   ctx: CommandContext,
   deviceToken: string,
   rows: Array<{ id: string; address: string; label: string | null; fromKeyPrefix: string }>,
+  owners?: Record<string, unknown>,
 ): Promise<string[]> {
   const lines: string[] = []
   let legacy = false
+  const name = (row: (typeof rows)[number]) => row.label ?? shortAddress(row.address)
+  const plain = (list: typeof rows) => list.map(name).join(", ")
+  const stays = (list: typeof rows) => `stay${list.length === 1 ? "s" : ""}`
+  const it = (list: typeof rows) => (list.length === 1 ? "it" : "them")
+  const known = rows.filter((row) => ownerOf({ owner: owners?.[row.id] }) !== undefined)
+  const unread = rows.filter((row) => !known.includes(row))
+
+  // Group by the owner's phrase, so wallets with the same owner share one line.
+  const groups = new Map<string, typeof rows>()
+  for (const row of known) {
+    const owner = ownerOf({ owner: owners?.[row.id] }) as WalletOwner
+    if (owner.kind === "per-wallet") {
+      legacy = true
+      continue
+    }
+    const key =
+      owner.kind === "unknown"
+        ? "unknown"
+        : owner.state === "active"
+          ? `${keySignerPhrase(owner)}`
+          : owner.state === "superseded"
+            ? `a previous signer of key ${owner.keyPrefix}`
+            : `${keySignerPhrase(owner)} (the key is revoked)`
+    groups.set(key, [...(groups.get(key) ?? []), row])
+  }
+  for (const [phrase, list] of groups) {
+    if (phrase === "unknown") {
+      lines.push(`Candle cannot tell which signer owns ${plain(list)}.`)
+      continue
+    }
+    lines.push(
+      `${plain(list)} ${stays(list)} owned by ${phrase}: trade ${it(list)} from the machine that holds that signer.`,
+    )
+  }
+
   const byKey = new Map<string, typeof rows>()
-  for (const row of rows) byKey.set(row.fromKeyPrefix, [...(byKey.get(row.fromKeyPrefix) ?? []), row])
+  for (const row of unread) byKey.set(row.fromKeyPrefix, [...(byKey.get(row.fromKeyPrefix) ?? []), row])
   for (const [fromKeyPrefix, keyRows] of byKey) {
     const read = await readSigner(ctx, fromKeyPrefix, { deviceToken })
     const view = read.ok ? (read.body as SignerView) : null
     const active = view !== null ? activeSigner(view) : null
     const onSigner = new Set(view?.wallets?.onSigner?.map((w) => w.id) ?? [])
     const moving = new Set(view?.wallets?.moving?.map((w) => w.id) ?? [])
-    const name = (row: (typeof rows)[number]) => row.label ?? shortAddress(row.address)
     const onActive = keyRows.filter((row) => onSigner.has(row.id))
     const onPrevious = keyRows.filter((row) => moving.has(row.id))
     if (onActive.length > 0 && active !== null) {
       lines.push(
-        `${onActive.map(name).join(", ")} stay${onActive.length === 1 ? "s" : ""} owned by key ${fromKeyPrefix}'s signer ${active.fingerprint}: trade ${onActive.length === 1 ? "it" : "them"} from the machine that holds that signer.`,
+        `${plain(onActive)} ${stays(onActive)} owned by key ${fromKeyPrefix}'s signer ${active.fingerprint}: trade ${it(onActive)} from the machine that holds that signer.`,
       )
     }
     if (onPrevious.length > 0) {
       lines.push(
-        `${onPrevious.map(name).join(", ")} stay${onPrevious.length === 1 ? "s" : ""} owned by a previous signer of key ${fromKeyPrefix}: trade ${onPrevious.length === 1 ? "it" : "them"} from the machine that holds that signer.`,
+        `${plain(onPrevious)} ${stays(onPrevious)} owned by a previous signer of key ${fromKeyPrefix}: trade ${it(onPrevious)} from the machine that holds that signer.`,
       )
     }
     if (keyRows.length > onActive.length + onPrevious.length) legacy = true
@@ -217,14 +256,26 @@ export async function ownerLines(
 
 /**
  * Where a wallet's current owner is, for a refusal that has to send the operator to that machine
- * (5.5: "names the machine that holds the current owner"). `ownerId` is the owner Privy or the
- * row reports; the source key is read with the device token.
+ * (5.5: "names the machine that holds the current owner"). With the server's `owner` the answer
+ * follows it: a key signer's machine, or "the machine that promoted it" ONLY for a per-wallet
+ * owner. Without it (an older API), `ownerId` is the owner Privy or the row reports and the source
+ * key is read with the device token.
  */
 export async function ownerMachine(
   ctx: CommandContext,
   deviceToken: string,
-  wallet: { id: string; fromKeyPrefix?: string; ownerId: string | null },
+  wallet: { id: string; fromKeyPrefix?: string; ownerId: string | null; owner?: unknown },
 ): Promise<string> {
+  const owner = ownerOf(wallet)
+  if (owner !== undefined) {
+    if (owner.kind === "key-signer") {
+      return owner.state === "active"
+        ? `the machine that holds ${keySignerPhrase(owner)}`
+        : `the machine that holds a previous signer of key ${owner.keyPrefix}`
+    }
+    if (owner.kind === "per-wallet") return "the machine that promoted it (its per-wallet signer)"
+    return "a machine Candle cannot name (it cannot tell which signer owns this wallet)"
+  }
   if (wallet.fromKeyPrefix !== undefined) {
     const read = await readSigner(ctx, wallet.fromKeyPrefix, { deviceToken })
     if (read.ok) {
@@ -323,6 +374,8 @@ export async function commitRebind(
     appId: string | null | undefined
     fromKeyPrefixes: Record<string, string>
     signerSpkiSha256: string | null
+    /** The preview's `owners` (F1), so a missing-signer refusal names the real owner. */
+    owners?: Record<string, unknown>
   },
 ): Promise<
   | { ok: true; result: ApiResult & { ok: true }; signed: string[] }
@@ -389,6 +442,7 @@ export async function commitRebind(
           id: wallet.walletId,
           fromKeyPrefix: opts.fromKeyPrefixes[wallet.walletId],
           ownerId: wallet.ownerId,
+          owner: opts.owners?.[wallet.walletId],
         }),
       })
     }
@@ -639,6 +693,52 @@ export async function resolveTargetKey(
   return { ok: false, code: 1 }
 }
 
+/** F3: every named wallet is already bound to the target, and at least one is owned elsewhere. */
+export const REBIND_OWNER_ELSEWHERE = "REBIND_OWNER_ELSEWHERE"
+
+/**
+ * The wallets a preview shows as already bound to the target but owned by something a rebind
+ * cannot change: onto a target with a signer, anything but that signer; onto one with none,
+ * another key's signer. An owner the server did not name, or named `unknown`, is no claim.
+ */
+export function ownerElsewhere(shown: RebindResponse): Array<{ message: string; suggestion: string }> {
+  const target = shown.toKey.keyPrefix
+  const out: Array<{ message: string; suggestion: string }> = []
+  for (const row of shown.unchanged) {
+    const owner = ownerOf({ owner: shown.owners?.[row.id] })
+    if (owner === undefined || owner.kind === "unknown") continue
+    const ownedByTarget =
+      owner.kind === "key-signer" &&
+      owner.keyPrefix === target &&
+      (shown.toKey.signer ? owner.state === "active" : true)
+    if (ownedByTarget) continue
+    // Per-wallet onto a target with no signer is today's state, and not this refusal.
+    if (owner.kind === "per-wallet" && !shown.toKey.signer) continue
+    // Another key's own previous signer, onto no signer, is still that key's: only a key-signer
+    // of a different key (or of the target but not active, when it has a signer) is elsewhere.
+    const name = row.label ?? shortAddress(row.address)
+    const wallet = { id: row.id, label: row.label, address: row.address }
+    let who: string
+    let repair: string
+    if (owner.kind === "key-signer" && owner.keyPrefix !== target) {
+      who = `key ${owner.keyPrefix}'s signer`
+      repair = repairLine(target, owner)
+    } else if (owner.kind === "key-signer") {
+      // The target's own signer, but not its active one: the owner is still a previous signer.
+      who = `a previous signer of key ${owner.keyPrefix}`
+      repair = `To trade it from here, run candle keys signer move ${target} on the machine that holds that previous signer.`
+    } else {
+      who = "its per-wallet signer"
+      repair = `To trade it from here, run candle keys signer move ${target} on the machine that promoted it (its per-wallet signer).`
+    }
+    out.push({
+      message: `${name} is already bound to ${target} but owned by ${who}. A rebind cannot change that. ${repair}`,
+      suggestion: recoveryLine(wallet),
+    })
+  }
+  return out
+}
+
 export async function teeRebind(args: string[], ctx: CommandContext): Promise<number> {
   const { deps, apiUrl, json } = ctx
   if (!refuseEnvPassphrase(ctx)) return 1
@@ -694,6 +794,21 @@ export async function teeRebind(args: string[], ctx: CommandContext): Promise<nu
   const shown = preview.body as RebindResponse
   const moving = shown.rebound
   if (moving.length === 0) {
+    // F3: "already bound" is not "nothing to move" when the owner is somewhere else. A rebind
+    // changes the binding only, and cannot change that.
+    const elsewhere = ownerElsewhere(shown)
+    if (elsewhere.length > 0) {
+      writeLocalFailure(
+        deps,
+        {
+          code: REBIND_OWNER_ELSEWHERE,
+          message: elsewhere.map((line) => line.message).join("\n"),
+          suggestion: elsewhere.map((line) => line.suggestion).join("\n"),
+        },
+        json,
+      )
+      return 1
+    }
     if (json) {
       deps.stdout.write(`${JSON.stringify({ ...shown, command: "tee rebind" })}\n`)
     } else {
@@ -726,6 +841,7 @@ export async function teeRebind(args: string[], ctx: CommandContext): Promise<nu
           id: change.id,
           fromKeyPrefix: fromKeyPrefixes[change.id],
           ownerId: change.signerQuorumId,
+          owner: shown.owners?.[change.id],
         }),
       })
     }
@@ -743,12 +859,13 @@ export async function teeRebind(args: string[], ctx: CommandContext): Promise<nu
       ownerChanges.length > 0
         ? [
             `The owner of ${ownerChanges.length === 1 ? "this wallet" : `these ${ownerChanges.length} wallets`} moves to key ${shown.toKey.keyPrefix}'s signer ${targetSigner.fingerprint}, signed here by the current owner. Afterwards ${ownerChanges.length === 1 ? "it trades" : "they trade"} from the machine that holds that signer.`,
+            `The owner moves to key ${shown.toKey.keyPrefix}'s signer with the binding. Moving these wallets back to a key without a signer will not move the owner back; that needs the machine holding ${shown.toKey.keyPrefix}'s signer.`,
           ]
         : [
             `Already owned by key ${shown.toKey.keyPrefix}'s signer ${targetSigner.fingerprint}; only the binding moves.`,
           ]
   } else {
-    ownerSection = await ownerLines(ctx, deviceToken, moving)
+    ownerSection = await ownerLines(ctx, deviceToken, moving, shown.owners)
   }
 
   // The screen, on stderr, so `--json` stdout carries exactly one document (D7).
@@ -852,7 +969,7 @@ export async function teeRebind(args: string[], ctx: CommandContext): Promise<nu
       walletIds: moving.map((row) => row.id),
       expect: Object.fromEntries(moving.map((row) => [row.id, row.fromKeyPrefix])),
     },
-    { appId: shown.privyAppId, fromKeyPrefixes, signerSpkiSha256: pinnedSpkiSha256 },
+    { appId: shown.privyAppId, fromKeyPrefixes, signerSpkiSha256: pinnedSpkiSha256, owners: shown.owners },
   )
   if (!committed.ok) {
     if ("missing" in committed) {

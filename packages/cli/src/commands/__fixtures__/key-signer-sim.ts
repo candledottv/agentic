@@ -60,6 +60,11 @@ export class SignerSim {
   approveOnRead: number | null = null
   private readsSinceRequest = 0
   private quorumCounter = 0
+  /**
+   * SWAR-136: false is an API that predates the `owner` field and the `foreign` category: no
+   * `owner` anywhere and a wallet owned by another key's signer reads `legacy`, as before.
+   */
+  ownerField = true
   /** Fail the owner relay for these wallet ids (a provider error; nothing changes). */
   failRelay = new Set<string>()
   /**
@@ -108,7 +113,10 @@ export class SignerSim {
     const key = this.keys.get(keyPrefix)
     if (!key?.pending) return
     const { userCode: _code, expiresAt: _expires, ...pending } = key.pending
-    if (key.active) key.previous.push(key.active.quorum)
+    if (key.active) {
+      key.previous.push(key.active.quorum)
+      this.fingerprints.set(key.active.quorum, key.active.fingerprint)
+    }
     key.active = { ...pending, quorum: this.quorumFor(pending.publicKeyDer) }
     key.pending = null
   }
@@ -116,6 +124,32 @@ export class SignerSim {
   private keyForApiKey(apiKey: string | undefined): SimKey | undefined {
     return [...this.keys.values()].find((key) => key.apiKey !== undefined && key.apiKey === apiKey)
   }
+
+  /**
+   * F1, as the API resolves it: the recorded quorum looked up in every key's signers on the
+   * account. A quorum no key holds is a per-wallet one; an empty one is unknown. Agent-key callers
+   * never see `keyLabel`.
+   */
+  ownerOf(w: SimWallet, caller: "agent" | "owner" = "owner") {
+    if (!w.recorded) return { kind: "unknown" }
+    for (const key of this.keys.values()) {
+      const state =
+        key.active?.quorum === w.recorded ? "active" : key.previous.includes(w.recorded) ? "superseded" : null
+      if (state === null) continue
+      const signer = key.active?.quorum === w.recorded ? key.active : null
+      const fingerprint = signer?.fingerprint ?? this.fingerprints.get(w.recorded) ?? "CNDL-PREV-0000-0000"
+      return {
+        kind: "key-signer",
+        keyPrefix: key.keyPrefix,
+        fingerprint,
+        state: key.revoked ? "revoked-key" : state,
+        ...(caller === "owner" && key.label ? { keyLabel: key.label } : {}),
+      }
+    }
+    return { kind: "per-wallet" }
+  }
+  /** Fingerprints of signers a key has since replaced, by quorum. */
+  fingerprints = new Map<string, string>()
 
   view(key: SimKey) {
     // GET …/signer reconciles moving wallets Privy already shows on the active quorum.
@@ -133,10 +167,17 @@ export class SignerSim {
       label: w.label,
       privyWalletId: w.privyWalletId,
       signerQuorumId: w.recorded,
+      ...(this.ownerField ? { owner: this.ownerOf(w, "agent") } : {}),
     })
     const onSigner = mine.filter((w) => active !== null && w.recorded === active.quorum)
     const moving = mine.filter((w) => !onSigner.includes(w) && key.previous.includes(w.recorded))
-    const legacy = mine.filter((w) => !onSigner.includes(w) && !moving.includes(w))
+    const rest = mine.filter((w) => !onSigner.includes(w) && !moving.includes(w))
+    const isForeign = (w: SimWallet) => {
+      const owner = this.ownerOf(w)
+      return this.ownerField && "keyPrefix" in owner && owner.keyPrefix !== key.keyPrefix
+    }
+    const foreign = rest.filter(isForeign)
+    const legacy = rest.filter((w) => !isForeign(w))
     const current = active ?? key.pending
     return {
       success: true,
@@ -155,7 +196,12 @@ export class SignerSim {
             expiresAt: key.pending.expiresAt,
           }
         : null,
-      wallets: { onSigner: onSigner.map(view), legacy: legacy.map(view), moving: moving.map(view) },
+      wallets: {
+        onSigner: onSigner.map(view),
+        legacy: legacy.map(view),
+        moving: moving.map(view),
+        ...(this.ownerField ? { foreign: foreign.map(view) } : {}),
+      },
       privyAppId: APP_ID,
     }
   }
@@ -264,6 +310,7 @@ export class SignerSim {
         if (key.active?.spkiSha256 === spki && key.active) {
           const fingerprint = key.active.fingerprint
           key.previous.push(key.active.quorum)
+          this.fingerprints.set(key.active.quorum, key.active.fingerprint)
           key.active = null
           return jsonResponse(200, {
             success: true,
@@ -323,7 +370,16 @@ export class SignerSim {
     }
     routes["/api/v1/agent/wallets"] = () =>
       jsonResponse(200, {
-        page: this.wallets.map((w) => ({ _id: w.id, address: w.address, signerQuorumId: w.recorded })),
+        page: this.wallets.map((w) => ({
+          _id: w.id,
+          address: w.address,
+          chain: "solana",
+          label: w.label ?? undefined,
+          profile: "ember-tee",
+          boundKeyPrefix: w.boundKeyPrefix,
+          signerQuorumId: w.recorded || undefined,
+          ...(this.ownerField ? { owner: this.ownerOf(w, "agent") } : {}),
+        })),
         isDone: true,
         continueCursor: null,
       })
@@ -413,6 +469,7 @@ export class SignerSim {
         unchanged: found
           .filter((w) => w.boundKeyPrefix === target.keyPrefix)
           .map((w) => ({ id: w.id, address: w.address, label: w.label })),
+        ...(this.ownerField ? { owners: Object.fromEntries(found.map((w) => [w.id, this.ownerOf(w)])) } : {}),
         ownerChange: target.active
           ? {
               signerQuorumId: target.active.quorum,

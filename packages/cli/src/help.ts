@@ -1519,9 +1519,9 @@ export const HELP: Record<string, Topic> = {
       },
       // Indented like `keys wallets set`: a second word under `keys signer`, not a subcommand of `keys`.
       {
-        invocation: "  move <prefix|label> [--to-key <prefix|label>]",
+        invocation: "  move <prefix|label> [--to-key <prefix|label>] [--dry-run] [--strict]",
         description:
-          "On the machine holding a wallet's current signer: move every wallet on the key onto its active signer (legacy per-wallet ones too). --to-key moves a revoked key's wallets to a live key (device token). Resumable",
+          "On the machine holding a wallet's current signer: move every wallet on the key onto its active signer (legacy per-wallet ones, and wallets lent to another key and returned, too). --to-key moves a revoked key's wallets to a live key (device token). --dry-run lists each wallet as would move, already on the signer, or not on this machine (with its owner), and signs, relays and deletes nothing. --strict exits 1 when any wallet is not on this machine. Resumable",
       },
       {
         invocation: "wallets <prefix>",
@@ -1891,7 +1891,7 @@ export const HELP: Record<string, Topic> = {
       {
         invocation: "rebind <wallet...> --to-key <prefix|label> [--label-prefix <p>]",
         description:
-          "Move TEE wallets to another key on this account, which is how a key gets TEE wallets. Name them, or --label-prefix for every wallet whose label starts with it (owner only; funds do not move)",
+          "Move TEE wallets to another key on this account, which is how a key gets TEE wallets. Name them, or --label-prefix for every wallet whose label starts with it (owner only; funds do not move). Onto a key with a signer the owner moves with the binding; moving a wallet back to a key without one moves only the binding. See https://docs.candle.tv/developers/cli-custody#lending-wallets-between-keys",
       },
       { invocation: "rebinds [wallet]", description: "List TEE wallet rebinds for this account (owner only)" },
       {
@@ -1912,7 +1912,7 @@ export const HELP: Record<string, Topic> = {
       {
         invocation: "  signer status --key <prefix|label>",
         description:
-          "Read the server signer state once without generating a pair or requesting approval. --json prints one value; on the requesting machine it includes the cached code and URL while that request is live",
+          "Read the server signer state once without generating a pair or requesting approval. With the device token (the owner's profile) it reads any key on the account, not only this machine's. --json prints one value; on the requesting machine it includes the cached code and URL while that request is live",
       },
       // Indented like `keys signer`'s move row: a second word under `tee signer`, not a second subcommand of `tee`.
       {

@@ -27433,7 +27433,7 @@ function authOptions(auth) {
   return "apiKey" in auth ? { auth: "key", credentials: { apiKey: auth.apiKey } } : { auth: "device", credentials: { deviceToken: auth.deviceToken } };
 }
 function allSignerWallets(view) {
-  return [...view.wallets.onSigner, ...view.wallets.legacy, ...view.wallets.moving];
+  return [...view.wallets.onSigner, ...view.wallets.legacy, ...view.wallets.moving, ...view.wallets.foreign ?? []];
 }
 function activeSigner(view) {
   if (view.state !== "active" || !view.signerQuorumId || !view.fingerprint || !view.spkiSha256)
@@ -27802,6 +27802,59 @@ var init_solana_endpoint = __esm(() => {
   init_errors2();
 });
 
+// src/wallet-owner.ts
+function isWalletOwner(value) {
+  if (!value || typeof value !== "object")
+    return false;
+  const owner = value;
+  if (owner.kind === "per-wallet" || owner.kind === "unknown")
+    return true;
+  return owner.kind === "key-signer" && typeof owner.keyPrefix === "string" && typeof owner.fingerprint === "string" && (owner.state === "active" || owner.state === "superseded" || owner.state === "revoked-key");
+}
+function ownerOf(row) {
+  return row && isWalletOwner(row.owner) ? row.owner : undefined;
+}
+function keySignerPhrase(owner) {
+  return `key ${owner.keyPrefix}'s signer ${owner.fingerprint}`;
+}
+function ownerCell(owner, here) {
+  const base2 = owner.kind === "key-signer" ? `key ${owner.keyPrefix}${owner.state === "superseded" ? " (previous signer)" : owner.state === "revoked-key" ? " (revoked key)" : ""}` : owner.kind;
+  return here === true ? `${base2} (here)` : base2;
+}
+function recoveryLine(wallet3) {
+  const name = wallet3.label ? wallet3.label : wallet3.id;
+  return `If that machine is gone, the funds come back with candle tee disable ${name}, then candle tee sweep ${wallet3.address ?? "<address>"}.`;
+}
+function repairLine(homeKey, owner) {
+  return `To trade it from here, give key ${homeKey} a signer, then run candle keys signer move ${homeKey} on the machine holding ${owner.keyPrefix}'s signer.`;
+}
+async function ownerHere(deps, owner, walletId) {
+  if (owner.kind === "key-signer") {
+    const entries2 = await localKeySigners(deps, owner.keyPrefix);
+    for (const entry of entries2) {
+      if (entry.fingerprint !== owner.fingerprint || entry.signerQuorumId === undefined)
+        continue;
+      try {
+        if (await deps.store.get(keySignerRef(entry.keyPrefix, entry.spkiSha256)) !== null)
+          return true;
+      } catch {}
+    }
+    return false;
+  }
+  if (owner.kind === "per-wallet") {
+    try {
+      return await deps.store.get(walletSignerRef(walletId)) !== null;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+var init_wallet_owner = __esm(() => {
+  init_key_signers();
+  init_secret_store();
+});
+
 // src/trading.ts
 import { createHash as createHash2, sign as sign4 } from "node:crypto";
 import { mkdir as mkdir7, open as open4, readFile as readFile8, rename as rename4, writeFile as writeFile4 } from "node:fs/promises";
@@ -27992,22 +28045,68 @@ async function inspectTradingWallet(ctx, row, appId, scope, chain2 = "solana", k
 }
 async function signerUnavailableMessage(ctx, row, key) {
   const name = row.label ? `${row.label} (${row.id})` : row.id;
+  const recovery = recoveryLine(row);
   const fallback = `This machine does not hold the signer that owns wallet ${name}. Use the machine that enabled it.`;
-  if (key === undefined || !row.signerQuorumId)
-    return fallback;
+  if (!row.signerQuorumId)
+    return `Candle cannot tell which signer owns wallet ${row.label ?? row.id}.
+${recovery}`;
+  if (key === undefined) {
+    const known = ownerOf(row);
+    return known ? ownerMessage(known, name, row, undefined, null) : `${fallback}
+${recovery}`;
+  }
   const read = await readSigner(ctx, "self", { apiKey: key.apiKey });
   if (!read.ok)
-    return fallback;
+    return ownerOf(row) ? ownerMessage(ownerOf(row), name, row, key.keyPrefix, null) : `${fallback}
+${recovery}`;
   const view = read.body;
   const prefix = view.keyPrefix ?? key.keyPrefix ?? "this key";
   const active = activeSigner(view);
+  const owner = ownerOf(row) ?? viewOwner(view, row.id);
+  if (owner)
+    return ownerMessage(owner, name, row, prefix, active);
   if (active !== null && active.signerQuorumId === row.signerQuorumId) {
-    return `Wallet ${name} is owned by key ${prefix}'s signer (${active.fingerprint}), which is on another machine. Trade it there, or run candle tee signer new --key ${prefix} here and move the wallets to it.`;
+    return `Wallet ${name} is owned by key ${prefix}'s signer (${active.fingerprint}), which is on another machine. Trade it there, or run candle tee signer new --key ${prefix} here and move the wallets to it.
+${recovery}`;
   }
   if (view.wallets?.moving?.some((wallet3) => wallet3.id === row.id)) {
-    return `Wallet ${name} is owned by a previous signer of key ${prefix}, which this machine does not hold; run candle keys signer move ${prefix} on the machine that does.`;
+    return `Wallet ${name} is owned by a previous signer of key ${prefix}, which this machine does not hold; run candle keys signer move ${prefix} on the machine that does.
+${recovery}`;
   }
+  return `${perWalletMessage(name, prefix, active)}
+${recovery}`;
+}
+function viewOwner(view, walletId) {
+  const wallets = [
+    ...view.wallets?.onSigner ?? [],
+    ...view.wallets?.legacy ?? [],
+    ...view.wallets?.moving ?? [],
+    ...view.wallets?.foreign ?? []
+  ];
+  return ownerOf(wallets.find((wallet3) => wallet3.id === walletId));
+}
+function perWalletMessage(name, prefix, active) {
   return `Wallet ${name} is owned by a signer this machine does not hold: its per-wallet signer is on the machine that promoted it${active !== null ? `. Run candle keys signer move ${prefix} there to move it onto key ${prefix}'s signer (${active.fingerprint})` : ""}.`;
+}
+function ownerMessage(owner, name, row, prefix, active) {
+  const recovery = recoveryLine(row);
+  const home = prefix ?? "this key";
+  if (owner.kind === "unknown")
+    return `Candle cannot tell which signer owns wallet ${row.label ?? row.id}.
+${recovery}`;
+  if (owner.kind === "per-wallet")
+    return `${perWalletMessage(name, home, active)}
+${recovery}`;
+  if (owner.keyPrefix !== prefix) {
+    return `Wallet ${name} is owned by key ${owner.keyPrefix}'s signer ${owner.fingerprint}, which this machine does not hold. ${repairLine(home, owner)}
+${recovery}`;
+  }
+  if (owner.state === "active") {
+    return `Wallet ${name} is owned by key ${home}'s signer (${owner.fingerprint}), which is on another machine. Trade it there, or run candle tee signer new --key ${home} here and move the wallets to it.
+${recovery}`;
+  }
+  return `Wallet ${name} is owned by a previous signer of key ${home}, which this machine does not hold; run candle keys signer move ${home} on the machine that does.
+${recovery}`;
 }
 async function tradingWallet(ctx, key, name, scope, chain2 = "solana") {
   const { rows, appId, keyPrefix, scopes } = await listTradingWallets(ctx, key, scope);
@@ -28498,6 +28597,7 @@ var init_trading = __esm(() => {
   init_evm_lite();
   init_key_signers();
   init_solana_endpoint();
+  init_wallet_owner();
   TradingError = class TradingError extends Error {
     code;
     suggestion;
@@ -28550,7 +28650,8 @@ var init_trading = __esm(() => {
     active: exports_external.boolean(),
     allowLaunch: exports_external.boolean(),
     privyWalletId: exports_external.string().optional(),
-    signerQuorumId: exports_external.string().optional()
+    signerQuorumId: exports_external.string().optional(),
+    owner: exports_external.unknown().optional()
   });
   walletPageSchema = exports_external.object({
     keyPrefix: exports_external.string().optional(),
@@ -47776,6 +47877,34 @@ async function probeSignerStates(rows, store, keySignerQuorums = new Set) {
   }
   return { states, ...storeError !== undefined ? { storeError } : {} };
 }
+async function ownersOf(deps, rows) {
+  const out = new Map;
+  let storeError;
+  for (const row of rows) {
+    const owner = ownerOf(row);
+    if (owner === undefined || typeof row._id !== "string")
+      continue;
+    let held = null;
+    try {
+      held = await localSignerFor(deps, row._id, row.signerQuorumId);
+    } catch (error) {
+      storeError ??= error instanceof Error ? error.message : String(error);
+    }
+    const here = owner.kind === "key-signer" ? held?.kind === "key" : owner.kind === "per-wallet" && held?.kind === "legacy";
+    out.set(row._id, owner.kind === "key-signer" ? { kind: owner.kind, keyPrefix: owner.keyPrefix, fingerprint: owner.fingerprint, state: owner.state, here } : { kind: owner.kind, here });
+  }
+  return { owners: out, storeError };
+}
+function ownerColumn(entry2) {
+  if (entry2 === undefined)
+    return;
+  return ownerCell(entry2.kind === "key-signer" ? {
+    kind: "key-signer",
+    keyPrefix: entry2.keyPrefix,
+    fingerprint: entry2.fingerprint,
+    state: entry2.state
+  } : { kind: entry2.kind }, entry2.here);
+}
 function signerCell(state, row) {
   if (state === undefined || state === "none" && row.revokedAt)
     return "-";
@@ -47817,7 +47946,10 @@ async function wallets(args, ctx) {
   const listing = linked.listing;
   const linkedRows = listing.rows;
   const keySignerQuorums = new Set((await localKeySigners(deps)).flatMap((entry2) => entry2.signerQuorumId ? [entry2.signerQuorumId] : []));
-  const { states: signerStates, storeError } = await probeSignerStates(linkedRows, deps.store, keySignerQuorums);
+  const probed = await probeSignerStates(linkedRows, deps.store, keySignerQuorums);
+  const signerStates = probed.states;
+  const { owners, storeError: ownersStoreError } = await ownersOf(deps, linkedRows);
+  const storeError = probed.storeError ?? ownersStoreError;
   if (storeError !== undefined) {
     if (json)
       deps.stderr.write(`Could not read the signer store: ${storeError}
@@ -47841,6 +47973,7 @@ async function wallets(args, ctx) {
         continueCursor: listing.continueCursor
       },
       signers: Object.fromEntries(signerStates),
+      owners: Object.fromEntries(owners),
       walletCount: linkedRows.length,
       truncated: listing.incomplete !== undefined
     })}
@@ -47889,13 +48022,24 @@ ${heading(`Linked wallets (${linkedRows.length})`, style)}
           ["Kind", isTeeRow(wallet3) ? "tee" : "linked"],
           ["Revoked", wallet3.revokedAt ? "yes" : "no"],
           ["Trusted", trustedCell(wallet3) === "-" ? undefined : trustedCell(wallet3)],
-          ["Signer", cells[index] === "-" ? undefined : cells[index]]
+          ["Signer", cells[index] === "-" ? undefined : cells[index]],
+          ["Owner", ownerColumn(owners.get(wallet3._id))]
         ]);
         deps.stdout.write(`
 `);
       }
     } else {
-      deps.stdout.write(`${renderTable(["Id", "Wallet", "Address", "Label", "Kind", "Revoked", "Trusted", "Signer"], linkedRows.map((wallet3, index) => [
+      deps.stdout.write(`${renderTable([
+        "Id",
+        "Wallet",
+        "Address",
+        "Label",
+        "Kind",
+        "Revoked",
+        "Trusted",
+        "Signer",
+        ...owners.size > 0 ? ["Owner"] : []
+      ], linkedRows.map((wallet3, index) => [
         wallet3._id,
         wallet3.chain,
         wallet3.address,
@@ -47903,7 +48047,8 @@ ${heading(`Linked wallets (${linkedRows.length})`, style)}
         isTeeRow(wallet3) ? "tee" : "linked",
         wallet3.revokedAt ? "yes" : "no",
         trustedCell(wallet3) === "-" ? symbols(style).missing : trustedCell(wallet3),
-        cells[index] === "-" ? symbols(style).missing : cells[index] ?? symbols(style).missing
+        cells[index] === "-" ? symbols(style).missing : cells[index] ?? symbols(style).missing,
+        ...owners.size > 0 ? [ownerColumn(owners.get(wallet3._id)) ?? symbols(style).missing] : []
       ]), {
         ...tableOptions,
         columns: [
@@ -47914,7 +48059,8 @@ ${heading(`Linked wallets (${linkedRows.length})`, style)}
           { priority: 4 },
           { priority: 1 },
           { priority: 3 },
-          { priority: 6 }
+          { priority: 6 },
+          ...owners.size > 0 ? [{ priority: 7 }] : []
         ]
       })}
 `);
@@ -48206,6 +48352,7 @@ var init_wallets = __esm(() => {
   init_secret_store();
   init_wallet_import();
   init_wallet_import_flow();
+  init_wallet_owner();
   init_key_output();
   TEE_PROFILES = new Set(["ember-tee", "ember-hot"]);
   NONE_HINT = `A wallet marked none has no signer on this machine, so a trade from here cannot sign with it.
@@ -49216,6 +49363,9 @@ async function teeStatusEvm(ctx, parsed, address2) {
           env: deps.env
         });
         report.server = lifecycle.ok ? lifecycle.body : { error: lifecycle.message ?? `HTTP ${lifecycle.status}` };
+        const owner2 = lifecycle.ok ? ownerOf(lifecycle.body) : undefined;
+        if (owner2 !== undefined)
+          report.owner = { ...owner2, here: await ownerHere(deps, owner2, walletId) };
       }
     } catch (error) {
       report.server = { error: error instanceof Error ? error.message : "wallet listing failed" };
@@ -49269,6 +49419,9 @@ async function teeStatusEvm(ctx, parsed, address2) {
 `.trim());
   if (vault?.vaultDestination)
     writeFields(deps, "stdout", [["Vault", vault.vaultDestination]]);
+  const owner = report.owner;
+  if (owner !== undefined)
+    writeFields(deps, "stdout", [["Owner", ownerCell(owner, owner.here)]]);
   const server = report.server;
   if (server?.error)
     notice(deps, "stdout", "warning", `  server        (unavailable: ${server.error})
@@ -49313,6 +49466,7 @@ var init_tee_status_evm = __esm(() => {
   init_trading();
   init_errors2();
   init_store();
+  init_wallet_owner();
   init_swap();
   init_tee_status_wallet();
   init_vault_support();
@@ -49688,7 +49842,7 @@ Then: candle vault promote --from <label> --to-key <prefix>`
     return 1;
   }
   if (json) {
-    deps.stdout.write(`${JSON.stringify({ address: wallet3.address, index, label, keystore: path, state: "local-only" })}
+    deps.stdout.write(`${JSON.stringify({ address: wallet3.address, index, label, keystore: path, state: "local-only", keyOnlyOnThisMachine: true })}
 `);
     return 0;
   }
@@ -49700,6 +49854,7 @@ Then: candle vault promote --from <label> --to-key <prefix>`
   ], "New TEE wallet");
   notice(deps, "stdout", "note", `Sealed to ${path} and verified to restore.
 `.trim());
+  notice(deps, "stdout", "warning", `This wallet's key exists only in ${path} on this machine. If this machine is lost, the wallet cannot be swept. Copy ${path} somewhere safe, or use a vault wallet instead: candle vault new-key --chain solana, then candle vault promote.`);
   notice(deps, "stdout", "warning", `BACK UP THIS FILE AND REMEMBER THE PASSPHRASE. This key exists nowhere else.
 `.trim());
   notice(deps, "stdout", "note", `State: local-only. Next: candle tee enable ${wallet3.address} --vault <your-vault-address>
@@ -50046,6 +50201,9 @@ async function teeStatus(args, ctx) {
         const lifecycle = await readLifecycle(ctx, apiKey, entry2.linkedWalletId);
         if (lifecycle.ok) {
           report.server = lifecycle.body;
+          const owner = ownerOf(lifecycle.body);
+          if (owner !== undefined)
+            report.owner = { ...owner, here: await ownerHere(deps, owner, entry2.linkedWalletId) };
         } else {
           report.server = { error: lifecycle.result.message ?? `HTTP ${lifecycle.result.status}` };
         }
@@ -50113,6 +50271,9 @@ async function teeStatus(args, ctx) {
         ]);
         if (server.evidenceObservedAt)
           writeFields(deps, "stdout", [["Evidence at", formatTime(server.evidenceObservedAt)]]);
+        const owner = report.owner;
+        if (owner !== undefined)
+          writeFields(deps, "stdout", [["Owner", ownerCell(owner, owner.here)]]);
       }
     }
     const balances = report.balances;
@@ -51215,6 +51376,7 @@ var init_tee = __esm(() => {
   init_wallet_import_flow();
   init_wallet_keygen();
   init_wallet_keystore();
+  init_wallet_owner();
   init_swap();
   init_tee_evm();
   init_tee_status_evm();
@@ -51263,11 +51425,34 @@ function launchWarning(keyPrefix, toKey, rows) {
   const wallets2 = rows.map((row) => row.label ?? shortAddress2(row.address));
   return `Warning: key ${keyPrefix} lacks launch:write, so it cannot launch from ${wallets2.join(", ")}.`;
 }
-async function ownerLines(ctx, deviceToken, rows) {
+async function ownerLines(ctx, deviceToken, rows, owners) {
   const lines = [];
   let legacy = false;
+  const name = (row) => row.label ?? shortAddress2(row.address);
+  const plain = (list) => list.map(name).join(", ");
+  const stays = (list) => `stay${list.length === 1 ? "s" : ""}`;
+  const it = (list) => list.length === 1 ? "it" : "them";
+  const known = rows.filter((row) => ownerOf({ owner: owners?.[row.id] }) !== undefined);
+  const unread = rows.filter((row) => !known.includes(row));
+  const groups = new Map;
+  for (const row of known) {
+    const owner = ownerOf({ owner: owners?.[row.id] });
+    if (owner.kind === "per-wallet") {
+      legacy = true;
+      continue;
+    }
+    const key = owner.kind === "unknown" ? "unknown" : owner.state === "active" ? `${keySignerPhrase(owner)}` : owner.state === "superseded" ? `a previous signer of key ${owner.keyPrefix}` : `${keySignerPhrase(owner)} (the key is revoked)`;
+    groups.set(key, [...groups.get(key) ?? [], row]);
+  }
+  for (const [phrase, list] of groups) {
+    if (phrase === "unknown") {
+      lines.push(`Candle cannot tell which signer owns ${plain(list)}.`);
+      continue;
+    }
+    lines.push(`${plain(list)} ${stays(list)} owned by ${phrase}: trade ${it(list)} from the machine that holds that signer.`);
+  }
   const byKey = new Map;
-  for (const row of rows)
+  for (const row of unread)
     byKey.set(row.fromKeyPrefix, [...byKey.get(row.fromKeyPrefix) ?? [], row]);
   for (const [fromKeyPrefix, keyRows] of byKey) {
     const read = await readSigner(ctx, fromKeyPrefix, { deviceToken });
@@ -51275,14 +51460,13 @@ async function ownerLines(ctx, deviceToken, rows) {
     const active = view !== null ? activeSigner(view) : null;
     const onSigner = new Set(view?.wallets?.onSigner?.map((w) => w.id) ?? []);
     const moving = new Set(view?.wallets?.moving?.map((w) => w.id) ?? []);
-    const name = (row) => row.label ?? shortAddress2(row.address);
     const onActive = keyRows.filter((row) => onSigner.has(row.id));
     const onPrevious = keyRows.filter((row) => moving.has(row.id));
     if (onActive.length > 0 && active !== null) {
-      lines.push(`${onActive.map(name).join(", ")} stay${onActive.length === 1 ? "s" : ""} owned by key ${fromKeyPrefix}'s signer ${active.fingerprint}: trade ${onActive.length === 1 ? "it" : "them"} from the machine that holds that signer.`);
+      lines.push(`${plain(onActive)} ${stays(onActive)} owned by key ${fromKeyPrefix}'s signer ${active.fingerprint}: trade ${it(onActive)} from the machine that holds that signer.`);
     }
     if (onPrevious.length > 0) {
-      lines.push(`${onPrevious.map(name).join(", ")} stay${onPrevious.length === 1 ? "s" : ""} owned by a previous signer of key ${fromKeyPrefix}: trade ${onPrevious.length === 1 ? "it" : "them"} from the machine that holds that signer.`);
+      lines.push(`${plain(onPrevious)} ${stays(onPrevious)} owned by a previous signer of key ${fromKeyPrefix}: trade ${it(onPrevious)} from the machine that holds that signer.`);
     }
     if (keyRows.length > onActive.length + onPrevious.length)
       legacy = true;
@@ -51292,6 +51476,15 @@ async function ownerLines(ctx, deviceToken, rows) {
   return lines;
 }
 async function ownerMachine(ctx, deviceToken, wallet3) {
+  const owner = ownerOf(wallet3);
+  if (owner !== undefined) {
+    if (owner.kind === "key-signer") {
+      return owner.state === "active" ? `the machine that holds ${keySignerPhrase(owner)}` : `the machine that holds a previous signer of key ${owner.keyPrefix}`;
+    }
+    if (owner.kind === "per-wallet")
+      return "the machine that promoted it (its per-wallet signer)";
+    return "a machine Candle cannot name (it cannot tell which signer owns this wallet)";
+  }
   if (wallet3.fromKeyPrefix !== undefined) {
     const read = await readSigner(ctx, wallet3.fromKeyPrefix, { deviceToken });
     if (read.ok) {
@@ -51380,7 +51573,8 @@ async function commitRebind(ctx, deviceToken, body, opts) {
         where: await ownerMachine(ctx, deviceToken, {
           id: wallet3.walletId,
           fromKeyPrefix: opts.fromKeyPrefixes[wallet3.walletId],
-          ownerId: wallet3.ownerId
+          ownerId: wallet3.ownerId,
+          owner: opts.owners?.[wallet3.walletId]
         })
       });
     }
@@ -51542,6 +51736,39 @@ ${labelled.map((line) => `  ${line}`).join(`
   }, json);
   return { ok: false, code: 1 };
 }
+function ownerElsewhere(shown) {
+  const target = shown.toKey.keyPrefix;
+  const out = [];
+  for (const row of shown.unchanged) {
+    const owner = ownerOf({ owner: shown.owners?.[row.id] });
+    if (owner === undefined || owner.kind === "unknown")
+      continue;
+    const ownedByTarget = owner.kind === "key-signer" && owner.keyPrefix === target && (shown.toKey.signer ? owner.state === "active" : true);
+    if (ownedByTarget)
+      continue;
+    if (owner.kind === "per-wallet" && !shown.toKey.signer)
+      continue;
+    const name = row.label ?? shortAddress2(row.address);
+    const wallet3 = { id: row.id, label: row.label, address: row.address };
+    let who;
+    let repair;
+    if (owner.kind === "key-signer" && owner.keyPrefix !== target) {
+      who = `key ${owner.keyPrefix}'s signer`;
+      repair = repairLine(target, owner);
+    } else if (owner.kind === "key-signer") {
+      who = `a previous signer of key ${owner.keyPrefix}`;
+      repair = `To trade it from here, run candle keys signer move ${target} on the machine that holds that previous signer.`;
+    } else {
+      who = "its per-wallet signer";
+      repair = `To trade it from here, run candle keys signer move ${target} on the machine that promoted it (its per-wallet signer).`;
+    }
+    out.push({
+      message: `${name} is already bound to ${target} but owned by ${who}. A rebind cannot change that. ${repair}`,
+      suggestion: recoveryLine(wallet3)
+    });
+  }
+  return out;
+}
 async function teeRebind(args, ctx) {
   const { deps, apiUrl, json } = ctx;
   if (!refuseEnvPassphrase2(ctx))
@@ -51590,6 +51817,17 @@ async function teeRebind(args, ctx) {
   const shown = preview.body;
   const moving = shown.rebound;
   if (moving.length === 0) {
+    const elsewhere = ownerElsewhere(shown);
+    if (elsewhere.length > 0) {
+      writeLocalFailure(deps, {
+        code: REBIND_OWNER_ELSEWHERE,
+        message: elsewhere.map((line) => line.message).join(`
+`),
+        suggestion: elsewhere.map((line) => line.suggestion).join(`
+`)
+      }, json);
+      return 1;
+    }
     if (json) {
       deps.stdout.write(`${JSON.stringify({ ...shown, command: "tee rebind" })}
 `);
@@ -51614,7 +51852,8 @@ async function teeRebind(args, ctx) {
         where: await ownerMachine(ctx, deviceToken, {
           id: change.id,
           fromKeyPrefix: fromKeyPrefixes[change.id],
-          ownerId: change.signerQuorumId
+          ownerId: change.signerQuorumId,
+          owner: shown.owners?.[change.id]
         })
       });
     }
@@ -51629,12 +51868,13 @@ async function teeRebind(args, ctx) {
     }
     pinnedSpkiSha256 = targetSigner.spkiSha256;
     ownerSection = ownerChanges.length > 0 ? [
-      `The owner of ${ownerChanges.length === 1 ? "this wallet" : `these ${ownerChanges.length} wallets`} moves to key ${shown.toKey.keyPrefix}'s signer ${targetSigner.fingerprint}, signed here by the current owner. Afterwards ${ownerChanges.length === 1 ? "it trades" : "they trade"} from the machine that holds that signer.`
+      `The owner of ${ownerChanges.length === 1 ? "this wallet" : `these ${ownerChanges.length} wallets`} moves to key ${shown.toKey.keyPrefix}'s signer ${targetSigner.fingerprint}, signed here by the current owner. Afterwards ${ownerChanges.length === 1 ? "it trades" : "they trade"} from the machine that holds that signer.`,
+      `The owner moves to key ${shown.toKey.keyPrefix}'s signer with the binding. Moving these wallets back to a key without a signer will not move the owner back; that needs the machine holding ${shown.toKey.keyPrefix}'s signer.`
     ] : [
       `Already owned by key ${shown.toKey.keyPrefix}'s signer ${targetSigner.fingerprint}; only the binding moves.`
     ];
   } else {
-    ownerSection = await ownerLines(ctx, deviceToken, moving);
+    ownerSection = await ownerLines(ctx, deviceToken, moving, shown.owners);
   }
   const table = renderTable(["line", "label", "address", "from", "allowLaunch"], moving.map((row, i) => [
     String(i + 1),
@@ -51708,7 +51948,7 @@ async function teeRebind(args, ctx) {
     toKeyPrefix: shown.toKey.keyPrefix,
     walletIds: moving.map((row) => row.id),
     expect: Object.fromEntries(moving.map((row) => [row.id, row.fromKeyPrefix]))
-  }, { appId: shown.privyAppId, fromKeyPrefixes, signerSpkiSha256: pinnedSpkiSha256 });
+  }, { appId: shown.privyAppId, fromKeyPrefixes, signerSpkiSha256: pinnedSpkiSha256, owners: shown.owners });
   if (!committed.ok) {
     if ("missing" in committed) {
       writeLocalFailure(deps, missingSignerFailure(committed.missing), json);
@@ -51812,7 +52052,7 @@ async function teeRebinds(args, ctx) {
 `.trim());
   return 0;
 }
-var REBIND_PATH = "/api/v1/agent/tee-wallets/rebind", REBINDS_PATH = "/api/v1/agent/tee-wallets/rebinds", KEYS_PATH = "/api/v1/agent/keys", USAGE_REBIND = "Usage: candle tee rebind <wallet...> --to-key <prefix|label> [--label-prefix <p>] [--json]", USAGE_REBINDS = "Usage: candle tee rebinds [wallet] [--json]", DEVICE_TOKEN_REQUIRED, KEY_PREFIX_RE2, REBIND_NOTHING_PINNED = "Nothing was signed, nothing moved and nothing was pinned.", RELAY_SIGNER_LINE = "The relay signer does not move: trade these wallets from the machine that promoted them.", REBIND_CONFIRM_SPENT = "REBIND_CONFIRM_SPENT", REBIND_OWNERS_CHANGED = "REBIND_OWNERS_CHANGED", PORTAL_REVOKE_LINE = "A device token cannot revoke devices: revoke a device you do not recognise from the portal, with a signed-in session.";
+var REBIND_PATH = "/api/v1/agent/tee-wallets/rebind", REBINDS_PATH = "/api/v1/agent/tee-wallets/rebinds", KEYS_PATH = "/api/v1/agent/keys", USAGE_REBIND = "Usage: candle tee rebind <wallet...> --to-key <prefix|label> [--label-prefix <p>] [--json]", USAGE_REBINDS = "Usage: candle tee rebinds [wallet] [--json]", DEVICE_TOKEN_REQUIRED, KEY_PREFIX_RE2, REBIND_NOTHING_PINNED = "Nothing was signed, nothing moved and nothing was pinned.", RELAY_SIGNER_LINE = "The relay signer does not move: trade these wallets from the machine that promoted them.", REBIND_CONFIRM_SPENT = "REBIND_CONFIRM_SPENT", REBIND_OWNERS_CHANGED = "REBIND_OWNERS_CHANGED", REBIND_OWNER_ELSEWHERE = "REBIND_OWNER_ELSEWHERE", PORTAL_REVOKE_LINE = "A device token cannot revoke devices: revoke a device you do not recognise from the portal, with a signed-in session.";
 var init_tee_rebind = __esm(() => {
   init_args();
   init_client();
@@ -51824,6 +52064,7 @@ var init_tee_rebind = __esm(() => {
   init_render();
   init_secret_store();
   init_promote_support();
+  init_wallet_owner();
   init_keys();
   init_tee();
   DEVICE_TOKEN_REQUIRED = {
@@ -84193,8 +84434,8 @@ var HELP = {
         description: "Approve (or reject) a key's signer request with the device token; type the full fingerprint the trading machine printed"
       },
       {
-        invocation: "  move <prefix|label> [--to-key <prefix|label>]",
-        description: "On the machine holding a wallet's current signer: move every wallet on the key onto its active signer (legacy per-wallet ones too). --to-key moves a revoked key's wallets to a live key (device token). Resumable"
+        invocation: "  move <prefix|label> [--to-key <prefix|label>] [--dry-run] [--strict]",
+        description: "On the machine holding a wallet's current signer: move every wallet on the key onto its active signer (legacy per-wallet ones, and wallets lent to another key and returned, too). --to-key moves a revoked key's wallets to a live key (device token). --dry-run lists each wallet as would move, already on the signer, or not on this machine (with its owner), and signs, relays and deletes nothing. --strict exits 1 when any wallet is not on this machine. Resumable"
       },
       {
         invocation: "wallets <prefix>",
@@ -84514,7 +84755,7 @@ var HELP = {
       },
       {
         invocation: "rebind <wallet...> --to-key <prefix|label> [--label-prefix <p>]",
-        description: "Move TEE wallets to another key on this account, which is how a key gets TEE wallets. Name them, or --label-prefix for every wallet whose label starts with it (owner only; funds do not move)"
+        description: "Move TEE wallets to another key on this account, which is how a key gets TEE wallets. Name them, or --label-prefix for every wallet whose label starts with it (owner only; funds do not move). Onto a key with a signer the owner moves with the binding; moving a wallet back to a key without one moves only the binding. See https://docs.candle.tv/developers/cli-custody#lending-wallets-between-keys"
       },
       { invocation: "rebinds [wallet]", description: "List TEE wallet rebinds for this account (owner only)" },
       {
@@ -84531,7 +84772,7 @@ var HELP = {
       },
       {
         invocation: "  signer status --key <prefix|label>",
-        description: "Read the server signer state once without generating a pair or requesting approval. --json prints one value; on the requesting machine it includes the cached code and URL while that request is live"
+        description: "Read the server signer state once without generating a pair or requesting approval. With the device token (the owner's profile) it reads any key on the account, not only this machine's. --json prints one value; on the requesting machine it includes the cached code and URL while that request is live"
       },
       {
         invocation: "  signer remove --key <prefix|label>",
@@ -92261,11 +92502,12 @@ function rebindJson(input, chain2) {
 }
 
 // src/commands/key-signer.ts
+init_wallet_owner();
 init_key_output();
 init_keys();
 init_tee_rebind();
 var USAGE_TEE_SIGNER = "Usage: candle tee signer new --key <prefix|label> [--out <pem>] [--force] [--no-wait] [--json] | candle tee signer status --key <prefix|label> [--json] | candle tee signer remove --key <prefix|label> [--json]";
-var USAGE_KEYS_SIGNER = "Usage: candle keys signer approve <code> --key <prefix|label> [--reject] | candle keys signer move <prefix|label> [--to-key <prefix|label>] [--json]";
+var USAGE_KEYS_SIGNER = "Usage: candle keys signer approve <code> --key <prefix|label> [--reject] | candle keys signer move <prefix|label> [--to-key <prefix|label>] [--dry-run] [--strict] [--json]";
 var SIGNER_POLL_MS = 5000;
 var DEVICE_TOKEN_BESIDE_SIGNER_LINE = "Warning: this machine holds a device token as well as a key signer. A machine with both can approve its own signer request. Do not leave the trading machine logged in. If you signed in for a move, run candle auth logout --profile <that profile> here, and approve from the owner's machine.";
 function deviceTokenBesideSignerDetail(args) {
@@ -92559,17 +92801,39 @@ async function teeSignerStatus(args, ctx) {
   }
   await printIdentity(ctx);
   const apiKey = await resolveApiKey(deps, ctx.profile);
-  if (!apiKey) {
+  const deviceToken = await resolveDeviceToken(deps, ctx.profile);
+  if (!apiKey && !deviceToken) {
     writeScreenLocalFailure(deps, { code: "NO_API_KEY", message: "tee signer status needs this key's API key." }, json);
     return 1;
   }
-  const read = await readSigner(ctx, "self", { apiKey });
-  if (!read.ok)
-    return writeSignerReadFailure(ctx, read);
-  const view = read.body;
   const keyRaw = parsed.values["--key"];
-  if (keyRaw !== view.keyPrefix && keyRaw !== view.keyLabel) {
-    writeScreenLocalFailure(deps, { code: "KEY_SIGNER_KEY_MISMATCH", message: `This API key is ${view.keyPrefix}, not ${keyRaw}.` }, json);
+  let view;
+  const own = apiKey ? await readSigner(ctx, "self", { apiKey }) : null;
+  if (own !== null && !own.ok && !deviceToken)
+    return writeSignerReadFailure(ctx, own);
+  const ownView = own?.ok ? own.body : null;
+  if (ownView !== null && (keyRaw === ownView.keyPrefix || keyRaw === ownView.keyLabel)) {
+    view = ownView;
+  } else if (deviceToken) {
+    const target = await resolveTargetKey(ctx, deviceToken, keyRaw, { codePrefix: "KEY_SIGNER" });
+    if (!target.ok)
+      return target.code;
+    const other = await readSigner(ctx, target.keyPrefix, { deviceToken });
+    if (!other.ok) {
+      if (other.status === 404 && other.code === undefined) {
+        writeScreenLocalFailure(deps, unsupported, json);
+        return 1;
+      }
+      writeScreenFailure(deps, other, { apiUrl: ctx.apiUrl, authType: "device" }, json);
+      return 1;
+    }
+    view = other.body;
+  } else {
+    writeScreenLocalFailure(deps, {
+      code: "KEY_SIGNER_KEY_MISMATCH",
+      message: `This API key is ${ownView?.keyPrefix}, not ${keyRaw}.`,
+      suggestion: "Use the device token (the owner's profile) to read another key's signer."
+    }, json);
     return 1;
   }
   const locals = await localKeySigners(deps, view.keyPrefix);
@@ -92616,6 +92880,7 @@ async function writeOut(ctx, out, entry2) {
 function reportApproved(ctx, view, entry2, how) {
   const { deps, json } = ctx;
   const { onSigner, legacy, moving } = view.wallets;
+  const foreign = view.wallets.foreign ?? [];
   if (json) {
     deps.stdout.write(`${JSON.stringify({
       ok: true,
@@ -92631,7 +92896,8 @@ function reportApproved(ctx, view, entry2, how) {
       wallets: {
         onSigner: onSigner.map((w) => w.id),
         legacy: legacy.map((w) => w.id),
-        moving: moving.map((w) => w.id)
+        moving: moving.map((w) => w.id),
+        ...foreign.length > 0 ? { foreign: foreign.map((w) => w.id) } : {}
       }
     })}
 `);
@@ -92646,6 +92912,9 @@ function reportApproved(ctx, view, entry2, how) {
   }
   if (legacy.length > 0) {
     lines.push(`${plural2(legacy.length, "wallet")} keep${legacy.length === 1 ? "s" : ""} a per-wallet signer on the machine that promoted ${legacy.length === 1 ? "it" : "them"} until candle keys signer move ${entry2.keyPrefix} runs there: ${legacy.map(name).join(", ")}`);
+  }
+  if (foreign.length > 0) {
+    lines.push(`${plural2(foreign.length, "wallet")} ${foreign.length === 1 ? "is" : "are"} bound to this key but owned by another key's signer, and ${foreign.length === 1 ? "trades" : "trade"} only from the machine holding it until candle keys signer move ${entry2.keyPrefix} runs there: ${foreign.map(name).join(", ")}`);
   }
   writeSuccess(deps, "stdout", "Key signer approved");
   writeFields(deps, "stdout", [
@@ -92800,9 +93069,56 @@ async function keysSignerApprove(args, ctx) {
     notice(deps, "stdout", "warning", `${plural2(moving, "wallet")} ${moving === 1 ? "is" : "are"} moving: ${moving === 1 ? "it keeps" : "they keep"} trading from the machine holding the previous signer until candle keys signer move ${keyPrefix} runs there.`);
   return 0;
 }
+function ownedBy(owner) {
+  if (owner?.kind === "key-signer")
+    return `owned by ${keySignerPhrase(owner)}`;
+  if (owner?.kind === "per-wallet")
+    return "owned by a per-wallet signer";
+  return "owned by a signer this machine does not hold";
+}
+function reportDryRun(ctx, report) {
+  const { deps, json } = ctx;
+  const would = report.outcomes.filter((o) => o.state === "would-move");
+  const notHere = report.outcomes.filter((o) => o.state === "not-here");
+  const exit = report.strict && notHere.length > 0 ? 1 : 0;
+  if (json) {
+    deps.stdout.write(`${JSON.stringify({
+      ok: exit === 0,
+      command: "keys signer move",
+      dryRun: true,
+      keyPrefix: report.source,
+      target: report.target,
+      wouldMove: would.map((o) => o.walletId),
+      alreadyOnSigner: report.onSigner.map((o) => o.walletId),
+      notOnThisMachine: notHere.map((o) => o.walletId),
+      owners: Object.fromEntries(notHere.flatMap((o) => o.owner ? [[o.walletId, o.owner]] : []))
+    })}
+`);
+    return exit;
+  }
+  writeFields(deps, "stdout", [
+    ["Key", report.source],
+    ["Fingerprint", report.target.fingerprint],
+    ["Would move", would.length],
+    ["Already on the signer", report.onSigner.length],
+    ["Not on this machine", notHere.length]
+  ], "Signer move (dry run, nothing signed or changed)");
+  const label = (o) => o.label ?? o.walletId;
+  for (const o of would)
+    notice(deps, "stdout", "note", `would move ${label(o)}`);
+  for (const o of report.onSigner)
+    notice(deps, "stdout", "note", `already on the signer: ${label(o)}`);
+  for (const o of notHere)
+    notice(deps, "stdout", "warning", `not on this machine (${ownedBy(o.owner)}): ${label(o)}`);
+  return exit;
+}
 async function keysSignerMove(args, ctx) {
   const { deps, json } = ctx;
-  const parsed = parseArgs(args, { valueFlags: ["--to-key"], keyPrefixValueFlags: ["--to-key"] });
+  const parsed = parseArgs(args, {
+    valueFlags: ["--to-key"],
+    keyPrefixValueFlags: ["--to-key"],
+    booleanFlags: ["--dry-run", "--strict"]
+  });
   if ("error" in parsed) {
     writeScreenUsageFailure(deps, `${parsed.error}. ${USAGE_KEYS_SIGNER}`, json);
     return 2;
@@ -92813,6 +93129,12 @@ async function keysSignerMove(args, ctx) {
     return 2;
   }
   const toKeyRaw = parsed.values["--to-key"];
+  const dryRun = parsed.booleans.has("--dry-run");
+  const strict = parsed.booleans.has("--strict");
+  if (dryRun && toKeyRaw !== undefined) {
+    writeScreenUsageFailure(deps, `--dry-run previews the move onto the key's own signer. To preview a move to another key, run candle tee rebind, which shows the preview before it asks. ${USAGE_KEYS_SIGNER}`, json);
+    return 2;
+  }
   await printIdentity(ctx);
   const apiKey = await resolveApiKey(deps, ctx.profile);
   const deviceToken = await resolveDeviceToken(deps, ctx.profile);
@@ -92858,7 +93180,7 @@ async function keysSignerMove(args, ctx) {
       writeScreenLocalFailure(deps, DEVICE_TOKEN_REQUIRED, json);
       return 1;
     }
-    return moveToLiveKey(ctx, deviceToken, source2, toKeyRaw);
+    return moveToLiveKey(ctx, deviceToken, source2, toKeyRaw, strict);
   }
   const read = await readSigner(ctx, "apiKey" in auth ? "self" : source2, auth);
   if (!read.ok)
@@ -92879,10 +93201,29 @@ async function keysSignerMove(args, ctx) {
   }
   const outcomes = [];
   const used = [];
-  for (const wallet3 of [...view.wallets.legacy, ...view.wallets.moving]) {
+  const candidates = [...view.wallets.legacy, ...view.wallets.moving, ...view.wallets.foreign ?? []];
+  if (dryRun) {
+    for (const wallet3 of candidates) {
+      const signer = await localSignerFor(deps, wallet3.id, wallet3.signerQuorumId);
+      outcomes.push({
+        walletId: wallet3.id,
+        label: wallet3.label ?? null,
+        state: signer === null ? "not-here" : "would-move",
+        ...signer === null ? { owner: ownerOf(wallet3) } : {}
+      });
+    }
+    return reportDryRun(ctx, {
+      source: source2,
+      target: { keyPrefix: source2, fingerprint: active.fingerprint },
+      onSigner: view.wallets.onSigner.map((w) => ({ walletId: w.id, label: w.label ?? null })),
+      outcomes,
+      strict
+    });
+  }
+  for (const wallet3 of candidates) {
     const signer = await localSignerFor(deps, wallet3.id, wallet3.signerQuorumId);
     if (signer === null) {
-      outcomes.push({ walletId: wallet3.id, label: wallet3.label ?? null, state: "not-here" });
+      outcomes.push({ walletId: wallet3.id, label: wallet3.label ?? null, state: "not-here", owner: ownerOf(wallet3) });
       continue;
     }
     const relayed = await relayOwner(ctx, wallet3.id, auth, signOwnerChange(signer.pem, {
@@ -92923,10 +93264,11 @@ async function keysSignerMove(args, ctx) {
     target: { keyPrefix: source2, fingerprint: active.fingerprint },
     alreadyOn: view.wallets.onSigner.length,
     outcomes,
-    cleanup
+    cleanup,
+    strict
   });
 }
-async function moveToLiveKey(ctx, deviceToken, source2, toKeyRaw) {
+async function moveToLiveKey(ctx, deviceToken, source2, toKeyRaw, strict = false) {
   const { deps, json } = ctx;
   const target = await resolveTargetKey(ctx, deviceToken, toKeyRaw, { codePrefix: "KEY_SIGNER" });
   if (!target.ok)
@@ -92997,7 +93339,8 @@ async function moveToLiveKey(ctx, deviceToken, source2, toKeyRaw) {
     target: { keyPrefix: target.keyPrefix, fingerprint: toKey?.signer?.fingerprint ?? null },
     alreadyOn: 0,
     outcomes,
-    cleanup
+    cleanup,
+    strict
   });
 }
 async function accountOwners(ctx, creds) {
@@ -93106,7 +93449,7 @@ function reportMove(ctx, report) {
   const count2 = (state) => report.outcomes.filter((o) => o.state === state);
   const failed = count2("failed");
   const notHere = count2("not-here");
-  const exit = failed.length > 0 ? 1 : 0;
+  const exit = failed.length > 0 || report.strict === true && notHere.length > 0 ? 1 : 0;
   if (json) {
     deps.stdout.write(`${JSON.stringify({
       ok: exit === 0,
@@ -93139,7 +93482,7 @@ function reportMove(ctx, report) {
       lines.push(`  ${o.label ?? o.walletId}: ${o.code} ${o.message ?? ""}`);
   }
   if (notHere.length > 0) {
-    lines.push(`${plural2(notHere.length, "wallet")} ${notHere.length === 1 ? "is" : "are"} owned by a signer this machine does not hold; run this on the machine that holds it: ${notHere.map((o) => o.label ?? o.walletId).join(", ")}`);
+    lines.push(`${plural2(notHere.length, "wallet")} ${notHere.length === 1 ? "is" : "are"} owned by a signer this machine does not hold; run this on the machine that holds it: ${notHere.map((o) => `${o.label ?? o.walletId}${o.owner ? ` (${ownedBy(o.owner)})` : ""}`).join(", ")}`);
   }
   for (const slot of report.cleanup.deleted)
     lines.push(`Deleted ${slot}: no wallet is left on it.`);
@@ -100321,6 +100664,7 @@ init_human_output();
 init_presentation();
 init_profiles();
 init_render();
+init_wallet_owner();
 init_key_output();
 var NO_API_KEY4 = {
   code: "NO_API_KEY",
@@ -100389,6 +100733,12 @@ async function keysWalletsList(args, ctx) {
     { priority: 4 },
     { priority: 1, id: true }
   ]);
+  for (const w of body.wallets) {
+    const owner = ownerOf(w);
+    if (owner === undefined)
+      continue;
+    notice(deps, "stdout", "note", `owner ${w.label ?? w.linkedWalletId}: ${ownerCell(owner, await ownerHere(deps, owner, w.linkedWalletId))}`);
+  }
   return 0;
 }
 async function keysWalletsSet(args, ctx) {

@@ -468,6 +468,27 @@ describe("tee new (T19, HW-01)", () => {
     expect(stdout.text).not.toContain(entry.privateKey)
   })
 
+  test("SWAR-136 F8: warns that the key exists only on this machine, in text and in --json", async () => {
+    const dir = await tempDir()
+    await seedTeeStore(dir, [teeEntry()])
+    const path = defaultTeeKeystorePath({ CANDLE_CONFIG_DIR: dir }, TEST_HOME)
+    const { fetch } = createRoutedFetch({})
+    const text = depsFor(dir, fetch, [PASSPHRASE])
+    expect(await run(["tee", "new"], text.deps)).toBe(0)
+    const out = humanText(text.stdout.text)
+    const sealed = out.indexOf(humanText(`Sealed to ${path} and verified to restore.`))
+    const warning = out.indexOf(
+      humanText(
+        `This wallet's key exists only in ${path} on this machine. If this machine is lost, the wallet cannot be swept. Copy ${path} somewhere safe, or use a vault wallet instead: candle vault new-key --chain solana, then candle vault promote.`,
+      ),
+    )
+    expect(sealed).toBeGreaterThanOrEqual(0)
+    expect(warning).toBeGreaterThan(sealed)
+    const json = depsFor(dir, fetch, [PASSPHRASE])
+    expect(await run(["tee", "new", "--json"], json.deps)).toBe(0)
+    expect(JSON.parse(json.stdout.text.trim()).keyOnlyOnThisMachine).toBe(true)
+  })
+
   test("a wrong passphrase leaves the existing store unchanged", async () => {
     const dir = await tempDir()
     await seedTeeStore(dir, [teeEntry()])
@@ -742,6 +763,29 @@ describe("tee status (T21 partial, T29)", () => {
     expect(parsed.balances.tokens[0].usdValue).toBe("unknown")
     expect(parsed.balances.tokens[1].program).toBe("token-2022")
     expect(typeof parsed.observedAt).toBe("string")
+  })
+
+  test("SWAR-136 F5: prints the owner the server names, and --json carries it with `here`; an older API sends none", async () => {
+    const dir = await tempDir()
+    await seedTeeStore(dir, [enabledEntry()])
+    const owner = { kind: "key-signer", keyPrefix: "VOZ4ti6Z", fingerprint: "CNDL-AAAA-BBBB-CCCC", state: "active" }
+    const rpc = defaultRpcState({})
+    const routes = (body: Record<string, unknown>) => ({
+      "/api/v1/agent/wallets/lw_tee1/lifecycle": () => jsonResponse(200, body),
+      "/rpc": rpcHandler(rpc),
+    })
+    const withOwner = createRoutedFetch(routes({ ...LIFECYCLE("enabled"), owner }))
+    const json = depsFor(dir, withOwner.fetch, [PASSPHRASE])
+    expect(await run(["tee", "status", "--verify", TEE, "--rpc-url", RPC, "--json"], json.deps)).toBe(0)
+    expect(JSON.parse(json.stdout.text.trim()).owner).toEqual({ ...owner, here: false })
+    const human = depsFor(dir, withOwner.fetch, [PASSPHRASE])
+    expect(await run(["tee", "status", "--verify", TEE, "--rpc-url", RPC], human.deps)).toBe(0)
+    expect(humanText(human.stdout.text)).toContain(humanText("Owner"))
+    expect(humanText(human.stdout.text)).toContain("key VOZ4ti6Z")
+    const older = createRoutedFetch(routes(LIFECYCLE("enabled")))
+    const old = depsFor(dir, older.fetch, [PASSPHRASE])
+    expect(await run(["tee", "status", "--verify", TEE, "--rpc-url", RPC, "--json"], old.deps)).toBe(0)
+    expect("owner" in JSON.parse(old.stdout.text.trim())).toBe(false)
   })
 
   test("a local-only wallet makes no Candle call; its balances are read over the resolved endpoint (BE-355)", async () => {

@@ -234,6 +234,8 @@ export interface SignerWallet {
   label?: string | null
   privyWalletId: string
   signerQuorumId?: string | null
+  /** SWAR-136 F1: the wallet's real owner across the account. Absent from an API that predates it. */
+  owner?: unknown
 }
 
 /** `GET /keys/:prefix/signer`, as K1 serves it. */
@@ -246,13 +248,19 @@ export interface SignerView {
   publicKeyDer: string | null
   signerQuorumId?: string
   pending: { fingerprint: string; spkiSha256: string; requestedAt: number; expiresAt: number | null } | null
-  wallets: { onSigner: SignerWallet[]; legacy: SignerWallet[]; moving: SignerWallet[] }
+  wallets: {
+    onSigner: SignerWallet[]
+    legacy: SignerWallet[]
+    moving: SignerWallet[]
+    /** Bound to this key but owned by another key's signer (SWAR-136). Absent from an API that predates it. */
+    foreign?: SignerWallet[]
+  }
   /** The Privy app id an owner change signs over; absent on an API that predates it. */
   privyAppId?: string | null
 }
 
 export function allSignerWallets(view: SignerView): SignerWallet[] {
-  return [...view.wallets.onSigner, ...view.wallets.legacy, ...view.wallets.moving]
+  return [...view.wallets.onSigner, ...view.wallets.legacy, ...view.wallets.moving, ...(view.wallets.foreign ?? [])]
 }
 
 /**

@@ -21,6 +21,7 @@ import { writeFields, writeSuccess, writeTable } from "../human-output"
 import { notice, symbols, terminalStyle } from "../presentation"
 import { printIdentity } from "../profiles"
 import { formatTime } from "../render"
+import { ownerCell, ownerHere, ownerOf } from "../wallet-owner"
 import {
   writeScreenFailure as writeFailure,
   writeScreenLocalFailure as writeLocalFailure,
@@ -60,6 +61,8 @@ interface ProfileWalletRow {
   address: string
   label?: string
   spendCapable: boolean
+  /** SWAR-136 F1: a TEE wallet's real owner. Absent from an API that predates it. */
+  owner?: unknown
 }
 
 interface ProfileWalletsResponse {
@@ -141,6 +144,17 @@ export async function keysWalletsList(args: string[], ctx: CommandContext): Prom
     { priority: 4 },
     { priority: 1, id: true },
   ])
+  // F5: one owner line per wallet the server named an owner for, in the words `wallet --all` uses.
+  for (const w of body.wallets) {
+    const owner = ownerOf(w)
+    if (owner === undefined) continue
+    notice(
+      deps,
+      "stdout",
+      "note",
+      `owner ${w.label ?? w.linkedWalletId}: ${ownerCell(owner, await ownerHere(deps, owner, w.linkedWalletId))}`,
+    )
+  }
   return 0
 }
 

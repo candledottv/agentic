@@ -13,6 +13,7 @@
  * before any request. A wallet this machine's vault does not hold is still reported from the server
  * and the chain. Nothing is signed or written.
  */
+
 import type { ParsedArgs } from "../args"
 import { apiRequest } from "../client"
 import type { CommandContext } from "../deps"
@@ -36,6 +37,7 @@ import { describeRpcFailure } from "../solana-endpoint"
 import { listTradingWallets, sweepReserveFloor, TradingError } from "../trading"
 import { isVaultError, VaultError } from "../vault/errors"
 import { closeVault, readVaultRaw } from "../vault/store"
+import { ownerCell, ownerHere, ownerOf, type WalletOwner } from "../wallet-owner"
 import { tradingFailure } from "./swap"
 import { serverTeeWallet, UNVERIFIED_KEY_LINE } from "./tee-status-wallet"
 import { unlockInteractively, vaultPathFor } from "./vault-support"
@@ -157,6 +159,9 @@ export async function teeStatusEvm(ctx: CommandContext, parsed: ParsedArgs, addr
           env: deps.env,
         })
         report.server = lifecycle.ok ? lifecycle.body : { error: lifecycle.message ?? `HTTP ${lifecycle.status}` }
+        // The real owner across the account, and whether this machine holds that signer. Absent on an older API.
+        const owner = lifecycle.ok ? ownerOf(lifecycle.body as { owner?: unknown }) : undefined
+        if (owner !== undefined) report.owner = { ...owner, here: await ownerHere(deps, owner, walletId) }
       }
     } catch (error) {
       report.server = { error: error instanceof Error ? error.message : "wallet listing failed" }
@@ -218,6 +223,8 @@ export async function teeStatusEvm(ctx: CommandContext, parsed: ParsedArgs, addr
 
   if (!verify) notice(deps, "stdout", "note", `${UNVERIFIED_KEY_LINE}\n`.trim())
   if (vault?.vaultDestination) writeFields(deps, "stdout", [["Vault", vault.vaultDestination]])
+  const owner = report.owner as (WalletOwner & { here: boolean }) | undefined
+  if (owner !== undefined) writeFields(deps, "stdout", [["Owner", ownerCell(owner, owner.here)]])
   const server = report.server as { state?: string; remoteAuthority?: string; error?: string } | undefined
   if (server?.error) notice(deps, "stdout", "warning", `  server        (unavailable: ${server.error})\n`.trim())
   else if (server)

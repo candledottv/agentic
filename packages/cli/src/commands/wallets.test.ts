@@ -365,6 +365,32 @@ describe("wallets signer column", () => {
     expect(stderr.text).toContain("Could not read the signer store: keychain is locked")
   })
 
+  test("SWAR-136 F5: an unreadable store with TEE rows that carry an owner still lists, owners not held here, one warning", async () => {
+    const { fetch } = createRoutedFetch({
+      "/api/v1/agent/wallets/embedded": noEmbeddedWallets,
+      "/api/v1/agent/wallets": linkedPage([
+        {
+          _id: "lw_tee",
+          address: "So1Tee",
+          chain: "solana",
+          profile: "ember-tee",
+          signerQuorumId: "q-g",
+          owner: { kind: "key-signer", keyPrefix: "LendKeyG", fingerprint: "CNDL-GGGG-0000-0000", state: "active" },
+        },
+        { _id: "lw_pw", address: "So1Pw", chain: "solana", profile: "ember-tee", owner: { kind: "per-wallet" } },
+      ]),
+    })
+    const store = storeThatCannotReadSigners({ api_key: "ck_live_x" }, "keychain is locked")
+    const stdout = createCapture()
+    const stderr = createCapture()
+
+    expect(await run(["wallets", "--json"], createTestDeps({ fetch, store, stdout, stderr }))).toBe(0)
+    const doc = JSON.parse(stdout.text) as { owners: Record<string, { kind: string; here: boolean }> }
+    expect(doc.owners.lw_tee).toMatchObject({ kind: "key-signer", here: false })
+    expect(doc.owners.lw_pw).toMatchObject({ kind: "per-wallet", here: false })
+    expect(stderr.text.split("Could not read the signer store:")).toHaveLength(2)
+  })
+
   test("the column is additive: the existing columns keep their values and Signer is appended last", async () => {
     const { fetch } = createRoutedFetch({
       "/api/v1/agent/wallets/embedded": noEmbeddedWallets,

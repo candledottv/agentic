@@ -22,7 +22,7 @@ afterEach(async () => {
   await Promise.all(folders.splice(0).map((path) => rm(path, { recursive: true, force: true })))
 })
 
-async function fixture(opts: { ethWei: bigint; bound?: boolean }) {
+async function fixture(opts: { ethWei: bigint; bound?: boolean; owner?: unknown }) {
   const dir = await mkdtemp(join(tmpdir(), "candle-tee-status-evm-"))
   folders.push(dir)
   const calls: string[] = []
@@ -62,7 +62,11 @@ async function fixture(opts: { ethWei: bigint; bound?: boolean }) {
         isDone: true,
       })
     if (path === "/api/v1/agent/wallets/hood-tee/lifecycle")
-      return Response.json({ state: "verified-active", remoteAuthority: "enabled" })
+      return Response.json({
+        state: "verified-active",
+        remoteAuthority: "enabled",
+        ...(opts.owner === undefined ? {} : { owner: opts.owner }),
+      })
     throw new Error(`Unexpected ${url}`)
   }) as typeof fetch
   const stdout = createCapture()
@@ -100,6 +104,30 @@ describe("tee status on a Hood TEE wallet (D5)", () => {
     expect(report.fund).toBeUndefined()
     expect(humanText(f.stderr.text)).toContain(humanText("from hood.test"))
     expect(f.stderr.text).not.toContain(EVM_RPC)
+  })
+
+  test("SWAR-136 F5: the owner is in --json with here, and an Owner line in human output", async () => {
+    const owner = { kind: "key-signer", keyPrefix: "LendKeyG", fingerprint: "CNDL-GGGG-0000-0000", state: "active" }
+    const json = await fixture({ ethWei: 10n ** 18n, owner })
+    expect(await run(["tee", "status", wallet, "--json"], json.deps)).toBe(0)
+    expect(JSON.parse(json.stdout.text).owner).toEqual({ ...owner, here: false })
+
+    const human = await fixture({ ethWei: 10n ** 18n, owner })
+    expect(await run(["tee", "status", wallet], human.deps)).toBe(0)
+    expect(humanText(human.stdout.text)).toContain("key LendKeyG")
+
+    const perWallet = await fixture({ ethWei: 10n ** 18n, owner: { kind: "per-wallet" } })
+    expect(await run(["tee", "status", wallet, "--json"], perWallet.deps)).toBe(0)
+    expect(JSON.parse(perWallet.stdout.text).owner).toEqual({ kind: "per-wallet", here: false })
+  })
+
+  test("SWAR-136 F5: an older API that sends no owner leaves the report and the text as they were", async () => {
+    const f = await fixture({ ethWei: 10n ** 18n })
+    expect(await run(["tee", "status", wallet, "--json"], f.deps)).toBe(0)
+    expect("owner" in JSON.parse(f.stdout.text)).toBe(false)
+    const h = await fixture({ ethWei: 10n ** 18n })
+    expect(await run(["tee", "status", wallet], h.deps)).toBe(0)
+    expect(humanText(h.stdout.text)).not.toContain("Owner")
   })
 
   test("gas: low when ETH is under twice the reserve, with the vault fund command for the top-up", async () => {
