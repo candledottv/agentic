@@ -19,6 +19,8 @@ interface SpotRow {
   valueUsd: number
   unrealizedUsd?: number
   unrealizedPct?: number
+  /** `held`: tokens in the agent's own wallets with no tracked purchase; no since-entry figure. */
+  origin?: "bought" | "movedIn" | "mixed" | "reward" | "held"
 }
 /** BE-4220/BE-4222: a Hyperliquid spot holding, tagged with its venue; no mint and no unrealized figure. */
 interface HyperliquidSpotRow {
@@ -53,6 +55,12 @@ interface Positions {
   perpsUnavailable?: true
   portfolioValueUsd: number | null
   portfolioPartial: boolean
+  portfolioUnavailableReason?: string
+  tokensValueUsd?: number | null
+  perpsValueUsd?: number | null
+  agentCashUsd?: number | null
+  cashStale?: boolean
+  partialReasons?: string[]
   hiddenDust: number
   unpriced: number
   positions: (SpotRow | HyperliquidSpotRow | PerpRow)[]
@@ -122,7 +130,14 @@ function rowOf(p: SpotRow | HyperliquidSpotRow | PerpRow): string[] {
       p.unrealizedUsd === undefined
         ? "–"
         : `${formatUsd(p.unrealizedUsd, { signed: true })}${p.unrealizedPct === undefined ? "" : ` (${pct(p.unrealizedPct)})`}`
-    return ["token", p.symbol ?? p.mint, formatQuantity(p.quantity), formatUsd(p.valueUsd), pnl, "–"]
+    return [
+      p.origin === "held" ? "token (held)" : "token",
+      p.symbol ?? p.mint,
+      formatQuantity(p.quantity),
+      formatUsd(p.valueUsd),
+      pnl,
+      "–",
+    ]
   }
   const side = p.side === "long" ? "Long" : "Short"
   const pnl =
@@ -170,6 +185,16 @@ function render(body: Positions, now: number): string {
         : "unknown"
       : formatUsd(body.portfolioValueUsd)
   lines.push(`Portfolio ${value}${body.portfolioPartial && body.portfolioValueUsd !== null ? " (partial)" : ""}`)
+  if (typeof body.tokensValueUsd === "number") {
+    const parts = [
+      typeof body.agentCashUsd === "number" ? `Cash ${formatUsd(body.agentCashUsd)}` : "",
+      `Tokens ${formatUsd(body.tokensValueUsd)}`,
+      typeof body.perpsValueUsd === "number" ? `Perps ${formatUsd(body.perpsValueUsd)}` : "",
+    ].filter(Boolean)
+    lines.push(parts.join(" · "))
+    if (body.portfolioPartial && body.partialReasons?.length) lines.push(`Partial: ${body.partialReasons.join(", ")}`)
+    if (body.cashStale && body.portfolioValueUsd !== null) lines.push("Balances are aged (30 minutes to 24 hours old)")
+  }
   lines.push(
     `Updated ${formatTime(body.asOfMs, { now, missing: "never" })}${body.perpsPartial ? "; perps partial" : ""}`,
   )

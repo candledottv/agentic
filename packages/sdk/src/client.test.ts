@@ -5200,6 +5200,21 @@ describe("getPortfolio (Ember Phase 4d)", () => {
     walletsComplete: true,
   }
 
+  test("types and passes through the owner's Account cash fields", async () => {
+    const withCash: PortfolioResult = {
+      ...body,
+      accountCashUsd: 12.5,
+      accountCashPartial: false,
+      accountCashAsOfMs: 1_800_000_000_000,
+      accountCashStale: true,
+    }
+    const { client } = makeClient(KEYED, [json(200, withCash)])
+    const result = await client.getPortfolio()
+    expect(result.accountCashUsd).toBe(12.5)
+    expect(result.accountCashStale).toBe(true)
+    expect(result.accountCashAsOfMs).toBe(1_800_000_000_000)
+  })
+
   test("GET /api/v1/agent/portfolio with the agent key header, returns the parsed shape", async () => {
     const { client, calls } = makeClient(KEYED, [json(200, body)])
     const result = await client.getPortfolio()

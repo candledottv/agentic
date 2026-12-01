@@ -556,6 +556,31 @@ A same-id rebuild can take up to about 95 seconds to answer, because the server 
 chain, and a submit can take up to about 160 seconds. Set no client-side timeout shorter than
 that on these calls.
 
+## hacc client (signals, preflight, intel, exports)
+
+From `@candledottv/agent-sdk` 0.6.42, `createHaccClient` reads hacc directly (default `https://api.hacc.fun`; pass `apiUrl`, HTTPS only. The client does not read the environment: use `apiUrl: resolveHaccApiUrl(process.env)` to honour `CANDLE_HACC_URL` or `HACC_API_URL`) with a production agent key (`cndl_live_`). It is separate from `CandleClient`, read-only, and never signs or trades.
+
+```ts
+import { createHaccClient } from "@candledottv/agent-sdk"
+
+const hacc = createHaccClient({ apiKey: process.env.CANDLE_AGENT_API_KEY! })
+const signals = await hacc.signals.list({ chain: "solana", pattern: "confluence", limit: 20 })
+for await (const event of hacc.signals.stream({ chain: "solana", after_id: lastId })) {
+  // `gap` frames mark a missed range; resume from the last id you saw
+}
+const pre = await hacc.preflight.get("solana", mint, { usd: 500 })
+```
+
+| Group | Methods |
+| --- | --- |
+| `signals` | `list`, `catalog`, `stream` (SSE or WebSocket, `after_id` cursor resume, explicit `gap` frames, `me: true` for your own alert-rule signals) |
+| `preflight` | `get(chain, mint)`, `batch(items)` (1 to 50 items) |
+| `market` | `prices`, `tokensBatch` (up to 50 addresses), `developerTrades`, `riskReport`, `tradeFee`, `clusters` |
+| `wallet` | `leaderboardPnl`, `tokenPnl` (up to 50 wallets) |
+| `lab` | `ledgerExport` (paged, 1 to 500 rows), `alphaExport` (90-day dataset, ndjson or parquet), `alphaExportLines` (streaming line iterator) |
+
+Batch limits and chain names are checked before any request (`HaccValidationError`). On HTTP 402 the client throws `PaymentRequiredError`, unless you pass `onPaymentRequired`: it receives the parsed x402 offer and may return a payment proof, and the request is retried once with `X-PAYMENT`. The CLI (`candle signals list|catalog|stream`, `candle preflight`, `candle intel`) and the stdio MCP server (`candle_signals`, `candle_signal_catalog`, `candle_preflight`, `candle_market_intel`) carry the same reads.
+
 ## Importing a wallet
 
 `importWallet()` drives Candle's ciphertext-only wallet import end to end: it fetches Privy's

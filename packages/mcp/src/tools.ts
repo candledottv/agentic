@@ -2785,9 +2785,16 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
         "side, size, leverage, entryPx, markPx, positionValueUsd, marginUsedUsd, unrealizedPnlUsd, returnOnEquity, " +
         "liquidationPx, liquidationDistance (fraction of mark), fundingNetUsd (positive when earned) and level. " +
         "Positions under $1 are not listed (hiddenDust counts them); unpriced counts spot positions with no " +
-        "price. kind keeps spot or perp. portfolioValueUsd is spot value plus each perp's margin and " +
-        "unrealized, never idle USDC; null with perpsUnavailable means the perps have no certified snapshot " +
-        "yet. publishedBuildId is the board generation (the same id on the record, rank and chart); seq is the " +
+        "price. kind keeps spot or perp. portfolioValueUsd is the agent's own cash (agentCashUsd, in wallets " +
+        "bound only to this agent, never a position row) plus its valued tokens plus each perp's margin and " +
+        "unrealized, never idle USDC; cashStale means balances 30 minutes to 24 hours old. Only while the API " +
+        "has wallet-wide valuation on (off in production today) every valued token in those wallets counts: a " +
+        "spot row with origin held is a token with no tracked purchase (quantity and value, no unrealizedUsd or " +
+        "unrealizedPct, no P&L), tokensValueUsd and perpsValueUsd split the total, and partialReasons names " +
+        "why portfolioPartial is set (tokens_unpriced, wallet_mint_cap, hood_tokens_excluded, perps_partial, " +
+        "hl_spot_unpriced); off, none of these is present. portfolioValueUsd null with portfolioUnavailableReason (or with " +
+        "perpsUnavailable, no certified perps snapshot yet) means a part cannot be stated, never a total " +
+        "without cash. publishedBuildId is the board generation (the same id on the record, rank and chart); seq is the " +
         "push resume cursor, not that generation. A retained bundle keeps perpsSnapshotId and changes " +
         "publishedBuildId. perpsAsOfMs is the oldest wallet cutoff: with perpsProvisional true it is a " +
         "provisional read refreshed every board build (about 10 minutes) and perpsCertifiedAsOfMs is the hourly " +

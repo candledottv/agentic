@@ -1334,9 +1334,29 @@ export interface AgentPositions {
      * than 3 hours: no combined portfolio value is given.
      */
     perpsUnavailable?: true;
-    /** Spot aggregate plus each open perp's margin and unrealized; idle USDC is not counted. Never filtered by `kind`. */
+    /**
+     * The whole portfolio: the agent's own cash (SOL, wSOL, USDC; Hood ETH, WETH, USDG), every valued token in its own
+     * wallets (including `origin: "held"` rows), Hyperliquid spot, and each open perp's margin and unrealized. Idle USDC
+     * on Hyperliquid is not counted. Never filtered by `kind`. Null when a part cannot be stated.
+     */
     portfolioValueUsd: number | null;
     portfolioPartial: boolean;
+    /** Why `portfolioValueUsd` is null: `cash_unavailable`, `binding_changed`, `balance_stale`, `balance_unavailable`, `quote_unavailable` or `perps_unavailable`. */
+    portfolioUnavailableReason?: string;
+    /** Every valued spot token (Solana and Hood, held rows and Hyperliquid spot), dust included. Null when not known. */
+    tokensValueUsd?: number | null;
+    /** Open perps' margin plus unrealized. Present when the profile has perps; null when they are unavailable. */
+    perpsValueUsd?: number | null;
+    /** Why `portfolioPartial` is set, when the reason is one of these. */
+    partialReasons?: ("tokens_unpriced" | "wallet_mint_cap" | "hood_tokens_excluded" | "perps_partial" | "hl_spot_unpriced")[];
+    /** Priced cash in wallets bound only to this agent. Present on builds with cash valuation. */
+    cashPolicyVersion?: number;
+    agentCashUsd?: number | null;
+    agentCashPartial?: boolean;
+    cashAsOfMs?: number | null;
+    /** True when the balances are 30 minutes to 24 hours old: published with their age, not dropped. */
+    cashStale?: boolean;
+    cashUnavailable?: boolean;
     hiddenDust: number;
     unpriced: number;
     positions: AgentPosition[];
@@ -1570,7 +1590,11 @@ export interface AgentPublicRecord extends AgentFeeIncome, AgentPerpsFigures {
     /** Existing row, series, identity and coverage fields. */
     [key: string]: unknown;
 }
-export type AgentHoldingOrigin = "bought" | "movedIn" | "mixed" | "reward";
+/**
+ * Where a holding came from. `held` (SWAR-8): tokens in the agent's own wallets with no tracked purchase; the row has
+ * no cost basis, so it carries no `unrealizedUsd` or `unrealizedPct`.
+ */
+export type AgentHoldingOrigin = "bought" | "movedIn" | "mixed" | "reward" | "held";
 /** One of the public top ten holdings, returned separately from the public record. */
 export interface AgentPublicHolding {
     mint: string;
@@ -2262,6 +2286,17 @@ export interface PortfolioResult {
      * Independent of `complete`. Absent on a server that predates the field.
      */
     walletsComplete?: boolean;
+    /**
+     * The account's own priced cash in wallets shared between agents or bound to none (Account cash): private to the
+     * owner, in no agent's portfolio value. Null when it cannot be stated. Absent on a server that predates it.
+     */
+    accountCashUsd?: number | null;
+    /** True when part of the account cash cannot be stated; never read it as zero. */
+    accountCashPartial?: boolean;
+    /** The oldest balance or quote read used. Null when `accountCashUsd` is null. */
+    accountCashAsOfMs?: number | null;
+    /** True when the balances are 30 minutes to 24 hours old: published with their age. */
+    accountCashStale?: boolean;
 }
 /**
  * One row of a profile's trade history: what was ordered, what actually filled, what it cost,
@@ -5556,7 +5591,7 @@ export declare function __setEvmReceiptWaitForTest(opts: {
     pollMs?: number;
 } | null): void;
 /** This build's own version. Kept in lockstep with package.json by the release-bump CI guard. */
-export declare const SDK_VERSION = "0.6.42";
+export declare const SDK_VERSION = "0.6.44";
 /** Test seam: the once-per-process latch would otherwise weld the suite's first case to the rest. */
 export declare function __resetSdkUpdateNoticeForTest(): void;
 export {};

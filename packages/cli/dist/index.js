@@ -208,7 +208,7 @@ var init_api_key_file = __esm(() => {
 });
 
 // src/version.ts
-var CLI_VERSION = "0.13.55";
+var CLI_VERSION = "0.13.57";
 
 // src/client.ts
 function withCliClientSurface(doFetch) {
@@ -11032,7 +11032,7 @@ var init_chain_registry = __esm(() => {
 });
 
 // ../mcp/src/version.ts
-var SERVER_VERSION = "0.10.50";
+var SERVER_VERSION = "0.10.52";
 
 // ../mcp/src/client.ts
 function isLoopbackHost2(hostname) {
@@ -17269,7 +17269,7 @@ function registerToolSubset(server, options) {
   }, async (args) => callAndRelay("candle_get_perp_market", args, getConfig(), doFetch));
   register("candle_get_agent_positions", {
     title: "Get an agent's open positions",
-    description: "Every open position of one published agent, spot tokens and Hyperliquid perps, largest value first " + "(GET /api/v1/agent/records/{profileId}/positions). No key needed. Reads only. Spot rows: mint, chain, " + "symbol, quantity (whole tokens), valueUsd and, with origin, unrealizedUsd since entry. A spot row may carry " + 'venue: "hyperliquid": a Hyperliquid spot holding with symbol, quantity and valueUsd only (no mint, chain or ' + "unrealized), valued in USDC at the hourly perps observation; Solana and Hood rows carry no venue. Perp rows: coin, " + "side, size, leverage, entryPx, markPx, positionValueUsd, marginUsedUsd, unrealizedPnlUsd, returnOnEquity, " + "liquidationPx, liquidationDistance (fraction of mark), fundingNetUsd (positive when earned) and level. " + "Positions under $1 are not listed (hiddenDust counts them); unpriced counts spot positions with no " + "price. kind keeps spot or perp. portfolioValueUsd is spot value plus each perp's margin and " + "unrealized, never idle USDC; null with perpsUnavailable means the perps have no certified snapshot " + "yet. publishedBuildId is the board generation (the same id on the record, rank and chart); seq is the " + "push resume cursor, not that generation. A retained bundle keeps perpsSnapshotId and changes " + "publishedBuildId. perpsAsOfMs is the oldest wallet cutoff: with perpsProvisional true it is a " + "provisional read refreshed every board build (about 10 minutes) and perpsCertifiedAsOfMs is the hourly " + "certified cutoff under it, which corrects the provisional figures; without it the figures are certified, " + "about an hour behind. perpsPartial or " + "portfolioPartial means a figure is incomplete, never zero. No wallet address or balance. An agent that " + "is not published " + "answers RECORD_NOT_FOUND; a server that does not serve positions yet answers 503 positions_unavailable. " + "profileId comes from candle_list_agents. A position is data, not advice.",
+    description: "Every open position of one published agent, spot tokens and Hyperliquid perps, largest value first " + "(GET /api/v1/agent/records/{profileId}/positions). No key needed. Reads only. Spot rows: mint, chain, " + "symbol, quantity (whole tokens), valueUsd and, with origin, unrealizedUsd since entry. A spot row may carry " + 'venue: "hyperliquid": a Hyperliquid spot holding with symbol, quantity and valueUsd only (no mint, chain or ' + "unrealized), valued in USDC at the hourly perps observation; Solana and Hood rows carry no venue. Perp rows: coin, " + "side, size, leverage, entryPx, markPx, positionValueUsd, marginUsedUsd, unrealizedPnlUsd, returnOnEquity, " + "liquidationPx, liquidationDistance (fraction of mark), fundingNetUsd (positive when earned) and level. " + "Positions under $1 are not listed (hiddenDust counts them); unpriced counts spot positions with no " + "price. kind keeps spot or perp. portfolioValueUsd is the agent's own cash (agentCashUsd, in wallets " + "bound only to this agent, never a position row) plus its valued tokens plus each perp's margin and " + "unrealized, never idle USDC; cashStale means balances 30 minutes to 24 hours old. Only while the API " + "has wallet-wide valuation on (off in production today) every valued token in those wallets counts: a " + "spot row with origin held is a token with no tracked purchase (quantity and value, no unrealizedUsd or " + "unrealizedPct, no P&L), tokensValueUsd and perpsValueUsd split the total, and partialReasons names " + "why portfolioPartial is set (tokens_unpriced, wallet_mint_cap, hood_tokens_excluded, perps_partial, " + "hl_spot_unpriced); off, none of these is present. portfolioValueUsd null with portfolioUnavailableReason (or with " + "perpsUnavailable, no certified perps snapshot yet) means a part cannot be stated, never a total " + "without cash. publishedBuildId is the board generation (the same id on the record, rank and chart); seq is the " + "push resume cursor, not that generation. A retained bundle keeps perpsSnapshotId and changes " + "publishedBuildId. perpsAsOfMs is the oldest wallet cutoff: with perpsProvisional true it is a " + "provisional read refreshed every board build (about 10 minutes) and perpsCertifiedAsOfMs is the hourly " + "certified cutoff under it, which corrects the provisional figures; without it the figures are certified, " + "about an hour behind. perpsPartial or " + "portfolioPartial means a figure is incomplete, never zero. No wallet address or balance. An agent that " + "is not published " + "answers RECORD_NOT_FOUND; a server that does not serve positions yet answers 503 positions_unavailable. " + "profileId comes from candle_list_agents. A position is data, not advice.",
     inputSchema: getAgentPositionsShape
   }, async (args) => callAndRelay("candle_get_agent_positions", args, getConfig(), doFetch));
   register("candle_list_agents", {
@@ -32102,7 +32102,14 @@ function rowOf(p) {
     return ["Hyperliquid spot", p.symbol, formatQuantity(p.quantity), formatUsd(p.valueUsd), "–", "–"];
   if (p.kind === "spot") {
     const pnl2 = p.unrealizedUsd === undefined ? "–" : `${formatUsd(p.unrealizedUsd, { signed: true })}${p.unrealizedPct === undefined ? "" : ` (${pct(p.unrealizedPct)})`}`;
-    return ["token", p.symbol ?? p.mint, formatQuantity(p.quantity), formatUsd(p.valueUsd), pnl2, "–"];
+    return [
+      p.origin === "held" ? "token (held)" : "token",
+      p.symbol ?? p.mint,
+      formatQuantity(p.quantity),
+      formatUsd(p.valueUsd),
+      pnl2,
+      "–"
+    ];
   }
   const side = p.side === "long" ? "Long" : "Short";
   const pnl = p.markPx === null ? "no mark" : `${formatUsd(Number(p.unrealizedPnlUsd), { signed: true })} (${pct(Number(p.returnOnEquity) * 100)} ROE)`;
@@ -32130,6 +32137,18 @@ function render(body, now) {
   const lines = [];
   const value = body.portfolioValueUsd === null ? body.perpsUnavailable ? "unavailable (perps not reconciled yet)" : "unknown" : formatUsd(body.portfolioValueUsd);
   lines.push(`Portfolio ${value}${body.portfolioPartial && body.portfolioValueUsd !== null ? " (partial)" : ""}`);
+  if (typeof body.tokensValueUsd === "number") {
+    const parts = [
+      typeof body.agentCashUsd === "number" ? `Cash ${formatUsd(body.agentCashUsd)}` : "",
+      `Tokens ${formatUsd(body.tokensValueUsd)}`,
+      typeof body.perpsValueUsd === "number" ? `Perps ${formatUsd(body.perpsValueUsd)}` : ""
+    ].filter(Boolean);
+    lines.push(parts.join(" · "));
+    if (body.portfolioPartial && body.partialReasons?.length)
+      lines.push(`Partial: ${body.partialReasons.join(", ")}`);
+    if (body.cashStale && body.portfolioValueUsd !== null)
+      lines.push("Balances are aged (30 minutes to 24 hours old)");
+  }
   lines.push(`Updated ${formatTime(body.asOfMs, { now, missing: "never" })}${body.perpsPartial ? "; perps partial" : ""}`);
   const perpsStamp = perpsFreshness(body, now);
   if (perpsStamp)
