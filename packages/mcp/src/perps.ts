@@ -696,20 +696,14 @@ export async function executePerps(
           `${error instanceof Error ? error.message : "Cannot read the account mode"}. Nothing was requested.`,
         )
       }
-      if (!HYPERLIQUID_STANDARD_ACCOUNT_MODES.includes(mode)) {
-        // U7 (BE-3860): a unified wallet continues only while the server's switch is on; with it
-        // off (or an older API) the refusal is today's, with the unified-specific wording.
-        let unifiedOn = false
-        if (mode === "unifiedAccount") unifiedOn = (await engineInputs(cfg, fetch)).unifiedAccounts
-        if (!unifiedOn)
-          return fail(
-            "PERPS_ACCOUNT_MODE",
-            mode === "unifiedAccount"
-              ? "This Hyperliquid account is in unifiedAccount mode and Candle's unified accounts are off, so setup does not continue. This is not a missing fee approval. Nothing was requested or signed."
-              : `This Hyperliquid account is in ${mode} mode. Candle trades only a standard account and does not change modes; this is not a missing fee approval. Nothing was requested or signed.`,
-            { mode },
-          )
-      }
+      // Unified is Candle's account mode: a unified wallet and a standard one setup has not
+      // switched yet both continue. Any other mode is refused before anything is requested.
+      if (!HYPERLIQUID_STANDARD_ACCOUNT_MODES.includes(mode) && mode !== "unifiedAccount")
+        return fail(
+          "PERPS_ACCOUNT_MODE",
+          `This Hyperliquid account is in ${mode} mode. Candle trades a unified account and does not change from this mode; switch it back to standard mode on Hyperliquid, then run setup again and it switches the account to unified. This is not a missing fee approval. Nothing was requested or signed.`,
+          { mode },
+        )
     }
     let build: Record<string, unknown>
     try {

@@ -221,7 +221,6 @@ describe("thresholds (A-4)", () => {
         clearBandBps: 200,
         source: "key",
       },
-      unifiedAccounts: false,
     })
   })
 

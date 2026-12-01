@@ -521,7 +521,7 @@ test("close checks side and exact clamped size against the venue position", asyn
 
 describe("setup refuses an unsupported account mode", () => {
   test("read from Hyperliquid before Candle is asked; nothing requested or signed", async () => {
-    for (const mode of ["unifiedAccount", "portfolioMargin", "dexAbstraction", "brandNew"]) {
+    for (const mode of ["portfolioMargin", "dexAbstraction", "brandNew"]) {
       for (const extra of [[], ["--yes"], ["--no-submit"]]) {
         const f = await fixture({ mode, setupReady: true })
         expect(await run(["perps", "setup", ...extra, "--json"], f.deps)).toBe(1)
@@ -536,6 +536,17 @@ describe("setup refuses an unsupported account mode", () => {
         })
       }
     }
+  })
+
+  test("a unified wallet continues setup, with no limits read", async () => {
+    const f = await fixture({
+      mode: "unifiedAccount",
+      setupReady: true,
+      setupAnswer: { mode: "unifiedAccount", standardMode: false },
+    })
+    expect(await run(["perps", "setup", "--json"], f.deps)).toBe(0)
+    expect(f.calls.some((c) => c.path === "/api/v1/agent/perps/setup")).toBe(true)
+    expect(f.calls.some((c) => c.path === "/api/v1/agent/keys/self/limits")).toBe(false)
   })
 
   test("an unreadable mode is PERPS_UNAVAILABLE, not a pass", async () => {
@@ -553,6 +564,50 @@ describe("setup refuses an unsupported account mode", () => {
     }
     const ok = await fixture({ setupReady: true, mode: "disabled", setupAnswer: { mode: "disabled" } })
     expect(await run(["perps", "setup", "--json"], ok.deps)).toBe(0)
+  })
+})
+
+describe("U8: setup signs the switch to unified", () => {
+  const SWITCH = { type: "agentSetAbstraction", abstraction: "u" }
+  const answer = (action: Record<string, unknown> = SWITCH, extra: Record<string, unknown> = {}) =>
+    buildFor(action, {
+      kind: "abstraction",
+      ready: false,
+      mode: "default",
+      standardMode: true,
+      accountValue: "12",
+      withdrawable: "12",
+      builder: BUILDER,
+      approvedFeeTenthsBps: 100,
+      preview: { abstraction: "u" },
+      ...extra,
+    })
+
+  test("an approved standard account signs agentSetAbstraction u and submits it to Hyperliquid", async () => {
+    const f = await fixture({
+      build: answer(),
+      exchange: Response.json({ status: "ok", response: { type: "default" } }),
+    })
+    expect(await run(["perps", "setup", "--yes", "--json"], f.deps)).toBe(0)
+    expect(f.calls.some((c) => c.path === "/api/v1/agent/wallets/wallet/sign")).toBe(true)
+    const submit = f.calls.find((c) => c.host === "api.hyperliquid.xyz" && c.path === "/exchange")
+    expect(submit?.body?.action).toEqual(SWITCH)
+  })
+
+  test("another abstraction, extra fields, no approval, a unified account or another method: refused unsigned", async () => {
+    const cases: [Record<string, unknown>, string, string[]][] = [
+      [answer({ type: "agentSetAbstraction", abstraction: "i" }), "default", ["perps", "setup"]],
+      [answer({ ...SWITCH, user: OTHER }), "default", ["perps", "setup"]],
+      [answer(SWITCH, { approvedFeeTenthsBps: 0 }), "default", ["perps", "setup"]],
+      [answer(SWITCH, { mode: "unifiedAccount", standardMode: false }), "unifiedAccount", ["perps", "setup"]],
+      [answer(), "default", ["perps", "open", "BTC", "long", "0.01"]],
+    ]
+    for (const [build, mode, argv] of cases) {
+      const f = await fixture({ build, mode })
+      expect(await run([...argv, "--yes", "--json"], f.deps)).toBe(1)
+      expect(JSON.parse(f.stdout.text.trim()).code).toBe("PERPS_BUILD_REFUSED")
+      expect(f.calls.some((c) => c.path.endsWith("/sign") || c.path === "/exchange")).toBe(false)
+    }
   })
 })
 

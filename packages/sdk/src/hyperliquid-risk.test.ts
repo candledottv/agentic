@@ -900,23 +900,7 @@ describe("unified accounts (U7)", () => {
     }
   }
 
-  test("the switch off (or an older API): a unified wallet is answered exactly as today", async () => {
-    for (const unifiedAccounts of [undefined, false]) {
-      const log: string[] = []
-      const r = await readPerpsRisk({
-        ...UNIFIED,
-        fetcher: venue(log),
-        thresholds: T,
-        ...(unifiedAccounts === false ? { unifiedAccounts: false } : {}),
-        now: () => 1_000,
-      })
-      expect(r).toMatchObject({ level: "unknown", reason: "PERPS_ACCOUNT_MODE", mode: "unifiedAccount", account: null })
-      expect("unified" in r).toBe(false)
-      expect(log.sort()).toEqual(["clearinghouseState", "metaAndAssetCtxs", "userAbstraction"])
-    }
-  })
-
-  test("a standard wallet keeps today's read and report, whatever the switch says", async () => {
+  test("a standard wallet keeps today's read and report", async () => {
     const log: string[] = []
     const standard: HyperliquidInfoFetcher = async (_url, init) => {
       const body = JSON.parse(String(init?.body)) as { type: string }
@@ -929,19 +913,18 @@ describe("unified accounts (U7)", () => {
             : market({ BTC: "100.0" })
       return { ok: true, status: 200, text: async () => JSON.stringify(answer) }
     }
-    const r = await readPerpsRisk({ ...ID, fetcher: standard, thresholds: T, unifiedAccounts: true, now: () => 1_000 })
-    expect(r).toEqual(await readPerpsRisk({ ...ID, fetcher: standard, thresholds: T, now: () => 1_000 }))
+    const r = await readPerpsRisk({ ...ID, fetcher: standard, thresholds: T, now: () => 1_000 })
+    expect(r.mode).toBe("default")
     expect("unified" in r).toBe(false)
     expect(log.filter((t) => !["clearinghouseState", "metaAndAssetCtxs", "userAbstraction"].includes(t))).toEqual([])
   })
 
-  test("the switch on: collateral from the spot state, positions from every dex, the unified ratio", async () => {
+  test("a unified wallet: collateral from the spot state, positions from every dex, the unified ratio", async () => {
     const log: string[] = []
     const r = await readPerpsRisk({
       ...UNIFIED,
       fetcher: venue(log),
       thresholds: T,
-      unifiedAccounts: true,
       now: () => 1_000,
     })
     expect(r).toMatchObject({
@@ -1064,7 +1047,6 @@ describe("unified accounts (U7)", () => {
         ...UNIFIED,
         fetcher: venue([], spot),
         thresholds: T,
-        unifiedAccounts: true,
         now: () => 1_000,
       }).catch((e) => e)
       expect(error).toBeInstanceOf(HyperliquidReadError)
@@ -1092,7 +1074,6 @@ describe("unified accounts (U7)", () => {
       ...UNIFIED,
       fetcher: bad,
       thresholds: T,
-      unifiedAccounts: true,
       now: () => 1_000,
     }).catch((e) => e)
     expect(error).toBeInstanceOf(HyperliquidReadError)
@@ -1122,12 +1103,6 @@ describe("unified accounts (U7)", () => {
       account: { accountValueUsd: "1000.0", freeMarginUsd: "839", marginRatio: 0, positionCount: 0 },
       unified: { ratio: 0, ratioToken: null, dexes: [""] },
     })
-  })
-
-  test("perpsRiskFromLimits reports the server's unified-accounts switch", () => {
-    expect(perpsRiskFromLimits({ success: true, unifiedAccounts: true }).unifiedAccounts).toBe(true)
-    expect(perpsRiskFromLimits({ success: true }).unifiedAccounts).toBe(false)
-    expect(perpsRiskFromLimits(null).unifiedAccounts).toBe(false)
   })
 })
 
@@ -1179,7 +1154,6 @@ describe("a unified watcher (U7)", () => {
     await watchPerpsRisk({
       ...UNIFIED,
       fetcher,
-      unifiedAccounts: true,
       thresholds: async () => T,
       intervalMs: 10_000,
       heartbeatMs: 0,

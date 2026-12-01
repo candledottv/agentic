@@ -66,15 +66,11 @@ export async function perpsThresholdsFor(ctx: CommandContext, key: string): Prom
   }
 }
 
-/**
- * U7 (BE-3860): the thresholds and the server's `HYPERLIQUID_UNIFIED_ACCOUNTS` switch from ONE
- * limits read. A failed read or an older API is the defaults with the switch off: a unified wallet
- * is then answered as today.
- */
+/** The thresholds from one limits read. A failed read or an older API is the defaults (E6). */
 export async function perpsEngineInputs(
   ctx: CommandContext,
   key: string,
-): Promise<{ thresholds: PerpsRiskThresholdsReport; unifiedAccounts: boolean }> {
+): Promise<{ thresholds: PerpsRiskThresholdsReport }> {
   try {
     const result = await apiRequest("/api/v1/agent/keys/self/limits", {
       apiUrl: ctx.apiUrl,
@@ -84,16 +80,10 @@ export async function perpsEngineInputs(
       env: ctx.deps.env,
     })
     if (!result.ok) throw new Error("thresholds read failed")
-    const { thresholds, unifiedAccounts } = perpsRiskFromLimits(result.body)
-    return { thresholds, unifiedAccounts }
+    return { thresholds: perpsRiskFromLimits(result.body).thresholds }
   } catch {
-    return { thresholds: perpsRiskFromLimits(null).thresholds, unifiedAccounts: false }
+    return { thresholds: perpsRiskFromLimits(null).thresholds }
   }
-}
-
-/** The switch alone, for the paths that already read the thresholds (watch, setup). */
-export async function perpsUnifiedAccountsFor(ctx: CommandContext, key: string): Promise<boolean> {
-  return (await perpsEngineInputs(ctx, key)).unifiedAccounts
 }
 
 /** The same read, but a failed one throws: watch keeps its last thresholds on a failed refresh (A-9). */
@@ -120,9 +110,7 @@ function readFailure(error: unknown): unknown {
 function unknownFailure(report: PerpsRiskReport): TradingError {
   const message =
     report.reason === "PERPS_ACCOUNT_MODE"
-      ? report.mode === "unifiedAccount"
-        ? "Hyperliquid reports this account in unifiedAccount mode, and Candle's unified accounts are off, so its risk is not read here. No level was computed."
-        : `Hyperliquid reports this account in ${safeText(report.mode)} mode, whose perps margin clearinghouseState does not describe. No level was computed.`
+      ? `Hyperliquid reports this account in ${safeText(report.mode)} mode, which Candle does not trade. No level was computed.`
       : report.reason === "PERPS_READ_STALE"
         ? "The Hyperliquid reads completed more than 30 s apart. No level was computed; run it again."
         : "Hyperliquid could not be read. No level was computed."
@@ -424,14 +412,13 @@ export async function perpsRisk(args: string[], ctx: CommandContext): Promise<nu
   try {
     const key = await tradingKey(ctx)
     const { row } = await perpsWallet(ctx, key, parsed.values["--wallet"])
-    const { thresholds, unifiedAccounts } = await perpsEngineInputs(ctx, key)
+    const { thresholds } = await perpsEngineInputs(ctx, key)
     const report = await readPerpsRisk({
       fetcher: fetcherOf(ctx),
       network: perpsNetwork(ctx),
       walletId: row.id,
       address: row.address,
       thresholds,
-      ...(unifiedAccounts ? { unifiedAccounts: true } : {}),
       now: ctx.deps.now,
       ...infoOpts(ctx),
     }).catch((error) => {
@@ -479,7 +466,7 @@ export async function perpsAccount(args: string[], ctx: CommandContext): Promise
   try {
     const key = await tradingKey(ctx)
     const { row } = await perpsWallet(ctx, key, parsed.values["--wallet"])
-    const { thresholds, unifiedAccounts } = await perpsEngineInputs(ctx, key)
+    const { thresholds } = await perpsEngineInputs(ctx, key)
     const network = perpsNetwork(ctx)
     const [report, recent] = await Promise.all([
       readPerpsRisk({
@@ -488,7 +475,6 @@ export async function perpsAccount(args: string[], ctx: CommandContext): Promise
         walletId: row.id,
         address: row.address,
         thresholds,
-        ...(unifiedAccounts ? { unifiedAccounts: true } : {}),
         now: ctx.deps.now,
         ...infoOpts(ctx),
       }),
@@ -545,7 +531,7 @@ export async function positionsAdditions(
   accountLine: PerpsAccountLine | null
   risk: Omit<PerpsRiskReport, "positions">
 }> {
-  const { thresholds, unifiedAccounts } = await perpsEngineInputs(ctx, key)
+  const { thresholds } = await perpsEngineInputs(ctx, key)
   const identity = { walletId: row.id, address: row.address, network: perpsNetwork(ctx) }
   let report: PerpsRiskReport
   try {
@@ -553,7 +539,6 @@ export async function positionsAdditions(
       ...identity,
       fetcher: fetcherOf(ctx),
       thresholds,
-      ...(unifiedAccounts ? { unifiedAccounts: true } : {}),
       now: ctx.deps.now,
       ...infoOpts(ctx),
     })
@@ -647,12 +632,6 @@ export async function perpsWatch(args: string[], ctx: CommandContext): Promise<n
       }),
     )
   }
-  let unifiedAccounts = false
-  try {
-    unifiedAccounts = await perpsUnifiedAccountsFor(ctx, key)
-  } catch {
-    unifiedAccounts = false
-  }
   try {
     const result = await watchPerpsRisk({
       fetcher: fetcherOf(ctx),
@@ -660,7 +639,6 @@ export async function perpsWatch(args: string[], ctx: CommandContext): Promise<n
       walletId: row.id,
       address: row.address,
       thresholds: () => perpsThresholdsStrict(ctx, key),
-      ...(unifiedAccounts ? { unifiedAccounts: true } : {}),
       intervalMs: interval * 1_000,
       heartbeatMs: heartbeat * 1_000,
       now: ctx.deps.now,

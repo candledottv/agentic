@@ -68,23 +68,18 @@ const network = (env: Record<string, string | undefined>): HyperliquidRiskNetwor
 
 const fetcherOf = (fetch: FetchLike) => fetch as unknown as HyperliquidInfoFetcher
 
-/**
- * U7 (BE-3860): the thresholds and the server's `HYPERLIQUID_UNIFIED_ACCOUNTS` switch from ONE
- * limits read. A failed read or an older API is the defaults with the switch off: a unified wallet
- * is then answered as today.
- */
+/** The thresholds from one limits read. A failed read or an older API is the defaults (E6). */
 export async function engineInputs(
   cfg: RequestConfig,
   fetch: FetchLike,
-): Promise<{ thresholds: PerpsRiskThresholdsReport; unifiedAccounts: boolean }> {
+): Promise<{ thresholds: PerpsRiskThresholdsReport }> {
   try {
-    const { thresholds, unifiedAccounts } = perpsRiskFromLimits(
-      await call(cfg, fetch, "GET", "/api/v1/agent/keys/self/limits"),
-    )
-    return { thresholds, unifiedAccounts }
+    return {
+      thresholds: perpsRiskFromLimits(await call(cfg, fetch, "GET", "/api/v1/agent/keys/self/limits")).thresholds,
+    }
   } catch {
     // E6: a failed read is never a refusal.
-    return { thresholds: perpsRiskFromLimits(null).thresholds, unifiedAccounts: false }
+    return { thresholds: perpsRiskFromLimits(null).thresholds }
   }
 }
 
@@ -135,14 +130,13 @@ export async function executePerpsRisk(
     const start = tool === "candle_perps_account" ? sinceStart(args.since, now) : now
     if (typeof start === "string") return fail("MCP_VALIDATION", start)
     const net = network(env)
-    const { thresholds, unifiedAccounts } = await engineInputs(cfg, fetch)
+    const { thresholds } = await engineInputs(cfg, fetch)
     const report = readPerpsRisk({
       fetcher: fetcherOf(fetch),
       network: net,
       walletId: row.id,
       address: row.address,
       thresholds,
-      ...(unifiedAccounts ? { unifiedAccounts: true } : {}),
       now: Date.now,
     })
     if (tool === "candle_perps_account") {
@@ -175,7 +169,7 @@ export async function positionsAdditions(
   accountLine: PerpsAccountLine | null
   risk: Omit<PerpsRiskReport, "positions">
 }> {
-  const { thresholds, unifiedAccounts } = await engineInputs(cfg, fetch)
+  const { thresholds } = await engineInputs(cfg, fetch)
   const identity = { walletId: row.id, address: row.address, network: network(env) }
   let report: PerpsRiskReport
   try {
@@ -183,7 +177,6 @@ export async function positionsAdditions(
       ...identity,
       fetcher: fetcherOf(fetch),
       thresholds,
-      ...(unifiedAccounts ? { unifiedAccounts: true } : {}),
       now: Date.now,
     })
   } catch {

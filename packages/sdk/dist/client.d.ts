@@ -3374,8 +3374,11 @@ export interface PerpsAccountStatus {
     approvedFeeTenthsBps: number;
 }
 /** `ready: true` when the builder approval is already on Hyperliquid; otherwise the setup action's outcome. */
+/** Why setup left a standard wallet standard: Candle cannot sign its main key, or its policy is not unified yet. */
+export type PerpsUnifiedPending = "signer" | "policy" | "policy_unreadable";
 export type PerpsSetupResult = PerpsAccountStatus & {
     ready: boolean;
+    unifiedPending?: PerpsUnifiedPending;
     action?: PerpsActionResult;
     preview?: Record<string, unknown>;
 };
@@ -3478,8 +3481,6 @@ export interface PerpsRiskSettingsResult {
     perpsRisk: PerpsRiskSettings | null;
     /** What the engine applies, and where it came from (`defaults (server did not report)` on an older API). */
     effective: PerpsRiskThresholdsReport;
-    /** U7 (BE-3860): whether the server's unified-accounts switch is on; false when not reported. */
-    unifiedAccounts: boolean;
 }
 /** `PUT /keys/self/perps-risk` or `/keys/:prefix/perps-risk`. */
 export interface PerpsRiskWriteResult {
@@ -5591,7 +5592,7 @@ export declare function __setEvmReceiptWaitForTest(opts: {
     pollMs?: number;
 } | null): void;
 /** This build's own version. Kept in lockstep with package.json by the release-bump CI guard. */
-export declare const SDK_VERSION = "0.6.44";
+export declare const SDK_VERSION = "0.6.45";
 /** Test seam: the once-per-process latch would otherwise weld the suite's first case to the rest. */
 export declare function __resetSdkUpdateNoticeForTest(): void;
 export {};

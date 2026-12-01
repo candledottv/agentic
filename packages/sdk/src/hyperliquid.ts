@@ -35,6 +35,9 @@ export const HYPERLIQUID_ALLOWED_ACTION_TYPES = [
   // Phase 1 D (BE-1584, spec 2026-10-17-hyperliquid-phase1-d-management-actions-design.md, section
   // 4): the venue's cancel-all timer, `time` present to set and absent to clear. The only type D adds.
   "scheduleCancel",
+  // U8: the one-way switch to a unified account. Signed only at setup, only with abstraction "u",
+  // and only for an account this machine read as standard with Candle's builder approved.
+  "agentSetAbstraction",
 ] as const
 
 /** Hyperliquid's `/exchange` endpoint per network. The client never takes this from the server. */
@@ -387,7 +390,7 @@ export function perpsSetupStatusProblem(
   expect: { network: HyperliquidNetwork; address: string; builder: string; mode: string },
 ): string | null {
   if (!HYPERLIQUID_STANDARD_ACCOUNT_MODES.includes(expect.mode) && expect.mode !== "unifiedAccount")
-    return `the account is in ${expect.mode} mode on Hyperliquid; Candle trades only a standard account`
+    return `the account is in ${expect.mode} mode on Hyperliquid; Candle trades a unified account (or a standard one setup has not switched yet)`
   if (status.network !== expect.network) return `the setup answer is for ${String(status.network)}`
   if (typeof status.address !== "string" || status.address.toLowerCase() !== expect.address.toLowerCase())
     return "the setup answer is for a different wallet"
@@ -404,6 +407,15 @@ export function perpsSetupStatusProblem(
       status.approvedFeeTenthsBps < HYPERLIQUID_MAX_BUILDER_FEE_TENTHS_BPS)
   )
     return "the setup answer reports ready without Candle's builder approval"
+  if (status.ready !== true && (status.action as { type?: unknown } | undefined)?.type === "agentSetAbstraction") {
+    if (!HYPERLIQUID_STANDARD_ACCOUNT_MODES.includes(expect.mode))
+      return "the setup answer switches an account that is not in standard mode"
+    if (
+      typeof status.approvedFeeTenthsBps !== "number" ||
+      status.approvedFeeTenthsBps < HYPERLIQUID_MAX_BUILDER_FEE_TENTHS_BPS
+    )
+      return "the setup answer switches the account before Candle's builder approval"
+  }
   return null
 }
 
@@ -443,6 +455,7 @@ const ACTION_KEYS: Readonly<Record<string, { required: string[]; optional: strin
   updateLeverage: { required: ["type", "asset", "isCross", "leverage"], optional: [] },
   updateIsolatedMargin: { required: ["type", "asset", "isBuy", "ntli"], optional: [] },
   scheduleCancel: { required: ["type"], optional: ["time"] },
+  agentSetAbstraction: { required: ["type", "abstraction"], optional: [] },
 }
 
 function exactKeys(value: unknown, required: string[], optional: string[] = []): boolean {
@@ -456,6 +469,8 @@ function actionShapeProblem(action: Record<string, unknown>): string | null {
   if (!shape) return null
   if (!exactKeys(action, shape.required, shape.optional))
     return `the ${String(action.type)} action carries unexpected or missing fields`
+  if (action.type === "agentSetAbstraction" && action.abstraction !== "u")
+    return "Candle switches an account only to unified"
   if (action.type === "order") {
     if (!["na", "normalTpsl", "positionTpsl"].includes(action.grouping as string)) return "unexpected order grouping"
     if (action.builder !== undefined && !exactKeys(action.builder, ["b", "f"])) return "builder field is not an object"
@@ -598,7 +613,8 @@ function checkActionIntent(action: Record<string, unknown>, opts: VerifyPerpsBui
     tpsl: "order",
     scheduleCancel: "scheduleCancel",
   }
-  if (action.type !== types[method]) return "action type does not match the requested method"
+  const setupSwitch = method === "setup" && action.type === "agentSetAbstraction"
+  if (action.type !== types[method] && !setupSwitch) return "action type does not match the requested method"
   if (opts.keyReduceOnly === true && method === "open") return "this key is reduce-only and an open is not reducing"
   if (method === "cancel" && opts.cancelTarget) {
     const target = (action.cancels as { a?: unknown; o?: unknown }[])[0]

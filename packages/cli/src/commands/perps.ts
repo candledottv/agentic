@@ -93,7 +93,7 @@ import {
   tradingKey,
   tradingPayer,
 } from "../trading"
-import { perpsUnifiedAccountsFor, positionsAdditions, writePositionsText } from "./perps-risk"
+import { positionsAdditions, writePositionsText } from "./perps-risk"
 import { lazySolanaClient, printTradingResult, tradingFailure, tradingRead } from "./swap"
 
 export const PERPS_SCOPE = "perps:write"
@@ -273,6 +273,10 @@ function previewLines(build: Json): string[] {
     ]
   if (action.type === "approveBuilderFee")
     return [`Approve Candle's builder ${safeText(action.builder)} at ${safeText(action.maxFeeRate)} (once).`]
+  if (action.type === "agentSetAbstraction")
+    return [
+      "Switch this Hyperliquid account to a unified account (once). No funds move: perps and spot then share one USDC balance.",
+    ]
   if (action.type === "cancel")
     return (action.cancels as { a: number; o: number }[]).map((o) => `Cancel asset ${o.a} order ${o.o}.`)
   if (action.type === "updateLeverage")
@@ -377,32 +381,13 @@ export async function runPerpsWrite(
         `${error instanceof Error ? error.message : "Cannot read the account mode from Hyperliquid"}. Nothing was requested.`,
       )
     }
-    if (!HYPERLIQUID_STANDARD_ACCOUNT_MODES.includes(mode)) {
-      // U7 (BE-3860): a unified wallet continues on Candle's unified path only while the server's
-      // switch is on; with it off (or an older API) the refusal below is today's, word for word.
-      let unifiedOn = false
-      if (mode === "unifiedAccount") {
-        try {
-          unifiedOn = await perpsUnifiedAccountsFor(ctx, key)
-        } catch {
-          unifiedOn = false
-        }
-      }
-      if (unifiedOn)
-        notice(
-          ctx.deps,
-          "stderr",
-          "note",
-          "Hyperliquid reports this account in unifiedAccount mode and Candle's unified accounts are on; setup continues on the unified path.".trim(),
-        )
-      else
-        throw new TradingError(
-          "PERPS_ACCOUNT_MODE",
-          mode === "unifiedAccount"
-            ? "This Hyperliquid account is in unifiedAccount mode and Candle's unified accounts are off, so setup does not continue. This is not a missing fee approval. Nothing was requested or signed."
-            : `This Hyperliquid account is in ${safeText(mode)} mode. Candle trades only a standard account and does not change modes; switch it back to standard mode on Hyperliquid, then run setup again. This is not a missing fee approval. Nothing was requested or signed.`,
-        )
-    }
+    // Unified is Candle's account mode: a unified wallet and a standard one setup has not switched
+    // yet both continue. Any other mode is refused here, before anything is requested.
+    if (!HYPERLIQUID_STANDARD_ACCOUNT_MODES.includes(mode) && mode !== "unifiedAccount")
+      throw new TradingError(
+        "PERPS_ACCOUNT_MODE",
+        `This Hyperliquid account is in ${safeText(mode)} mode. Candle trades a unified account and does not change from this mode; switch it back to standard mode on Hyperliquid, then run setup again and it switches the account to unified. This is not a missing fee approval. Nothing was requested or signed.`,
+      )
   }
   if (wallet.id === "embedded" && ["open", "close"].includes(method) && opts.body.clientId == null) {
     opts.body = { ...opts.body, clientId: `0x${randomUUID().replaceAll("-", "")}` }

@@ -449,7 +449,7 @@ describe("candle_perps_setup and the account mode", () => {
   })
 
   test("an unsupported mode is refused before setup is requested, submit or not", async () => {
-    for (const mode of ["unifiedAccount", "portfolioMargin", "dexAbstraction", "next"]) {
+    for (const mode of ["portfolioMargin", "dexAbstraction", "next"]) {
       for (const submit of [true, false]) {
         const f = fake({ mode, build: ready() })
         const result = await executePerps("candle_perps_setup", { submit }, cfg, env(), f.fetch)
@@ -460,31 +460,38 @@ describe("candle_perps_setup and the account mode", () => {
     }
   })
 
-  test("U7 (BE-3860): a unified wallet is refused while the switch is off, admitted while it is on", async () => {
-    /** The fake plus a limits answer that names the switch. */
-    const withLimits = (f: ReturnType<typeof fake>, unifiedAccounts: boolean) => {
-      const inner = f.fetch
-      const fetch = (async (url: string, init?: RequestInit) => {
-        if (String(url).endsWith("/api/v1/agent/keys/self/limits"))
-          return Response.json({ success: true, perpsRisk: null, unifiedAccounts })
-        return (inner as unknown as (u: string, i?: RequestInit) => Promise<Response>)(url, init)
-      }) as never
-      return { calls: f.calls, fetch }
-    }
-    const off = withLimits(fake({ mode: "unifiedAccount", build: ready() }), false)
-    const refused = await executePerps("candle_perps_setup", {}, cfg, env(), off.fetch)
-    expect(refused.isError).toBe(true)
-    expect(JSON.parse(refused.text).error.message).toContain("Candle's unified accounts are off")
-    expect(off.calls.some((c) => c.url.endsWith("/perps/setup"))).toBe(false)
-
-    const on = withLimits(
-      fake({ mode: "unifiedAccount", build: ready({ mode: "unifiedAccount", standardMode: false }) }),
-      true,
-    )
-    const result = await executePerps("candle_perps_setup", {}, cfg, env(), on.fetch)
+  test("U7 (BE-3860): a unified wallet continues setup, with no limits read", async () => {
+    const f = fake({ mode: "unifiedAccount", build: ready({ mode: "unifiedAccount", standardMode: false }) })
+    const result = await executePerps("candle_perps_setup", {}, cfg, env(), f.fetch)
     expect(result.isError).toBeUndefined()
     expect(JSON.parse(result.text)).toMatchObject({ ready: true, mode: "unifiedAccount" })
-    expect(on.calls.some((c) => c.url.endsWith("/perps/setup"))).toBe(true)
+    expect(f.calls.some((c) => c.url.endsWith("/perps/setup"))).toBe(true)
+    expect(f.calls.some((c) => c.url.endsWith("/keys/self/limits"))).toBe(false)
+  })
+
+  test("U8: an approved standard account signs agentSetAbstraction u; any other switch is refused unsigned", async () => {
+    const SWITCH = { type: "agentSetAbstraction", abstraction: "u" }
+    const answer = (action: Record<string, unknown> = SWITCH, extra: Record<string, unknown> = {}) => ({
+      ...build(action),
+      ...ready({ ready: false, kind: "abstraction", ...extra }),
+    })
+    const f = fake({ build: answer() })
+    const result = await executePerps("candle_perps_setup", {}, cfg, env(), f.fetch)
+    expect(result.isError).toBeUndefined()
+    expect(f.calls.some((c) => c.url.endsWith("/sign"))).toBe(true)
+    expect(f.calls.find((c) => c.url === "https://api.hyperliquid.xyz/exchange")?.body?.action).toEqual(SWITCH)
+
+    for (const [mode, bad] of [
+      ["default", answer({ type: "agentSetAbstraction", abstraction: "i" })],
+      ["default", answer({ ...SWITCH, user: BUILDER })],
+      ["default", answer(SWITCH, { approvedFeeTenthsBps: 0 })],
+      ["unifiedAccount", answer(SWITCH, { mode: "unifiedAccount", standardMode: false })],
+    ] as const) {
+      const r = fake({ mode, build: bad })
+      const refused = await executePerps("candle_perps_setup", {}, cfg, env(), r.fetch)
+      expect(JSON.parse(refused.text).error.code).toBe("PERPS_BUILD_REFUSED")
+      expect(r.calls.some((c) => c.url.endsWith("/sign") || c.url.endsWith("/exchange"))).toBe(false)
+    }
   })
 
   test("a dishonest ready answer is refused; an honest one is returned", async () => {

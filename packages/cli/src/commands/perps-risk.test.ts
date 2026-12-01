@@ -246,8 +246,8 @@ describe("candle perps risk (A-8, AC7, AC8)", () => {
     expect(humanText(out)).toContain(humanText("candle perps watch"))
   })
 
-  test("a non-standard account mode is unknown: exit 1 with PERPS_ACCOUNT_MODE, never a level", async () => {
-    const f = await fixture({ mode: "unifiedAccount", liq: ["95.0"] })
+  test("an account mode Candle does not trade is unknown: exit 1 with PERPS_ACCOUNT_MODE, never a level", async () => {
+    const f = await fixture({ mode: "portfolioMargin", liq: ["95.0"] })
     expect(await run(["perps", "risk", "--json"], f.deps)).toBe(1)
     const envelope = JSON.parse(f.stdout.text)
     expect(envelope.code).toBe("PERPS_ACCOUNT_MODE")

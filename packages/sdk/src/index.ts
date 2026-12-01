@@ -173,6 +173,7 @@ export type {
   PerpsStreamWebSocket,
   PerpsTransferBuildRequest,
   PerpsTransferStatus,
+  PerpsUnifiedPending,
   PerpsWalletRef,
   PerpsWithdrawalSweep,
   PerpsWithdrawalSweepStatus,

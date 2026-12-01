@@ -1582,7 +1582,8 @@ var HYPERLIQUID_ALLOWED_ACTION_TYPES = [
   "modify",
   "updateLeverage",
   "updateIsolatedMargin",
-  "scheduleCancel"
+  "scheduleCancel",
+  "agentSetAbstraction"
 ];
 var HYPERLIQUID_EXCHANGE_URLS = {
   mainnet: "https://api.hyperliquid.xyz/exchange",
@@ -1789,7 +1790,7 @@ async function hyperliquidAccountMode(fetcher, network, address2) {
 }
 function perpsSetupStatusProblem(status, expect) {
   if (!HYPERLIQUID_STANDARD_ACCOUNT_MODES.includes(expect.mode) && expect.mode !== "unifiedAccount")
-    return `the account is in ${expect.mode} mode on Hyperliquid; Candle trades only a standard account`;
+    return `the account is in ${expect.mode} mode on Hyperliquid; Candle trades a unified account (or a standard one setup has not switched yet)`;
   if (status.network !== expect.network)
     return `the setup answer is for ${String(status.network)}`;
   if (typeof status.address !== "string" || status.address.toLowerCase() !== expect.address.toLowerCase())
@@ -1802,6 +1803,12 @@ function perpsSetupStatusProblem(status, expect) {
     return "the setup answer names a builder that is not Candle's";
   if (status.ready === true && (typeof status.approvedFeeTenthsBps !== "number" || status.approvedFeeTenthsBps < HYPERLIQUID_MAX_BUILDER_FEE_TENTHS_BPS))
     return "the setup answer reports ready without Candle's builder approval";
+  if (status.ready !== true && status.action?.type === "agentSetAbstraction") {
+    if (!HYPERLIQUID_STANDARD_ACCOUNT_MODES.includes(expect.mode))
+      return "the setup answer switches an account that is not in standard mode";
+    if (typeof status.approvedFeeTenthsBps !== "number" || status.approvedFeeTenthsBps < HYPERLIQUID_MAX_BUILDER_FEE_TENTHS_BPS)
+      return "the setup answer switches the account before Candle's builder approval";
+  }
   return null;
 }
 function checkBuilderField(action, builder) {
@@ -1832,7 +1839,8 @@ var ACTION_KEYS = {
   modify: { required: ["type", "oid", "order"], optional: [] },
   updateLeverage: { required: ["type", "asset", "isCross", "leverage"], optional: [] },
   updateIsolatedMargin: { required: ["type", "asset", "isBuy", "ntli"], optional: [] },
-  scheduleCancel: { required: ["type"], optional: ["time"] }
+  scheduleCancel: { required: ["type"], optional: ["time"] },
+  agentSetAbstraction: { required: ["type", "abstraction"], optional: [] }
 };
 function exactKeys(value, required, optional = []) {
   if (!value || typeof value !== "object" || Array.isArray(value))
@@ -1846,6 +1854,8 @@ function actionShapeProblem(action) {
     return null;
   if (!exactKeys(action, shape.required, shape.optional))
     return `the ${String(action.type)} action carries unexpected or missing fields`;
+  if (action.type === "agentSetAbstraction" && action.abstraction !== "u")
+    return "Candle switches an account only to unified";
   if (action.type === "order") {
     if (!["na", "normalTpsl", "positionTpsl"].includes(action.grouping))
       return "unexpected order grouping";
@@ -1948,7 +1958,8 @@ function checkActionIntent(action, opts) {
     tpsl: "order",
     scheduleCancel: "scheduleCancel"
   };
-  if (action.type !== types[method])
+  const setupSwitch = method === "setup" && action.type === "agentSetAbstraction";
+  if (action.type !== types[method] && !setupSwitch)
     return "action type does not match the requested method";
   if (opts.keyReduceOnly === true && method === "open")
     return "this key is reduce-only and an open is not reducing";
@@ -3307,18 +3318,16 @@ function perpsRiskFromLimits(body) {
   if (!reported)
     return {
       thresholds: { ...HYPERLIQUID_RISK_DEFAULTS, source: "defaults (server did not report)" },
-      stored,
-      unifiedAccounts: record.unifiedAccounts === true
+      stored
     };
   const effective = isRecord(record.perpsRiskEffective) ? effectivePerpsRisk(pickSettings(record.perpsRiskEffective)) : effectivePerpsRisk(stored);
   if (perpsRiskProblem(effective) !== null)
     return {
       thresholds: { ...HYPERLIQUID_RISK_DEFAULTS, source: "defaults (server did not report)" },
-      stored,
-      unifiedAccounts: record.unifiedAccounts === true
+      stored
     };
   const source = stored && Object.keys(stored).length > 0 ? "key" : "defaults";
-  return { thresholds: { ...effective, source }, stored, unifiedAccounts: record.unifiedAccounts === true };
+  return { thresholds: { ...effective, source }, stored };
 }
 function pickSettings(raw) {
   const out = {};
@@ -3903,7 +3912,7 @@ async function readPerpsRisk(opts) {
   const earliest = Math.min(...times);
   if (Math.max(...times) - earliest > PERPS_RISK_STALE_MS)
     return unknownRiskReport(identity, opts.thresholds, "PERPS_READ_STALE", earliest, mode.value);
-  if (opts.unifiedAccounts === true && mode.value === HYPERLIQUID_UNIFIED_MODE)
+  if (mode.value === HYPERLIQUID_UNIFIED_MODE)
     return readUnifiedPerpsRisk(opts, { state: state.value, market: market.value, mode: mode.value }, times);
   return hyperliquidRiskReport(state.value, market.value, mode.value, opts.thresholds, earliest, identity);
 }
@@ -4110,7 +4119,7 @@ async function watchPerpsRisk(opts) {
       if (mode === undefined || opts.now() - modeAt >= PERPS_WATCH_REFRESH_MS) {
         mode = await readHyperliquidAccountMode(opts.fetcher, opts.network, opts.address, info2);
         modeAt = opts.now();
-        if (opts.unifiedAccounts === true && mode === HYPERLIQUID_UNIFIED_MODE)
+        if (mode === HYPERLIQUID_UNIFIED_MODE)
           dexCollaterals = await readHyperliquidDexCollaterals(opts.fetcher, opts.network, info2);
       }
       report = await readPerpsRisk({
@@ -4119,7 +4128,6 @@ async function watchPerpsRisk(opts) {
         thresholds,
         now: opts.now,
         mode,
-        ...opts.unifiedAccounts === true ? { unifiedAccounts: true } : {},
         ...dexCollaterals ? { dexCollaterals } : {},
         ...info2
       });
@@ -7997,18 +8005,8 @@ class CandleClient {
     const builder = this.perpsBuilder();
     const address2 = await this.perpsWalletAddress(params.walletId);
     const mode = await hyperliquidAccountMode(this.fetchImpl, this.hyperliquidNetwork, address2);
-    if (!HYPERLIQUID_STANDARD_ACCOUNT_MODES.includes(mode)) {
-      let unifiedOn = false;
-      if (mode === "unifiedAccount") {
-        try {
-          unifiedOn = (await this.perpsThresholdsOrDefaults()).unifiedAccounts;
-        } catch {
-          unifiedOn = false;
-        }
-      }
-      if (!unifiedOn)
-        throw new Error(mode === "unifiedAccount" ? "perps: PERPS_ACCOUNT_MODE: this account is in unifiedAccount mode and Candle's unified accounts are off, so setup does not continue. This is not a missing fee approval. Nothing was requested or signed." : `perps: PERPS_ACCOUNT_MODE: the account is in ${mode} mode on Hyperliquid; Candle trades only a standard account. Nothing was requested or signed.`);
-    }
+    if (!HYPERLIQUID_STANDARD_ACCOUNT_MODES.includes(mode) && mode !== "unifiedAccount")
+      throw new Error(`perps: PERPS_ACCOUNT_MODE: the account is in ${mode} mode on Hyperliquid; Candle trades a unified account and does not change from this mode. Switch it back to standard mode on Hyperliquid, then run setup again and it switches the account to unified. Nothing was requested or signed.`);
     const res = await this.requestJson("POST", "/api/v1/agent/perps/setup", { walletId: params.walletId });
     const problem = perpsSetupStatusProblem(res, {
       network: this.hyperliquidNetwork,
@@ -8029,6 +8027,7 @@ class CandleClient {
       builder: res.builder,
       approvedFeeTenthsBps: res.approvedFeeTenthsBps,
       ready: res.ready,
+      ...res.unifiedPending ? { unifiedPending: res.unifiedPending } : {},
       preview: { builderTrust: this.perpsBuilderTrust() }
     };
     if (res.ready)
@@ -8144,7 +8143,7 @@ class CandleClient {
   async perpsPositions(walletId) {
     this.requireKey("perpsPositions()");
     const server = await this.requestJson("GET", `/api/v1/agent/perps/positions?walletId=${encodeURIComponent(walletId)}`);
-    const { effective, unifiedAccounts } = await this.perpsThresholdsOrDefaults();
+    const { effective } = await this.perpsThresholdsOrDefaults();
     const identity2 = { walletId, address: server.address, network: this.hyperliquidNetwork };
     let report;
     try {
@@ -8152,7 +8151,6 @@ class CandleClient {
         ...identity2,
         fetcher: this.fetchImpl,
         thresholds: effective,
-        ...unifiedAccounts ? { unifiedAccounts: true } : {},
         now: Date.now
       });
     } catch {
@@ -8274,8 +8272,8 @@ class CandleClient {
   }
   async getPerpsRisk() {
     this.requireKey("getPerpsRisk()");
-    const { thresholds, stored, unifiedAccounts } = perpsRiskFromLimits(await this.requestJson("GET", "/api/v1/agent/keys/self/limits"));
-    return { perpsRisk: stored, effective: thresholds, unifiedAccounts };
+    const { thresholds, stored } = perpsRiskFromLimits(await this.requestJson("GET", "/api/v1/agent/keys/self/limits"));
+    return { perpsRisk: stored, effective: thresholds };
   }
   async setPerpsRisk(fields) {
     this.requireKey("setPerpsRisk()");
@@ -8292,14 +8290,13 @@ class CandleClient {
   async perpsRisk(params) {
     this.requireKey("perpsRisk()");
     const address2 = params.address ?? await this.perpsWalletAddress(params.walletId);
-    const { effective, unifiedAccounts } = await this.perpsThresholdsOrDefaults();
+    const { effective } = await this.perpsThresholdsOrDefaults();
     return readPerpsRisk({
       fetcher: this.fetchImpl,
       network: this.hyperliquidNetwork,
       walletId: params.walletId,
       address: address2,
       thresholds: effective,
-      ...unifiedAccounts ? { unifiedAccounts: true } : {},
       now: Date.now
     });
   }
@@ -8310,7 +8307,7 @@ class CandleClient {
     if (!Number.isSafeInteger(startTime) || startTime >= now || now - startTime > PERPS_RECENT_MAX_MS)
       throw new Error("perpsAccount(): since must be an epoch-ms time within the last 30 days");
     const address2 = params.address ?? await this.perpsWalletAddress(params.walletId);
-    const { effective, unifiedAccounts } = await this.perpsThresholdsOrDefaults();
+    const { effective } = await this.perpsThresholdsOrDefaults();
     const fetcher = this.fetchImpl;
     const [report, recent] = await Promise.all([
       readPerpsRisk({
@@ -8319,7 +8316,6 @@ class CandleClient {
         walletId: params.walletId,
         address: address2,
         thresholds: effective,
-        ...unifiedAccounts ? { unifiedAccounts: true } : {},
         now: Date.now
       }),
       readPerpsRecent(fetcher, this.hyperliquidNetwork, address2, { startTime, endTime: now })
@@ -8329,17 +8325,12 @@ class CandleClient {
   async watchPerpsRisk(params) {
     this.requireKey("watchPerpsRisk()");
     const address2 = params.address ?? await this.perpsWalletAddress(params.walletId);
-    let unifiedSwitch = false;
-    try {
-      unifiedSwitch = (await this.getPerpsRisk()).unifiedAccounts;
-    } catch {}
     return watchPerpsRisk({
       fetcher: this.fetchImpl,
       network: this.hyperliquidNetwork,
       walletId: params.walletId,
       address: address2,
       thresholds: async () => (await this.getPerpsRisk()).effective,
-      ...unifiedSwitch ? { unifiedAccounts: true } : {},
       ...params.intervalMs !== undefined ? { intervalMs: params.intervalMs } : {},
       ...params.heartbeatMs !== undefined ? { heartbeatMs: params.heartbeatMs } : {},
       ...params.signal ? { signal: params.signal } : {},
@@ -8407,7 +8398,7 @@ class CandleClient {
       return await this.getPerpsRisk();
     } catch {
       const { thresholds, stored } = perpsRiskFromLimits(null);
-      return { perpsRisk: stored, effective: thresholds, unifiedAccounts: false };
+      return { perpsRisk: stored, effective: thresholds };
     }
   }
   async perpsDeposit(params) {
@@ -9053,7 +9044,7 @@ function generateClientLaunchId() {
 function generateClientTradeId() {
   return generateSdkId();
 }
-var SDK_VERSION = "0.6.44";
+var SDK_VERSION = "0.6.45";
 var sdkUpdateWarned = false;
 function noteLatestSdkVersion(value) {
   if (sdkUpdateWarned || !value || !/^\d+\.\d+\.\d+$/.test(value))

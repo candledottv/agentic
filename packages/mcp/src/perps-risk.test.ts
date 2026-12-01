@@ -101,7 +101,7 @@ test("candle_perps_risk: warn is a result, not an error, and is the engine's own
 })
 
 test("candle_perps_risk: an unreadable account mode and a failed read are errors with PERPS_* codes", async () => {
-  const mode = json(await executePerps("candle_perps_risk", {}, cfg, {}, fake({ mode: "unifiedAccount" }).fetch))
+  const mode = json(await executePerps("candle_perps_risk", {}, cfg, {}, fake({ mode: "portfolioMargin" }).fetch))
   expect(mode.error.code).toBe("PERPS_ACCOUNT_MODE")
   expect(mode.report).toMatchObject({ level: "unknown", reason: "PERPS_ACCOUNT_MODE" })
   const down = await executePerps("candle_perps_risk", {}, cfg, {}, fake({ hyperliquidDown: true }).fetch)
@@ -109,15 +109,7 @@ test("candle_perps_risk: an unreadable account mode and a failed read are errors
   expect(json(down).error.code).toBe("PERPS_READ_FAILED")
 })
 
-test("candle_perps_risk (U7): a unified wallet is read through the unified path only while the switch is on", async () => {
-  // The switch off (the limits answer does not report it): today's PERPS_ACCOUNT_MODE refusal.
-  const off = json(await executePerps("candle_perps_risk", {}, cfg, {}, fake({ mode: "unifiedAccount" }).fetch))
-  expect(off.error.code).toBe("PERPS_ACCOUNT_MODE")
-
-  // The switch on: the limits read reports it, and the venue answers the unified reads.
-  const unified = fake({ mode: "unifiedAccount" })
-  const original = unified.fetch
-  void original
+test("candle_perps_risk (U7): a unified wallet is read through the unified path", async () => {
   const calls: Call[] = []
   const fetch = async (url: string, init?: RequestInit) => {
     const body = init?.body ? JSON.parse(String(init.body)) : undefined
@@ -134,12 +126,7 @@ test("candle_perps_risk (U7): a unified wallet is read through the unified path 
       if (body.type === "allPerpMetas") return Response.json([{ universe: [{ name: "BTC" }], collateralToken: 0 }])
     }
     if (url.endsWith("/api/v1/agent/keys/self/limits"))
-      return Response.json({
-        success: true,
-        perpsRisk: null,
-        perpsRiskEffective: HYPERLIQUID_RISK_DEFAULTS,
-        unifiedAccounts: true,
-      })
+      return Response.json({ success: true, perpsRisk: null, perpsRiskEffective: HYPERLIQUID_RISK_DEFAULTS })
     if (url.endsWith("/api/v1/agent/wallets/trading"))
       return Response.json({ page: [{ id: "wallet", chain: "evm", address: ADDRESS, label: "perps" }], scopes: [] })
     throw new Error(`Unexpected ${url}`)

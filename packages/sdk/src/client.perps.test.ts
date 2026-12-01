@@ -317,6 +317,11 @@ describe("perpsSetup", () => {
     const result = await c.perpsSetup({ walletId: WALLET, privyWalletId: PRIVY_WALLET })
     expect(result.ready).toBe(true)
     expect(result.action).toBeUndefined()
+    expect(result.unifiedPending).toBeUndefined()
+    const pending = await client([trading(), abstraction(), json(200, { ...status, unifiedPending: "policy" })])
+    expect((await pending.client.perpsSetup({ walletId: WALLET, privyWalletId: PRIVY_WALLET })).unifiedPending).toBe(
+      "policy",
+    )
     expect(calls.map((call) => call.url)).toEqual([
       "https://api.test/api/v1/agent/wallets/trading",
       "https://api.hyperliquid.xyz/info",
@@ -325,22 +330,8 @@ describe("perpsSetup", () => {
     expect(calls[1]?.body).toEqual({ type: "userAbstraction", user: ADDRESS })
   })
 
-  // Spec 2026-10-17 C, section 5. U7 (BE-3860): a unified wallet is read the same way while the
-  // switch is off — the limits read says so — and admitted only while it is on.
-  const limits = (unifiedAccounts: boolean) =>
-    json(200, {
-      success: true,
-      perpsRisk: null,
-      perpsRiskEffective: {
-        warnDistanceBps: 1500,
-        criticalDistanceBps: 700,
-        warnMarginRatioBps: 6000,
-        criticalMarginRatioBps: 8000,
-        clearBandBps: 200,
-      },
-      unifiedAccounts,
-    })
-
+  // Spec 2026-10-17 C, section 5: unified is Candle's account mode, so a unified wallet continues
+  // setup with no limits read; every other non-standard mode is refused before setup is requested.
   test("an unsupported mode on Hyperliquid is refused before setup is requested", async () => {
     for (const mode of ["portfolioMargin", "dexAbstraction", "unknownNewMode"]) {
       const { client: c, calls } = await client([trading(), abstraction(mode)])
@@ -351,15 +342,7 @@ describe("perpsSetup", () => {
     }
   })
 
-  test("U7: a unified wallet is refused while the switch is off, with the unified wording", async () => {
-    const { client: c, calls } = await client([trading(), abstraction("unifiedAccount"), limits(false)])
-    await expect(c.perpsSetup({ walletId: WALLET, privyWalletId: PRIVY_WALLET })).rejects.toThrow(
-      "unifiedAccount mode and Candle's unified accounts are off",
-    )
-    expect(calls.some((call) => call.url.endsWith("/perps/setup"))).toBe(false)
-  })
-
-  test("U7: a unified wallet continues setup while the switch is on", async () => {
+  test("U7: a unified wallet continues setup", async () => {
     const status = {
       success: true,
       ready: true,
@@ -373,18 +356,12 @@ describe("perpsSetup", () => {
       builder: BUILDER,
       approvedFeeTenthsBps: 100,
     }
-    const { client: c, calls } = await client([
-      trading(),
-      abstraction("unifiedAccount"),
-      limits(true),
-      json(200, status),
-    ])
+    const { client: c, calls } = await client([trading(), abstraction("unifiedAccount"), json(200, status)])
     const result = await c.perpsSetup({ walletId: WALLET, privyWalletId: PRIVY_WALLET })
     expect(result.ready).toBe(true)
     expect(calls.map((call) => call.url)).toEqual([
       "https://api.test/api/v1/agent/wallets/trading",
       "https://api.hyperliquid.xyz/info",
-      "https://api.test/api/v1/agent/keys/self/limits",
       "https://api.test/api/v1/agent/perps/setup",
     ])
   })
@@ -485,6 +462,45 @@ describe("perpsSetup", () => {
     await expect(c2.perpsSetup({ walletId: WALLET, privyWalletId: PRIVY_WALLET })).rejects.toThrow(
       "refused this setup answer",
     )
+  })
+
+  test("U8: an approved standard account signs agentSetAbstraction u; any other switch is refused unsigned", async () => {
+    const SWITCH = { type: "agentSetAbstraction", abstraction: "u" }
+    const answer = (action: Record<string, unknown> = SWITCH, extra: Record<string, unknown> = {}) => ({
+      ...orderBuild(action),
+      kind: "abstraction",
+      ready: false,
+      mode: "default",
+      standardMode: true,
+      accountValue: "12",
+      withdrawable: "12",
+      builder: BUILDER,
+      approvedFeeTenthsBps: 100,
+      ...extra,
+    })
+    const { client: c, calls } = await client([
+      trading(),
+      abstraction(),
+      json(200, answer()),
+      json(200, { success: true, signature: SIGNATURE }),
+      json(200, { status: "ok", response: { type: "default" } }),
+    ])
+    const result = await c.perpsSetup({ walletId: WALLET, privyWalletId: PRIVY_WALLET })
+    expect(result.action?.submitted).toBe(true)
+    expect((calls[4]?.body as { action: unknown }).action).toEqual(SWITCH)
+
+    for (const [mode, bad] of [
+      ["default", answer({ type: "agentSetAbstraction", abstraction: "i" })],
+      ["default", answer({ ...SWITCH, user: OTHER })],
+      ["default", answer(SWITCH, { approvedFeeTenthsBps: 0 })],
+      ["unifiedAccount", answer(SWITCH, { mode: "unifiedAccount", standardMode: false })],
+    ] as const) {
+      const refused = await client([trading(), abstraction(mode), json(200, bad)])
+      await expect(refused.client.perpsSetup({ walletId: WALLET, privyWalletId: PRIVY_WALLET })).rejects.toThrow(
+        /refused/,
+      )
+      expect(refused.calls).toHaveLength(3)
+    }
   })
 })
 

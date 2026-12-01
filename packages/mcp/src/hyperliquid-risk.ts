@@ -120,12 +120,6 @@ export function perpsRiskProblem(t: PerpsRiskThresholds): string | null {
 export function perpsRiskFromLimits(body: unknown): {
   thresholds: PerpsRiskThresholdsReport
   stored: PerpsRiskSettings | null
-  /**
-   * U7 (BE-3860): whether the server's `HYPERLIQUID_UNIFIED_ACCOUNTS` switch is on, as
-   * `GET /keys/self/limits` reports it. Absent (an older API) or false: a unified wallet is
-   * answered exactly as today (`PERPS_ACCOUNT_MODE`).
-   */
-  unifiedAccounts: boolean
 } {
   const record = isRecord(body) ? body : {}
   const reported = "perpsRisk" in record || "perpsRiskEffective" in record
@@ -134,7 +128,6 @@ export function perpsRiskFromLimits(body: unknown): {
     return {
       thresholds: { ...HYPERLIQUID_RISK_DEFAULTS, source: "defaults (server did not report)" },
       stored,
-      unifiedAccounts: record.unifiedAccounts === true,
     }
   const effective = isRecord(record.perpsRiskEffective)
     ? effectivePerpsRisk(pickSettings(record.perpsRiskEffective))
@@ -143,10 +136,9 @@ export function perpsRiskFromLimits(body: unknown): {
     return {
       thresholds: { ...HYPERLIQUID_RISK_DEFAULTS, source: "defaults (server did not report)" },
       stored,
-      unifiedAccounts: record.unifiedAccounts === true,
     }
   const source: PerpsRiskThresholdsSource = stored && Object.keys(stored).length > 0 ? "key" : "defaults"
-  return { thresholds: { ...effective, source }, stored, unifiedAccounts: record.unifiedAccounts === true }
+  return { thresholds: { ...effective, source }, stored }
 }
 
 function pickSettings(raw: Record<string, unknown>): PerpsRiskSettings {
@@ -298,11 +290,9 @@ export const HYPERLIQUID_STANDARD_MODES: readonly string[] = ["default", "disabl
 
 // ── Unified accounts (U7, BE-3860; build map 2026-11-18, sections 3 and 3a) ───────────────────
 //
-// A wallet Hyperliquid reports as `unifiedAccount` is read through the unified rules below, and
-// only while the caller passes `unifiedAccounts: true` — what the server's
-// `HYPERLIQUID_UNIFIED_ACCOUNTS` switch reported with the thresholds. Every other wallet, and every
-// wallet while the switch is off, keeps today's reads and today's `PERPS_ACCOUNT_MODE` answer, so
-// the branch is the wallet's OWN mode and nothing else changes for a standard wallet.
+// A wallet Hyperliquid reports as `unifiedAccount` (Candle's account mode) is read through the
+// unified rules below. A standard wallet setup has not switched yet keeps the per-dex reads: the
+// branch is the wallet's OWN mode and nothing else.
 //
 // What differs for a unified wallet (Hyperliquid docs, "Account abstraction modes"): balances and
 // holds live in `spotClearinghouseState`; positions still come from each dex's own
@@ -910,10 +900,7 @@ export interface PerpsRiskReport {
   /** Null when no level could be computed from the data (`unknown`). */
   account: PerpsAccountLine | null
   positions: PerpsPositionRow[]
-  /**
-   * U7 (BE-3860): present only on a unified wallet's report, read while the server's
-   * `HYPERLIQUID_UNIFIED_ACCOUNTS` switch is on. Standard wallets never carry it.
-   */
+  /** U7 (BE-3860): present only on a unified wallet's report. Standard wallets never carry it. */
   unified?: PerpsUnifiedBlock
   note: string
 }
@@ -1144,12 +1131,6 @@ export interface ReadPerpsRiskOptions extends HyperliquidInfoOptions {
   /** A mode already read (watch reads it every 5 minutes); omitted, it is read with the rest. */
   mode?: string
   /**
-   * U7 (BE-3860): whether the server's `HYPERLIQUID_UNIFIED_ACCOUNTS` switch is on, as
-   * `perpsRiskFromLimits` read it with the thresholds. Only with it true does a wallet whose own
-   * mode is `unifiedAccount` take the unified reads; otherwise it is answered exactly as today.
-   */
-  unifiedAccounts?: boolean
-  /**
    * U7 (BE-3860): the dex list with each dex's collateral token, already read (`perpDexs` +
    * `allPerpMetas`). Given, the unified read skips those two requests: watch refreshes the list on
    * its five-minute metadata cadence instead of every poll, and the one-shot reads leave it unset.
@@ -1163,9 +1144,7 @@ export interface ReadPerpsRiskOptions extends HyperliquidInfoOptions {
  * A failed read throws `HyperliquidReadError`; callers turn it into `PERPS_READ_FAILED`.
  *
  * U7 (BE-3860): the branch is the wallet's own mode. A wallet Hyperliquid reports as
- * `unifiedAccount` takes the unified reads while `unifiedAccounts` is true (the server's switch,
- * read with the thresholds); every other wallet, and every wallet while the switch is off or an
- * older API did not report it, runs the standard rule below unchanged.
+ * `unifiedAccount` takes the unified reads; a standard wallet runs the rule below unchanged.
  */
 export async function readPerpsRisk(opts: ReadPerpsRiskOptions): Promise<PerpsRiskReport> {
   const identity = { walletId: opts.walletId, address: opts.address, network: opts.network }
@@ -1184,14 +1163,14 @@ export async function readPerpsRisk(opts: ReadPerpsRiskOptions): Promise<PerpsRi
   const earliest = Math.min(...times)
   if (Math.max(...times) - earliest > PERPS_RISK_STALE_MS)
     return unknownRiskReport(identity, opts.thresholds, "PERPS_READ_STALE", earliest, mode.value)
-  if (opts.unifiedAccounts === true && mode.value === HYPERLIQUID_UNIFIED_MODE)
+  if (mode.value === HYPERLIQUID_UNIFIED_MODE)
     return readUnifiedPerpsRisk(opts, { state: state.value, market: market.value, mode: mode.value }, times)
   return hyperliquidRiskReport(state.value, market.value, mode.value, opts.thresholds, earliest, identity)
 }
 
 /**
- * U7 (BE-3860): the unified read, for a wallet whose own mode is `unifiedAccount` while the
- * server's switch is on. Beside the three reads every risk read makes, it reads the wallet's spot
+ * U7 (BE-3860): the unified read, for a wallet whose own mode is `unifiedAccount`. Beside the three
+ * reads every risk read makes, it reads the wallet's spot
  * balances, every builder dex's `clearinghouseState` (positions stay per dex, and each dex feeds the
  * unified ratio), and the marks of each dex the wallet holds a position on. The same 30 s staleness
  * rule covers the extra reads. A failed read throws `HyperliquidReadError`, as anywhere else.
@@ -1504,11 +1483,6 @@ export interface WatchPerpsRiskOptions {
   signal?: AbortSignal
   /** Return at the first level change after the first reading, with that level. */
   onceLevelChange?: boolean
-  /**
-   * U7 (BE-3860): the server's `HYPERLIQUID_UNIFIED_ACCOUNTS` switch, as the limits read reported
-   * it when the watch started. Static for the run: the switch is not turned on under a watcher.
-   */
-  unifiedAccounts?: boolean
   onEvent: (event: PerpsWatchEvent) => void | Promise<void>
 }
 
@@ -1567,7 +1541,7 @@ export async function watchPerpsRisk(opts: WatchPerpsRiskOptions): Promise<{ lev
       if (mode === undefined || opts.now() - modeAt >= PERPS_WATCH_REFRESH_MS) {
         mode = await readHyperliquidAccountMode(opts.fetcher, opts.network, opts.address, info)
         modeAt = opts.now()
-        if (opts.unifiedAccounts === true && mode === HYPERLIQUID_UNIFIED_MODE)
+        if (mode === HYPERLIQUID_UNIFIED_MODE)
           dexCollaterals = await readHyperliquidDexCollaterals(opts.fetcher, opts.network, info)
       }
       report = await readPerpsRisk({
@@ -1576,7 +1550,6 @@ export async function watchPerpsRisk(opts: WatchPerpsRiskOptions): Promise<{ lev
         thresholds,
         now: opts.now,
         mode,
-        ...(opts.unifiedAccounts === true ? { unifiedAccounts: true } : {}),
         ...(dexCollaterals ? { dexCollaterals } : {}),
         ...info,
       })

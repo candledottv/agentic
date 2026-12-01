@@ -1,6 +1,6 @@
 export type HyperliquidNetwork = "mainnet" | "testnet";
 /** The L1 action types a Candle build may carry. Anything else is refused before signing. */
-export declare const HYPERLIQUID_ALLOWED_ACTION_TYPES: readonly ["order", "cancel", "modify", "updateLeverage", "updateIsolatedMargin", "scheduleCancel"];
+export declare const HYPERLIQUID_ALLOWED_ACTION_TYPES: readonly ["order", "cancel", "modify", "updateLeverage", "updateIsolatedMargin", "scheduleCancel", "agentSetAbstraction"];
 /** Hyperliquid's `/exchange` endpoint per network. The client never takes this from the server. */
 export declare const HYPERLIQUID_EXCHANGE_URLS: Readonly<Record<HyperliquidNetwork, string>>;
 /** Hyperliquid's public `/info` endpoint per network. */
