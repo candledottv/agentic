@@ -874,6 +874,8 @@ interface MoveOutcome {
   state: "moved" | "already" | "failed" | "not-here" | "would-move"
   code?: string
   message?: string
+  upstreamClass?: string
+  upstreamStatus?: number
   /** The wallet's real owner (F1), for a wallet this machine cannot move. */
   owner?: WalletOwner
 }
@@ -1105,20 +1107,27 @@ async function keysSignerMove(args: string[], ctx: CommandContext): Promise<numb
       used.push(signer)
       if (!json) writeSuccess(deps, "stderr", `  moved ${name(wallet)}\n`.trim())
     } else {
+      const details = errorDetails(relayed)
+      const upstreamClass = typeof details.upstreamClass === "string" ? details.upstreamClass : undefined
+      const upstreamStatus = typeof details.upstreamStatus === "number" ? details.upstreamStatus : undefined
       outcomes.push({
         walletId: wallet.id,
         label: wallet.label ?? null,
         state: "failed",
         code: relayed.code ?? `HTTP ${relayed.status}`,
         message: relayed.message,
+        ...(upstreamClass !== undefined ? { upstreamClass } : {}),
+        ...(upstreamStatus !== undefined ? { upstreamStatus } : {}),
       })
-      if (!json)
+      if (!json) {
+        const suffix = upstreamClass !== undefined ? ` (upstreamClass: ${upstreamClass})` : ""
         notice(
           deps,
           "stderr",
           "danger",
-          `  failed ${name(wallet)}: ${relayed.code ?? relayed.status} ${relayed.message}\n`.trim(),
+          `  failed ${name(wallet)}: ${relayed.code ?? relayed.status} ${relayed.message}${suffix}\n`.trim(),
         )
+      }
     }
   }
 
@@ -1387,7 +1396,13 @@ function reportMove(
         target: report.target,
         moved: count("moved").map((o) => o.walletId),
         already: count("already").map((o) => o.walletId),
-        failed: failed.map(({ walletId, code, message }) => ({ walletId, code, message })),
+        failed: failed.map(({ walletId, code, message, upstreamClass, upstreamStatus }) => ({
+          walletId,
+          code,
+          message,
+          ...(upstreamClass !== undefined ? { upstreamClass } : {}),
+          ...(upstreamStatus !== undefined ? { upstreamStatus } : {}),
+        })),
         notOnThisMachine: notHere.map((o) => o.walletId),
         slots: report.cleanup,
       })}\n`,
@@ -1412,7 +1427,10 @@ function reportMove(
   const lines: string[] = []
   if (failed.length > 0) {
     lines.push(`${plural(failed.length, "wallet")} failed; run the same command again:`)
-    for (const o of failed) lines.push(`  ${o.label ?? o.walletId}: ${o.code} ${o.message ?? ""}`)
+    for (const o of failed) {
+      const suffix = o.upstreamClass !== undefined ? ` (upstreamClass: ${o.upstreamClass})` : ""
+      lines.push(`  ${o.label ?? o.walletId}: ${o.code} ${o.message ?? ""}${suffix}`)
+    }
   }
   if (notHere.length > 0) {
     lines.push(

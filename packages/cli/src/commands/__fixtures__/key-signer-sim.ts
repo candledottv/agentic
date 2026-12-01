@@ -67,6 +67,8 @@ export class SignerSim {
   ownerField = true
   /** Fail the owner relay for these wallet ids (a provider error; nothing changes). */
   failRelay = new Set<string>()
+  /** Custom owner-relay refusals by wallet id, including extra error fields like upstreamClass. */
+  relayFailure = new Map<string, { status: number; code: string; extra?: Record<string, unknown> }>()
   /**
    * BE-4315: the owner confirm (BE-2948) on a rebind commit. `gate-first` is the API before
    * BE-4315: the grant is redeemed (spent) before the owner-signature check, so an unsigned commit
@@ -355,6 +357,8 @@ export class SignerSim {
         }
         if (!key?.active) return refusal(409, "KEY_SIGNER_MISSING")
         if (inner.owner_id !== key.active.quorum) return refusal(403, "KEY_SIGNER_OWNER_INVALID")
+        const customFailure = this.relayFailure.get(wallet.id)
+        if (customFailure !== undefined) return refusal(customFailure.status, customFailure.code, customFailure.extra)
         if (this.failRelay.has(wallet.id)) return refusal(502, "SWAP_FAILED")
         let forwarded = false
         if (wallet.owner !== key.active.quorum) {

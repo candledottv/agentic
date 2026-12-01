@@ -208,7 +208,7 @@ var init_api_key_file = __esm(() => {
 });
 
 // src/version.ts
-var CLI_VERSION = "0.13.59";
+var CLI_VERSION = "0.13.60";
 
 // src/client.ts
 function withCliClientSurface(doFetch) {
@@ -93491,16 +93491,23 @@ async function keysSignerMove(args, ctx) {
         writeSuccess(deps, "stderr", `  moved ${name(wallet3)}
 `.trim());
     } else {
+      const details = errorDetails(relayed);
+      const upstreamClass = typeof details.upstreamClass === "string" ? details.upstreamClass : undefined;
+      const upstreamStatus = typeof details.upstreamStatus === "number" ? details.upstreamStatus : undefined;
       outcomes.push({
         walletId: wallet3.id,
         label: wallet3.label ?? null,
         state: "failed",
         code: relayed.code ?? `HTTP ${relayed.status}`,
-        message: relayed.message
+        message: relayed.message,
+        ...upstreamClass !== undefined ? { upstreamClass } : {},
+        ...upstreamStatus !== undefined ? { upstreamStatus } : {}
       });
-      if (!json)
-        notice(deps, "stderr", "danger", `  failed ${name(wallet3)}: ${relayed.code ?? relayed.status} ${relayed.message}
+      if (!json) {
+        const suffix = upstreamClass !== undefined ? ` (upstreamClass: ${upstreamClass})` : "";
+        notice(deps, "stderr", "danger", `  failed ${name(wallet3)}: ${relayed.code ?? relayed.status} ${relayed.message}${suffix}
 `.trim());
+      }
     }
   }
   const cleanup = await deleteDrainedSlots(ctx, {
@@ -93710,7 +93717,13 @@ function reportMove(ctx, report) {
       target: report.target,
       moved: count2("moved").map((o) => o.walletId),
       already: count2("already").map((o) => o.walletId),
-      failed: failed.map(({ walletId, code, message }) => ({ walletId, code, message })),
+      failed: failed.map(({ walletId, code, message, upstreamClass, upstreamStatus }) => ({
+        walletId,
+        code,
+        message,
+        ...upstreamClass !== undefined ? { upstreamClass } : {},
+        ...upstreamStatus !== undefined ? { upstreamStatus } : {}
+      })),
       notOnThisMachine: notHere.map((o) => o.walletId),
       slots: report.cleanup
     })}
@@ -93730,8 +93743,10 @@ function reportMove(ctx, report) {
   const lines = [];
   if (failed.length > 0) {
     lines.push(`${plural2(failed.length, "wallet")} failed; run the same command again:`);
-    for (const o of failed)
-      lines.push(`  ${o.label ?? o.walletId}: ${o.code} ${o.message ?? ""}`);
+    for (const o of failed) {
+      const suffix = o.upstreamClass !== undefined ? ` (upstreamClass: ${o.upstreamClass})` : "";
+      lines.push(`  ${o.label ?? o.walletId}: ${o.code} ${o.message ?? ""}${suffix}`);
+    }
   }
   if (notHere.length > 0) {
     lines.push(`${plural2(notHere.length, "wallet")} ${notHere.length === 1 ? "is" : "are"} owned by a signer this machine does not hold; run this on the machine that holds it: ${notHere.map((o) => `${o.label ?? o.walletId}${o.owner ? ` (${ownedBy(o.owner)})` : ""}`).join(", ")}`);

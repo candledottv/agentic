@@ -515,6 +515,48 @@ describe("T9: candle keys signer move", () => {
     )
   })
 
+  test("includes upstreamClass and upstreamStatus in failed entries when the relay sends them", async () => {
+    const { sim, active, old, legacy1 } = setup()
+    sim.relayFailure.set("W1", {
+      status: 502,
+      code: "KEY_SIGNER_OWNER_CHANGE_REFUSED",
+      extra: { upstreamStatus: 403, upstreamClass: "unclassified" },
+    })
+    sim.failRelay.add("W2")
+
+    const hJson = machine(sim, { apiKey: true, store: { [walletSignerRef("W1")]: pemToStoredSigner(legacy1.pem) } })
+    await holdSigner(hJson, PREFIX, active, "q-new")
+    await holdSigner(hJson, PREFIX, old, "q-old")
+    expect(await run(["keys", "signer", "move", PREFIX, "--json"], hJson.deps)).toBe(1)
+    const doc = JSON.parse(hJson.stdout.text)
+    expect(doc.failed).toEqual([
+      {
+        walletId: "W1",
+        code: "KEY_SIGNER_OWNER_CHANGE_REFUSED",
+        message: "sim: KEY_SIGNER_OWNER_CHANGE_REFUSED",
+        upstreamClass: "unclassified",
+        upstreamStatus: 403,
+      },
+      {
+        walletId: "W2",
+        code: "SWAP_FAILED",
+        message: "sim: SWAP_FAILED",
+      },
+    ])
+
+    const hHuman = machine(sim, { apiKey: true, store: { [walletSignerRef("W1")]: pemToStoredSigner(legacy1.pem) } })
+    await holdSigner(hHuman, PREFIX, active, "q-new")
+    await holdSigner(hHuman, PREFIX, old, "q-old")
+    expect(await run(["keys", "signer", "move", PREFIX], hHuman.deps)).toBe(1)
+    expect(humanText(hHuman.stderr.text.replace(/\s+/g, " "))).toContain(
+      "KEY_SIGNER_OWNER_CHANGE_REFUSED sim: KEY_SIGNER_OWNER_CHANGE_REFUSED (upstreamClass: unclassified)",
+    )
+    expect(humanText(hHuman.stdout.text.replace(/\s+/g, " "))).toContain(
+      "KEY_SIGNER_OWNER_CHANGE_REFUSED sim: KEY_SIGNER_OWNER_CHANGE_REFUSED (upstreamClass: unclassified)",
+    )
+    expect(humanText(hHuman.stdout.text.replace(/\s+/g, " "))).not.toContain("SWAP_FAILED (upstreamClass:")
+  })
+
   test("a key with no active signer: KEY_SIGNER_MISSING, nothing signed", async () => {
     const sim = new SignerSim(() => 0)
     sim.addKey({ keyPrefix: PREFIX, apiKey: API_KEY })
