@@ -2787,12 +2787,11 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
         "Positions under $1 are not listed (hiddenDust counts them); unpriced counts spot positions with no " +
         "price. kind keeps spot or perp. portfolioValueUsd is the agent's own cash (agentCashUsd, in wallets " +
         "bound only to this agent, never a position row) plus its valued tokens plus each perp's margin and " +
-        "unrealized, never idle USDC; cashStale means balances 30 minutes to 24 hours old. Only while the API " +
-        "has wallet-wide valuation on (off in production today) every valued token in those wallets counts: a " +
-        "spot row with origin held is a token with no tracked purchase (quantity and value, no unrealizedUsd or " +
-        "unrealizedPct, no P&L), tokensValueUsd and perpsValueUsd split the total, and partialReasons names " +
-        "why portfolioPartial is set (tokens_unpriced, wallet_mint_cap, hood_tokens_excluded, perps_partial, " +
-        "hl_spot_unpriced); off, none of these is present. portfolioValueUsd null with portfolioUnavailableReason (or with " +
+        "unrealized, never idle USDC; cashStale means balances 30 minutes to 24 hours old. Every valued token in " +
+        "those wallets counts: a spot row with origin held is a token with no tracked purchase (quantity and value, " +
+        "no unrealizedUsd or unrealizedPct, no P&L), tokensValueUsd and perpsValueUsd split the total, and " +
+        "partialReasons names why portfolioPartial is set (tokens_unpriced, wallet_mint_cap, hood_tokens_excluded, " +
+        "perps_partial, hl_spot_unpriced); none of these is present while the wallet balances are not known. portfolioValueUsd null with portfolioUnavailableReason (or with " +
         "perpsUnavailable, no certified perps snapshot yet) means a part cannot be stated, never a total " +
         "without cash. publishedBuildId is the board generation (the same id on the record, rank and chart); seq is the " +
         "push resume cursor, not that generation. A retained bundle keeps perpsSnapshotId and changes " +
