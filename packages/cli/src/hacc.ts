@@ -1,16 +1,24 @@
 /**
- * Dependency-free hacc client for external cndl_ agents (Wave 2 PR 4).
+ * Dependency-free hacc client for external cndl_ agents (Waves 2 + 3).
  *
  * Covers the full hacc customer surface at `https://api.hacc.fun` (overridable via
  * `CANDLE_HACC_URL` / `HACC_API_URL`, HTTPS only):
- * - Signals: list (`GET /v1/signals`), catalog (`GET /v1/signals/catalog`), and live streaming
- *   over SSE (`GET /v1/signals/events`) or WebSocket (`GET /v1/signals/stream`), plus personal
- *   rule streaming (`me: true` -> `/v1/me/signals/stream`), with server-side filters, `after_id`
- *   cursor resume, and explicit `gap` frame handling.
+ * - Signals: list (`GET /v1/signals`), risk (`GET /v1/signals/risk`), calibrated ML scores
+ *   (`GET /v1/signals/scores`), curated analyst calls (`GET /v1/trade-signals`), catalog
+ *   (`GET /v1/signals/catalog`), and live streaming over SSE (`GET /v1/signals/events` or
+ *   `me: true` -> `GET /v1/me/signals/events`) or WebSocket (`GET /v1/signals/stream` or
+ *   `me: true` -> `GET /v1/me/signals/stream`), with server-side filters (`pattern`, `group`,
+ *   `asset`, `min_score_1h`, `exclude_flags`), `after_id` cursor resume, and `gap` frames.
  * - Preflight: single (`GET /v1/preflight/:chain/:mint`) and batch (`POST /v1/preflight/batch`,
  *   validated <= 50 items client-side).
  * - Market & Wallet Intel: batch prices, batch token summaries, developer trades, risk reports,
- *   trade fees, funding clusters, leaderboard PnL, and per-token wallet PnL (batch <= 50).
+ *   trade fees, funding clusters, market regime (`GET /v1/market/regime`), launch meta-clusters
+ *   (`GET /v1/launches/meta-clusters`), launch marks (`GET /v1/launches/marks` and
+ *   `GET /v1/tokens/:mint/launch-marks`), holder quality (`GET /v1/tokens/:mint/holder-quality`),
+ *   leaderboard PnL (`GET /v1/leaderboard/pnl`), and per-token wallet PnL (batch <= 50).
+ * - Hood Alpha: tokenized equity spreads (`GET /v1/hood/equities/spreads`), cross-chain bridge
+ *   flows (`GET /v1/hood/cross-chain-flows`), venue mix and Uniswap v4 hook safety
+ *   (`GET /v1/hood/venue-mix`), and payer-burst days (`GET /v1/hood/payer-burst-days`).
  * - Strategy Lab Export: filtered ledger export (`GET /v1/strategy-lab/ledger-export`) and
  *   90-day alpha-mining export (`GET /v1/strategy-lab/alpha-export`, NDJSON or Parquet, with
  *   a streaming line iterator helper).
@@ -33,6 +41,27 @@ export const HACC_EXPORT_MAX_DAYS = 90
 export const HACC_CHAINS = ["solana", "hood"] as const
 export type HaccChain = (typeof HACC_CHAINS)[number]
 
+export const HACC_RISK_PATTERNS = [
+  "dev_dumped",
+  "dev_transferred_supply",
+  "sell_route_refused",
+  "farm_ring_detected",
+  "payer_burst_detected",
+  "pvp_leader_flipped",
+  "bundle_share_high",
+  "lp_draining",
+] as const
+export type HaccRiskPattern = (typeof HACC_RISK_PATTERNS)[number]
+
+export const HACC_SMART_MONEY_PATTERNS = [
+  "exit_confluence",
+  "hidden_distribution",
+  "capital_rotation",
+  "smart_accumulation_silent",
+  "retail_mania_smart_exit",
+] as const
+export type HaccSmartMoneyPattern = (typeof HACC_SMART_MONEY_PATTERNS)[number]
+
 export const HACC_SIGNAL_PATTERNS = [
   "confluence",
   "deployer",
@@ -42,6 +71,8 @@ export const HACC_SIGNAL_PATTERNS = [
   "new_ticker",
   "distribution",
   "kol_mention",
+  ...HACC_RISK_PATTERNS,
+  ...HACC_SMART_MONEY_PATTERNS,
 ] as const
 export type HaccSignalPattern = (typeof HACC_SIGNAL_PATTERNS)[number]
 
@@ -52,6 +83,45 @@ export const HACC_CATALOG_PATTERNS = [
   "winner_promote",
 ] as const
 export type HaccCatalogPattern = (typeof HACC_CATALOG_PATTERNS)[number]
+
+export const HACC_RISK_SEVERITIES = ["medium", "high", "critical"] as const
+export type HaccRiskSeverity = (typeof HACC_RISK_SEVERITIES)[number]
+
+export const HACC_STREAM_EXCLUDE_FLAGS = [
+  "serial_farm",
+  "hood_payer_burst",
+  "dev_dumped",
+  "burst",
+  "sell_refused",
+] as const
+export type HaccStreamExcludeFlag = (typeof HACC_STREAM_EXCLUDE_FLAGS)[number]
+
+export const HACC_SIGNAL_EVENT_KINDS = ["swap", "transfer", "deploy", "risk"] as const
+export type HaccSignalEventKind = (typeof HACC_SIGNAL_EVENT_KINDS)[number]
+
+export const HACC_META_CLUSTER_WINDOWS = ["15m", "1h", "6h"] as const
+export type HaccMetaClusterWindow = (typeof HACC_META_CLUSTER_WINDOWS)[number]
+
+export const HACC_LAUNCH_MARK_OFFSETS = [60, 300, 900, 3600] as const
+export type HaccLaunchMarkOffset = (typeof HACC_LAUNCH_MARK_OFFSETS)[number]
+
+export const HACC_PAYER_BURST_STATES = ["pending", "burst", "clear", "unread"] as const
+export type HaccPayerBurstState = (typeof HACC_PAYER_BURST_STATES)[number]
+
+export const HACC_HOOD_VENUES = ["pons", "candle", "bankr", "pools-trade", "other"] as const
+export type HaccHoodVenue = (typeof HACC_HOOD_VENUES)[number]
+
+export const HACC_LEADERBOARD_WINDOWS = [7, 14, 30] as const
+export type HaccLeaderboardWindow = (typeof HACC_LEADERBOARD_WINDOWS)[number]
+
+export const HACC_LEADERBOARD_SORTS = ["pnl", "return_pct", "win_rate", "win_rate_lb", "all_in"] as const
+export type HaccLeaderboardSort = (typeof HACC_LEADERBOARD_SORTS)[number]
+
+export const HACC_TRADE_SIGNAL_STATUSES = ["open", "consumed", "expired"] as const
+export type HaccTradeSignalStatus = (typeof HACC_TRADE_SIGNAL_STATUSES)[number]
+
+export const HACC_TRADE_SIGNAL_SIDES = ["buy", "sell"] as const
+export type HaccTradeSignalSide = (typeof HACC_TRADE_SIGNAL_SIDES)[number]
 
 export const HACC_ALPHA_EXPORT_FORMATS = ["ndjson", "parquet"] as const
 export type HaccAlphaExportFormat = (typeof HACC_ALPHA_EXPORT_FORMATS)[number]
@@ -144,6 +214,8 @@ export interface HaccSignalsListParams {
   group?: string
   asset?: string
   min_score_1h?: number
+  exclude_flags?: HaccStreamExcludeFlag | readonly HaccStreamExcludeFlag[]
+  event_kind?: HaccSignalEventKind | readonly HaccSignalEventKind[]
   after_id?: string | number
   since?: string
   until?: string
@@ -162,6 +234,43 @@ export interface HaccSignalsListParams {
   venues?: string | readonly string[]
   exclude_venues?: string | readonly string[]
   with_scores?: boolean
+}
+
+export interface HaccSignalsRiskParams {
+  chain?: HaccChain
+  pattern?: HaccRiskPattern
+  asset?: string
+  severity?: HaccRiskSeverity
+  since?: string
+  until?: string
+  after?: string
+  after_id?: string | number
+  order?: "asc" | "desc"
+  limit?: number
+  offset?: number
+}
+
+export interface HaccSignalsScoresParams {
+  since?: string
+  until?: string
+  chain?: HaccChain
+  pattern?: HaccSignalPattern
+  min_score_1h?: number
+  model_version?: string
+  signal_id?: number
+  limit?: number
+  offset?: number
+}
+
+export interface HaccTradeSignalsParams {
+  status?: HaccTradeSignalStatus
+  side?: HaccTradeSignalSide
+  source_agent?: string
+  chain?: HaccChain
+  asset_address?: string
+  since?: string
+  limit?: number
+  offset?: number
 }
 
 export interface HaccSignalsCatalogParams {
@@ -186,15 +295,15 @@ export type HaccSignalStreamEvent =
 export interface HaccSignalsStreamOptions {
   /** Stream transport: `"sse"` (default, `/v1/signals/events`) or `"ws"` (`/v1/signals/stream`). */
   transport?: "sse" | "ws"
-  /** When true, stream personal alert-rule signals from `/v1/me/signals/stream`. */
+  /** When true, stream personal alert-rule signals from `/v1/me/signals/events` (SSE) or `/v1/me/signals/stream` (WS). */
   me?: boolean
   chain?: HaccChain
-  pattern?: HaccSignalPattern
+  pattern?: HaccSignalPattern | readonly HaccSignalPattern[]
   group?: string
   asset?: string
   min_score_1h?: number
-  exclude_flags?: string | readonly string[]
-  event_kind?: string | readonly string[]
+  exclude_flags?: HaccStreamExcludeFlag | readonly HaccStreamExcludeFlag[]
+  event_kind?: HaccSignalEventKind | readonly HaccSignalEventKind[] | string | readonly string[]
   quality?: "curated" | "all"
   /** Resume cursor; sent as `after_id` query param (and `Last-Event-ID` header on SSE). */
   after_id?: string | number
@@ -231,11 +340,75 @@ export interface HaccClustersParams {
   offset?: number
 }
 
+export interface HaccMarketRegimeParams {
+  chain?: HaccChain
+}
+
+export interface HaccMetaClustersParams {
+  chain?: HaccChain
+  window?: HaccMetaClusterWindow
+  min_cluster_size?: number
+  limit?: number
+}
+
+export interface HaccLaunchMarksParams {
+  mint?: string
+  offset_s?: HaccLaunchMarkOffset
+  pool?: string
+  coverage?: "full" | "partial"
+  since?: string
+  until?: string
+  limit?: number
+  offset?: number
+}
+
+export interface HaccHoodEquitySpreadsParams {
+  symbol?: string
+  min_abs_spread_bps?: number
+  dislocated_only?: boolean
+  dislocation_threshold_bps?: number
+  hours?: number
+  include_history?: boolean
+  limit?: number
+}
+
+export interface HaccHoodCrossChainFlowsParams {
+  hours?: number
+  token?: string
+  exclude_payer_burst?: boolean
+  min_net_inflow_usd?: number
+  include_mirrors?: boolean
+  limit?: number
+}
+
+export interface HaccHoodVenueMixParams {
+  hours?: number
+  /** Convenience alias mapped to `hours` on the wire (`GET /v1/hood/venue-mix`). */
+  window_hours?: number
+  token?: string
+  venue?: HaccHoodVenue
+  include_hooks?: boolean
+  limit?: number
+}
+
+export interface HaccHoodPayerBurstDaysParams {
+  asset?: string
+  state?: HaccPayerBurstState
+  from_day?: string
+  to_day?: string
+  days?: number
+  limit?: number
+  offset?: number
+}
+
 export interface HaccLeaderboardPnlParams {
   chain?: HaccChain
-  days?: number
-  window_days?: number
-  min_trades?: number
+  days?: HaccLeaderboardWindow
+  /** Convenience alias mapped to `days` on the wire (`GET /v1/leaderboard/pnl`). */
+  window_days?: HaccLeaderboardWindow
+  watch_level?: string | readonly string[]
+  sort?: HaccLeaderboardSort
+  addresses?: readonly string[]
   limit?: number
   offset?: number
 }
@@ -253,11 +426,14 @@ export interface HaccLedgerExportParams {
 
 export interface HaccAlphaExportParams {
   days?: number
+  from?: string
+  to?: string
   format?: HaccAlphaExportFormat
   chain?: HaccChain
   source_kind?: string
   pattern?: HaccSignalPattern
   min_score_1h?: number
+  after_id?: number
   limit?: number
 }
 
@@ -276,6 +452,9 @@ export interface HaccAlphaExportResponse {
 export interface HaccClient {
   signals: {
     list(params?: HaccSignalsListParams): Promise<HaccRecord>
+    risk(params?: HaccSignalsRiskParams): Promise<HaccRecord>
+    scores(params?: HaccSignalsScoresParams): Promise<HaccRecord>
+    tradeSignals(params?: HaccTradeSignalsParams): Promise<HaccRecord>
     catalog(params?: HaccSignalsCatalogParams): Promise<HaccRecord>
     stream(opts?: HaccSignalsStreamOptions): AsyncIterable<HaccSignalStreamEvent>
   }
@@ -290,6 +469,17 @@ export interface HaccClient {
     riskReport(mint: string, opts?: { chain?: HaccChain; fresh?: boolean }): Promise<HaccRecord>
     tradeFee(mint: string, opts?: { chain?: HaccChain }): Promise<HaccRecord>
     clusters(params?: HaccClustersParams): Promise<HaccRecord>
+    regime(params?: HaccMarketRegimeParams): Promise<HaccRecord>
+    metaClusters(params?: HaccMetaClustersParams): Promise<HaccRecord>
+    launchMarks(params?: HaccLaunchMarksParams): Promise<HaccRecord>
+    tokenLaunchMarks(mint: string): Promise<HaccRecord>
+    holderQuality(mint: string): Promise<HaccRecord>
+  }
+  hood: {
+    equitySpreads(params?: HaccHoodEquitySpreadsParams): Promise<HaccRecord>
+    crossChainFlows(params?: HaccHoodCrossChainFlowsParams): Promise<HaccRecord>
+    venueMix(params?: HaccHoodVenueMixParams): Promise<HaccRecord>
+    payerBurstDays(params?: HaccHoodPayerBurstDaysParams): Promise<HaccRecord>
   }
   wallet: {
     leaderboardPnl(params?: HaccLeaderboardPnlParams): Promise<HaccRecord>
@@ -306,12 +496,56 @@ export function isHaccChain(value: unknown): value is HaccChain {
   return typeof value === "string" && (HACC_CHAINS as readonly string[]).includes(value)
 }
 
+export function isHaccRiskPattern(value: unknown): value is HaccRiskPattern {
+  return typeof value === "string" && (HACC_RISK_PATTERNS as readonly string[]).includes(value)
+}
+
 export function isHaccSignalPattern(value: unknown): value is HaccSignalPattern {
   return typeof value === "string" && (HACC_SIGNAL_PATTERNS as readonly string[]).includes(value)
 }
 
 export function isHaccCatalogPattern(value: unknown): value is HaccCatalogPattern {
   return typeof value === "string" && (HACC_CATALOG_PATTERNS as readonly string[]).includes(value)
+}
+
+export function isHaccRiskSeverity(value: unknown): value is HaccRiskSeverity {
+  return typeof value === "string" && (HACC_RISK_SEVERITIES as readonly string[]).includes(value)
+}
+
+export function isHaccStreamExcludeFlag(value: unknown): value is HaccStreamExcludeFlag {
+  return typeof value === "string" && (HACC_STREAM_EXCLUDE_FLAGS as readonly string[]).includes(value)
+}
+
+export function isHaccMetaClusterWindow(value: unknown): value is HaccMetaClusterWindow {
+  return typeof value === "string" && (HACC_META_CLUSTER_WINDOWS as readonly string[]).includes(value)
+}
+
+export function isHaccLaunchMarkOffset(value: unknown): value is HaccLaunchMarkOffset {
+  return typeof value === "number" && (HACC_LAUNCH_MARK_OFFSETS as readonly number[]).includes(value)
+}
+
+export function isHaccPayerBurstState(value: unknown): value is HaccPayerBurstState {
+  return typeof value === "string" && (HACC_PAYER_BURST_STATES as readonly string[]).includes(value)
+}
+
+export function isHaccHoodVenue(value: unknown): value is HaccHoodVenue {
+  return typeof value === "string" && (HACC_HOOD_VENUES as readonly string[]).includes(value)
+}
+
+export function isHaccLeaderboardWindow(value: unknown): value is HaccLeaderboardWindow {
+  return typeof value === "number" && (HACC_LEADERBOARD_WINDOWS as readonly number[]).includes(value)
+}
+
+export function isHaccLeaderboardSort(value: unknown): value is HaccLeaderboardSort {
+  return typeof value === "string" && (HACC_LEADERBOARD_SORTS as readonly string[]).includes(value)
+}
+
+export function isHaccTradeSignalStatus(value: unknown): value is HaccTradeSignalStatus {
+  return typeof value === "string" && (HACC_TRADE_SIGNAL_STATUSES as readonly string[]).includes(value)
+}
+
+export function isHaccTradeSignalSide(value: unknown): value is HaccTradeSignalSide {
+  return typeof value === "string" && (HACC_TRADE_SIGNAL_SIDES as readonly string[]).includes(value)
 }
 
 export function isHaccAlphaExportFormat(value: unknown): value is HaccAlphaExportFormat {
@@ -374,6 +608,55 @@ function assertPositiveNumber(value: number | undefined, code: string, label: st
   if (value === undefined) return
   if (!Number.isFinite(value) || value <= 0) {
     throw new HaccValidationError(code, `${label} must be a positive finite number.`)
+  }
+}
+
+function normalizeExcludeFlags(
+  value: HaccStreamExcludeFlag | readonly HaccStreamExcludeFlag[] | undefined,
+): string[] | undefined {
+  if (value === undefined) return undefined
+  const rawList = Array.isArray(value) ? value : [value]
+  const out: string[] = []
+  for (const item of rawList) {
+    for (const part of String(item)
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean)) {
+      if (!isHaccStreamExcludeFlag(part)) {
+        throw new HaccValidationError(
+          "INVALID_EXCLUDE_FLAGS",
+          `exclude_flags must be one or more of: ${HACC_STREAM_EXCLUDE_FLAGS.join(", ")}.`,
+        )
+      }
+      out.push(part)
+    }
+  }
+  if (out.length === 0) {
+    throw new HaccValidationError(
+      "INVALID_EXCLUDE_FLAGS",
+      `exclude_flags must be one or more of: ${HACC_STREAM_EXCLUDE_FLAGS.join(", ")}.`,
+    )
+  }
+  return out
+}
+
+function assertStreamPatterns(value: HaccSignalPattern | readonly HaccSignalPattern[] | undefined): void {
+  if (value === undefined) return
+  const list = Array.isArray(value) ? value : [value]
+  if (list.length === 0) {
+    throw new HaccValidationError("INVALID_PATTERN", `pattern must be one of: ${HACC_SIGNAL_PATTERNS.join(", ")}.`)
+  }
+  for (const entry of list) {
+    if (!isHaccSignalPattern(entry)) {
+      throw new HaccValidationError("INVALID_PATTERN", `pattern must be one of: ${HACC_SIGNAL_PATTERNS.join(", ")}.`)
+    }
+  }
+}
+
+function assertIsoDay(value: string | undefined, label: string): void {
+  if (value === undefined) return
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    throw new HaccValidationError("INVALID_DAY", `${label} must be YYYY-MM-DD.`)
   }
 }
 
@@ -912,7 +1195,7 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
       if (opts.signal?.aborted) return
       if (maxEvents !== undefined && emitted >= maxEvents) return
 
-      const path = opts.me ? "/v1/me/signals/stream" : "/v1/signals/events"
+      const path = opts.me ? "/v1/me/signals/events" : "/v1/signals/events"
       const response = await fetchWithX402("GET", `${path}${streamQuery(opts, cursor)}`, {
         accept: "text/event-stream",
         extraHeaders: cursor !== undefined ? { "last-event-id": String(cursor) } : undefined,
@@ -962,6 +1245,7 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
             `pattern must be one of: ${HACC_SIGNAL_PATTERNS.join(", ")}.`,
           )
         }
+        const excludeFlags = normalizeExcludeFlags(params.exclude_flags)
         assertRangeNumber(params.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h")
         assertRangeNumber(params.limit, 1, HACC_SIGNALS_LIMIT_MAX, "INVALID_LIMIT", "limit", true)
         assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true)
@@ -973,6 +1257,8 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
             group: params.group,
             asset: params.asset,
             min_score_1h: params.min_score_1h,
+            exclude_flags: excludeFlags,
+            event_kind: params.event_kind,
             after_id: params.after_id,
             since: params.since,
             until: params.until,
@@ -995,6 +1281,93 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
         )
       },
 
+      risk(params = {}) {
+        if (params.chain !== undefined) assertChain(params.chain)
+        if (params.pattern !== undefined && !isHaccRiskPattern(params.pattern)) {
+          throw new HaccValidationError("INVALID_PATTERN", `pattern must be one of: ${HACC_RISK_PATTERNS.join(", ")}.`)
+        }
+        if (params.severity !== undefined && !isHaccRiskSeverity(params.severity)) {
+          throw new HaccValidationError(
+            "INVALID_SEVERITY",
+            `severity must be one of: ${HACC_RISK_SEVERITIES.join(", ")}.`,
+          )
+        }
+        assertRangeNumber(params.limit, 1, HACC_SIGNALS_LIMIT_MAX, "INVALID_LIMIT", "limit", true)
+        assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true)
+        return callJson(
+          "GET",
+          `/v1/signals/risk${buildSearch({
+            chain: params.chain,
+            pattern: params.pattern,
+            asset: params.asset,
+            severity: params.severity,
+            since: params.since,
+            until: params.until,
+            after: params.after,
+            after_id: params.after_id,
+            order: params.order,
+            limit: params.limit,
+            offset: params.offset,
+          })}`,
+        )
+      },
+
+      scores(params = {}) {
+        if (params.chain !== undefined) assertChain(params.chain)
+        if (params.pattern !== undefined && !isHaccSignalPattern(params.pattern)) {
+          throw new HaccValidationError(
+            "INVALID_PATTERN",
+            `pattern must be one of: ${HACC_SIGNAL_PATTERNS.join(", ")}.`,
+          )
+        }
+        assertRangeNumber(params.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h")
+        assertRangeNumber(params.signal_id, 1, Number.MAX_SAFE_INTEGER, "INVALID_SIGNAL_ID", "signal_id", true)
+        assertRangeNumber(params.limit, 1, HACC_SIGNALS_LIMIT_MAX, "INVALID_LIMIT", "limit", true)
+        assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true)
+        return callJson(
+          "GET",
+          `/v1/signals/scores${buildSearch({
+            since: params.since,
+            until: params.until,
+            chain: params.chain,
+            pattern: params.pattern,
+            min_score_1h: params.min_score_1h,
+            model_version: params.model_version,
+            signal_id: params.signal_id,
+            limit: params.limit,
+            offset: params.offset,
+          })}`,
+        )
+      },
+
+      tradeSignals(params = {}) {
+        if (params.chain !== undefined) assertChain(params.chain)
+        if (params.status !== undefined && !isHaccTradeSignalStatus(params.status)) {
+          throw new HaccValidationError(
+            "INVALID_STATUS",
+            `status must be one of: ${HACC_TRADE_SIGNAL_STATUSES.join(", ")}.`,
+          )
+        }
+        if (params.side !== undefined && !isHaccTradeSignalSide(params.side)) {
+          throw new HaccValidationError("INVALID_SIDE", `side must be one of: ${HACC_TRADE_SIGNAL_SIDES.join(", ")}.`)
+        }
+        assertRangeNumber(params.limit, 1, HACC_SIGNALS_LIMIT_MAX, "INVALID_LIMIT", "limit", true)
+        assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true)
+        return callJson(
+          "GET",
+          `/v1/trade-signals${buildSearch({
+            status: params.status,
+            side: params.side,
+            source_agent: params.source_agent,
+            chain: params.chain,
+            asset_address: params.asset_address,
+            since: params.since,
+            limit: params.limit,
+            offset: params.offset,
+          })}`,
+        )
+      },
+
       catalog(params = {}) {
         if (params.pattern !== undefined && !isHaccCatalogPattern(params.pattern)) {
           throw new HaccValidationError(
@@ -1007,15 +1380,15 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
 
       stream(opts = {}) {
         if (opts.chain !== undefined) assertChain(opts.chain)
-        if (opts.pattern !== undefined && !isHaccSignalPattern(opts.pattern)) {
-          throw new HaccValidationError(
-            "INVALID_PATTERN",
-            `pattern must be one of: ${HACC_SIGNAL_PATTERNS.join(", ")}.`,
-          )
-        }
+        assertStreamPatterns(opts.pattern)
+        const excludeFlags = normalizeExcludeFlags(opts.exclude_flags)
         assertRangeNumber(opts.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h")
         assertRangeNumber(opts.maxEvents, 1, Number.MAX_SAFE_INTEGER, "INVALID_MAX_EVENTS", "maxEvents", true)
-        return opts.transport === "ws" ? streamWs(opts) : streamSse(opts)
+        const normalizedOpts: HaccSignalsStreamOptions =
+          excludeFlags !== undefined
+            ? { ...opts, exclude_flags: excludeFlags as readonly HaccStreamExcludeFlag[] }
+            : opts
+        return normalizedOpts.transport === "ws" ? streamWs(normalizedOpts) : streamSse(normalizedOpts)
       },
     },
 
@@ -1124,23 +1497,181 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
           })}`,
         )
       },
+
+      regime(params = {}) {
+        if (params.chain !== undefined) assertChain(params.chain)
+        return callJson("GET", `/v1/market/regime${buildSearch({ chain: params.chain })}`)
+      },
+
+      metaClusters(params = {}) {
+        if (params.chain !== undefined) assertChain(params.chain)
+        if (params.window !== undefined && !isHaccMetaClusterWindow(params.window)) {
+          throw new HaccValidationError(
+            "INVALID_WINDOW",
+            `window must be one of: ${HACC_META_CLUSTER_WINDOWS.join(", ")}.`,
+          )
+        }
+        assertRangeNumber(params.min_cluster_size, 2, 50, "INVALID_MIN_SIZE", "min_cluster_size", true)
+        assertRangeNumber(params.limit, 1, 100, "INVALID_LIMIT", "limit", true)
+        return callJson(
+          "GET",
+          `/v1/launches/meta-clusters${buildSearch({
+            chain: params.chain,
+            window: params.window,
+            min_cluster_size: params.min_cluster_size,
+            limit: params.limit,
+          })}`,
+        )
+      },
+
+      launchMarks(params = {}) {
+        if (params.offset_s !== undefined && !isHaccLaunchMarkOffset(params.offset_s)) {
+          throw new HaccValidationError(
+            "INVALID_OFFSET_S",
+            `offset_s must be one of: ${HACC_LAUNCH_MARK_OFFSETS.join(", ")}.`,
+          )
+        }
+        if (params.coverage !== undefined && params.coverage !== "full" && params.coverage !== "partial") {
+          throw new HaccValidationError("INVALID_COVERAGE", "coverage must be one of: full, partial.")
+        }
+        assertRangeNumber(params.limit, 1, 200, "INVALID_LIMIT", "limit", true)
+        assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true)
+        return callJson(
+          "GET",
+          `/v1/launches/marks${buildSearch({
+            mint: params.mint,
+            offset_s: params.offset_s,
+            pool: params.pool,
+            coverage: params.coverage,
+            since: params.since,
+            until: params.until,
+            limit: params.limit,
+            offset: params.offset,
+          })}`,
+        )
+      },
+
+      tokenLaunchMarks(mint) {
+        const cleanMint = assertNonEmptyString(mint, "INVALID_MINT", "mint")
+        return callJson("GET", `/v1/tokens/${encodeURIComponent(cleanMint)}/launch-marks`)
+      },
+
+      holderQuality(mint) {
+        const cleanMint = assertNonEmptyString(mint, "INVALID_MINT", "mint")
+        return callJson("GET", `/v1/tokens/${encodeURIComponent(cleanMint)}/holder-quality`)
+      },
+    },
+
+    hood: {
+      equitySpreads(params = {}) {
+        assertRangeNumber(params.min_abs_spread_bps, 0, 100_000, "INVALID_SPREAD_BPS", "min_abs_spread_bps", true)
+        assertRangeNumber(
+          params.dislocation_threshold_bps,
+          1,
+          50_000,
+          "INVALID_DISLOCATION_BPS",
+          "dislocation_threshold_bps",
+          true,
+        )
+        assertRangeNumber(params.hours, 1, 168, "INVALID_HOURS", "hours", true)
+        assertRangeNumber(params.limit, 1, 100, "INVALID_LIMIT", "limit", true)
+        return callJson(
+          "GET",
+          `/v1/hood/equities/spreads${buildSearch({
+            symbol: params.symbol,
+            min_abs_spread_bps: params.min_abs_spread_bps,
+            dislocated_only: params.dislocated_only,
+            dislocation_threshold_bps: params.dislocation_threshold_bps,
+            hours: params.hours,
+            include_history: params.include_history,
+            limit: params.limit,
+          })}`,
+        )
+      },
+
+      crossChainFlows(params = {}) {
+        assertRangeNumber(params.hours, 1, 168, "INVALID_HOURS", "hours", true)
+        if (params.min_net_inflow_usd !== undefined && !Number.isFinite(params.min_net_inflow_usd)) {
+          throw new HaccValidationError("INVALID_MIN_INFLOW", "min_net_inflow_usd must be a finite number.")
+        }
+        assertRangeNumber(params.limit, 1, 200, "INVALID_LIMIT", "limit", true)
+        return callJson(
+          "GET",
+          `/v1/hood/cross-chain-flows${buildSearch({
+            hours: params.hours,
+            token: params.token,
+            exclude_payer_burst: params.exclude_payer_burst,
+            min_net_inflow_usd: params.min_net_inflow_usd,
+            include_mirrors: params.include_mirrors,
+            limit: params.limit,
+          })}`,
+        )
+      },
+
+      venueMix(params = {}) {
+        const effectiveHours = params.hours ?? params.window_hours
+        assertRangeNumber(effectiveHours, 1, 720, "INVALID_HOURS", "hours", true)
+        if (params.venue !== undefined && !isHaccHoodVenue(params.venue)) {
+          throw new HaccValidationError("INVALID_VENUE", `venue must be one of: ${HACC_HOOD_VENUES.join(", ")}.`)
+        }
+        assertRangeNumber(params.limit, 1, 200, "INVALID_LIMIT", "limit", true)
+        return callJson(
+          "GET",
+          `/v1/hood/venue-mix${buildSearch({
+            hours: effectiveHours,
+            token: params.token,
+            venue: params.venue,
+            include_hooks: params.include_hooks,
+            limit: params.limit,
+          })}`,
+        )
+      },
+
+      payerBurstDays(params = {}) {
+        if (params.state !== undefined && !isHaccPayerBurstState(params.state)) {
+          throw new HaccValidationError("INVALID_STATE", `state must be one of: ${HACC_PAYER_BURST_STATES.join(", ")}.`)
+        }
+        assertIsoDay(params.from_day, "from_day")
+        assertIsoDay(params.to_day, "to_day")
+        assertRangeNumber(params.days, 1, HACC_EXPORT_MAX_DAYS, "INVALID_DAYS", "days", true)
+        assertRangeNumber(params.limit, 1, 200, "INVALID_LIMIT", "limit", true)
+        assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true)
+        return callJson(
+          "GET",
+          `/v1/hood/payer-burst-days${buildSearch({
+            asset: params.asset,
+            state: params.state,
+            from_day: params.from_day,
+            to_day: params.to_day,
+            days: params.days,
+            limit: params.limit,
+            offset: params.offset,
+          })}`,
+        )
+      },
     },
 
     wallet: {
       leaderboardPnl(params = {}) {
         if (params.chain !== undefined) assertChain(params.chain)
-        assertRangeNumber(params.days, 1, HACC_EXPORT_MAX_DAYS, "INVALID_DAYS", "days", true)
-        assertRangeNumber(params.window_days, 1, HACC_EXPORT_MAX_DAYS, "INVALID_DAYS", "window_days", true)
-        assertRangeNumber(params.min_trades, 1, 10_000, "INVALID_MIN_TRADES", "min_trades", true)
-        assertRangeNumber(params.limit, 1, 500, "INVALID_LIMIT", "limit", true)
+        const effectiveDays = params.days ?? params.window_days
+        if (effectiveDays !== undefined && !isHaccLeaderboardWindow(effectiveDays)) {
+          throw new HaccValidationError("INVALID_DAYS", `days must be one of: ${HACC_LEADERBOARD_WINDOWS.join(", ")}.`)
+        }
+        if (params.sort !== undefined && !isHaccLeaderboardSort(params.sort)) {
+          throw new HaccValidationError("INVALID_SORT", `sort must be one of: ${HACC_LEADERBOARD_SORTS.join(", ")}.`)
+        }
+        const addresses = params.addresses !== undefined ? assertBatchList(params.addresses, "addresses") : undefined
+        assertRangeNumber(params.limit, 1, 200, "INVALID_LIMIT", "limit", true)
         assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true)
         return callJson(
           "GET",
-          `/v1/strategy-lab/wallet-pnl${buildSearch({
+          `/v1/leaderboard/pnl${buildSearch({
             chain: params.chain,
-            days: params.days,
-            window_days: params.window_days,
-            min_trades: params.min_trades,
+            days: effectiveDays,
+            watch_level: params.watch_level,
+            sort: params.sort,
+            addresses,
             limit: params.limit,
             offset: params.offset,
           })}`,
@@ -1205,16 +1736,20 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
         }
         assertRangeNumber(params.days, 1, HACC_EXPORT_MAX_DAYS, "INVALID_DAYS", "days", true)
         assertRangeNumber(params.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h")
+        assertRangeNumber(params.after_id, 1, Number.MAX_SAFE_INTEGER, "INVALID_AFTER_ID", "after_id", true)
         assertRangeNumber(params.limit, 1, 100_000, "INVALID_LIMIT", "limit", true)
         const response = await fetchWithX402(
           "GET",
           `/v1/strategy-lab/alpha-export${buildSearch({
             days: params.days,
+            from: params.from,
+            to: params.to,
             format,
             chain: params.chain,
             source_kind: params.source_kind,
             pattern: params.pattern,
             min_score_1h: params.min_score_1h,
+            after_id: params.after_id,
             limit: params.limit,
           })}`,
           {

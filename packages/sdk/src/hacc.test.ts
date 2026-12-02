@@ -2,6 +2,9 @@ import { describe, expect, test } from "bun:test"
 import {
   createHaccClient,
   HACC_BATCH_MAX,
+  HACC_RISK_PATTERNS,
+  HACC_SIGNAL_PATTERNS,
+  HACC_SMART_MONEY_PATTERNS,
   HaccApiError,
   type HaccSignalStreamEvent,
   HaccValidationError,
@@ -139,7 +142,7 @@ describe("createHaccClient: URL validation, auth and core endpoints", () => {
       "GET /v1/tokens/MintA/risk-report?fresh=true",
       "GET /v1/tokens/MintA/trade-fee",
       "GET /v1/discovery/clusters?chain=solana&min_size=3&limit=20",
-      "GET /v1/strategy-lab/wallet-pnl?chain=hood&days=14&limit=50",
+      "GET /v1/leaderboard/pnl?chain=hood&days=14&limit=50",
       "GET /v1/market/token/MintA/wallet-pnl?chain=solana&wallets=Wallet1%2CWallet2",
       "GET /v1/strategy-lab/ledger-export?days=14&limit=200&chain=solana&source_kind=pattern&pattern=confluence&min_score_1h=0.6",
     ])
@@ -470,5 +473,160 @@ describe("createHaccClient: alpha-export streaming NDJSON and Parquet bytes", ()
     expect(err.status).toBe(403)
     expect(err.code).toBe("plan_required")
     expect(err.message).toContain("Pro or Max")
+  })
+})
+
+describe("createHaccClient: Wave 2 + Wave 3 signals, market, Hood alpha and validation", () => {
+  test("all 21 signal patterns (8 core + 8 risk + 5 smart-money/divergence) are accepted", async () => {
+    expect(HACC_RISK_PATTERNS).toHaveLength(8)
+    expect(HACC_SMART_MONEY_PATTERNS).toHaveLength(5)
+    expect(HACC_SIGNAL_PATTERNS).toHaveLength(21)
+
+    const seen: string[] = []
+    const client = createHaccClient({
+      apiKey: KEY,
+      fetch: asFetch(async (input) => {
+        const u = new URL(String(input))
+        seen.push(`${u.pathname}${u.search}`)
+        return Response.json({ ok: true })
+      }),
+    })
+
+    for (const pattern of [...HACC_RISK_PATTERNS, ...HACC_SMART_MONEY_PATTERNS]) {
+      await client.signals.list({ chain: "solana", pattern, exclude_flags: ["serial_farm", "hood_payer_burst"] })
+    }
+    expect(seen).toHaveLength(13)
+    expect(seen[0]).toBe("/v1/signals?chain=solana&pattern=dev_dumped&exclude_flags=serial_farm%2Chood_payer_burst")
+    expect(seen[12]).toBe(
+      "/v1/signals?chain=solana&pattern=retail_mania_smart_exit&exclude_flags=serial_farm%2Chood_payer_burst",
+    )
+  })
+
+  test("Wave 2 + Wave 3 routes map verbatim to wallet-track OpenAPI paths and strict query params", async () => {
+    const seen: string[] = []
+    const client = createHaccClient({
+      apiKey: KEY,
+      fetch: asFetch(async (input, init) => {
+        const u = new URL(String(input))
+        seen.push(`${init?.method ?? "GET"} ${u.pathname}${u.search}`)
+        return Response.json({ ok: true })
+      }),
+    })
+
+    await client.signals.risk({
+      chain: "solana",
+      pattern: "dev_dumped",
+      asset: "MintA",
+      severity: "critical",
+      after_id: 42,
+      limit: 25,
+    })
+    await client.signals.scores({
+      chain: "solana",
+      pattern: "exit_confluence",
+      min_score_1h: 0.7,
+      signal_id: 99,
+      limit: 10,
+    })
+    await client.signals.tradeSignals({
+      status: "open",
+      side: "buy",
+      chain: "solana",
+      source_agent: "signal-analyst",
+      limit: 20,
+    })
+    await client.market.regime({ chain: "hood" })
+    await client.market.metaClusters({ chain: "solana", window: "1h", min_cluster_size: 3, limit: 15 })
+    await client.market.launchMarks({ mint: "MintA", offset_s: 300, coverage: "full", limit: 10 })
+    await client.market.tokenLaunchMarks("MintA")
+    await client.market.holderQuality("MintA")
+    await client.hood.equitySpreads({
+      symbol: "NVDA",
+      dislocated_only: true,
+      hours: 24,
+      include_history: true,
+      limit: 10,
+    })
+    await client.hood.crossChainFlows({ hours: 48, exclude_payer_burst: false, limit: 25 })
+    await client.hood.venueMix({ window_hours: 12, venue: "candle", include_hooks: true, limit: 30 })
+    await client.hood.payerBurstDays({ asset: "0xabc", state: "burst", days: 7, limit: 20 })
+    await client.wallet.leaderboardPnl({
+      chain: "solana",
+      days: 30,
+      sort: "win_rate_lb",
+      addresses: ["W1", "W2"],
+      limit: 50,
+    })
+
+    expect(seen).toEqual([
+      "GET /v1/signals/risk?chain=solana&pattern=dev_dumped&asset=MintA&severity=critical&after_id=42&limit=25",
+      "GET /v1/signals/scores?chain=solana&pattern=exit_confluence&min_score_1h=0.7&signal_id=99&limit=10",
+      "GET /v1/trade-signals?status=open&side=buy&source_agent=signal-analyst&chain=solana&limit=20",
+      "GET /v1/market/regime?chain=hood",
+      "GET /v1/launches/meta-clusters?chain=solana&window=1h&min_cluster_size=3&limit=15",
+      "GET /v1/launches/marks?mint=MintA&offset_s=300&coverage=full&limit=10",
+      "GET /v1/tokens/MintA/launch-marks",
+      "GET /v1/tokens/MintA/holder-quality",
+      "GET /v1/hood/equities/spreads?symbol=NVDA&dislocated_only=true&hours=24&include_history=true&limit=10",
+      "GET /v1/hood/cross-chain-flows?hours=48&exclude_payer_burst=false&limit=25",
+      "GET /v1/hood/venue-mix?hours=12&venue=candle&include_hooks=true&limit=30",
+      "GET /v1/hood/payer-burst-days?asset=0xabc&state=burst&days=7&limit=20",
+      "GET /v1/leaderboard/pnl?chain=solana&days=30&sort=win_rate_lb&addresses=W1%2CW2&limit=50",
+    ])
+  })
+
+  test("personal SSE stream routes to /v1/me/signals/events and forwards Wave 3 patterns + exclude_flags", async () => {
+    const urls: string[] = []
+    const client = createHaccClient({
+      apiKey: KEY,
+      fetch: asFetch(async (input) => {
+        urls.push(String(input))
+        return new Response(
+          streamFromChunks([
+            'id: 501\nevent: signal\ndata: {"id":501,"pattern":"exit_confluence","chain":"solana"}\n\n',
+          ]),
+          { status: 200, headers: { "content-type": "text/event-stream" } },
+        )
+      }),
+    })
+
+    const events: HaccSignalStreamEvent[] = []
+    for await (const ev of client.signals.stream({
+      transport: "sse",
+      me: true,
+      chain: "solana",
+      pattern: ["exit_confluence", "dev_dumped"],
+      exclude_flags: ["serial_farm", "sell_refused"],
+      after_id: 500,
+      maxEvents: 1,
+    })) {
+      events.push(ev)
+    }
+    expect(events).toHaveLength(1)
+    const u = new URL(urls[0] ?? "")
+    expect(u.pathname).toBe("/v1/me/signals/events")
+    expect(u.searchParams.get("pattern")).toBe("exit_confluence,dev_dumped")
+    expect(u.searchParams.get("exclude_flags")).toBe("serial_farm,sell_refused")
+    expect(u.searchParams.get("after_id")).toBe("500")
+  })
+
+  test("client-side validation rejects bad risk patterns, windows, offsets, days and exclude flags before network", () => {
+    let calls = 0
+    const client = createHaccClient({
+      apiKey: KEY,
+      fetch: asFetch(async () => {
+        calls++
+        return Response.json({ ok: true })
+      }),
+    })
+
+    expect(() => client.signals.risk({ pattern: "confluence" as never })).toThrow(HaccValidationError)
+    expect(() => client.signals.list({ exclude_flags: ["unknown_flag" as never] })).toThrow(HaccValidationError)
+    expect(() => client.market.metaClusters({ window: "12h" as never })).toThrow(HaccValidationError)
+    expect(() => client.market.launchMarks({ offset_s: 120 as never })).toThrow(HaccValidationError)
+    expect(() => client.wallet.leaderboardPnl({ days: 5 as never })).toThrow(HaccValidationError)
+    expect(() => client.hood.payerBurstDays({ from_day: "2026/11/01" })).toThrow(HaccValidationError)
+    expect(() => client.hood.venueMix({ venue: "bad" as never })).toThrow(HaccValidationError)
+    expect(calls).toBe(0)
   })
 })

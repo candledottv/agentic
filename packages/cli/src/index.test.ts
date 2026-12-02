@@ -66,9 +66,19 @@ describe("dispatch", () => {
     }
   })
 
-  test("signals routes scorecard, records, record, list, catalog and stream", async () => {
+  test("signals routes scorecard, records, record, list, risk, scores, trade-calls, catalog and stream", async () => {
     expect(ROUTED_COMMANDS.has("signals")).toBe(true)
-    expect(ROUTED_SUBCOMMANDS.signals).toEqual(["scorecard", "records", "record", "list", "catalog", "stream"])
+    expect(ROUTED_SUBCOMMANDS.signals).toEqual([
+      "scorecard",
+      "records",
+      "record",
+      "list",
+      "risk",
+      "scores",
+      "trade-calls",
+      "catalog",
+      "stream",
+    ])
     const measure = "Measured record, not a forecast."
     for (const [args, path, body] of [
       [["scorecard"], "/v1/public/scorecard", { date: "2026-11-12", rows: [], measure }],
@@ -76,6 +86,9 @@ describe("dispatch", () => {
       [["records", "--limit", "5"], "/v1/public/signal-records", { records: [], next_before: null, measure }],
       [["record", "pattern", "42"], "/v1/public/signal-records/pattern/42", { source: "pattern", measure }],
       [["list", "--chain", "solana", "--limit", "10"], "/v1/signals", { signals: [] }],
+      [["risk", "--chain", "solana", "--pattern", "dev_dumped"], "/v1/signals/risk", { signals: [], count: 0 }],
+      [["scores", "--chain", "solana", "--min-score", "0.7"], "/v1/signals/scores", { scores: [] }],
+      [["trade-calls", "--status", "open"], "/v1/trade-signals", { signals: [] }],
       [["catalog", "--pattern", "confluence"], "/v1/signals/catalog", { catalog: [{ pattern: "confluence" }] }],
     ] as const) {
       const stdout = createCapture()
@@ -105,6 +118,14 @@ describe("dispatch", () => {
       "clusters",
       "leaderboard",
       "token-pnl",
+      "regime",
+      "meta-clusters",
+      "hood-equities",
+      "hood-flows",
+      "hood-venues",
+      "hood-payer-bursts",
+      "launch-marks",
+      "holder-quality",
     ])
     const stdout = createCapture()
     const network = createRoutedFetch({

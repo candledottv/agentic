@@ -44,8 +44,16 @@ import { imageUpload } from "./commands/image"
 import {
   intelClusters,
   intelDevTrades,
+  intelHolderQuality,
+  intelHoodEquities,
+  intelHoodFlows,
+  intelHoodPayerBursts,
+  intelHoodVenues,
+  intelLaunchMarks,
   intelLeaderboard,
+  intelMetaClusters,
   intelPrices,
+  intelRegime,
   intelRisk,
   intelTokenPnl,
   intelTokens,
@@ -109,8 +117,11 @@ import {
   signalsList,
   signalsRecord,
   signalsRecords,
+  signalsRisk,
   signalsScorecard,
+  signalsScores,
   signalsStream,
+  signalsTradeCalls,
 } from "./commands/signals"
 import { spendLimit, spendMaxPerCall, spendPause, spendResume, spendShow } from "./commands/spend"
 import { stake, stakeAdd, stakeClaim, stakeFinish, stakeRemove } from "./commands/stake"
@@ -369,20 +380,23 @@ const COMMANDS: Record<string, CommandRoute> = {
       export: labExport,
     },
   },
-  // BE-3411 + Wave 2 PR 4: hacc's public signal records, live tape list/catalog/stream. Read-only.
+  // BE-3411 + Waves 2 & 3: hacc's public signal records, live tape list/risk/scores/trade-calls/catalog/stream. Read-only.
   signals: {
     subcommands: {
       scorecard: signalsScorecard,
       records: signalsRecords,
       record: signalsRecord,
       list: signalsList,
+      risk: signalsRisk,
+      scores: signalsScores,
+      "trade-calls": signalsTradeCalls,
       catalog: signalsCatalog,
       stream: signalsStream,
     },
   },
   // Wave 2 PR 4: single-call and batch execution & safety preflight on hacc. Read-only.
   preflight: { bare: preflight },
-  // Wave 2 PR 4: direct hacc market and wallet intelligence reads. Read-only.
+  // Waves 2 & 3: direct hacc market, Hood alpha and wallet intelligence reads. Read-only.
   intel: {
     subcommands: {
       prices: intelPrices,
@@ -393,6 +407,14 @@ const COMMANDS: Record<string, CommandRoute> = {
       clusters: intelClusters,
       leaderboard: intelLeaderboard,
       "token-pnl": intelTokenPnl,
+      regime: intelRegime,
+      "meta-clusters": intelMetaClusters,
+      "hood-equities": intelHoodEquities,
+      "hood-flows": intelHoodFlows,
+      "hood-venues": intelHoodVenues,
+      "hood-payer-bursts": intelHoodPayerBursts,
+      "launch-marks": intelLaunchMarks,
+      "holder-quality": intelHolderQuality,
     },
   },
   // x402 C7 (BE-1878): Pro or Max by x402 from a vault key, the wallet-as-identity signup, and the

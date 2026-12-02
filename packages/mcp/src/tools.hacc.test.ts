@@ -203,7 +203,7 @@ describe("Wave 2 PR 4 MCP hacc tools: execution and validation", () => {
       "GET /v1/tokens/MintA/risk-report?fresh=true",
       "GET /v1/tokens/MintA/trade-fee",
       "GET /v1/discovery/clusters?chain=solana&min_size=3",
-      "GET /v1/strategy-lab/wallet-pnl?chain=hood&days=14",
+      "GET /v1/leaderboard/pnl?chain=hood&days=14",
       "GET /v1/market/token/MintA/wallet-pnl?wallets=W1%2CW2",
       "GET /v1/strategy-lab/ledger-export?days=14&chain=solana&pattern=confluence&min_score_1h=0.6",
       "GET /v1/strategy-lab/alpha-export?days=90&format=ndjson&chain=solana&limit=10",
@@ -229,5 +229,126 @@ describe("Wave 2 PR 4 MCP hacc tools: execution and validation", () => {
     const fiftyOne = Array.from({ length: 51 }, (_, i) => ({ chain: "solana", mint: `M${i}` }))
     const badBatch = await t.call("candle_preflight", { items: fiftyOne })
     expect(badBatch.isError).toBe(true)
+  })
+
+  test("Wave 2 + Wave 3 candle_signals modes and candle_market_intel datasets map verbatim to wallet-track routes", async () => {
+    const t = await connect({ env: { CANDLE_HACC_URL: "https://hacc.example" } })
+
+    expect(
+      (
+        await t.call("candle_signals", {
+          mode: "list",
+          chain: "solana",
+          pattern: "exit_confluence",
+          exclude_flags: ["serial_farm", "hood_payer_burst"],
+          after_id: 100,
+        })
+      ).isError,
+    ).toBe(false)
+    expect(
+      (
+        await t.call("candle_signals", {
+          mode: "risk",
+          chain: "solana",
+          pattern: "dev_dumped",
+          severity: "critical",
+          after_id: 200,
+          limit: 20,
+        })
+      ).isError,
+    ).toBe(false)
+    expect(
+      (
+        await t.call("candle_signals", {
+          mode: "scores",
+          chain: "solana",
+          pattern: "smart_accumulation_silent",
+          min_score_1h: 0.75,
+          signal_id: 42,
+        })
+      ).isError,
+    ).toBe(false)
+    expect(
+      (
+        await t.call("candle_signals", {
+          mode: "trade_signals",
+          chain: "solana",
+          status: "open",
+          side: "buy",
+          source_agent: "signal-analyst",
+          limit: 10,
+        })
+      ).isError,
+    ).toBe(false)
+
+    expect((await t.call("candle_market_intel", { kind: "regime", chain: "hood" })).isError).toBe(false)
+    expect(
+      (
+        await t.call("candle_market_intel", {
+          kind: "meta_clusters",
+          chain: "solana",
+          window: "1h",
+          min_size: 3,
+          limit: 15,
+        })
+      ).isError,
+    ).toBe(false)
+    expect(
+      (
+        await t.call("candle_market_intel", {
+          kind: "hood_equities",
+          symbol: "NVDA",
+          dislocated_only: true,
+          hours: 24,
+          include_history: true,
+        })
+      ).isError,
+    ).toBe(false)
+    expect(
+      (
+        await t.call("candle_market_intel", {
+          kind: "hood_flows",
+          hours: 48,
+          exclude_payer_burst: false,
+          limit: 20,
+        })
+      ).isError,
+    ).toBe(false)
+    expect(
+      (await t.call("candle_market_intel", { kind: "hood_venues", hours: 24, venue: "candle", limit: 25 })).isError,
+    ).toBe(false)
+    expect((await t.call("candle_market_intel", { kind: "hood_payer_bursts", state: "burst", days: 7 })).isError).toBe(
+      false,
+    )
+    expect((await t.call("candle_market_intel", { kind: "launch_marks", mint: "MintA" })).isError).toBe(false)
+    expect(
+      (await t.call("candle_market_intel", { kind: "launch_marks", offset_s: 300, coverage: "full", limit: 10 }))
+        .isError,
+    ).toBe(false)
+    expect((await t.call("candle_market_intel", { kind: "holder_quality", mint: "MintA" })).isError).toBe(false)
+
+    expect(t.calls.map((c) => `${c.method} ${new URL(c.url).pathname}${new URL(c.url).search}`)).toEqual([
+      "GET /v1/signals?chain=solana&pattern=exit_confluence&exclude_flags=serial_farm%2Chood_payer_burst&after_id=100",
+      "GET /v1/signals/risk?chain=solana&pattern=dev_dumped&severity=critical&after_id=200&limit=20",
+      "GET /v1/signals/scores?chain=solana&pattern=smart_accumulation_silent&min_score_1h=0.75&signal_id=42",
+      "GET /v1/trade-signals?status=open&side=buy&source_agent=signal-analyst&chain=solana&limit=10",
+      "GET /v1/market/regime?chain=hood",
+      "GET /v1/launches/meta-clusters?chain=solana&window=1h&min_cluster_size=3&limit=15",
+      "GET /v1/hood/equities/spreads?symbol=NVDA&dislocated_only=true&hours=24&include_history=true",
+      "GET /v1/hood/cross-chain-flows?hours=48&exclude_payer_burst=false&limit=20",
+      "GET /v1/hood/venue-mix?hours=24&venue=candle&limit=25",
+      "GET /v1/hood/payer-burst-days?state=burst&days=7",
+      "GET /v1/tokens/MintA/launch-marks",
+      "GET /v1/launches/marks?offset_s=300&coverage=full&limit=10",
+      "GET /v1/tokens/MintA/holder-quality",
+    ])
+
+    const badRisk = await t.call("candle_signals", { mode: "risk", pattern: "confluence" })
+    expect(badRisk.isError).toBe(true)
+    expect(badRisk.body.code).toBe("INVALID_PATTERN")
+
+    const badHq = await t.call("candle_market_intel", { kind: "holder_quality" })
+    expect(badHq.isError).toBe(true)
+    expect(badHq.body.code).toBe("INVALID_ARGUMENTS")
   })
 })

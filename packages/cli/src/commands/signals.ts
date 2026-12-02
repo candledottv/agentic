@@ -13,11 +13,22 @@ import { type CommandContext, resolveApiKey } from "../deps"
 import {
   HACC_CATALOG_PATTERNS,
   HACC_CHAINS,
-  HACC_SIGNAL_PATTERNS,
+  HACC_RISK_PATTERNS,
+  HACC_RISK_SEVERITIES,
   HACC_SIGNALS_LIMIT_MAX,
+  HACC_STREAM_EXCLUDE_FLAGS,
+  HACC_TRADE_SIGNAL_SIDES,
+  HACC_TRADE_SIGNAL_STATUSES,
+  type HaccSignalPattern,
+  type HaccStreamExcludeFlag,
   isHaccCatalogPattern,
   isHaccChain,
+  isHaccRiskPattern,
+  isHaccRiskSeverity,
   isHaccSignalPattern,
+  isHaccStreamExcludeFlag,
+  isHaccTradeSignalSide,
+  isHaccTradeSignalStatus,
 } from "../hacc"
 import { writeFields, writeTable } from "../human-output"
 import { terminalText, writeUsageFailure } from "../render"
@@ -37,6 +48,7 @@ import {
   haccCell,
   haccObject,
   handleHaccFailure,
+  parseCsvList,
   parseStrictFloat,
   parseStrictInt,
   resolveHaccClient,
@@ -356,33 +368,69 @@ export async function signalsRecord(args: string[], ctx: CommandContext): Promis
 }
 
 const LIST_USAGE =
-  `Usage: candle signals list [--chain ${HACC_CHAINS.join("|")}] [--pattern ${HACC_SIGNAL_PATTERNS.join("|")}] ` +
-  `[--group <name>] [--asset <mint|id>] [--min-score <0-1>] [--after-id <id>] [--limit 1-${HACC_SIGNALS_LIMIT_MAX}]`
+  `Usage: candle signals list [--chain ${HACC_CHAINS.join("|")}] [--pattern <pattern>] ` +
+  `[--group <name>] [--asset <mint|id>] [--min-score <0-1>] [--exclude-flags ${HACC_STREAM_EXCLUDE_FLAGS.join(",")}] ` +
+  `[--after-id <id>] [--limit 1-${HACC_SIGNALS_LIMIT_MAX}]`
 const CATALOG_USAGE = `Usage: candle signals catalog [--pattern ${HACC_CATALOG_PATTERNS.join("|")}]`
 const STREAM_USAGE =
-  `Usage: candle signals stream [--chain ${HACC_CHAINS.join("|")}] [--pattern ${HACC_SIGNAL_PATTERNS.join("|")}] ` +
-  "[--group <name>] [--asset <mint|id>] [--min-score <0-1>] [--after-id <id>] [--me] [--max-events <n>] [--transport sse|ws]"
+  `Usage: candle signals stream [--chain ${HACC_CHAINS.join("|")}] [--pattern <p1,p2>] ` +
+  `[--group <name>] [--asset <mint|id>] [--min-score <0-1>] [--exclude-flags ${HACC_STREAM_EXCLUDE_FLAGS.join(",")}] ` +
+  "[--after-id <id>] [--me] [--max-events <n>] [--transport sse|ws]"
+const RISK_USAGE =
+  `Usage: candle signals risk [--chain ${HACC_CHAINS.join("|")}] [--pattern ${HACC_RISK_PATTERNS.join("|")}] ` +
+  `[--asset <mint|id>] [--severity ${HACC_RISK_SEVERITIES.join("|")}] [--after-id <id>] [--limit 1-${HACC_SIGNALS_LIMIT_MAX}]`
+const SCORES_USAGE =
+  `Usage: candle signals scores [--chain ${HACC_CHAINS.join("|")}] [--pattern <pattern>] ` +
+  `[--min-score <0-1>] [--signal-id <id>] [--model-version <v>] [--since <iso>] [--until <iso>] [--limit 1-${HACC_SIGNALS_LIMIT_MAX}]`
+const TRADE_CALLS_USAGE =
+  `Usage: candle signals trade-calls [--chain ${HACC_CHAINS.join("|")}] [--status ${HACC_TRADE_SIGNAL_STATUSES.join("|")}] ` +
+  `[--side ${HACC_TRADE_SIGNAL_SIDES.join("|")}] [--source-agent <name>] [--asset <addr>] [--since <iso>] [--limit 1-${HACC_SIGNALS_LIMIT_MAX}]`
 
 function streamUsage(ctx: CommandContext, message: string): number {
   writeUsageFailure(ctx.deps, message, ctx.json)
   return 2
 }
 
+function parseExcludeFlagsFlag(raw: string | undefined): HaccStreamExcludeFlag[] | undefined | null {
+  if (raw === undefined) return undefined
+  const list = parseCsvList(raw)
+  if (list.length === 0 || !list.every((f) => isHaccStreamExcludeFlag(f))) return null
+  return list as HaccStreamExcludeFlag[]
+}
+
+function parseStreamPatternsFlag(raw: string | undefined): HaccSignalPattern[] | undefined | null {
+  if (raw === undefined) return undefined
+  const list = parseCsvList(raw)
+  if (list.length === 0 || !list.every((p) => isHaccSignalPattern(p))) return null
+  return list as HaccSignalPattern[]
+}
+
 export async function signalsList(args: string[], ctx: CommandContext): Promise<number> {
   const parsed = parseArgs(args, {
-    valueFlags: ["--chain", "--pattern", "--group", "--asset", "--min-score", "--after-id", "--limit"],
+    valueFlags: [
+      "--chain",
+      "--pattern",
+      "--group",
+      "--asset",
+      "--min-score",
+      "--exclude-flags",
+      "--after-id",
+      "--limit",
+    ],
   })
   if ("error" in parsed) return streamUsage(ctx, `${parsed.error}\n${LIST_USAGE}`)
   const v = parsed.values
   const chain = v["--chain"]
   const pattern = v["--pattern"]
   const minScore = parseStrictFloat(v["--min-score"], 0, 1)
+  const excludeFlags = parseExcludeFlagsFlag(v["--exclude-flags"])
   const limit = parseStrictInt(v["--limit"], 1, HACC_SIGNALS_LIMIT_MAX)
   if (
     parsed.positionals.length > 0 ||
     (chain !== undefined && !isHaccChain(chain)) ||
     (pattern !== undefined && !isHaccSignalPattern(pattern)) ||
     minScore === null ||
+    excludeFlags === null ||
     limit === null
   )
     return streamUsage(ctx, LIST_USAGE)
@@ -396,6 +444,7 @@ export async function signalsList(args: string[], ctx: CommandContext): Promise<
       ...(v["--group"] ? { group: v["--group"] } : {}),
       ...(v["--asset"] ? { asset: v["--asset"] } : {}),
       ...(minScore !== undefined ? { min_score_1h: minScore } : {}),
+      ...(excludeFlags !== undefined ? { exclude_flags: excludeFlags } : {}),
       ...(v["--after-id"] ? { after_id: v["--after-id"] } : {}),
       ...(limit !== undefined ? { limit } : {}),
     })
@@ -420,6 +469,219 @@ export async function signalsList(args: string[], ctx: CommandContext): Promise<
             haccCell(s.created_at ?? s.emitted_at),
           ]),
           [{ id: true }, {}, {}, {}, { id: true }, {}, {}],
+        )
+      }
+    }
+    return 0
+  } catch (err) {
+    return handleHaccFailure(ctx, err)
+  }
+}
+
+export async function signalsRisk(args: string[], ctx: CommandContext): Promise<number> {
+  const parsed = parseArgs(args, {
+    valueFlags: ["--chain", "--pattern", "--asset", "--severity", "--after-id", "--limit"],
+  })
+  if ("error" in parsed) return streamUsage(ctx, `${parsed.error}\n${RISK_USAGE}`)
+  const v = parsed.values
+  const chain = v["--chain"]
+  const pattern = v["--pattern"]
+  const severity = v["--severity"]
+  const limit = parseStrictInt(v["--limit"], 1, HACC_SIGNALS_LIMIT_MAX)
+  if (
+    parsed.positionals.length > 0 ||
+    (chain !== undefined && !isHaccChain(chain)) ||
+    (pattern !== undefined && !isHaccRiskPattern(pattern)) ||
+    (severity !== undefined && !isHaccRiskSeverity(severity)) ||
+    limit === null
+  )
+    return streamUsage(ctx, RISK_USAGE)
+
+  const hacc = await resolveHaccClient(ctx)
+  if (!hacc) return 1
+  try {
+    const body = await hacc.signals.risk({
+      ...(chain !== undefined ? { chain } : {}),
+      ...(pattern !== undefined ? { pattern } : {}),
+      ...(v["--asset"] ? { asset: v["--asset"] } : {}),
+      ...(severity !== undefined ? { severity } : {}),
+      ...(v["--after-id"] ? { after_id: v["--after-id"] } : {}),
+      ...(limit !== undefined ? { limit } : {}),
+    })
+    if (ctx.json) {
+      ctx.deps.stdout.write(`${JSON.stringify(body)}\n`)
+    } else {
+      const signals = Array.isArray(body.signals) ? body.signals.map(haccObject) : []
+      if (signals.length === 0) {
+        ctx.deps.stdout.write("No risk signals matched.\n")
+      } else {
+        writeTable(
+          ctx.deps,
+          "stdout",
+          ["Id", "Chain", "Pattern", "Severity", "Symbol", "Asset", "Emitted"],
+          signals.map((s) => {
+            const payload = haccObject(s.payload)
+            return [
+              haccCell(s.id),
+              haccCell(s.chain),
+              haccCell(s.pattern),
+              haccCell(s.severity ?? payload.severity),
+              haccCell(s.symbol ?? haccObject(s.asset).symbol),
+              haccCell(s.asset_address ?? s.mint ?? s.asset_id),
+              haccCell(s.created_at ?? s.emitted_at),
+            ]
+          }),
+          [{ id: true }, {}, {}, {}, {}, { id: true }, {}],
+        )
+      }
+    }
+    return 0
+  } catch (err) {
+    return handleHaccFailure(ctx, err)
+  }
+}
+
+export async function signalsScores(args: string[], ctx: CommandContext): Promise<number> {
+  const parsed = parseArgs(args, {
+    valueFlags: [
+      "--chain",
+      "--pattern",
+      "--min-score",
+      "--signal-id",
+      "--model-version",
+      "--since",
+      "--until",
+      "--limit",
+    ],
+  })
+  if ("error" in parsed) return streamUsage(ctx, `${parsed.error}\n${SCORES_USAGE}`)
+  const v = parsed.values
+  const chain = v["--chain"]
+  const pattern = v["--pattern"]
+  const minScore = parseStrictFloat(v["--min-score"], 0, 1)
+  const signalId = parseStrictInt(v["--signal-id"], 1, Number.MAX_SAFE_INTEGER)
+  const limit = parseStrictInt(v["--limit"], 1, HACC_SIGNALS_LIMIT_MAX)
+  if (
+    parsed.positionals.length > 0 ||
+    (chain !== undefined && !isHaccChain(chain)) ||
+    (pattern !== undefined && !isHaccSignalPattern(pattern)) ||
+    minScore === null ||
+    signalId === null ||
+    limit === null
+  )
+    return streamUsage(ctx, SCORES_USAGE)
+
+  const hacc = await resolveHaccClient(ctx)
+  if (!hacc) return 1
+  try {
+    const body = await hacc.signals.scores({
+      ...(chain !== undefined ? { chain } : {}),
+      ...(pattern !== undefined ? { pattern } : {}),
+      ...(minScore !== undefined ? { min_score_1h: minScore } : {}),
+      ...(signalId !== undefined ? { signal_id: signalId } : {}),
+      ...(v["--model-version"] ? { model_version: v["--model-version"] } : {}),
+      ...(v["--since"] ? { since: v["--since"] } : {}),
+      ...(v["--until"] ? { until: v["--until"] } : {}),
+      ...(limit !== undefined ? { limit } : {}),
+    })
+    if (ctx.json) {
+      ctx.deps.stdout.write(`${JSON.stringify(body)}\n`)
+    } else {
+      const cal = haccObject(body.calibration)
+      if (Object.keys(cal).length > 0) {
+        writeFields(
+          ctx.deps,
+          "stdout",
+          [
+            ["Model", haccCell(cal.model_version)],
+            ["Window days", haccCell(cal.window_days)],
+            ["Samples", haccCell(cal.sample_size)],
+            ["p80 / p95", `${haccCell(cal.p80)} / ${haccCell(cal.p95)}`],
+          ],
+          "Signal score calibration",
+        )
+        ctx.deps.stdout.write("\n")
+      }
+      const scores = Array.isArray(body.scores) ? body.scores.map(haccObject) : []
+      if (scores.length === 0) {
+        ctx.deps.stdout.write("No signal scores matched.\n")
+      } else {
+        writeTable(
+          ctx.deps,
+          "stdout",
+          ["Signal", "Chain", "Pattern", "Symbol", "Score 1h", "Quintile", "Percentile"],
+          scores.map((s) => [
+            haccCell(s.signal_id),
+            haccCell(s.chain),
+            haccCell(s.pattern),
+            haccCell(s.symbol),
+            haccCell(s.score_1h),
+            haccCell(s.quintile_1h),
+            haccCell(s.percentile_1h),
+          ]),
+          [{ id: true }, {}, {}, {}, {}, {}, {}],
+        )
+      }
+    }
+    return 0
+  } catch (err) {
+    return handleHaccFailure(ctx, err)
+  }
+}
+
+export async function signalsTradeCalls(args: string[], ctx: CommandContext): Promise<number> {
+  const parsed = parseArgs(args, {
+    valueFlags: ["--chain", "--status", "--side", "--source-agent", "--asset", "--since", "--limit"],
+  })
+  if ("error" in parsed) return streamUsage(ctx, `${parsed.error}\n${TRADE_CALLS_USAGE}`)
+  const v = parsed.values
+  const chain = v["--chain"]
+  const status = v["--status"]
+  const side = v["--side"]
+  const limit = parseStrictInt(v["--limit"], 1, HACC_SIGNALS_LIMIT_MAX)
+  if (
+    parsed.positionals.length > 0 ||
+    (chain !== undefined && !isHaccChain(chain)) ||
+    (status !== undefined && !isHaccTradeSignalStatus(status)) ||
+    (side !== undefined && !isHaccTradeSignalSide(side)) ||
+    limit === null
+  )
+    return streamUsage(ctx, TRADE_CALLS_USAGE)
+
+  const hacc = await resolveHaccClient(ctx)
+  if (!hacc) return 1
+  try {
+    const body = await hacc.signals.tradeSignals({
+      ...(chain !== undefined ? { chain } : {}),
+      ...(status !== undefined ? { status } : {}),
+      ...(side !== undefined ? { side } : {}),
+      ...(v["--source-agent"] ? { source_agent: v["--source-agent"] } : {}),
+      ...(v["--asset"] ? { asset_address: v["--asset"] } : {}),
+      ...(v["--since"] ? { since: v["--since"] } : {}),
+      ...(limit !== undefined ? { limit } : {}),
+    })
+    if (ctx.json) {
+      ctx.deps.stdout.write(`${JSON.stringify(body)}\n`)
+    } else {
+      const calls = Array.isArray(body.signals) ? body.signals.map(haccObject) : []
+      if (calls.length === 0) {
+        ctx.deps.stdout.write("No trade calls matched.\n")
+      } else {
+        writeTable(
+          ctx.deps,
+          "stdout",
+          ["Id", "Chain", "Side", "Status", "Symbol", "Confidence", "Source", "Created"],
+          calls.map((c) => [
+            haccCell(c.id),
+            haccCell(c.chain),
+            haccCell(c.side),
+            haccCell(c.status),
+            haccCell(c.symbol ?? c.asset_address),
+            haccCell(c.confidence),
+            haccCell(c.source_agent),
+            haccCell(c.created_at),
+          ]),
+          [{ id: true }, {}, {}, {}, {}, {}, {}, {}],
         )
       }
     }
@@ -481,6 +743,7 @@ export async function signalsStream(args: string[], ctx: CommandContext): Promis
       "--group",
       "--asset",
       "--min-score",
+      "--exclude-flags",
       "--after-id",
       "--max-events",
       "--transport",
@@ -490,15 +753,17 @@ export async function signalsStream(args: string[], ctx: CommandContext): Promis
   if ("error" in parsed) return streamUsage(ctx, `${parsed.error}\n${STREAM_USAGE}`)
   const v = parsed.values
   const chain = v["--chain"]
-  const pattern = v["--pattern"]
+  const patterns = parseStreamPatternsFlag(v["--pattern"])
   const minScore = parseStrictFloat(v["--min-score"], 0, 1)
+  const excludeFlags = parseExcludeFlagsFlag(v["--exclude-flags"])
   const maxEvents = parseStrictInt(v["--max-events"], 1, Number.MAX_SAFE_INTEGER)
   const transport = v["--transport"]
   if (
     parsed.positionals.length > 0 ||
     (chain !== undefined && !isHaccChain(chain)) ||
-    (pattern !== undefined && !isHaccSignalPattern(pattern)) ||
+    patterns === null ||
     minScore === null ||
+    excludeFlags === null ||
     maxEvents === null ||
     (transport !== undefined && transport !== "sse" && transport !== "ws")
   )
@@ -511,10 +776,11 @@ export async function signalsStream(args: string[], ctx: CommandContext): Promis
       transport: transport ?? "sse",
       me: parsed.booleans.has("--me"),
       ...(chain !== undefined ? { chain } : {}),
-      ...(pattern !== undefined ? { pattern } : {}),
+      ...(patterns !== undefined ? { pattern: patterns.length === 1 ? patterns[0] : patterns } : {}),
       ...(v["--group"] ? { group: v["--group"] } : {}),
       ...(v["--asset"] ? { asset: v["--asset"] } : {}),
       ...(minScore !== undefined ? { min_score_1h: minScore } : {}),
+      ...(excludeFlags !== undefined ? { exclude_flags: excludeFlags } : {}),
       ...(v["--after-id"] ? { after_id: v["--after-id"] } : {}),
       ...(maxEvents !== undefined ? { maxEvents } : {}),
     })) {

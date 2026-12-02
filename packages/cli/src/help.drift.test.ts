@@ -103,9 +103,19 @@ describe("the help data stays in step with dispatch", () => {
     expect(topic.description).toContain("The lab never trades")
   })
 
-  test("signals help documents measured records, live list/catalog/stream, the fixed line and hacc override", () => {
+  test("signals help documents measured records, live list/risk/scores/trade-calls/catalog/stream, the fixed line and hacc override", () => {
     const topic = HELP.signals as Topic
-    expect(documentedSubcommands(topic)).toEqual(["scorecard", "records", "record", "list", "catalog", "stream"])
+    expect(documentedSubcommands(topic)).toEqual([
+      "scorecard",
+      "records",
+      "record",
+      "list",
+      "risk",
+      "scores",
+      "trade-calls",
+      "catalog",
+      "stream",
+    ])
     expect(documentedFlags(topic)).toEqual(
       expect.arrayContaining([
         "--date",
@@ -116,6 +126,11 @@ describe("the help data stays in step with dispatch", () => {
         "--pattern",
         "--group",
         "--min-score",
+        "--exclude-flags",
+        "--severity",
+        "--signal-id",
+        "--status",
+        "--side",
         "--after-id",
         "--me",
         "--max-events",
@@ -127,7 +142,7 @@ describe("the help data stays in step with dispatch", () => {
     expect(ENVIRONMENT.find((e) => e.name === "CANDLE_HACC_URL")?.description).toContain("signal records")
   })
 
-  test("preflight and intel help document the Wave 2 hacc commands and flags", () => {
+  test("preflight and intel help document the Wave 2 + Wave 3 hacc commands and flags", () => {
     const preflightTopic = HELP.preflight as Topic
     expect(documentedFlags(preflightTopic)).toEqual(expect.arrayContaining(["--usd", "--fresh", "--batch"]))
     expect(preflightTopic.env).toContain("CANDLE_HACC_URL")
@@ -142,6 +157,14 @@ describe("the help data stays in step with dispatch", () => {
       "clusters",
       "leaderboard",
       "token-pnl",
+      "regime",
+      "meta-clusters",
+      "hood-equities",
+      "hood-flows",
+      "hood-venues",
+      "hood-payer-bursts",
+      "launch-marks",
+      "holder-quality",
     ])
     expect(intelTopic.env).toContain("CANDLE_HACC_URL")
   })

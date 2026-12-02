@@ -9044,7 +9044,7 @@ function generateClientLaunchId() {
 function generateClientTradeId() {
   return generateSdkId();
 }
-var SDK_VERSION = "0.6.46";
+var SDK_VERSION = "0.6.47";
 var sdkUpdateWarned = false;
 function noteLatestSdkVersion(value) {
   if (sdkUpdateWarned || !value || !/^\d+\.\d+\.\d+$/.test(value))
@@ -9067,6 +9067,23 @@ var HACC_SIGNALS_LIMIT_MAX = 200;
 var HACC_LEDGER_EXPORT_LIMIT_MAX = 500;
 var HACC_EXPORT_MAX_DAYS = 90;
 var HACC_CHAINS = ["solana", "hood"];
+var HACC_RISK_PATTERNS = [
+  "dev_dumped",
+  "dev_transferred_supply",
+  "sell_route_refused",
+  "farm_ring_detected",
+  "payer_burst_detected",
+  "pvp_leader_flipped",
+  "bundle_share_high",
+  "lp_draining"
+];
+var HACC_SMART_MONEY_PATTERNS = [
+  "exit_confluence",
+  "hidden_distribution",
+  "capital_rotation",
+  "smart_accumulation_silent",
+  "retail_mania_smart_exit"
+];
 var HACC_SIGNAL_PATTERNS = [
   "confluence",
   "deployer",
@@ -9075,7 +9092,9 @@ var HACC_SIGNAL_PATTERNS = [
   "intra_book",
   "new_ticker",
   "distribution",
-  "kol_mention"
+  "kol_mention",
+  ...HACC_RISK_PATTERNS,
+  ...HACC_SMART_MONEY_PATTERNS
 ];
 var HACC_CATALOG_PATTERNS = [
   ...HACC_SIGNAL_PATTERNS,
@@ -9083,6 +9102,23 @@ var HACC_CATALOG_PATTERNS = [
   "discovery_dismiss",
   "winner_promote"
 ];
+var HACC_RISK_SEVERITIES = ["medium", "high", "critical"];
+var HACC_STREAM_EXCLUDE_FLAGS = [
+  "serial_farm",
+  "hood_payer_burst",
+  "dev_dumped",
+  "burst",
+  "sell_refused"
+];
+var HACC_SIGNAL_EVENT_KINDS = ["swap", "transfer", "deploy", "risk"];
+var HACC_META_CLUSTER_WINDOWS = ["15m", "1h", "6h"];
+var HACC_LAUNCH_MARK_OFFSETS = [60, 300, 900, 3600];
+var HACC_PAYER_BURST_STATES = ["pending", "burst", "clear", "unread"];
+var HACC_HOOD_VENUES = ["pons", "candle", "bankr", "pools-trade", "other"];
+var HACC_LEADERBOARD_WINDOWS = [7, 14, 30];
+var HACC_LEADERBOARD_SORTS = ["pnl", "return_pct", "win_rate", "win_rate_lb", "all_in"];
+var HACC_TRADE_SIGNAL_STATUSES = ["open", "consumed", "expired"];
+var HACC_TRADE_SIGNAL_SIDES = ["buy", "sell"];
 var HACC_ALPHA_EXPORT_FORMATS = ["ndjson", "parquet"];
 
 class PaymentRequiredError extends Error {
@@ -9123,11 +9159,44 @@ class HaccValidationError extends Error {
 function isHaccChain(value) {
   return typeof value === "string" && HACC_CHAINS.includes(value);
 }
+function isHaccRiskPattern(value) {
+  return typeof value === "string" && HACC_RISK_PATTERNS.includes(value);
+}
 function isHaccSignalPattern(value) {
   return typeof value === "string" && HACC_SIGNAL_PATTERNS.includes(value);
 }
 function isHaccCatalogPattern(value) {
   return typeof value === "string" && HACC_CATALOG_PATTERNS.includes(value);
+}
+function isHaccRiskSeverity(value) {
+  return typeof value === "string" && HACC_RISK_SEVERITIES.includes(value);
+}
+function isHaccStreamExcludeFlag(value) {
+  return typeof value === "string" && HACC_STREAM_EXCLUDE_FLAGS.includes(value);
+}
+function isHaccMetaClusterWindow(value) {
+  return typeof value === "string" && HACC_META_CLUSTER_WINDOWS.includes(value);
+}
+function isHaccLaunchMarkOffset(value) {
+  return typeof value === "number" && HACC_LAUNCH_MARK_OFFSETS.includes(value);
+}
+function isHaccPayerBurstState(value) {
+  return typeof value === "string" && HACC_PAYER_BURST_STATES.includes(value);
+}
+function isHaccHoodVenue(value) {
+  return typeof value === "string" && HACC_HOOD_VENUES.includes(value);
+}
+function isHaccLeaderboardWindow(value) {
+  return typeof value === "number" && HACC_LEADERBOARD_WINDOWS.includes(value);
+}
+function isHaccLeaderboardSort(value) {
+  return typeof value === "string" && HACC_LEADERBOARD_SORTS.includes(value);
+}
+function isHaccTradeSignalStatus(value) {
+  return typeof value === "string" && HACC_TRADE_SIGNAL_STATUSES.includes(value);
+}
+function isHaccTradeSignalSide(value) {
+  return typeof value === "string" && HACC_TRADE_SIGNAL_SIDES.includes(value);
 }
 function isHaccAlphaExportFormat(value) {
   return typeof value === "string" && HACC_ALPHA_EXPORT_FORMATS.includes(value);
@@ -9170,6 +9239,44 @@ function assertPositiveNumber(value, code, label) {
     return;
   if (!Number.isFinite(value) || value <= 0) {
     throw new HaccValidationError(code, `${label} must be a positive finite number.`);
+  }
+}
+function normalizeExcludeFlags(value) {
+  if (value === undefined)
+    return;
+  const rawList = Array.isArray(value) ? value : [value];
+  const out = [];
+  for (const item of rawList) {
+    for (const part of String(item).split(",").map((s) => s.trim()).filter(Boolean)) {
+      if (!isHaccStreamExcludeFlag(part)) {
+        throw new HaccValidationError("INVALID_EXCLUDE_FLAGS", `exclude_flags must be one or more of: ${HACC_STREAM_EXCLUDE_FLAGS.join(", ")}.`);
+      }
+      out.push(part);
+    }
+  }
+  if (out.length === 0) {
+    throw new HaccValidationError("INVALID_EXCLUDE_FLAGS", `exclude_flags must be one or more of: ${HACC_STREAM_EXCLUDE_FLAGS.join(", ")}.`);
+  }
+  return out;
+}
+function assertStreamPatterns(value) {
+  if (value === undefined)
+    return;
+  const list = Array.isArray(value) ? value : [value];
+  if (list.length === 0) {
+    throw new HaccValidationError("INVALID_PATTERN", `pattern must be one of: ${HACC_SIGNAL_PATTERNS.join(", ")}.`);
+  }
+  for (const entry of list) {
+    if (!isHaccSignalPattern(entry)) {
+      throw new HaccValidationError("INVALID_PATTERN", `pattern must be one of: ${HACC_SIGNAL_PATTERNS.join(", ")}.`);
+    }
+  }
+}
+function assertIsoDay(value, label) {
+  if (value === undefined)
+    return;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    throw new HaccValidationError("INVALID_DAY", `${label} must be YYYY-MM-DD.`);
   }
 }
 function buildSearch(entries) {
@@ -9646,7 +9753,7 @@ function createHaccClient(options) {
         return;
       if (maxEvents !== undefined && emitted >= maxEvents)
         return;
-      const path = opts.me ? "/v1/me/signals/stream" : "/v1/signals/events";
+      const path = opts.me ? "/v1/me/signals/events" : "/v1/signals/events";
       const response = await fetchWithX402("GET", `${path}${streamQuery(opts, cursor)}`, {
         accept: "text/event-stream",
         extraHeaders: cursor !== undefined ? { "last-event-id": String(cursor) } : undefined,
@@ -9693,6 +9800,7 @@ function createHaccClient(options) {
         if (params.pattern !== undefined && !isHaccSignalPattern(params.pattern)) {
           throw new HaccValidationError("INVALID_PATTERN", `pattern must be one of: ${HACC_SIGNAL_PATTERNS.join(", ")}.`);
         }
+        const excludeFlags = normalizeExcludeFlags(params.exclude_flags);
         assertRangeNumber(params.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
         assertRangeNumber(params.limit, 1, HACC_SIGNALS_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
         assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
@@ -9702,6 +9810,8 @@ function createHaccClient(options) {
           group: params.group,
           asset: params.asset,
           min_score_1h: params.min_score_1h,
+          exclude_flags: excludeFlags,
+          event_kind: params.event_kind,
           after_id: params.after_id,
           since: params.since,
           until: params.until,
@@ -9722,6 +9832,75 @@ function createHaccClient(options) {
           with_scores: params.with_scores
         })}`);
       },
+      risk(params = {}) {
+        if (params.chain !== undefined)
+          assertChain(params.chain);
+        if (params.pattern !== undefined && !isHaccRiskPattern(params.pattern)) {
+          throw new HaccValidationError("INVALID_PATTERN", `pattern must be one of: ${HACC_RISK_PATTERNS.join(", ")}.`);
+        }
+        if (params.severity !== undefined && !isHaccRiskSeverity(params.severity)) {
+          throw new HaccValidationError("INVALID_SEVERITY", `severity must be one of: ${HACC_RISK_SEVERITIES.join(", ")}.`);
+        }
+        assertRangeNumber(params.limit, 1, HACC_SIGNALS_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
+        return callJson("GET", `/v1/signals/risk${buildSearch({
+          chain: params.chain,
+          pattern: params.pattern,
+          asset: params.asset,
+          severity: params.severity,
+          since: params.since,
+          until: params.until,
+          after: params.after,
+          after_id: params.after_id,
+          order: params.order,
+          limit: params.limit,
+          offset: params.offset
+        })}`);
+      },
+      scores(params = {}) {
+        if (params.chain !== undefined)
+          assertChain(params.chain);
+        if (params.pattern !== undefined && !isHaccSignalPattern(params.pattern)) {
+          throw new HaccValidationError("INVALID_PATTERN", `pattern must be one of: ${HACC_SIGNAL_PATTERNS.join(", ")}.`);
+        }
+        assertRangeNumber(params.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
+        assertRangeNumber(params.signal_id, 1, Number.MAX_SAFE_INTEGER, "INVALID_SIGNAL_ID", "signal_id", true);
+        assertRangeNumber(params.limit, 1, HACC_SIGNALS_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
+        return callJson("GET", `/v1/signals/scores${buildSearch({
+          since: params.since,
+          until: params.until,
+          chain: params.chain,
+          pattern: params.pattern,
+          min_score_1h: params.min_score_1h,
+          model_version: params.model_version,
+          signal_id: params.signal_id,
+          limit: params.limit,
+          offset: params.offset
+        })}`);
+      },
+      tradeSignals(params = {}) {
+        if (params.chain !== undefined)
+          assertChain(params.chain);
+        if (params.status !== undefined && !isHaccTradeSignalStatus(params.status)) {
+          throw new HaccValidationError("INVALID_STATUS", `status must be one of: ${HACC_TRADE_SIGNAL_STATUSES.join(", ")}.`);
+        }
+        if (params.side !== undefined && !isHaccTradeSignalSide(params.side)) {
+          throw new HaccValidationError("INVALID_SIDE", `side must be one of: ${HACC_TRADE_SIGNAL_SIDES.join(", ")}.`);
+        }
+        assertRangeNumber(params.limit, 1, HACC_SIGNALS_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
+        return callJson("GET", `/v1/trade-signals${buildSearch({
+          status: params.status,
+          side: params.side,
+          source_agent: params.source_agent,
+          chain: params.chain,
+          asset_address: params.asset_address,
+          since: params.since,
+          limit: params.limit,
+          offset: params.offset
+        })}`);
+      },
       catalog(params = {}) {
         if (params.pattern !== undefined && !isHaccCatalogPattern(params.pattern)) {
           throw new HaccValidationError("INVALID_PATTERN", `pattern must be one of: ${HACC_CATALOG_PATTERNS.join(", ")}.`);
@@ -9731,12 +9910,12 @@ function createHaccClient(options) {
       stream(opts = {}) {
         if (opts.chain !== undefined)
           assertChain(opts.chain);
-        if (opts.pattern !== undefined && !isHaccSignalPattern(opts.pattern)) {
-          throw new HaccValidationError("INVALID_PATTERN", `pattern must be one of: ${HACC_SIGNAL_PATTERNS.join(", ")}.`);
-        }
+        assertStreamPatterns(opts.pattern);
+        const excludeFlags = normalizeExcludeFlags(opts.exclude_flags);
         assertRangeNumber(opts.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
         assertRangeNumber(opts.maxEvents, 1, Number.MAX_SAFE_INTEGER, "INVALID_MAX_EVENTS", "maxEvents", true);
-        return opts.transport === "ws" ? streamWs(opts) : streamSse(opts);
+        const normalizedOpts = excludeFlags !== undefined ? { ...opts, exclude_flags: excludeFlags } : opts;
+        return normalizedOpts.transport === "ws" ? streamWs(normalizedOpts) : streamSse(normalizedOpts);
       }
     },
     preflight: {
@@ -9822,22 +10001,142 @@ function createHaccClient(options) {
           limit: params.limit,
           offset: params.offset
         })}`);
+      },
+      regime(params = {}) {
+        if (params.chain !== undefined)
+          assertChain(params.chain);
+        return callJson("GET", `/v1/market/regime${buildSearch({ chain: params.chain })}`);
+      },
+      metaClusters(params = {}) {
+        if (params.chain !== undefined)
+          assertChain(params.chain);
+        if (params.window !== undefined && !isHaccMetaClusterWindow(params.window)) {
+          throw new HaccValidationError("INVALID_WINDOW", `window must be one of: ${HACC_META_CLUSTER_WINDOWS.join(", ")}.`);
+        }
+        assertRangeNumber(params.min_cluster_size, 2, 50, "INVALID_MIN_SIZE", "min_cluster_size", true);
+        assertRangeNumber(params.limit, 1, 100, "INVALID_LIMIT", "limit", true);
+        return callJson("GET", `/v1/launches/meta-clusters${buildSearch({
+          chain: params.chain,
+          window: params.window,
+          min_cluster_size: params.min_cluster_size,
+          limit: params.limit
+        })}`);
+      },
+      launchMarks(params = {}) {
+        if (params.offset_s !== undefined && !isHaccLaunchMarkOffset(params.offset_s)) {
+          throw new HaccValidationError("INVALID_OFFSET_S", `offset_s must be one of: ${HACC_LAUNCH_MARK_OFFSETS.join(", ")}.`);
+        }
+        if (params.coverage !== undefined && params.coverage !== "full" && params.coverage !== "partial") {
+          throw new HaccValidationError("INVALID_COVERAGE", "coverage must be one of: full, partial.");
+        }
+        assertRangeNumber(params.limit, 1, 200, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
+        return callJson("GET", `/v1/launches/marks${buildSearch({
+          mint: params.mint,
+          offset_s: params.offset_s,
+          pool: params.pool,
+          coverage: params.coverage,
+          since: params.since,
+          until: params.until,
+          limit: params.limit,
+          offset: params.offset
+        })}`);
+      },
+      tokenLaunchMarks(mint) {
+        const cleanMint = assertNonEmptyString(mint, "INVALID_MINT", "mint");
+        return callJson("GET", `/v1/tokens/${encodeURIComponent(cleanMint)}/launch-marks`);
+      },
+      holderQuality(mint) {
+        const cleanMint = assertNonEmptyString(mint, "INVALID_MINT", "mint");
+        return callJson("GET", `/v1/tokens/${encodeURIComponent(cleanMint)}/holder-quality`);
+      }
+    },
+    hood: {
+      equitySpreads(params = {}) {
+        assertRangeNumber(params.min_abs_spread_bps, 0, 1e5, "INVALID_SPREAD_BPS", "min_abs_spread_bps", true);
+        assertRangeNumber(params.dislocation_threshold_bps, 1, 50000, "INVALID_DISLOCATION_BPS", "dislocation_threshold_bps", true);
+        assertRangeNumber(params.hours, 1, 168, "INVALID_HOURS", "hours", true);
+        assertRangeNumber(params.limit, 1, 100, "INVALID_LIMIT", "limit", true);
+        return callJson("GET", `/v1/hood/equities/spreads${buildSearch({
+          symbol: params.symbol,
+          min_abs_spread_bps: params.min_abs_spread_bps,
+          dislocated_only: params.dislocated_only,
+          dislocation_threshold_bps: params.dislocation_threshold_bps,
+          hours: params.hours,
+          include_history: params.include_history,
+          limit: params.limit
+        })}`);
+      },
+      crossChainFlows(params = {}) {
+        assertRangeNumber(params.hours, 1, 168, "INVALID_HOURS", "hours", true);
+        if (params.min_net_inflow_usd !== undefined && !Number.isFinite(params.min_net_inflow_usd)) {
+          throw new HaccValidationError("INVALID_MIN_INFLOW", "min_net_inflow_usd must be a finite number.");
+        }
+        assertRangeNumber(params.limit, 1, 200, "INVALID_LIMIT", "limit", true);
+        return callJson("GET", `/v1/hood/cross-chain-flows${buildSearch({
+          hours: params.hours,
+          token: params.token,
+          exclude_payer_burst: params.exclude_payer_burst,
+          min_net_inflow_usd: params.min_net_inflow_usd,
+          include_mirrors: params.include_mirrors,
+          limit: params.limit
+        })}`);
+      },
+      venueMix(params = {}) {
+        const effectiveHours = params.hours ?? params.window_hours;
+        assertRangeNumber(effectiveHours, 1, 720, "INVALID_HOURS", "hours", true);
+        if (params.venue !== undefined && !isHaccHoodVenue(params.venue)) {
+          throw new HaccValidationError("INVALID_VENUE", `venue must be one of: ${HACC_HOOD_VENUES.join(", ")}.`);
+        }
+        assertRangeNumber(params.limit, 1, 200, "INVALID_LIMIT", "limit", true);
+        return callJson("GET", `/v1/hood/venue-mix${buildSearch({
+          hours: effectiveHours,
+          token: params.token,
+          venue: params.venue,
+          include_hooks: params.include_hooks,
+          limit: params.limit
+        })}`);
+      },
+      payerBurstDays(params = {}) {
+        if (params.state !== undefined && !isHaccPayerBurstState(params.state)) {
+          throw new HaccValidationError("INVALID_STATE", `state must be one of: ${HACC_PAYER_BURST_STATES.join(", ")}.`);
+        }
+        assertIsoDay(params.from_day, "from_day");
+        assertIsoDay(params.to_day, "to_day");
+        assertRangeNumber(params.days, 1, HACC_EXPORT_MAX_DAYS, "INVALID_DAYS", "days", true);
+        assertRangeNumber(params.limit, 1, 200, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
+        return callJson("GET", `/v1/hood/payer-burst-days${buildSearch({
+          asset: params.asset,
+          state: params.state,
+          from_day: params.from_day,
+          to_day: params.to_day,
+          days: params.days,
+          limit: params.limit,
+          offset: params.offset
+        })}`);
       }
     },
     wallet: {
       leaderboardPnl(params = {}) {
         if (params.chain !== undefined)
           assertChain(params.chain);
-        assertRangeNumber(params.days, 1, HACC_EXPORT_MAX_DAYS, "INVALID_DAYS", "days", true);
-        assertRangeNumber(params.window_days, 1, HACC_EXPORT_MAX_DAYS, "INVALID_DAYS", "window_days", true);
-        assertRangeNumber(params.min_trades, 1, 1e4, "INVALID_MIN_TRADES", "min_trades", true);
-        assertRangeNumber(params.limit, 1, 500, "INVALID_LIMIT", "limit", true);
+        const effectiveDays = params.days ?? params.window_days;
+        if (effectiveDays !== undefined && !isHaccLeaderboardWindow(effectiveDays)) {
+          throw new HaccValidationError("INVALID_DAYS", `days must be one of: ${HACC_LEADERBOARD_WINDOWS.join(", ")}.`);
+        }
+        if (params.sort !== undefined && !isHaccLeaderboardSort(params.sort)) {
+          throw new HaccValidationError("INVALID_SORT", `sort must be one of: ${HACC_LEADERBOARD_SORTS.join(", ")}.`);
+        }
+        const addresses = params.addresses !== undefined ? assertBatchList(params.addresses, "addresses") : undefined;
+        assertRangeNumber(params.limit, 1, 200, "INVALID_LIMIT", "limit", true);
         assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
-        return callJson("GET", `/v1/strategy-lab/wallet-pnl${buildSearch({
+        return callJson("GET", `/v1/leaderboard/pnl${buildSearch({
           chain: params.chain,
-          days: params.days,
-          window_days: params.window_days,
-          min_trades: params.min_trades,
+          days: effectiveDays,
+          watch_level: params.watch_level,
+          sort: params.sort,
+          addresses,
           limit: params.limit,
           offset: params.offset
         })}`);
@@ -9886,14 +10185,18 @@ function createHaccClient(options) {
         }
         assertRangeNumber(params.days, 1, HACC_EXPORT_MAX_DAYS, "INVALID_DAYS", "days", true);
         assertRangeNumber(params.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
+        assertRangeNumber(params.after_id, 1, Number.MAX_SAFE_INTEGER, "INVALID_AFTER_ID", "after_id", true);
         assertRangeNumber(params.limit, 1, 1e5, "INVALID_LIMIT", "limit", true);
         const response = await fetchWithX402("GET", `/v1/strategy-lab/alpha-export${buildSearch({
           days: params.days,
+          from: params.from,
+          to: params.to,
           format,
           chain: params.chain,
           source_kind: params.source_kind,
           pattern: params.pattern,
           min_score_1h: params.min_score_1h,
+          after_id: params.after_id,
           limit: params.limit
         })}`, {
           accept: format === "parquet" ? "application/vnd.apache.parquet, application/octet-stream" : "application/x-ndjson, application/json",
@@ -10601,9 +10904,22 @@ export {
   HACC_CHAINS,
   HACC_DEFAULT_URL,
   HACC_EXPORT_MAX_DAYS,
+  HACC_HOOD_VENUES,
+  HACC_LAUNCH_MARK_OFFSETS,
+  HACC_LEADERBOARD_SORTS,
+  HACC_LEADERBOARD_WINDOWS,
   HACC_LEDGER_EXPORT_LIMIT_MAX,
+  HACC_META_CLUSTER_WINDOWS,
+  HACC_PAYER_BURST_STATES,
+  HACC_RISK_PATTERNS,
+  HACC_RISK_SEVERITIES,
   HACC_SIGNALS_LIMIT_MAX,
+  HACC_SIGNAL_EVENT_KINDS,
   HACC_SIGNAL_PATTERNS,
+  HACC_SMART_MONEY_PATTERNS,
+  HACC_STREAM_EXCLUDE_FLAGS,
+  HACC_TRADE_SIGNAL_SIDES,
+  HACC_TRADE_SIGNAL_STATUSES,
   HYPERLIQUID_ALLOWED_ACTION_TYPES,
   HYPERLIQUID_EXCHANGE_URLS,
   HYPERLIQUID_RISK_DEFAULTS,
@@ -10665,7 +10981,18 @@ export {
   isHaccAlphaExportFormat,
   isHaccCatalogPattern,
   isHaccChain,
+  isHaccHoodVenue,
+  isHaccLaunchMarkOffset,
+  isHaccLeaderboardSort,
+  isHaccLeaderboardWindow,
+  isHaccMetaClusterWindow,
+  isHaccPayerBurstState,
+  isHaccRiskPattern,
+  isHaccRiskSeverity,
   isHaccSignalPattern,
+  isHaccStreamExcludeFlag,
+  isHaccTradeSignalSide,
+  isHaccTradeSignalStatus,
   isSolanaRpcErrorData,
   newClientTurnId,
   operationIds,

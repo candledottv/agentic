@@ -11,8 +11,16 @@ import {
 import {
   intelClusters,
   intelDevTrades,
+  intelHolderQuality,
+  intelHoodEquities,
+  intelHoodFlows,
+  intelHoodPayerBursts,
+  intelHoodVenues,
+  intelLaunchMarks,
   intelLeaderboard,
+  intelMetaClusters,
   intelPrices,
+  intelRegime,
   intelRisk,
   intelTokenPnl,
   intelTokens,
@@ -20,7 +28,7 @@ import {
 } from "./intel"
 import { labExport } from "./lab"
 import { preflight } from "./preflight"
-import { signalsCatalog, signalsList, signalsStream } from "./signals"
+import { signalsCatalog, signalsList, signalsRisk, signalsScores, signalsStream, signalsTradeCalls } from "./signals"
 
 const KEY = "cndl_live_wave2_cli_fixture"
 
@@ -93,11 +101,11 @@ describe("candle signals list|catalog|stream", () => {
 
     const stream = setup(
       {
-        "/v1/me/signals/stream": () =>
+        "/v1/me/signals/events": () =>
           sseResponse(
-            'id: 10\nevent: signal\ndata: {"id":10,"chain":"solana","pattern":"confluence","symbol":"AAA"}\n\n' +
+            'id: 10\nevent: signal\ndata: {"id":10,"chain":"solana","pattern":"exit_confluence","symbol":"AAA"}\n\n' +
               'id: 15\nevent: gap\ndata: {"from_id":11,"to_id":15,"dropped":4,"reason":"slow"}\n\n' +
-              'id: 16\nevent: signal\ndata: {"id":16,"chain":"solana","pattern":"confluence","symbol":"BBB"}\n\n',
+              'id: 16\nevent: signal\ndata: {"id":16,"chain":"solana","pattern":"exit_confluence","symbol":"BBB"}\n\n',
           ),
       },
       {},
@@ -105,7 +113,19 @@ describe("candle signals list|catalog|stream", () => {
     )
     expect(
       await signalsStream(
-        ["--chain", "solana", "--pattern", "confluence", "--after-id", "9", "--me", "--max-events", "2"],
+        [
+          "--chain",
+          "solana",
+          "--pattern",
+          "exit_confluence,dev_dumped",
+          "--exclude-flags",
+          "serial_farm,hood_payer_burst",
+          "--after-id",
+          "9",
+          "--me",
+          "--max-events",
+          "2",
+        ],
         stream.ctx,
       ),
     ).toBe(0)
@@ -117,8 +137,103 @@ describe("candle signals list|catalog|stream", () => {
     expect(lines[0]).toMatchObject({ type: "signal", id: "10" })
     expect(lines[1]).toMatchObject({ type: "gap", id: "15", dropped: 4 })
     const url = new URL(stream.calls[0]?.url ?? "")
-    expect(url.pathname).toBe("/v1/me/signals/stream")
+    expect(url.pathname).toBe("/v1/me/signals/events")
+    expect(url.searchParams.get("pattern")).toBe("exit_confluence,dev_dumped")
+    expect(url.searchParams.get("exclude_flags")).toBe("serial_farm,hood_payer_burst")
     expect(url.searchParams.get("after_id")).toBe("9")
+  })
+
+  test("signals risk, scores, trade-calls, and list Wave 3 patterns + --exclude-flags hit exact endpoints", async () => {
+    const t = setup(
+      {
+        "/v1/signals": () =>
+          jsonResponse(200, {
+            signals: [{ id: 88, chain: "solana", pattern: "smart_accumulation_silent", symbol: "AAA" }],
+          }),
+        "/v1/signals/risk": () =>
+          jsonResponse(200, {
+            signals: [{ id: 89, chain: "solana", pattern: "dev_dumped", severity: "critical", symbol: "RUG" }],
+          }),
+        "/v1/signals/scores": () =>
+          jsonResponse(200, {
+            calibration: { model_version: "v2", window_days: 14, sample_size: 100, p80: 0.72, p95: 0.89 },
+            scores: [
+              {
+                signal_id: 88,
+                chain: "solana",
+                pattern: "confluence",
+                symbol: "AAA",
+                score_1h: 0.81,
+                quintile_1h: 5,
+                percentile_1h: 0.92,
+              },
+            ],
+          }),
+        "/v1/trade-signals": () =>
+          jsonResponse(200, {
+            signals: [
+              {
+                id: 12,
+                chain: "solana",
+                side: "buy",
+                status: "open",
+                symbol: "SOLX",
+                confidence: "0.84",
+                source_agent: "signal-analyst",
+              },
+            ],
+          }),
+      },
+      {},
+      false,
+    )
+
+    expect(
+      await signalsList(
+        [
+          "--chain",
+          "solana",
+          "--pattern",
+          "smart_accumulation_silent",
+          "--exclude-flags",
+          "serial_farm",
+          "--after-id",
+          "80",
+        ],
+        t.ctx,
+      ),
+    ).toBe(0)
+    expect(
+      await signalsRisk(
+        ["--chain", "solana", "--pattern", "dev_dumped", "--severity", "critical", "--after-id", "50", "--limit", "10"],
+        t.ctx,
+      ),
+    ).toBe(0)
+    expect(
+      await signalsScores(
+        ["--chain", "solana", "--pattern", "confluence", "--min-score", "0.7", "--limit", "15"],
+        t.ctx,
+      ),
+    ).toBe(0)
+    expect(
+      await signalsTradeCalls(["--chain", "solana", "--status", "open", "--side", "buy", "--limit", "5"], t.ctx),
+    ).toBe(0)
+
+    expect(t.unmatched).toEqual([])
+    expect(t.calls.map((c) => `${new URL(c.url).pathname}${new URL(c.url).search}`)).toEqual([
+      "/v1/signals?chain=solana&pattern=smart_accumulation_silent&exclude_flags=serial_farm&after_id=80",
+      "/v1/signals/risk?chain=solana&pattern=dev_dumped&severity=critical&after_id=50&limit=10",
+      "/v1/signals/scores?chain=solana&pattern=confluence&min_score_1h=0.7&limit=15",
+      "/v1/trade-signals?status=open&side=buy&chain=solana&limit=5",
+    ])
+    expect(t.stdout.text).toContain("dev_dumped")
+    expect(t.stdout.text).toContain("SOLX")
+
+    const bad = setup({}, {}, true)
+    expect(await signalsRisk(["--pattern", "confluence"], bad.ctx)).toBe(2)
+    expect(await signalsList(["--exclude-flags", "bogus"], bad.ctx)).toBe(2)
+    expect(await signalsTradeCalls(["--status", "bogus"], bad.ctx)).toBe(2)
+    expect(bad.calls).toHaveLength(0)
   })
 })
 
@@ -239,8 +354,122 @@ describe("candle intel subcommands", () => {
         "/v1/tokens/MintA/risk-report": () => jsonResponse(200, { mint: "MintA", score: 12 }),
         "/v1/tokens/MintA/trade-fee": () => jsonResponse(200, { mint: "MintA", buy_bps: 100, sell_bps: 100 }),
         "/v1/discovery/clusters": () => jsonResponse(200, { clusters: [] }),
-        "/v1/strategy-lab/wallet-pnl": () => jsonResponse(200, { wallets: [] }),
+        "/v1/leaderboard/pnl": () => jsonResponse(200, { wallets: [] }),
         "/v1/market/token/MintA/wallet-pnl": () => jsonResponse(200, { wallets: [] }),
+        "/v1/market/regime": () =>
+          jsonResponse(200, {
+            chain: "solana",
+            regime_label: "risk_on",
+            windows: { "1h": { launch_rate_per_hour: 42 }, "24h": { launch_rate_per_hour: 38 } },
+            native: { symbol: "SOL", price_usd: 180 },
+            health: { ingest_ok: true, freshness_ms: 400 },
+          }),
+        "/v1/launches/meta-clusters": () =>
+          jsonResponse(200, {
+            clusters: [
+              {
+                label: "ai agents",
+                window: "1h",
+                launch_count: 5,
+                chains: ["solana"],
+                total_volume_usd: 120000,
+                pvp_leader_flipped: false,
+              },
+            ],
+          }),
+        "/v1/hood/equities/spreads": () =>
+          jsonResponse(200, {
+            equities: [
+              {
+                ticker: "NVDA",
+                on_chain_price_usd: 141.2,
+                reference_price_usd: 140.0,
+                spread_bps: 86,
+                direction: "premium",
+                session: "after_hours",
+                dislocation_flag: true,
+              },
+            ],
+          }),
+        "/v1/hood/cross-chain-flows": () =>
+          jsonResponse(200, {
+            tokens: [
+              {
+                symbol: "HOODX",
+                token: "0xabc",
+                sol_to_hood_inflow_usd: 50000,
+                hood_to_sol_outflow_usd: 10000,
+                net_inflow_usd: 40000,
+                fill_count: 14,
+                payer_burst_flagged: false,
+              },
+            ],
+          }),
+        "/v1/hood/venue-mix": () =>
+          jsonResponse(200, {
+            venues: [
+              {
+                venue: "candle",
+                launch_count: 18,
+                graduated_count: 4,
+                total_liquidity_usd: 250000,
+                high_risk_hook_count: 0,
+              },
+            ],
+          }),
+        "/v1/hood/payer-burst-days": () =>
+          jsonResponse(200, {
+            days: [
+              {
+                day: "2026-12-01",
+                asset: "0xabc",
+                state: "burst",
+                wallets: 19,
+                buys: 42,
+                payer_share: 0.91,
+                usd: 8400,
+              },
+            ],
+          }),
+        "/v1/launches/marks": () =>
+          jsonResponse(200, {
+            marks: [
+              {
+                mint: "MintA",
+                offset_s: 300,
+                price_usd: 0.002,
+                market_cap_usd: 200000,
+                trade_count: 80,
+                buy_sell_ratio: 1.4,
+                coverage: "full",
+              },
+            ],
+          }),
+        "/v1/tokens/MintA/launch-marks": () =>
+          jsonResponse(200, {
+            mint: "MintA",
+            marks: [
+              {
+                mint: "MintA",
+                offset_s: 60,
+                price_usd: 0.001,
+                market_cap_usd: 100000,
+                trade_count: 25,
+                buy_sell_ratio: 2.1,
+                coverage: "full",
+              },
+            ],
+          }),
+        "/v1/tokens/MintA/holder-quality": () =>
+          jsonResponse(200, {
+            mint: "MintA",
+            chain: "solana",
+            venue: "fomo",
+            available: true,
+            calibration_status: "calibrated",
+            holder_band: { band: "high", as_of: "2026-12-01T00:00:00Z" },
+            cluster_buyers: 45,
+          }),
       },
       {},
       true,
@@ -252,16 +481,31 @@ describe("candle intel subcommands", () => {
     expect(await intelRisk(["MintA", "--fresh"], t.ctx)).toBe(0)
     expect(await intelTradeFee(["MintA"], t.ctx)).toBe(0)
     expect(await intelClusters(["--chain", "solana", "--min-size", "3"], t.ctx)).toBe(0)
-    expect(await intelLeaderboard(["--chain", "hood", "--days", "14"], t.ctx)).toBe(0)
+    expect(await intelLeaderboard(["--chain", "hood", "--days", "14", "--sort", "win_rate_lb"], t.ctx)).toBe(0)
     expect(await intelTokenPnl(["MintA", "W1,W2", "--chain", "solana"], t.ctx)).toBe(0)
+    expect(await intelRegime(["--chain", "solana"], t.ctx)).toBe(0)
+    expect(await intelMetaClusters(["--chain", "solana", "--window", "1h", "--limit", "10"], t.ctx)).toBe(0)
+    expect(
+      await intelHoodEquities(["--symbol", "NVDA", "--dislocated-only", "--hours", "24", "--include-history"], t.ctx),
+    ).toBe(0)
+    expect(await intelHoodFlows(["--hours", "24", "--include-payer-burst", "--limit", "20"], t.ctx)).toBe(0)
+    expect(await intelHoodVenues(["--hours", "48", "--venue", "candle"], t.ctx)).toBe(0)
+    expect(await intelHoodPayerBursts(["--state", "burst", "--days", "7"], t.ctx)).toBe(0)
+    expect(await intelLaunchMarks(["MintA"], t.ctx)).toBe(0)
+    expect(await intelLaunchMarks(["--offset-s", "300", "--coverage", "full", "--limit", "10"], t.ctx)).toBe(0)
+    expect(await intelHolderQuality(["MintA"], t.ctx)).toBe(0)
     expect(t.unmatched).toEqual([])
-    expect(t.calls).toHaveLength(8)
+    expect(t.calls).toHaveLength(17)
 
     const tooMany = Array.from({ length: 51 }, (_, i) => `A${i}`).join(",")
     const refused = setup({}, {}, true)
     expect(await intelPrices(["solana", tooMany], refused.ctx)).toBe(2)
     expect(await intelTokens(["solana", tooMany], refused.ctx)).toBe(2)
     expect(await intelTokenPnl(["MintA", tooMany], refused.ctx)).toBe(2)
+    expect(await intelLeaderboard(["--days", "5"], refused.ctx)).toBe(2)
+    expect(await intelMetaClusters(["--window", "12h"], refused.ctx)).toBe(2)
+    expect(await intelLaunchMarks(["--offset-s", "120"], refused.ctx)).toBe(2)
+    expect(await intelHoodFlows(["--exclude-payer-burst", "--include-payer-burst"], refused.ctx)).toBe(2)
     expect(refused.calls).toHaveLength(0)
   })
 })

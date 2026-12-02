@@ -1,16 +1,24 @@
 /**
- * Dependency-free hacc client for external cndl_ agents (Wave 2 PR 4).
+ * Dependency-free hacc client for external cndl_ agents (Waves 2 + 3).
  *
  * Covers the full hacc customer surface at `https://api.hacc.fun` (overridable via
  * `CANDLE_HACC_URL` / `HACC_API_URL`, HTTPS only):
- * - Signals: list (`GET /v1/signals`), catalog (`GET /v1/signals/catalog`), and live streaming
- *   over SSE (`GET /v1/signals/events`) or WebSocket (`GET /v1/signals/stream`), plus personal
- *   rule streaming (`me: true` -> `/v1/me/signals/stream`), with server-side filters, `after_id`
- *   cursor resume, and explicit `gap` frame handling.
+ * - Signals: list (`GET /v1/signals`), risk (`GET /v1/signals/risk`), calibrated ML scores
+ *   (`GET /v1/signals/scores`), curated analyst calls (`GET /v1/trade-signals`), catalog
+ *   (`GET /v1/signals/catalog`), and live streaming over SSE (`GET /v1/signals/events` or
+ *   `me: true` -> `GET /v1/me/signals/events`) or WebSocket (`GET /v1/signals/stream` or
+ *   `me: true` -> `GET /v1/me/signals/stream`), with server-side filters (`pattern`, `group`,
+ *   `asset`, `min_score_1h`, `exclude_flags`), `after_id` cursor resume, and `gap` frames.
  * - Preflight: single (`GET /v1/preflight/:chain/:mint`) and batch (`POST /v1/preflight/batch`,
  *   validated <= 50 items client-side).
  * - Market & Wallet Intel: batch prices, batch token summaries, developer trades, risk reports,
- *   trade fees, funding clusters, leaderboard PnL, and per-token wallet PnL (batch <= 50).
+ *   trade fees, funding clusters, market regime (`GET /v1/market/regime`), launch meta-clusters
+ *   (`GET /v1/launches/meta-clusters`), launch marks (`GET /v1/launches/marks` and
+ *   `GET /v1/tokens/:mint/launch-marks`), holder quality (`GET /v1/tokens/:mint/holder-quality`),
+ *   leaderboard PnL (`GET /v1/leaderboard/pnl`), and per-token wallet PnL (batch <= 50).
+ * - Hood Alpha: tokenized equity spreads (`GET /v1/hood/equities/spreads`), cross-chain bridge
+ *   flows (`GET /v1/hood/cross-chain-flows`), venue mix and Uniswap v4 hook safety
+ *   (`GET /v1/hood/venue-mix`), and payer-burst days (`GET /v1/hood/payer-burst-days`).
  * - Strategy Lab Export: filtered ledger export (`GET /v1/strategy-lab/ledger-export`) and
  *   90-day alpha-mining export (`GET /v1/strategy-lab/alpha-export`, NDJSON or Parquet, with
  *   a streaming line iterator helper).
@@ -30,10 +38,36 @@ export declare const HACC_LEDGER_EXPORT_LIMIT_MAX = 500;
 export declare const HACC_EXPORT_MAX_DAYS = 90;
 export declare const HACC_CHAINS: readonly ["solana", "hood"];
 export type HaccChain = (typeof HACC_CHAINS)[number];
-export declare const HACC_SIGNAL_PATTERNS: readonly ["confluence", "deployer", "large_move", "dormancy", "intra_book", "new_ticker", "distribution", "kol_mention"];
+export declare const HACC_RISK_PATTERNS: readonly ["dev_dumped", "dev_transferred_supply", "sell_route_refused", "farm_ring_detected", "payer_burst_detected", "pvp_leader_flipped", "bundle_share_high", "lp_draining"];
+export type HaccRiskPattern = (typeof HACC_RISK_PATTERNS)[number];
+export declare const HACC_SMART_MONEY_PATTERNS: readonly ["exit_confluence", "hidden_distribution", "capital_rotation", "smart_accumulation_silent", "retail_mania_smart_exit"];
+export type HaccSmartMoneyPattern = (typeof HACC_SMART_MONEY_PATTERNS)[number];
+export declare const HACC_SIGNAL_PATTERNS: readonly ["confluence", "deployer", "large_move", "dormancy", "intra_book", "new_ticker", "distribution", "kol_mention", "dev_dumped", "dev_transferred_supply", "sell_route_refused", "farm_ring_detected", "payer_burst_detected", "pvp_leader_flipped", "bundle_share_high", "lp_draining", "exit_confluence", "hidden_distribution", "capital_rotation", "smart_accumulation_silent", "retail_mania_smart_exit"];
 export type HaccSignalPattern = (typeof HACC_SIGNAL_PATTERNS)[number];
-export declare const HACC_CATALOG_PATTERNS: readonly ["confluence", "deployer", "large_move", "dormancy", "intra_book", "new_ticker", "distribution", "kol_mention", "discovery_promote", "discovery_dismiss", "winner_promote"];
+export declare const HACC_CATALOG_PATTERNS: readonly ["confluence", "deployer", "large_move", "dormancy", "intra_book", "new_ticker", "distribution", "kol_mention", "dev_dumped", "dev_transferred_supply", "sell_route_refused", "farm_ring_detected", "payer_burst_detected", "pvp_leader_flipped", "bundle_share_high", "lp_draining", "exit_confluence", "hidden_distribution", "capital_rotation", "smart_accumulation_silent", "retail_mania_smart_exit", "discovery_promote", "discovery_dismiss", "winner_promote"];
 export type HaccCatalogPattern = (typeof HACC_CATALOG_PATTERNS)[number];
+export declare const HACC_RISK_SEVERITIES: readonly ["medium", "high", "critical"];
+export type HaccRiskSeverity = (typeof HACC_RISK_SEVERITIES)[number];
+export declare const HACC_STREAM_EXCLUDE_FLAGS: readonly ["serial_farm", "hood_payer_burst", "dev_dumped", "burst", "sell_refused"];
+export type HaccStreamExcludeFlag = (typeof HACC_STREAM_EXCLUDE_FLAGS)[number];
+export declare const HACC_SIGNAL_EVENT_KINDS: readonly ["swap", "transfer", "deploy", "risk"];
+export type HaccSignalEventKind = (typeof HACC_SIGNAL_EVENT_KINDS)[number];
+export declare const HACC_META_CLUSTER_WINDOWS: readonly ["15m", "1h", "6h"];
+export type HaccMetaClusterWindow = (typeof HACC_META_CLUSTER_WINDOWS)[number];
+export declare const HACC_LAUNCH_MARK_OFFSETS: readonly [60, 300, 900, 3600];
+export type HaccLaunchMarkOffset = (typeof HACC_LAUNCH_MARK_OFFSETS)[number];
+export declare const HACC_PAYER_BURST_STATES: readonly ["pending", "burst", "clear", "unread"];
+export type HaccPayerBurstState = (typeof HACC_PAYER_BURST_STATES)[number];
+export declare const HACC_HOOD_VENUES: readonly ["pons", "candle", "bankr", "pools-trade", "other"];
+export type HaccHoodVenue = (typeof HACC_HOOD_VENUES)[number];
+export declare const HACC_LEADERBOARD_WINDOWS: readonly [7, 14, 30];
+export type HaccLeaderboardWindow = (typeof HACC_LEADERBOARD_WINDOWS)[number];
+export declare const HACC_LEADERBOARD_SORTS: readonly ["pnl", "return_pct", "win_rate", "win_rate_lb", "all_in"];
+export type HaccLeaderboardSort = (typeof HACC_LEADERBOARD_SORTS)[number];
+export declare const HACC_TRADE_SIGNAL_STATUSES: readonly ["open", "consumed", "expired"];
+export type HaccTradeSignalStatus = (typeof HACC_TRADE_SIGNAL_STATUSES)[number];
+export declare const HACC_TRADE_SIGNAL_SIDES: readonly ["buy", "sell"];
+export type HaccTradeSignalSide = (typeof HACC_TRADE_SIGNAL_SIDES)[number];
 export declare const HACC_ALPHA_EXPORT_FORMATS: readonly ["ndjson", "parquet"];
 export type HaccAlphaExportFormat = (typeof HACC_ALPHA_EXPORT_FORMATS)[number];
 export type HaccRecord = Record<string, unknown>;
@@ -97,6 +131,8 @@ export interface HaccSignalsListParams {
     group?: string;
     asset?: string;
     min_score_1h?: number;
+    exclude_flags?: HaccStreamExcludeFlag | readonly HaccStreamExcludeFlag[];
+    event_kind?: HaccSignalEventKind | readonly HaccSignalEventKind[];
     after_id?: string | number;
     since?: string;
     until?: string;
@@ -115,6 +151,40 @@ export interface HaccSignalsListParams {
     venues?: string | readonly string[];
     exclude_venues?: string | readonly string[];
     with_scores?: boolean;
+}
+export interface HaccSignalsRiskParams {
+    chain?: HaccChain;
+    pattern?: HaccRiskPattern;
+    asset?: string;
+    severity?: HaccRiskSeverity;
+    since?: string;
+    until?: string;
+    after?: string;
+    after_id?: string | number;
+    order?: "asc" | "desc";
+    limit?: number;
+    offset?: number;
+}
+export interface HaccSignalsScoresParams {
+    since?: string;
+    until?: string;
+    chain?: HaccChain;
+    pattern?: HaccSignalPattern;
+    min_score_1h?: number;
+    model_version?: string;
+    signal_id?: number;
+    limit?: number;
+    offset?: number;
+}
+export interface HaccTradeSignalsParams {
+    status?: HaccTradeSignalStatus;
+    side?: HaccTradeSignalSide;
+    source_agent?: string;
+    chain?: HaccChain;
+    asset_address?: string;
+    since?: string;
+    limit?: number;
+    offset?: number;
 }
 export interface HaccSignalsCatalogParams {
     pattern?: HaccCatalogPattern;
@@ -148,15 +218,15 @@ export type HaccSignalStreamEvent = {
 export interface HaccSignalsStreamOptions {
     /** Stream transport: `"sse"` (default, `/v1/signals/events`) or `"ws"` (`/v1/signals/stream`). */
     transport?: "sse" | "ws";
-    /** When true, stream personal alert-rule signals from `/v1/me/signals/stream`. */
+    /** When true, stream personal alert-rule signals from `/v1/me/signals/events` (SSE) or `/v1/me/signals/stream` (WS). */
     me?: boolean;
     chain?: HaccChain;
-    pattern?: HaccSignalPattern;
+    pattern?: HaccSignalPattern | readonly HaccSignalPattern[];
     group?: string;
     asset?: string;
     min_score_1h?: number;
-    exclude_flags?: string | readonly string[];
-    event_kind?: string | readonly string[];
+    exclude_flags?: HaccStreamExcludeFlag | readonly HaccStreamExcludeFlag[];
+    event_kind?: HaccSignalEventKind | readonly HaccSignalEventKind[] | string | readonly string[];
     quality?: "curated" | "all";
     /** Resume cursor; sent as `after_id` query param (and `Last-Event-ID` header on SSE). */
     after_id?: string | number;
@@ -191,11 +261,68 @@ export interface HaccClustersParams {
     limit?: number;
     offset?: number;
 }
+export interface HaccMarketRegimeParams {
+    chain?: HaccChain;
+}
+export interface HaccMetaClustersParams {
+    chain?: HaccChain;
+    window?: HaccMetaClusterWindow;
+    min_cluster_size?: number;
+    limit?: number;
+}
+export interface HaccLaunchMarksParams {
+    mint?: string;
+    offset_s?: HaccLaunchMarkOffset;
+    pool?: string;
+    coverage?: "full" | "partial";
+    since?: string;
+    until?: string;
+    limit?: number;
+    offset?: number;
+}
+export interface HaccHoodEquitySpreadsParams {
+    symbol?: string;
+    min_abs_spread_bps?: number;
+    dislocated_only?: boolean;
+    dislocation_threshold_bps?: number;
+    hours?: number;
+    include_history?: boolean;
+    limit?: number;
+}
+export interface HaccHoodCrossChainFlowsParams {
+    hours?: number;
+    token?: string;
+    exclude_payer_burst?: boolean;
+    min_net_inflow_usd?: number;
+    include_mirrors?: boolean;
+    limit?: number;
+}
+export interface HaccHoodVenueMixParams {
+    hours?: number;
+    /** Convenience alias mapped to `hours` on the wire (`GET /v1/hood/venue-mix`). */
+    window_hours?: number;
+    token?: string;
+    venue?: HaccHoodVenue;
+    include_hooks?: boolean;
+    limit?: number;
+}
+export interface HaccHoodPayerBurstDaysParams {
+    asset?: string;
+    state?: HaccPayerBurstState;
+    from_day?: string;
+    to_day?: string;
+    days?: number;
+    limit?: number;
+    offset?: number;
+}
 export interface HaccLeaderboardPnlParams {
     chain?: HaccChain;
-    days?: number;
-    window_days?: number;
-    min_trades?: number;
+    days?: HaccLeaderboardWindow;
+    /** Convenience alias mapped to `days` on the wire (`GET /v1/leaderboard/pnl`). */
+    window_days?: HaccLeaderboardWindow;
+    watch_level?: string | readonly string[];
+    sort?: HaccLeaderboardSort;
+    addresses?: readonly string[];
     limit?: number;
     offset?: number;
 }
@@ -211,11 +338,14 @@ export interface HaccLedgerExportParams {
 }
 export interface HaccAlphaExportParams {
     days?: number;
+    from?: string;
+    to?: string;
     format?: HaccAlphaExportFormat;
     chain?: HaccChain;
     source_kind?: string;
     pattern?: HaccSignalPattern;
     min_score_1h?: number;
+    after_id?: number;
     limit?: number;
 }
 export interface HaccAlphaExportResponse {
@@ -232,6 +362,9 @@ export interface HaccAlphaExportResponse {
 export interface HaccClient {
     signals: {
         list(params?: HaccSignalsListParams): Promise<HaccRecord>;
+        risk(params?: HaccSignalsRiskParams): Promise<HaccRecord>;
+        scores(params?: HaccSignalsScoresParams): Promise<HaccRecord>;
+        tradeSignals(params?: HaccTradeSignalsParams): Promise<HaccRecord>;
         catalog(params?: HaccSignalsCatalogParams): Promise<HaccRecord>;
         stream(opts?: HaccSignalsStreamOptions): AsyncIterable<HaccSignalStreamEvent>;
     };
@@ -254,6 +387,17 @@ export interface HaccClient {
             chain?: HaccChain;
         }): Promise<HaccRecord>;
         clusters(params?: HaccClustersParams): Promise<HaccRecord>;
+        regime(params?: HaccMarketRegimeParams): Promise<HaccRecord>;
+        metaClusters(params?: HaccMetaClustersParams): Promise<HaccRecord>;
+        launchMarks(params?: HaccLaunchMarksParams): Promise<HaccRecord>;
+        tokenLaunchMarks(mint: string): Promise<HaccRecord>;
+        holderQuality(mint: string): Promise<HaccRecord>;
+    };
+    hood: {
+        equitySpreads(params?: HaccHoodEquitySpreadsParams): Promise<HaccRecord>;
+        crossChainFlows(params?: HaccHoodCrossChainFlowsParams): Promise<HaccRecord>;
+        venueMix(params?: HaccHoodVenueMixParams): Promise<HaccRecord>;
+        payerBurstDays(params?: HaccHoodPayerBurstDaysParams): Promise<HaccRecord>;
     };
     wallet: {
         leaderboardPnl(params?: HaccLeaderboardPnlParams): Promise<HaccRecord>;
@@ -268,8 +412,19 @@ export interface HaccClient {
     };
 }
 export declare function isHaccChain(value: unknown): value is HaccChain;
+export declare function isHaccRiskPattern(value: unknown): value is HaccRiskPattern;
 export declare function isHaccSignalPattern(value: unknown): value is HaccSignalPattern;
 export declare function isHaccCatalogPattern(value: unknown): value is HaccCatalogPattern;
+export declare function isHaccRiskSeverity(value: unknown): value is HaccRiskSeverity;
+export declare function isHaccStreamExcludeFlag(value: unknown): value is HaccStreamExcludeFlag;
+export declare function isHaccMetaClusterWindow(value: unknown): value is HaccMetaClusterWindow;
+export declare function isHaccLaunchMarkOffset(value: unknown): value is HaccLaunchMarkOffset;
+export declare function isHaccPayerBurstState(value: unknown): value is HaccPayerBurstState;
+export declare function isHaccHoodVenue(value: unknown): value is HaccHoodVenue;
+export declare function isHaccLeaderboardWindow(value: unknown): value is HaccLeaderboardWindow;
+export declare function isHaccLeaderboardSort(value: unknown): value is HaccLeaderboardSort;
+export declare function isHaccTradeSignalStatus(value: unknown): value is HaccTradeSignalStatus;
+export declare function isHaccTradeSignalSide(value: unknown): value is HaccTradeSignalSide;
 export declare function isHaccAlphaExportFormat(value: unknown): value is HaccAlphaExportFormat;
 /** Resolves the hacc base URL override from environment variables (CANDLE_HACC_URL first, then HACC_API_URL). */
 export declare function resolveHaccApiUrl(env: Record<string, string | undefined>): string | undefined;
