@@ -42,8 +42,9 @@ const tempDir = tempDirs()
 setDefaultTimeout(90_000)
 useCheapKdf()
 
-/** T52 (CC-06 end to end on isolated Convex + dev Privy): pending gate. Not run in this PR. */
-const T52_PENDING = "T52 pending: synthetic lifecycle on devnet with isolated Convex and a dev Privy app (never alpha)."
+/** T52 (CC-06 end to end on isolated the legacy store + dev Privy): pending gate. Not run in this PR. */
+const T52_PENDING =
+  "T52 pending: synthetic lifecycle on devnet with isolated legacy store and a dev Privy app (never alpha)."
 
 const ACCOUNT = "PRCAccountABCDEFGH1234567890xyzabc"
 const USERNAME = "prc-operator"

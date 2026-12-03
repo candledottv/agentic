@@ -42,7 +42,7 @@ export type PerpsRiskSettings = Partial<PerpsRiskThresholds>;
 export declare const PERPS_RISK_FIELDS: readonly ["warnDistanceBps", "criticalDistanceBps", "warnMarginRatioBps", "criticalMarginRatioBps", "clearBandBps"];
 /**
  * The defaults (D1: suggestions until Andrew confirms them, overridable per key). The same values
- * live in `packages/db/convex/lib/perpsRiskPolicy.ts`; a test asserts the two are equal.
+ * live in `packages/db/model/lib/perpsRiskPolicy.ts`; a test asserts the two are equal.
  */
 export declare const HYPERLIQUID_RISK_DEFAULTS: Readonly<PerpsRiskThresholds>;
 export type PerpsRiskThresholdsSource = "defaults" | "key" | "defaults (server did not report)";
@@ -52,7 +52,7 @@ export type PerpsRiskThresholdsReport = PerpsRiskThresholds & {
 /** Defaults overlaid by the stored fields. */
 export declare function effectivePerpsRisk(stored: PerpsRiskSettings | null | undefined): PerpsRiskThresholds;
 /**
- * Why an effective set cannot mean what it appears to, or null. The same rule as the Convex
+ * Why an effective set cannot mean what it appears to, or null. The same rule as the legacy
  * policy's `validatePerpsRisk`: whole numbers; distances 1 to 9900; ratios 1 to 9999; critical
  * distance under warn distance; warn ratio under critical ratio; band 0 to 1000.
  */

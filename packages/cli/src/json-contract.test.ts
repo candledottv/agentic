@@ -212,7 +212,7 @@ describe("T19: no failure code from the baseline has disappeared", () => {
             isDone: true,
             page: [
               {
-                id: "convex-id",
+                id: "legacy-id",
                 address,
                 label: "pool-1",
                 chain: "solana",
@@ -242,7 +242,7 @@ describe("T19: no failure code from the baseline has disappeared", () => {
     expect(await run(["tee", "check", "pool-1", "missing", "--json"], deps)).toBe(1)
     const result = JSON.parse(stdout.text)
     expect(result).toMatchObject({ success: false, dryRun: true, summary: { total: 2, pass: 0, fail: 2 } })
-    expect(result.wallets[0]).toMatchObject({ id: "convex-id", address, label: "pool-1", ok: false })
+    expect(result.wallets[0]).toMatchObject({ id: "legacy-id", address, label: "pool-1", ok: false })
     expect(result.wallets[0].checks).toEqual(
       expect.arrayContaining([
         { id: "payable", status: "pass" },

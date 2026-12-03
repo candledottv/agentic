@@ -64,7 +64,7 @@ export const PERPS_RISK_FIELDS = [
 
 /**
  * The defaults (D1: suggestions until Andrew confirms them, overridable per key). The same values
- * live in `packages/db/convex/lib/perpsRiskPolicy.ts`; a test asserts the two are equal.
+ * live in `packages/db/model/lib/perpsRiskPolicy.ts`; a test asserts the two are equal.
  */
 export const HYPERLIQUID_RISK_DEFAULTS: Readonly<PerpsRiskThresholds> = {
   warnDistanceBps: 1500,
@@ -89,7 +89,7 @@ export function effectivePerpsRisk(stored: PerpsRiskSettings | null | undefined)
 }
 
 /**
- * Why an effective set cannot mean what it appears to, or null. The same rule as the Convex
+ * Why an effective set cannot mean what it appears to, or null. The same rule as the legacy
  * policy's `validatePerpsRisk`: whole numbers; distances 1 to 9900; ratios 1 to 9999; critical
  * distance under warn distance; warn ratio under critical ratio; band 0 to 1000.
  */

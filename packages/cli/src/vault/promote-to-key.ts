@@ -56,7 +56,7 @@ export const REBIND_CHUNK = 200
 
 /**
  * FALLBACK ONLY: a `selected`-scope key holds at most this many wallets (`MAX_WALLETS_PER_PROFILE`
- * in `packages/db/convex/lib/apiKeyWalletPolicy.ts`, which this package cannot import: the mirror
+ * in `packages/db/model/lib/apiKeyWalletPolicy.ts`, which this package cannot import: the mirror
  * carries no `packages/db`). The live path reads the cap and the raw row count from
  * `GET /keys/:prefix/wallets`'s `scopeLimit` (BE-403); this and the listed count are used only
  * against an older server that omits it. The server's own check at commit time is the authority;

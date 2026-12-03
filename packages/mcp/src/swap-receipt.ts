@@ -14,7 +14,7 @@
  * a second read could only 404 (spec D4, I6).
  */
 
-/** The receipt route's longest hash (packages/db/convex/agentSwapReceipts.ts `RECEIPT_MAX_HASH_CHARS`). */
+/** The receipt route's longest hash (packages/db/model/agentSwapReceipts.ts `RECEIPT_MAX_HASH_CHARS`). */
 export const SWAP_RECEIPT_MAX_HASH_CHARS = 128
 
 export const SWAP_RECEIPT_EXACTLY_ONE = "Supply exactly one of hash or clientSwapId"

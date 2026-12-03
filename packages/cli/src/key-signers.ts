@@ -35,7 +35,7 @@ export function keySignerRef(keyPrefix: string, spkiSha256: string): string {
   return `key_signer_${keyPrefix}_${spkiSha256}`
 }
 
-// ── Fingerprints: a copy of packages/db/convex/lib/keySignerPolicy.ts, pinned by a test ──────
+// ── Fingerprints: a copy of packages/db/model/lib/keySignerPolicy.ts, pinned by a test ──────
 
 /** Crockford base32: no I, L, O or U. */
 const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"

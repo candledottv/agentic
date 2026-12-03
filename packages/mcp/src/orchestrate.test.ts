@@ -714,7 +714,7 @@ describe("executeTrade: sells", () => {
     const { fetch } = fakeFetch({
       "https://api.test/api/v1/markets/solana/M1nt1111111111111111111111111111": {
         status: 500,
-        body: { success: false, error: { code: "INTERNAL", message: "convex down" } },
+        body: { success: false, error: { code: "INTERNAL", message: "legacy store down" } },
       },
     })
     const result = await executeTrade(

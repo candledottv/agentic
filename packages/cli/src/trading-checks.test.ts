@@ -374,7 +374,7 @@ describe("TEE checks and dry runs", () => {
     expect(walletRecordCheck(row, [row], [record]).status).toBe("pass")
     expect(walletRecordCheck(row, [row], [{ ...record, profile: "ember-hot" }]).status).toBe("pass")
     for (const patch of [
-      { _id: "convex-id" },
+      { _id: "legacy-id" },
       { signerQuorumId: "missing-on-trading" },
       { chain: "evm" },
       { label: undefined },
@@ -387,12 +387,12 @@ describe("TEE checks and dry runs", () => {
       expect(walletRecordCheck(row, [row], records).code).toBe("WALLET_RECORD_MISMATCH")
     expect(walletRecordCheck(row, [row, row], [record]).code).toBe("WALLET_RECORD_MISMATCH")
     const be2930 = walletRecordCheck(
-      { ...row, id: "convex-id" },
-      [{ ...row, id: "convex-id" }],
+      { ...row, id: "legacy-id" },
+      [{ ...row, id: "legacy-id" }],
       [{ ...record, _id: "postgres-id", signerQuorumId: "quorum" }],
     )
     expect(be2930.differences).toMatchObject({
-      id: { trading: "convex-id", wallets: "postgres-id" },
+      id: { trading: "legacy-id", wallets: "postgres-id" },
       signerQuorumId: { trading: null, wallets: "quorum" },
     })
     // Fields absent from the list are never compared.

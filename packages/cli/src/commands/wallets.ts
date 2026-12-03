@@ -47,7 +47,7 @@ interface EmbeddedWalletsResponse {
 }
 
 interface LinkedWalletRow {
-  /** The Convex row id GET /wallets returns verbatim: the handle `wallets revoke`, the trade
+  /** The legacy row id GET /wallets returns verbatim: the handle `wallets revoke`, the trade
    * API's `from.linkedWalletId`, and the SDK's secretStore keying all take. */
   _id: string
   /** The wallet's owner quorum; a key signer's when the wallet is on one (key signers, 5.3). */
@@ -90,9 +90,9 @@ export function trustedCell(row: LinkedWalletRow): string {
 
 /**
  * The two profile values the server treats as TEE -- `TEE_PROFILE` and `LEGACY_TEE_PROFILE` in
- * `packages/db/convex/lib/emberAccess.ts`, whose `isTeeProfile` is the one real test. Duplicated
+ * `packages/db/model/lib/emberAccess.ts`, whose `isTeeProfile` is the one real test. Duplicated
  * rather than imported because the CLI ships to npm standalone and takes no dependency on the
- * Convex package; keep the two in step. `ember-hot` is the pre-2026-09-17 name, still carried by
+ * legacy package; keep the two in step. `ember-hot` is the pre-2026-09-17 name, still carried by
  * rows written before the rename. A profile this list does not know renders as a plain linked
  * wallet, which is the truthful answer for a value this CLI has never heard of.
  */

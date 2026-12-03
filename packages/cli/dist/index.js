@@ -208,7 +208,7 @@ var init_api_key_file = __esm(() => {
 });
 
 // src/version.ts
-var CLI_VERSION = "0.13.66";
+var CLI_VERSION = "0.13.68";
 
 // src/client.ts
 function withCliClientSurface(doFetch) {
@@ -11040,7 +11040,7 @@ var init_chain_registry = __esm(() => {
 });
 
 // ../mcp/src/version.ts
-var SERVER_VERSION = "0.10.57";
+var SERVER_VERSION = "0.10.58";
 
 // ../mcp/src/client.ts
 function isLoopbackHost2(hostname) {

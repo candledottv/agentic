@@ -588,7 +588,7 @@ For scripts, always supply a stable `--client-trade-id` for each intention. Othe
 generates and prints one. Reusing an existing id reads its status instead of rebuilding.
 The local operation marker survives restarts and prevents concurrent CLI invocations from
 starting the same id twice. Base swaps additionally claim build and submission atomically in
-Convex and keep the payer signature before broadcast, surviving an API restart. A timeout
+the legacy store and keep the payer signature before broadcast, surviving an API restart. A timeout
 or an unconfirmed signature is **not** permission to create a replacement transaction.
 `swap status` never resends writes. Use `--kind trade|swap|launch` when an id exists on
 multiple rails or when querying from another machine with limited scopes.
