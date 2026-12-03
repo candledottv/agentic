@@ -2203,14 +2203,14 @@ export const HELP: Record<string, Topic> = {
     intro: "Read recent verified Candle product updates",
     summary: "Show recent Candle product updates from candle.tv/updates.json",
     description:
-      "Fetches published product updates from https://candle.tv/updates.json with no credentials required. Filter by surface or audience with --surface and cap results with --limit, or pass --json for structured output.",
+      "Fetches published product updates from https://candle.tv/updates.json with no credentials required. Filter by the surface an update changed with --surface and cap results with --limit, or pass --json for structured output.",
     usage: ["candle updates [--limit <n>] [--surface <name>] [--json]"],
     rows: [],
     flags: [
       { invocation: "--limit <n>", description: "Maximum number of updates to show (1 to 50; default 10)" },
       {
         invocation: "--surface <name>",
-        description: "Filter by surface or audience: all, traders, developers, agents, web, cli, mcp, or tui",
+        description: "Show only updates that changed this surface: all, web, cli, sdk-api-mcp, harness, or desktop",
       },
     ],
     examples: ["candle updates", "candle updates --surface cli --limit 5", "candle updates --json"],

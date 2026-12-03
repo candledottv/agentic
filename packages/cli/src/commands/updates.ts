@@ -18,7 +18,7 @@ import {
   writeScreenUsageFailure as writeUsageFailure,
 } from "./key-output"
 
-const USAGE = "Usage: candle updates [--limit <n>] [--surface all|traders|developers|agents|web|cli|mcp|tui] [--json]"
+const USAGE = `Usage: candle updates [--limit <n>] [--surface ${VALID_SURFACE_FILTERS.join("|")}] [--json]`
 const DEFAULT_LIMIT = 10
 const MAX_LIMIT = 50
 
@@ -156,7 +156,7 @@ export async function updates(args: string[], ctx: CommandContext): Promise<numb
 
   const rows = items.map((entry) => [
     formatShortDate(entry.publishedAt),
-    entry.tier === "headline" ? "headline" : entry.audience,
+    entry.tier === "headline" ? "headline" : entry.surfaces.join(", ") || "notable",
     entry.title,
     resolveUpdatePermalink(entry.slug),
   ])

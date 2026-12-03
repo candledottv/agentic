@@ -3,16 +3,19 @@ import { z } from "zod"
 import type { FetchLike } from "./orchestrate"
 
 export type UpdateTier = "headline" | "notable"
-export type UpdateAudience = "traders" | "developers" | "agents"
+/** The feed's surfaces, in its canonical order (landing-page `src/lib/updates.ts`). */
+export const UPDATE_SURFACES = ["web", "cli", "sdk-api-mcp", "harness", "desktop"] as const
+export type UpdateSurface = (typeof UPDATE_SURFACES)[number]
 export type UpdateStatus = "published" | "withdrawn"
-export type UpdateSurfaceFilter = "all" | "traders" | "developers" | "agents" | "web" | "cli" | "mcp" | "tui"
+export type UpdateSurfaceFilter = "all" | UpdateSurface
 
 export interface UpdateEntry {
   id: string
   slug: string
   title: string
   tier: UpdateTier
-  audience: UpdateAudience
+  /** The known surfaces, possibly none. */
+  surfaces: UpdateSurface[]
   publishedAt: string
   promise: string
   summary: string
@@ -41,9 +44,9 @@ export const UPDATES_URL_ENV = "CANDLE_UPDATES_URL"
 
 export const updatesToolShape = {
   surface: z
-    .enum(["all", "traders", "developers", "agents", "web", "cli", "mcp", "tui"])
+    .enum(["all", ...UPDATE_SURFACES])
     .optional()
-    .describe("Filter updates by surface or audience (default: all)."),
+    .describe("Filter updates to those that changed this surface (default: all)."),
   tier: z.enum(["all", "headline", "notable"]).optional().describe("Filter by update tier (default: all)."),
   limit: z
     .number()
@@ -54,8 +57,7 @@ export const updatesToolShape = {
     .describe("Maximum number of published updates to return (1 to 50; default: 10)."),
 }
 
-const VALID_TIERS = new Set<string>(["headline", "notable"])
-const VALID_AUDIENCES = new Set<string>(["traders", "developers", "agents"])
+const VALID_SURFACES = new Set<string>(UPDATE_SURFACES)
 const VALID_STATUSES = new Set<string>(["published", "withdrawn"])
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -102,15 +104,15 @@ export function parseUpdatesFeed(raw: unknown): UpdatesFeed | null {
     const summary = nonEmpty(item.summary)
     const promise = nonEmpty(item.promise) ?? summary
     const ctaPath = nonEmpty(item.ctaPath) ?? UPDATES_SITE_URL
-    const tier = typeof item.tier === "string" && VALID_TIERS.has(item.tier) ? (item.tier as UpdateTier) : null
-    const audience =
-      typeof item.audience === "string" && VALID_AUDIENCES.has(item.audience) ? (item.audience as UpdateAudience) : null
+    // Only an explicit headline gets headline treatment; a tier this build does not know reads as notable.
+    const tier: UpdateTier = item.tier === "headline" ? "headline" : "notable"
+    const surfaces = parseSurfaces(item.surfaces)
     const status =
       typeof item.status === "string" && VALID_STATUSES.has(item.status) ? (item.status as UpdateStatus) : null
     if (!id || !slug || !title || !publishedAt || Number.isNaN(Date.parse(publishedAt)) || !summary || !promise) {
       continue
     }
-    if (!tier || !audience || !status || status !== "published" || seen.has(id)) continue
+    if (status !== "published" || seen.has(id)) continue
     seen.add(id)
 
     const rawMedia = isRecord(item.media) ? item.media : {}
@@ -120,7 +122,7 @@ export function parseUpdatesFeed(raw: unknown): UpdatesFeed | null {
       slug,
       title,
       tier,
-      audience,
+      surfaces,
       publishedAt,
       promise,
       summary,
@@ -142,11 +144,17 @@ export function parseUpdatesFeed(raw: unknown): UpdatesFeed | null {
   return { version, generatedAt, entries }
 }
 
-function audienceForSurface(surface: UpdateSurfaceFilter): UpdateAudience | null {
-  if (surface === "all") return null
-  if (surface === "web" || surface === "traders") return "traders"
-  if (surface === "cli" || surface === "mcp" || surface === "tui" || surface === "developers") return "developers"
-  return "agents"
+/**
+ * The known surfaces an entry names, in feed order and once each, possibly none. An unknown value is
+ * skipped, never the entry: a surface only labels an update, and a released client cannot learn a new one.
+ */
+function parseSurfaces(value: unknown): UpdateSurface[] {
+  if (!Array.isArray(value)) return []
+  return [
+    ...new Set(
+      value.filter((surface): surface is UpdateSurface => typeof surface === "string" && VALID_SURFACES.has(surface)),
+    ),
+  ]
 }
 
 export function renderUpdatesMarkdown(entries: readonly UpdateEntry[]): string {
@@ -156,7 +164,9 @@ export function renderUpdatesMarkdown(entries: readonly UpdateEntry[]): string {
   const lines = ["# Candle Product Updates", ""]
   for (const entry of entries) {
     const date = entry.publishedAt.slice(0, 10)
-    lines.push(`- **${entry.title}** (${date}, ${entry.tier}, ${entry.audience}): ${entry.promise} (${entry.url})`)
+    lines.push(
+      `- **${entry.title}** (${date}, ${[entry.tier, ...entry.surfaces].join(", ")}): ${entry.promise} (${entry.url})`,
+    )
   }
   lines.push("", `Full changelog: ${UPDATES_SITE_URL}`)
   return lines.join("\n")
@@ -240,9 +250,10 @@ export async function readCandleUpdates(
     }
   }
 
-  const audience = audienceForSurface(surface)
   const filtered = feed.entries
-    .filter((entry) => (!audience || entry.audience === audience) && (tier === "all" || entry.tier === tier))
+    .filter(
+      (entry) => (surface === "all" || entry.surfaces.includes(surface)) && (tier === "all" || entry.tier === tier),
+    )
     .slice(0, limit)
 
   const payload = {

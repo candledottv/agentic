@@ -1,8 +1,10 @@
 export type UpdateTier = "headline" | "notable"
-export type UpdateAudience = "traders" | "developers" | "agents"
+/** The feed's surfaces, in its canonical order (landing-page `src/lib/updates.ts`). */
+export const UPDATE_SURFACES = ["web", "cli", "sdk-api-mcp", "harness", "desktop"] as const
+export type UpdateSurface = (typeof UPDATE_SURFACES)[number]
 export type UpdateStatus = "published" | "withdrawn"
 
-export type UpdateSurfaceFilter = "all" | "traders" | "developers" | "agents" | "web" | "cli" | "mcp" | "tui"
+export type UpdateSurfaceFilter = "all" | UpdateSurface
 
 export interface UpdateModal {
   approved: boolean
@@ -20,7 +22,8 @@ export interface UpdateEntry {
   slug: string
   title: string
   tier: UpdateTier
-  audience: UpdateAudience
+  /** The known surfaces, possibly none. */
+  surfaces: UpdateSurface[]
   publishedAt: string
   promise: string
   summary: string
@@ -46,19 +49,9 @@ export interface UpdatesFeed {
 export const DEFAULT_UPDATES_URL = "https://candle.tv/updates.json"
 export const UPDATES_SITE_URL = "https://candle.tv/updates/"
 export const UPDATES_URL_ENV = "CANDLE_UPDATES_URL"
-export const VALID_SURFACE_FILTERS: readonly UpdateSurfaceFilter[] = [
-  "all",
-  "traders",
-  "developers",
-  "agents",
-  "web",
-  "cli",
-  "mcp",
-  "tui",
-] as const
+export const VALID_SURFACE_FILTERS: readonly UpdateSurfaceFilter[] = ["all", ...UPDATE_SURFACES]
 
-const VALID_TIERS = new Set<string>(["headline", "notable"])
-const VALID_AUDIENCES = new Set<string>(["traders", "developers", "agents"])
+const VALID_SURFACES = new Set<string>(UPDATE_SURFACES)
 const VALID_STATUSES = new Set<string>(["published", "withdrawn"])
 const VALID_SURFACE_SET = new Set<string>(VALID_SURFACE_FILTERS)
 
@@ -68,6 +61,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function nonEmpty(value: unknown): string | undefined {
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined
+}
+
+/**
+ * The known surfaces an entry names, in feed order and once each, possibly none. An unknown value is
+ * skipped, never the entry: a surface only labels an update, and a released client cannot learn a new one.
+ */
+function parseSurfaces(value: unknown): UpdateSurface[] {
+  if (!Array.isArray(value)) return []
+  return [
+    ...new Set(
+      value.filter((surface): surface is UpdateSurface => typeof surface === "string" && VALID_SURFACES.has(surface)),
+    ),
+  ]
 }
 
 export function resolveUpdatesUrl(
@@ -110,15 +116,15 @@ export function parseUpdatesFeed(raw: unknown): UpdatesFeed | null {
     const summary = nonEmpty(item.summary)
     const promise = nonEmpty(item.promise) ?? summary
     const ctaPath = nonEmpty(item.ctaPath) ?? UPDATES_SITE_URL
-    const tier = typeof item.tier === "string" && VALID_TIERS.has(item.tier) ? (item.tier as UpdateTier) : null
-    const audience =
-      typeof item.audience === "string" && VALID_AUDIENCES.has(item.audience) ? (item.audience as UpdateAudience) : null
+    // Only an explicit headline gets headline treatment; a tier this build does not know reads as notable.
+    const tier: UpdateTier = item.tier === "headline" ? "headline" : "notable"
+    const surfaces = parseSurfaces(item.surfaces)
     const status =
       typeof item.status === "string" && VALID_STATUSES.has(item.status) ? (item.status as UpdateStatus) : null
     if (!id || !slug || !title || !publishedAt || Number.isNaN(Date.parse(publishedAt)) || !summary || !promise) {
       continue
     }
-    if (!tier || !audience || !status || status !== "published" || seen.has(id)) continue
+    if (status !== "published" || seen.has(id)) continue
     seen.add(id)
 
     const rawMedia = isRecord(item.media) ? item.media : {}
@@ -145,7 +151,7 @@ export function parseUpdatesFeed(raw: unknown): UpdatesFeed | null {
       slug,
       title,
       tier,
-      audience,
+      surfaces,
       publishedAt,
       promise,
       summary,
@@ -171,19 +177,12 @@ export function isValidSurfaceFilter(value: string): value is UpdateSurfaceFilte
   return VALID_SURFACE_SET.has(value)
 }
 
-export function audienceForSurface(surface: UpdateSurfaceFilter): UpdateAudience | null {
-  if (surface === "all") return null
-  if (surface === "web" || surface === "traders") return "traders"
-  if (surface === "cli" || surface === "mcp" || surface === "tui" || surface === "developers") return "developers"
-  return "agents"
-}
-
 export function filterUpdates(
   entries: readonly UpdateEntry[],
   opts: { surface?: UpdateSurfaceFilter; limit?: number },
 ): UpdateEntry[] {
-  const audience = opts.surface ? audienceForSurface(opts.surface) : null
-  const filtered = audience ? entries.filter((entry) => entry.audience === audience) : entries.slice()
+  const surface = opts.surface && opts.surface !== "all" ? opts.surface : null
+  const filtered = surface ? entries.filter((entry) => entry.surfaces.includes(surface)) : entries.slice()
   if (opts.limit !== undefined) {
     return filtered.slice(0, Math.max(0, opts.limit))
   }

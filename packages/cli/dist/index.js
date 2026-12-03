@@ -208,7 +208,7 @@ var init_api_key_file = __esm(() => {
 });
 
 // src/version.ts
-var CLI_VERSION = "0.13.68";
+var CLI_VERSION = "0.13.69";
 
 // src/client.ts
 function withCliClientSurface(doFetch) {
@@ -11040,7 +11040,7 @@ var init_chain_registry = __esm(() => {
 });
 
 // ../mcp/src/version.ts
-var SERVER_VERSION = "0.10.58";
+var SERVER_VERSION = "0.10.59";
 
 // ../mcp/src/client.ts
 function isLoopbackHost2(hostname) {
@@ -16482,13 +16482,13 @@ function parseUpdatesFeed(raw2) {
     const summary = nonEmpty(item.summary);
     const promise = nonEmpty(item.promise) ?? summary;
     const ctaPath = nonEmpty(item.ctaPath) ?? UPDATES_SITE_URL;
-    const tier = typeof item.tier === "string" && VALID_TIERS.has(item.tier) ? item.tier : null;
-    const audience = typeof item.audience === "string" && VALID_AUDIENCES.has(item.audience) ? item.audience : null;
+    const tier = item.tier === "headline" ? "headline" : "notable";
+    const surfaces = parseSurfaces(item.surfaces);
     const status = typeof item.status === "string" && VALID_STATUSES.has(item.status) ? item.status : null;
     if (!id || !slug || !title || !publishedAt || Number.isNaN(Date.parse(publishedAt)) || !summary || !promise) {
       continue;
     }
-    if (!tier || !audience || !status || status !== "published" || seen.has(id))
+    if (status !== "published" || seen.has(id))
       continue;
     seen.add(id);
     const rawMedia = isRecord3(item.media) ? item.media : {};
@@ -16498,7 +16498,7 @@ function parseUpdatesFeed(raw2) {
       slug,
       title,
       tier,
-      audience,
+      surfaces,
       publishedAt,
       promise,
       summary,
@@ -16518,14 +16518,12 @@ function parseUpdatesFeed(raw2) {
   entries2.sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt));
   return { version, generatedAt, entries: entries2 };
 }
-function audienceForSurface(surface) {
-  if (surface === "all")
-    return null;
-  if (surface === "web" || surface === "traders")
-    return "traders";
-  if (surface === "cli" || surface === "mcp" || surface === "tui" || surface === "developers")
-    return "developers";
-  return "agents";
+function parseSurfaces(value) {
+  if (!Array.isArray(value))
+    return [];
+  return [
+    ...new Set(value.filter((surface) => typeof surface === "string" && VALID_SURFACES.has(surface)))
+  ];
 }
 function renderUpdatesMarkdown(entries2) {
   if (entries2.length === 0) {
@@ -16534,7 +16532,7 @@ function renderUpdatesMarkdown(entries2) {
   const lines = ["# Candle Product Updates", ""];
   for (const entry of entries2) {
     const date = entry.publishedAt.slice(0, 10);
-    lines.push(`- **${entry.title}** (${date}, ${entry.tier}, ${entry.audience}): ${entry.promise} (${entry.url})`);
+    lines.push(`- **${entry.title}** (${date}, ${[entry.tier, ...entry.surfaces].join(", ")}): ${entry.promise} (${entry.url})`);
   }
   lines.push("", `Full changelog: ${UPDATES_SITE_URL}`);
   return lines.join(`
@@ -16610,8 +16608,7 @@ async function readCandleUpdates(args, env, fetchFn = globalThis.fetch) {
       ]
     };
   }
-  const audience = audienceForSurface(surface);
-  const filtered = feed.entries.filter((entry) => (!audience || entry.audience === audience) && (tier === "all" || entry.tier === tier)).slice(0, limit);
+  const filtered = feed.entries.filter((entry) => (surface === "all" || entry.surfaces.includes(surface)) && (tier === "all" || entry.tier === tier)).slice(0, limit);
   const payload = {
     version: feed.version,
     generatedAt: feed.generatedAt,
@@ -16629,16 +16626,16 @@ async function readCandleUpdates(args, env, fetchFn = globalThis.fetch) {
     ]
   };
 }
-var DEFAULT_UPDATES_URL = "https://candle.tv/updates.json", UPDATES_SITE_URL = "https://candle.tv/updates/", UPDATES_URL_ENV = "CANDLE_UPDATES_URL", updatesToolShape, VALID_TIERS, VALID_AUDIENCES, VALID_STATUSES;
+var UPDATE_SURFACES, DEFAULT_UPDATES_URL = "https://candle.tv/updates.json", UPDATES_SITE_URL = "https://candle.tv/updates/", UPDATES_URL_ENV = "CANDLE_UPDATES_URL", updatesToolShape, VALID_SURFACES, VALID_STATUSES;
 var init_updates = __esm(() => {
   init_zod();
+  UPDATE_SURFACES = ["web", "cli", "sdk-api-mcp", "harness", "desktop"];
   updatesToolShape = {
-    surface: exports_external.enum(["all", "traders", "developers", "agents", "web", "cli", "mcp", "tui"]).optional().describe("Filter updates by surface or audience (default: all)."),
+    surface: exports_external.enum(["all", ...UPDATE_SURFACES]).optional().describe("Filter updates to those that changed this surface (default: all)."),
     tier: exports_external.enum(["all", "headline", "notable"]).optional().describe("Filter by update tier (default: all)."),
     limit: exports_external.number().int().min(1).max(50).optional().describe("Maximum number of published updates to return (1 to 50; default: 10).")
   };
-  VALID_TIERS = new Set(["headline", "notable"]);
-  VALID_AUDIENCES = new Set(["traders", "developers", "agents"]);
+  VALID_SURFACES = new Set(UPDATE_SURFACES);
   VALID_STATUSES = new Set(["published", "withdrawn"]);
 });
 
@@ -17774,7 +17771,7 @@ function registerToolSubset(server, options) {
   });
   register("candle_updates", {
     title: "Candle product updates",
-    description: "Reads verified published Candle product updates from https://candle.tv/updates.json. No key needed. Reads only. " + "Supports filtering by surface/audience (all, traders, developers, agents, web, cli, mcp, tui), tier (all, headline, notable), " + "and limit (1 to 50). Returns the parsed JSON payload and a Markdown summary.",
+    description: "Reads verified published Candle product updates from https://candle.tv/updates.json. No key needed. Reads only. " + "Supports filtering by the surface an update changed (all, web, cli, sdk-api-mcp, harness, desktop), tier (all, headline, notable), " + "and limit (1 to 50). Returns the parsed JSON payload and a Markdown summary.",
     inputSchema: updatesToolShape,
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true }
   }, (args) => readCandleUpdates(args, env, doFetch));
@@ -85829,14 +85826,14 @@ var HELP = {
     group: "Maintain",
     intro: "Read recent verified Candle product updates",
     summary: "Show recent Candle product updates from candle.tv/updates.json",
-    description: "Fetches published product updates from https://candle.tv/updates.json with no credentials required. Filter by surface or audience with --surface and cap results with --limit, or pass --json for structured output.",
+    description: "Fetches published product updates from https://candle.tv/updates.json with no credentials required. Filter by the surface an update changed with --surface and cap results with --limit, or pass --json for structured output.",
     usage: ["candle updates [--limit <n>] [--surface <name>] [--json]"],
     rows: [],
     flags: [
       { invocation: "--limit <n>", description: "Maximum number of updates to show (1 to 50; default 10)" },
       {
         invocation: "--surface <name>",
-        description: "Filter by surface or audience: all, traders, developers, agents, web, cli, mcp, or tui"
+        description: "Show only updates that changed this surface: all, web, cli, sdk-api-mcp, harness, or desktop"
       }
     ],
     examples: ["candle updates", "candle updates --surface cli --limit 5", "candle updates --json"],
@@ -122417,21 +122414,12 @@ init_presentation();
 init_render();
 
 // src/updates.ts
+var UPDATE_SURFACES2 = ["web", "cli", "sdk-api-mcp", "harness", "desktop"];
 var DEFAULT_UPDATES_URL2 = "https://candle.tv/updates.json";
 var UPDATES_SITE_URL2 = "https://candle.tv/updates/";
 var UPDATES_URL_ENV2 = "CANDLE_UPDATES_URL";
-var VALID_SURFACE_FILTERS = [
-  "all",
-  "traders",
-  "developers",
-  "agents",
-  "web",
-  "cli",
-  "mcp",
-  "tui"
-];
-var VALID_TIERS2 = new Set(["headline", "notable"]);
-var VALID_AUDIENCES2 = new Set(["traders", "developers", "agents"]);
+var VALID_SURFACE_FILTERS = ["all", ...UPDATE_SURFACES2];
+var VALID_SURFACES2 = new Set(UPDATE_SURFACES2);
 var VALID_STATUSES2 = new Set(["published", "withdrawn"]);
 var VALID_SURFACE_SET = new Set(VALID_SURFACE_FILTERS);
 function isRecord7(value) {
@@ -122439,6 +122427,13 @@ function isRecord7(value) {
 }
 function nonEmpty2(value) {
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
+}
+function parseSurfaces2(value) {
+  if (!Array.isArray(value))
+    return [];
+  return [
+    ...new Set(value.filter((surface) => typeof surface === "string" && VALID_SURFACES2.has(surface)))
+  ];
 }
 function resolveUpdatesUrl2(env) {
   const configured = env[UPDATES_URL_ENV2]?.trim();
@@ -122475,13 +122470,13 @@ function parseUpdatesFeed2(raw2) {
     const summary = nonEmpty2(item.summary);
     const promise2 = nonEmpty2(item.promise) ?? summary;
     const ctaPath = nonEmpty2(item.ctaPath) ?? UPDATES_SITE_URL2;
-    const tier = typeof item.tier === "string" && VALID_TIERS2.has(item.tier) ? item.tier : null;
-    const audience = typeof item.audience === "string" && VALID_AUDIENCES2.has(item.audience) ? item.audience : null;
+    const tier = item.tier === "headline" ? "headline" : "notable";
+    const surfaces = parseSurfaces2(item.surfaces);
     const status = typeof item.status === "string" && VALID_STATUSES2.has(item.status) ? item.status : null;
     if (!id || !slug || !title2 || !publishedAt || Number.isNaN(Date.parse(publishedAt)) || !summary || !promise2) {
       continue;
     }
-    if (!tier || !audience || !status || status !== "published" || seen.has(id))
+    if (status !== "published" || seen.has(id))
       continue;
     seen.add(id);
     const rawMedia = isRecord7(item.media) ? item.media : {};
@@ -122502,7 +122497,7 @@ function parseUpdatesFeed2(raw2) {
       slug,
       title: title2,
       tier,
-      audience,
+      surfaces,
       publishedAt,
       promise: promise2,
       summary,
@@ -122525,18 +122520,9 @@ function parseUpdatesFeed2(raw2) {
 function isValidSurfaceFilter(value) {
   return VALID_SURFACE_SET.has(value);
 }
-function audienceForSurface2(surface) {
-  if (surface === "all")
-    return null;
-  if (surface === "web" || surface === "traders")
-    return "traders";
-  if (surface === "cli" || surface === "mcp" || surface === "tui" || surface === "developers")
-    return "developers";
-  return "agents";
-}
 function filterUpdates(entries3, opts) {
-  const audience = opts.surface ? audienceForSurface2(opts.surface) : null;
-  const filtered = audience ? entries3.filter((entry2) => entry2.audience === audience) : entries3.slice();
+  const surface = opts.surface && opts.surface !== "all" ? opts.surface : null;
+  const filtered = surface ? entries3.filter((entry2) => entry2.surfaces.includes(surface)) : entries3.slice();
   if (opts.limit !== undefined) {
     return filtered.slice(0, Math.max(0, opts.limit));
   }
@@ -122545,7 +122531,7 @@ function filterUpdates(entries3, opts) {
 
 // src/commands/updates.ts
 init_key_output();
-var USAGE22 = "Usage: candle updates [--limit <n>] [--surface all|traders|developers|agents|web|cli|mcp|tui] [--json]";
+var USAGE22 = `Usage: candle updates [--limit <n>] [--surface ${VALID_SURFACE_FILTERS.join("|")}] [--json]`;
 var DEFAULT_LIMIT = 10;
 var MAX_LIMIT = 50;
 function formatShortDate(iso) {
@@ -122650,7 +122636,7 @@ ${USAGE22}`, ctx.json);
   }
   const rows = items.map((entry2) => [
     formatShortDate(entry2.publishedAt),
-    entry2.tier === "headline" ? "headline" : entry2.audience,
+    entry2.tier === "headline" ? "headline" : entry2.surfaces.join(", ") || "notable",
     entry2.title,
     resolveUpdatePermalink(entry2.slug)
   ]);

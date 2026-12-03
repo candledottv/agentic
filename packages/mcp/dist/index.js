@@ -101,7 +101,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 
 // src/version.ts
-var SERVER_VERSION = "0.10.58";
+var SERVER_VERSION = "0.10.59";
 
 // src/client.ts
 var DEFAULT_API_URL = "https://api.alpha.candle.tv";
@@ -10676,16 +10676,16 @@ async function tokenPageRelay(name, args, cfg, doFetch) {
 
 // src/updates.ts
 import { z as z14 } from "zod";
+var UPDATE_SURFACES = ["web", "cli", "sdk-api-mcp", "harness", "desktop"];
 var DEFAULT_UPDATES_URL = "https://candle.tv/updates.json";
 var UPDATES_SITE_URL = "https://candle.tv/updates/";
 var UPDATES_URL_ENV = "CANDLE_UPDATES_URL";
 var updatesToolShape = {
-  surface: z14.enum(["all", "traders", "developers", "agents", "web", "cli", "mcp", "tui"]).optional().describe("Filter updates by surface or audience (default: all)."),
+  surface: z14.enum(["all", ...UPDATE_SURFACES]).optional().describe("Filter updates to those that changed this surface (default: all)."),
   tier: z14.enum(["all", "headline", "notable"]).optional().describe("Filter by update tier (default: all)."),
   limit: z14.number().int().min(1).max(50).optional().describe("Maximum number of published updates to return (1 to 50; default: 10).")
 };
-var VALID_TIERS = new Set(["headline", "notable"]);
-var VALID_AUDIENCES = new Set(["traders", "developers", "agents"]);
+var VALID_SURFACES = new Set(UPDATE_SURFACES);
 var VALID_STATUSES = new Set(["published", "withdrawn"]);
 function isRecord3(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -10725,13 +10725,13 @@ function parseUpdatesFeed(raw2) {
     const summary = nonEmpty(item.summary);
     const promise = nonEmpty(item.promise) ?? summary;
     const ctaPath = nonEmpty(item.ctaPath) ?? UPDATES_SITE_URL;
-    const tier = typeof item.tier === "string" && VALID_TIERS.has(item.tier) ? item.tier : null;
-    const audience = typeof item.audience === "string" && VALID_AUDIENCES.has(item.audience) ? item.audience : null;
+    const tier = item.tier === "headline" ? "headline" : "notable";
+    const surfaces = parseSurfaces(item.surfaces);
     const status = typeof item.status === "string" && VALID_STATUSES.has(item.status) ? item.status : null;
     if (!id || !slug || !title || !publishedAt || Number.isNaN(Date.parse(publishedAt)) || !summary || !promise) {
       continue;
     }
-    if (!tier || !audience || !status || status !== "published" || seen.has(id))
+    if (status !== "published" || seen.has(id))
       continue;
     seen.add(id);
     const rawMedia = isRecord3(item.media) ? item.media : {};
@@ -10741,7 +10741,7 @@ function parseUpdatesFeed(raw2) {
       slug,
       title,
       tier,
-      audience,
+      surfaces,
       publishedAt,
       promise,
       summary,
@@ -10761,14 +10761,12 @@ function parseUpdatesFeed(raw2) {
   entries2.sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt));
   return { version, generatedAt, entries: entries2 };
 }
-function audienceForSurface(surface) {
-  if (surface === "all")
-    return null;
-  if (surface === "web" || surface === "traders")
-    return "traders";
-  if (surface === "cli" || surface === "mcp" || surface === "tui" || surface === "developers")
-    return "developers";
-  return "agents";
+function parseSurfaces(value) {
+  if (!Array.isArray(value))
+    return [];
+  return [
+    ...new Set(value.filter((surface) => typeof surface === "string" && VALID_SURFACES.has(surface)))
+  ];
 }
 function renderUpdatesMarkdown(entries2) {
   if (entries2.length === 0) {
@@ -10777,7 +10775,7 @@ function renderUpdatesMarkdown(entries2) {
   const lines = ["# Candle Product Updates", ""];
   for (const entry of entries2) {
     const date = entry.publishedAt.slice(0, 10);
-    lines.push(`- **${entry.title}** (${date}, ${entry.tier}, ${entry.audience}): ${entry.promise} (${entry.url})`);
+    lines.push(`- **${entry.title}** (${date}, ${[entry.tier, ...entry.surfaces].join(", ")}): ${entry.promise} (${entry.url})`);
   }
   lines.push("", `Full changelog: ${UPDATES_SITE_URL}`);
   return lines.join(`
@@ -10853,8 +10851,7 @@ async function readCandleUpdates(args, env, fetchFn = globalThis.fetch) {
       ]
     };
   }
-  const audience = audienceForSurface(surface);
-  const filtered = feed.entries.filter((entry) => (!audience || entry.audience === audience) && (tier === "all" || entry.tier === tier)).slice(0, limit);
+  const filtered = feed.entries.filter((entry) => (surface === "all" || entry.surfaces.includes(surface)) && (tier === "all" || entry.tier === tier)).slice(0, limit);
   const payload = {
     version: feed.version,
     generatedAt: feed.generatedAt,
@@ -12373,7 +12370,7 @@ function registerToolSubset(server, options) {
   });
   register("candle_updates", {
     title: "Candle product updates",
-    description: "Reads verified published Candle product updates from https://candle.tv/updates.json. No key needed. Reads only. " + "Supports filtering by surface/audience (all, traders, developers, agents, web, cli, mcp, tui), tier (all, headline, notable), " + "and limit (1 to 50). Returns the parsed JSON payload and a Markdown summary.",
+    description: "Reads verified published Candle product updates from https://candle.tv/updates.json. No key needed. Reads only. " + "Supports filtering by the surface an update changed (all, web, cli, sdk-api-mcp, harness, desktop), tier (all, headline, notable), " + "and limit (1 to 50). Returns the parsed JSON payload and a Markdown summary.",
     inputSchema: updatesToolShape,
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true }
   }, (args) => readCandleUpdates(args, env, doFetch));

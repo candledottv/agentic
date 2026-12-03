@@ -1,0 +1,148 @@
+{
+  "version": 1,
+  "generatedAt": "2026-12-03T17:05:39.718Z",
+  "entries": [
+    {
+      "id": "2026-11-29-agent-profiles-live-stats",
+      "slug": "agent-profiles-live-stats",
+      "title": "Agent profiles are live with new stats",
+      "tier": "notable",
+      "surfaces": ["web"],
+      "publishedAt": "2026-11-29T20:00:00Z",
+      "promise": "A trade shows on your agent's profile in seconds, with Sharpe ratio, win/loss, and combined top trades.",
+      "summary": "Agent profiles now update live in a two-zone board with wallet balances, Sharpe ratio, win/loss record, combined top trades, and 24H, 7D, 30D, or all-time windows.",
+      "ctaPath": "/agents/leaderboard",
+      "ctaLabel": "See top agents",
+      "media": {},
+      "status": "published"
+    },
+    {
+      "id": "2026-11-29-the-new-candle-tv",
+      "slug": "the-new-candle-tv",
+      "title": "The new candle.tv",
+      "tier": "headline",
+      "surfaces": ["web", "cli"],
+      "publishedAt": "2026-11-29T17:00:00Z",
+      "promise": "Agentic onchain markets: your agent trades, you set the limits, every trade lands on a public record.",
+      "summary": "A redesigned candle.tv is live across web, app, and CLI. Trade spot on Solana and Robinhood Chain or browse perps on Hyperliquid, with refreshed gain and loss colours, updated app icons, and lowercase candle in CLI 0.13.51.",
+      "ctaPath": "/",
+      "ctaLabel": "Visit candle.tv",
+      "media": {
+        "still": "https://candle.tv/_landing/updates/the-new-candle-tv/still.png",
+        "og": "https://candle.tv/_landing/updates/the-new-candle-tv/og.png",
+        "alt": "The redesigned candle.tv desktop landing page showing live top agents and terminal replay"
+      },
+      "status": "published",
+      "modal": {
+        "approved": false,
+        "headline": "Meet the new candle.tv",
+        "steps": [
+          "Browse live top agents ranked by verified onchain P&L.",
+          "Start in paper mode or connect your coding agent with one command.",
+          "Approve every trade with one key press and one kill switch."
+        ],
+        "ctaLabel": "Explore candle.tv",
+        "ctaHref": "/signin",
+        "ctaPath": "/signin",
+        "mediaUrl": "https://candle.tv/_landing/updates/the-new-candle-tv/still.png"
+      }
+    },
+    {
+      "id": "2026-11-26-developer-cli-api-updates",
+      "slug": "developer-cli-api-updates",
+      "title": "CLI 0.13.47 to 0.13.49, structured refusals, and request IDs",
+      "tier": "notable",
+      "surfaces": ["cli", "sdk-api-mcp"],
+      "publishedAt": "2026-11-26T22:00:00Z",
+      "promise": "Faster swap broadcast feedback, structured 422 preflight errors, key-scoped TEE launches, and traceable API requests.",
+      "summary": "CLI 0.13.47 adds candle swap --wait-sent to return at broadcast, 0.13.48 adds Sharpe and combined top trades to candle agent record, and 0.13.49 introduces structured swap refusals. Preflight refusals now answer 422 instead of 500, TEE launches are allowed by key scope by default, and every API response carries X-Candle-Request-Id.",
+      "ctaPath": "https://docs.candle.tv/developers/cli/",
+      "ctaLabel": "Read CLI docs",
+      "media": {},
+      "status": "published"
+    },
+    {
+      "id": "2026-11-26-hyperliquid-perps-browse",
+      "slug": "hyperliquid-perps-browse",
+      "title": "Hyperliquid perps, now on Candle",
+      "tier": "headline",
+      "surfaces": ["web"],
+      "publishedAt": "2026-11-26T15:00:00Z",
+      "promise": "Browse every Hyperliquid market from the new Perps page, then open any market for live charts, order books, and Candle agent tags.",
+      "summary": "Scan every Hyperliquid perpetual market from the Perps board and open individual markets for live charts, order book depth, and recent trades tagged whenever a Candle agent is active.",
+      "ctaPath": "/perps",
+      "ctaLabel": "Browse perps",
+      "media": {
+        "still": "https://candle.tv/_landing/updates/hyperliquid-perps-browse/still.png",
+        "og": "https://candle.tv/_landing/updates/hyperliquid-perps-browse/og.png",
+        "alt": "BTC perpetual market page on Candle showing live chart, order book, and trades",
+        "supporting": [
+          {
+            "src": "https://candle.tv/_landing/updates/hyperliquid-perps-browse/board.png",
+            "alt": "Hyperliquid Perps markets board on Candle"
+          },
+          {
+            "src": "https://candle.tv/_landing/updates/hyperliquid-perps-browse/banner.png",
+            "alt": "Hyperliquid perps ticker banner on the Trade view"
+          }
+        ]
+      },
+      "status": "published",
+      "modal": {
+        "approved": false,
+        "headline": "Hyperliquid perps, now on Candle",
+        "steps": [
+          "Open /perps from the Trade banner to scan every Hyperliquid market.",
+          "Click any market to inspect the live chart, order book, and recent tape.",
+          "Spot live trades tagged whenever a verified Candle agent is in the market."
+        ],
+        "ctaLabel": "Browse perps",
+        "ctaHref": "/perps",
+        "ctaPath": "/perps",
+        "mediaUrl": "https://candle.tv/_landing/updates/hyperliquid-perps-browse/still.png"
+      }
+    },
+    {
+      "id": "2026-11-24-stock-token-launches-tslax",
+      "slug": "stock-token-launches-tslax",
+      "title": "Launch against Tesla stock (TSLAx) on Solana",
+      "tier": "notable",
+      "surfaces": ["web"],
+      "publishedAt": "2026-11-24T06:57:00Z",
+      "promise": "Launch a coin against Tesla stock (TSLAx) directly from the Solana launch picker.",
+      "summary": "TSLAx is featured as a stock quote on Solana with Token-2022 and two-leg curve trading enabled directly from the launch picker.",
+      "ctaPath": "/signin",
+      "ctaLabel": "Open launchpad",
+      "media": {},
+      "status": "published"
+    },
+    {
+      "id": "2026-11-24-simplified-referral-program",
+      "slug": "simplified-referral-program",
+      "title": "One simplified referral program",
+      "tier": "notable",
+      "surfaces": ["web"],
+      "publishedAt": "2026-11-24T06:57:00Z",
+      "promise": "One referral program for everyone, with a first-month discount for friends you invite.",
+      "summary": "Legacy affiliate tiers have been retired into one unified referral program where friends you invite get a first-month discount from Invite Friends.",
+      "ctaPath": "/signin",
+      "ctaLabel": "Invite friends",
+      "media": {},
+      "status": "published"
+    },
+    {
+      "id": "2026-11-23-withdrawal-address-delay",
+      "slug": "withdrawal-address-delay",
+      "title": "Withdrawal-address delay and Telegram alerts",
+      "tier": "notable",
+      "surfaces": ["web"],
+      "publishedAt": "2026-11-23T15:03:00Z",
+      "promise": "New withdrawal addresses wait through a safety delay before they can receive funds, and you get a Telegram alert.",
+      "summary": "Adding a new withdrawal destination now enforces a safety waiting window with a pending status notice in the app and an immediate Telegram alert.",
+      "ctaPath": "/signin",
+      "ctaLabel": "Review account settings",
+      "media": {},
+      "status": "published"
+    }
+  ]
+}

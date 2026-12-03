@@ -2867,7 +2867,7 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
       title: "Candle product updates",
       description:
         "Reads verified published Candle product updates from https://candle.tv/updates.json. No key needed. Reads only. " +
-        "Supports filtering by surface/audience (all, traders, developers, agents, web, cli, mcp, tui), tier (all, headline, notable), " +
+        "Supports filtering by the surface an update changed (all, web, cli, sdk-api-mcp, harness, desktop), tier (all, headline, notable), " +
         "and limit (1 to 50). Returns the parsed JSON payload and a Markdown summary.",
       inputSchema: updatesToolShape,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
