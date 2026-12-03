@@ -283,7 +283,7 @@ describe("update", () => {
     for (const [osRelease, expectedCmd, expectedPm] of [
       ["ID=ubuntu\nID_LIKE=debian\n", "sudo apt upgrade candle", "apt"],
       ["ID=fedora\n", "sudo dnf upgrade candle", "dnf"],
-      ["ID=arch\n", "yay -Syu", "pacman"],
+      ["ID=arch\n", "sudo pacman -Syu", "pacman"],
     ] as const) {
       const f = fixture()
       const { deps, stdout, writes, renames } = binaryDeps(f.fetch, {
@@ -326,7 +326,7 @@ describe("update", () => {
     expect(await run(["update"], unknown.deps)).toBe(0)
     expect(unknown.stdout.text).toContain("sudo apt upgrade candle")
     expect(unknown.stdout.text).toContain("sudo dnf upgrade candle")
-    expect(unknown.stdout.text).toContain("yay -Syu")
+    expect(unknown.stdout.text).toContain("sudo pacman -Syu")
     expect(f.calls).toHaveLength(0)
 
     const unknownJson = binaryDeps(f.fetch, {

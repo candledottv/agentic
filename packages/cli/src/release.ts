@@ -200,7 +200,7 @@ export function systemPackageUpgradeCommand(pm: SystemPackageManager): string | 
     case "dnf":
       return "sudo dnf upgrade candle"
     case "pacman":
-      return "yay -Syu"
+      return "sudo pacman -Syu"
     case "unknown":
       return null
   }
@@ -213,7 +213,7 @@ export function systemPackageReinstallCommand(pm: SystemPackageManager): string 
     case "dnf":
       return "sudo dnf reinstall candle"
     case "pacman":
-      return "yay -S candle-bin"
+      return "sudo pacman -S candle"
     case "unknown":
       return "reinstall candle with your system package manager"
   }

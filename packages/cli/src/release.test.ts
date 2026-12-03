@@ -100,11 +100,11 @@ describe("system package manager detection", () => {
   test("formats distro-specific upgrade and reinstall commands", () => {
     expect(systemPackageUpgradeCommand("apt")).toContain("sudo apt upgrade candle")
     expect(systemPackageUpgradeCommand("dnf")).toBe("sudo dnf upgrade candle")
-    expect(systemPackageUpgradeCommand("pacman")).toBe("yay -Syu")
+    expect(systemPackageUpgradeCommand("pacman")).toBe("sudo pacman -Syu")
     expect(systemPackageUpgradeCommand("unknown")).toBeNull()
     expect(systemPackageReinstallCommand("apt")).toBe("sudo apt install --reinstall candle")
     expect(systemPackageReinstallCommand("dnf")).toBe("sudo dnf reinstall candle")
-    expect(systemPackageReinstallCommand("pacman")).toBe("yay -S candle-bin")
+    expect(systemPackageReinstallCommand("pacman")).toBe("sudo pacman -S candle")
     expect(systemPackageReinstallCommand("unknown")).toContain("system package manager")
   })
 })

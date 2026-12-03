@@ -139,14 +139,14 @@ if [ "$FORCE" -eq 0 ] && command -v candle >/dev/null 2>&1; then
       echo "candle is installed by Homebrew at $existing. Run: brew upgrade candle (or rerun with --force)."
       exit 0 ;;
     /usr/bin/candle|/bin/candle)
-      pm_cmd="your system package manager (e.g. sudo apt upgrade candle, sudo dnf upgrade candle, or yay -Syu)"
+      pm_cmd="your system package manager (e.g. sudo apt upgrade candle, sudo dnf upgrade candle, or sudo pacman -Syu)"
       if [ -r /etc/os-release ]; then
         os_id="$(sed -n 's/^ID=//p' /etc/os-release | head -1 | tr -d "\"'" | tr '[:upper:]' '[:lower:]')"
         os_like="$(sed -n 's/^ID_LIKE=//p' /etc/os-release | head -1 | tr -d "\"'" | tr '[:upper:]' '[:lower:]')"
         case " $os_id $os_like " in
           *" debian "*|*" ubuntu "*) pm_cmd="sudo apt update && sudo apt upgrade candle" ;;
           *" fedora "*|*" rhel "*|*" centos "*) pm_cmd="sudo dnf upgrade candle" ;;
-          *" arch "*) pm_cmd="yay -Syu" ;;
+          *" arch "*) pm_cmd="sudo pacman -Syu" ;;
         esac
       fi
       echo "candle is managed by your system package manager at $existing. Run: $pm_cmd (or rerun with --force)."

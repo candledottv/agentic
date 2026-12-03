@@ -1,12 +1,18 @@
 #!/usr/bin/env bash
-# Builds and publishes the static APT (.deb) and RPM (.rpm) repositories for https://pkg.candle.tv
-# on Cloudflare R2. Run by release.yaml after the GitHub Release exists:
+# Builds and publishes the static APT (.deb), RPM (.rpm), and Arch Linux pacman (.pkg.tar.zst)
+# repositories for https://pkg.candle.tv on Cloudflare R2. Run by release.yaml after the GitHub
+# Release exists:
 #   scripts/release/publish-linux-repo.sh <version> <dist dir> [--stage-only <output dir>]
 #
 # Guarded cleanly when PKG_R2_BUCKET or PKG_GPG_PRIVATE_KEY is unset (exits 0 with a notice), so
 # releases never fail before R2 and GPG secrets are provisioned. When --stage-only <output dir> is
-# passed, stages the packages and setup scripts locally without touching R2 or GPG (for tests and
-# local inspection).
+# passed, stages the packages, setup scripts, and unsigned Arch pacman DBs locally without touching
+# R2 or GPG (for tests and local inspection).
+#
+# Multi-package merge invariant: all Candle products (candle, candle-harness, candle-desktop) share
+# the same R2 bucket (apt/pool/, rpm/, arch/). Before adding this release's packages and rebuilding
+# combined metadata, this script syncs ALL existing packages from R2 so publishing one product never
+# wipes another.
 set -euo pipefail
 
 if [ "$#" -lt 2 ]; then
@@ -41,7 +47,7 @@ printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' \
 
 if [ "$stage_only" -eq 0 ]; then
   if [ -z "${PKG_R2_BUCKET:-}" ] || [ -z "${PKG_GPG_PRIVATE_KEY:-}" ]; then
-    echo "publish-linux-repo.sh: PKG_R2_BUCKET or PKG_GPG_PRIVATE_KEY is not set; skipping static APT/RPM repo publish"
+    echo "publish-linux-repo.sh: PKG_R2_BUCKET or PKG_GPG_PRIVATE_KEY is not set; skipping static APT/RPM/Arch repo publish"
     exit 0
   fi
   if [ -z "${PKG_R2_ENDPOINT:-}" ]; then
@@ -54,8 +60,10 @@ deb_amd64="${dist}/candle-${version}-amd64.deb"
 deb_arm64="${dist}/candle-${version}-arm64.deb"
 rpm_x64="${dist}/candle-${version}-x86_64.rpm"
 rpm_arm64="${dist}/candle-${version}-aarch64.rpm"
+arch_x64="${dist}/candle-${version}-1-x86_64.pkg.tar.zst"
+arch_arm64="${dist}/candle-${version}-1-aarch64.pkg.tar.zst"
 
-for pkg in "$deb_amd64" "$deb_arm64" "$rpm_x64" "$rpm_arm64"; do
+for pkg in "$deb_amd64" "$deb_arm64" "$rpm_x64" "$rpm_arm64" "$arch_x64" "$arch_arm64"; do
   [ -f "$pkg" ] || { echo "publish-linux-repo.sh: missing package ${pkg}" >&2; exit 1; }
 done
 
@@ -82,21 +90,32 @@ mkdir -p \
   "${repo_root}/apt/dists/stable/main/binary-amd64" \
   "${repo_root}/apt/dists/stable/main/binary-arm64" \
   "${repo_root}/rpm/x86_64" \
-  "${repo_root}/rpm/aarch64"
+  "${repo_root}/rpm/aarch64" \
+  "${repo_root}/arch/x86_64" \
+  "${repo_root}/arch/aarch64"
 
 if [ "$stage_only" -eq 0 ]; then
-  for tool in aws dpkg-scanpackages apt-ftparchive createrepo_c rpmsign gpg gzip; do
+  for tool in aws dpkg-scanpackages apt-ftparchive createrepo_c rpmsign gpg gzip zstd python3; do
     command -v "$tool" >/dev/null 2>&1 || { echo "publish-linux-repo.sh: ${tool} is required" >&2; exit 1; }
   done
-  # Pull any previously published packages so older versions remain installable in the pool.
+  # Pull ALL previously published packages across all products (candle, candle-harness,
+  # candle-desktop, and older versions) before adding ours and regenerating combined metadata.
   aws s3 sync "s3://${PKG_R2_BUCKET}/apt/pool/" "${repo_root}/apt/pool/" --endpoint-url "$PKG_R2_ENDPOINT" || true
   aws s3 sync "s3://${PKG_R2_BUCKET}/rpm/" "${repo_root}/rpm/" --endpoint-url "$PKG_R2_ENDPOINT" --exclude "*/repodata/*" || true
+  aws s3 sync "s3://${PKG_R2_BUCKET}/arch/" "${repo_root}/arch/" --endpoint-url "$PKG_R2_ENDPOINT" \
+    --exclude "*.db" --exclude "*.db.*" --exclude "*.files" --exclude "*.files.*" || true
+else
+  for tool in zstd python3; do
+    command -v "$tool" >/dev/null 2>&1 || { echo "publish-linux-repo.sh: ${tool} is required" >&2; exit 1; }
+  done
 fi
 
 cp "$deb_amd64" "${repo_root}/apt/pool/main/c/candle/"
 cp "$deb_arm64" "${repo_root}/apt/pool/main/c/candle/"
 cp "$rpm_x64" "${repo_root}/rpm/x86_64/"
 cp "$rpm_arm64" "${repo_root}/rpm/aarch64/"
+cp "$arch_x64" "${repo_root}/arch/x86_64/"
+cp "$arch_arm64" "${repo_root}/arch/aarch64/"
 
 cat > "${repo_root}/apt/setup.sh" <<EOF
 #!/usr/bin/env bash
@@ -132,8 +151,341 @@ chmod 0644 /etc/yum.repos.d/candle.repo
 EOF
 chmod 0755 "${repo_root}/rpm/setup.sh"
 
+cat > "${repo_root}/arch/setup.sh" <<EOF
+#!/usr/bin/env bash
+# Configures the official Candle Arch Linux pacman repository (${pkg_base_url}/arch).
+set -euo pipefail
+tmp_key="\$(mktemp)"
+trap 'rm -f "\$tmp_key"' EXIT
+curl -fsSL "${pkg_base_url}/arch/candle-repo.asc" -o "\$tmp_key"
+key_fpr="\$(gpg --show-keys --with-colons "\$tmp_key" | awk -F: '\$1 == "fpr" {print \$10; exit}')"
+[ -n "\$key_fpr" ] || { echo "candle arch setup: failed to read GPG fingerprint from candle-repo.asc" >&2; exit 1; }
+pacman-key --add "\$tmp_key"
+pacman-key --lsign-key "\$key_fpr"
+if ! grep -Eq '^[[:space:]]*\[candle\][[:space:]]*$' /etc/pacman.conf; then
+  cat >> /etc/pacman.conf <<'REPO'
+
+[candle]
+SigLevel = Required DatabaseOptional
+Server = ${pkg_base_url}/arch/\$arch
+REPO
+fi
+pacman -Sy
+EOF
+chmod 0755 "${repo_root}/arch/setup.sh"
+
+# Builds deterministic pacman sync databases (<db_name>.db.tar.gz, <db_name>.db,
+# <db_name>.files.tar.gz, <db_name>.files) from all *.pkg.tar.zst packages in <arch_dir>.
+# Runs cleanly on Ubuntu runners without requiring Arch's repo-add binary.
+build_pacman_db() {
+  local arch_dir="$1" db_name="$2" require_sigs="$3"
+  python3 - "$arch_dir" "$db_name" "$require_sigs" <<'PYEOF'
+import base64
+import glob
+import gzip
+import hashlib
+import io
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+
+arch_dir, db_name, require_sigs_arg = sys.argv[1], sys.argv[2], sys.argv[3]
+require_sigs = require_sigs_arg == "1"
+
+MULTI_KEYS = {
+    "group",
+    "license",
+    "replaces",
+    "conflict",
+    "provides",
+    "depend",
+    "optdepend",
+    "makedepend",
+    "checkdepend",
+}
+
+
+def rpmvercmp(a: str, b: str) -> int:
+    if a == b:
+        return 0
+    ia, ib = 0, 0
+    na, nb = len(a), len(b)
+    while ia < na and ib < nb:
+        while ia < na and not a[ia].isalnum():
+            ia += 1
+        while ib < nb and not b[ib].isalnum():
+            ib += 1
+        if ia >= na or ib >= nb:
+            break
+        sa, sb = ia, ib
+        if a[ia].isdigit():
+            while ia < na and a[ia].isdigit():
+                ia += 1
+            while ib < nb and b[ib].isdigit():
+                ib += 1
+            isnum = True
+        else:
+            while ia < na and a[ia].isalpha():
+                ia += 1
+            while ib < nb and b[ib].isalpha():
+                ib += 1
+            isnum = False
+        sega, segb = a[sa:ia], b[sb:ib]
+        if not segb:
+            return 1 if isnum else -1
+        if isnum:
+            va = int(sega)
+            vb = int(segb)
+            if va != vb:
+                return 1 if va > vb else -1
+        else:
+            if sega != segb:
+                return 1 if sega > segb else -1
+    if ia >= na and ib >= nb:
+        return 0
+    if (ia >= na and not b[ib].isalpha()) or (ia < na and a[ia].isalpha()):
+        return -1
+    return 1
+
+
+def split_evr(ver: str) -> tuple[str, str, str | None]:
+    if ":" in ver:
+        epoch, rest = ver.split(":", 1)
+    else:
+        epoch, rest = "0", ver
+    if "-" in rest:
+        pkgver, pkgrel = rest.rsplit("-", 1)
+    else:
+        pkgver, pkgrel = rest, None
+    return epoch, pkgver, pkgrel
+
+
+def vercmp(a: str, b: str) -> int:
+    if a == b:
+        return 0
+    ea, va, ra = split_evr(a)
+    eb, vb, rb = split_evr(b)
+    r = rpmvercmp(ea, eb)
+    if r != 0:
+        return r
+    r = rpmvercmp(va, vb)
+    if r != 0:
+        return r
+    if ra is not None and rb is not None:
+        return rpmvercmp(ra, rb)
+    return 0
+
+
+def sha256_file(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def parse_pkginfo(text: str) -> tuple[dict[str, str], dict[str, list[str]]]:
+    single: dict[str, str] = {}
+    multi: dict[str, list[str]] = {k: [] for k in MULTI_KEYS}
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        val = re.sub(r"\s+", " ", val.strip())
+        if key in MULTI_KEYS:
+            if val:
+                multi[key].append(val)
+        else:
+            single[key] = val
+    return single, multi
+
+
+def read_package(pkgfile: str) -> dict:
+    proc = subprocess.Popen(["zstd", "-dc", pkgfile], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    assert proc.stdout is not None
+    pkginfo_text = None
+    files_list: list[str] = []
+    try:
+        with tarfile.open(fileobj=proc.stdout, mode="r|") as tf:
+            for member in tf:
+                name = member.name
+                while name.startswith("./"):
+                    name = name[2:]
+                if not name or name == ".":
+                    continue
+                if name == ".PKGINFO":
+                    extracted = tf.extractfile(member)
+                    if extracted is not None:
+                        pkginfo_text = extracted.read().decode("utf-8")
+                    continue
+                first_part = name.split("/", 1)[0]
+                if first_part.startswith("."):
+                    continue
+                entry = name.rstrip("/") + ("/" if member.isdir() else "")
+                files_list.append(entry)
+    finally:
+        proc.stdout.close()
+        stderr = proc.stderr.read().decode("utf-8", "replace") if proc.stderr else ""
+        if proc.stderr:
+            proc.stderr.close()
+        rc = proc.wait()
+        if rc != 0:
+            raise RuntimeError(f"zstd decompression failed for {pkgfile}: {stderr}")
+
+    if pkginfo_text is None:
+        raise RuntimeError(f"missing .PKGINFO in {pkgfile}")
+
+    single, multi = parse_pkginfo(pkginfo_text)
+    pkgname = single.get("pkgname", "")
+    pkgver = single.get("pkgver", "")
+    if not pkgname or not pkgver:
+        raise RuntimeError(f"invalid .PKGINFO (missing pkgname or pkgver) in {pkgfile}")
+
+    sig_path = pkgfile + ".sig"
+    pgpsig = ""
+    if os.path.isfile(sig_path):
+        with open(sig_path, "rb") as sf:
+            sig_bytes = sf.read()
+        if b"BEGIN PGP SIGNATURE" in sig_bytes:
+            raise RuntimeError(f"cannot use ASCII-armored signature for pacman package: {sig_path}")
+        if len(sig_bytes) == 0 or len(sig_bytes) > 16384:
+            raise RuntimeError(f"invalid signature size ({len(sig_bytes)} bytes) for {sig_path}")
+        pgpsig = base64.b64encode(sig_bytes).decode("ascii")
+    elif require_sigs:
+        raise RuntimeError(f"missing detached GPG signature {sig_path}")
+
+    return {
+        "filename": os.path.basename(pkgfile),
+        "pkgname": pkgname,
+        "pkgbase": single.get("pkgbase") or pkgname,
+        "pkgver": pkgver,
+        "pkgdesc": single.get("pkgdesc", ""),
+        "csize": str(os.path.getsize(pkgfile)),
+        "isize": single.get("size", "0"),
+        "sha256sum": sha256_file(pkgfile),
+        "pgpsig": pgpsig,
+        "url": single.get("url", ""),
+        "arch": single.get("arch", ""),
+        "builddate": single.get("builddate", ""),
+        "packager": single.get("packager", ""),
+        "multi": multi,
+        "files": sorted(set(files_list)),
+    }
+
+
+def format_desc(entry: dict) -> bytes:
+    parts: list[str] = []
+
+    def add(field: str, values: list[str]) -> None:
+        non_empty = [v for v in values if v]
+        if non_empty:
+            parts.append(f"%{field}%\n" + "\n".join(non_empty) + "\n\n")
+
+    m = entry["multi"]
+    add("FILENAME", [entry["filename"]])
+    add("NAME", [entry["pkgname"]])
+    add("BASE", [entry["pkgbase"]])
+    add("VERSION", [entry["pkgver"]])
+    add("DESC", [entry["pkgdesc"]])
+    add("GROUPS", m["group"])
+    add("CSIZE", [entry["csize"]])
+    add("ISIZE", [entry["isize"]])
+    add("SHA256SUM", [entry["sha256sum"]])
+    add("PGPSIG", [entry["pgpsig"]])
+    add("URL", [entry["url"]])
+    add("LICENSE", m["license"])
+    add("ARCH", [entry["arch"]])
+    add("BUILDDATE", [entry["builddate"]])
+    add("PACKAGER", [entry["packager"]])
+    add("REPLACES", m["replaces"])
+    add("CONFLICTS", m["conflict"])
+    add("PROVIDES", m["provides"])
+    add("DEPENDS", m["depend"])
+    add("OPTDEPENDS", m["optdepend"])
+    add("MAKEDEPENDS", m["makedepend"])
+    add("CHECKDEPENDS", m["checkdepend"])
+    return "".join(parts).encode("utf-8")
+
+
+def format_files(entry: dict) -> bytes:
+    lines = ["%FILES%"] + entry["files"]
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def write_db_tar(out_path: str, entries: list[dict], include_files: bool) -> None:
+    tmp_path = out_path + ".tmp"
+    with open(tmp_path, "wb") as raw_f:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=raw_f, mtime=0) as gz:
+            with tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as tf:
+                for entry in entries:
+                    dirname = f"{entry['pkgname']}-{entry['pkgver']}"
+                    dinfo = tarfile.TarInfo(name=dirname)
+                    dinfo.type = tarfile.DIRTYPE
+                    dinfo.mode = 0o755
+                    dinfo.uid = 0
+                    dinfo.gid = 0
+                    dinfo.uname = ""
+                    dinfo.gname = ""
+                    dinfo.mtime = 0
+                    tf.addfile(dinfo)
+
+                    desc_bytes = format_desc(entry)
+                    finfo = tarfile.TarInfo(name=f"{dirname}/desc")
+                    finfo.size = len(desc_bytes)
+                    finfo.mode = 0o644
+                    finfo.uid = 0
+                    finfo.gid = 0
+                    finfo.uname = ""
+                    finfo.gname = ""
+                    finfo.mtime = 0
+                    tf.addfile(finfo, io.BytesIO(desc_bytes))
+
+                    if include_files:
+                        files_bytes = format_files(entry)
+                        flinfo = tarfile.TarInfo(name=f"{dirname}/files")
+                        flinfo.size = len(files_bytes)
+                        flinfo.mode = 0o644
+                        flinfo.uid = 0
+                        flinfo.gid = 0
+                        flinfo.uname = ""
+                        flinfo.gname = ""
+                        flinfo.mtime = 0
+                        tf.addfile(flinfo, io.BytesIO(files_bytes))
+    os.replace(tmp_path, out_path)
+
+
+latest_by_name: dict[str, dict] = {}
+for pkgfile in sorted(glob.glob(os.path.join(arch_dir, "*.pkg.tar.zst"))):
+    entry = read_package(pkgfile)
+    name = entry["pkgname"]
+    prev = latest_by_name.get(name)
+    if prev is None or vercmp(entry["pkgver"], prev["pkgver"]) >= 0:
+        latest_by_name[name] = entry
+
+entries = [latest_by_name[k] for k in sorted(latest_by_name.keys())]
+
+db_tar = os.path.join(arch_dir, f"{db_name}.db.tar.gz")
+files_tar = os.path.join(arch_dir, f"{db_name}.files.tar.gz")
+write_db_tar(db_tar, entries, include_files=False)
+write_db_tar(files_tar, entries, include_files=True)
+shutil.copyfile(db_tar, os.path.join(arch_dir, f"{db_name}.db"))
+shutil.copyfile(files_tar, os.path.join(arch_dir, f"{db_name}.files"))
+PYEOF
+}
+
 if [ "$stage_only" -eq 1 ]; then
-  echo "staged APT and RPM repository assets for candle ${version} in ${repo_root}"
+  for arch_arch in x86_64 aarch64; do
+    build_pacman_db "${repo_root}/arch/${arch_arch}" "candle" "0"
+  done
+  echo "staged APT, RPM, and Arch pacman repository assets for candle ${version} in ${repo_root}"
   exit 0
 fi
 
@@ -142,38 +494,79 @@ gnupg_home="$(mktemp -d)"
 chmod 0700 "$gnupg_home"
 export GNUPGHOME="$gnupg_home"
 
+# Configure headless loopback pinentry in gpg.conf/gpg-agent.conf so both direct gpg calls and
+# rpmsign (RPM 4.x and RPM 6.0 parametric %__gpg_sign_cmd) work without overriding %__gpg_sign_cmd.
+cat > "${gnupg_home}/gpg-agent.conf" <<EOF
+allow-loopback-pinentry
+EOF
+cat > "${gnupg_home}/gpg.conf" <<EOF
+batch
+yes
+pinentry-mode loopback
+EOF
+if [ -n "${PKG_GPG_PASSPHRASE:-}" ]; then
+  passfile="${work}/gpg-passphrase"
+  (umask 077 && printf '%s' "$PKG_GPG_PASSPHRASE" > "$passfile")
+  printf 'passphrase-file %s\n' "$passfile" >> "${gnupg_home}/gpg.conf"
+fi
+
 if printf '%s' "$PKG_GPG_PRIVATE_KEY" | grep -q "BEGIN PGP PRIVATE KEY BLOCK"; then
-  printf '%s\n' "$PKG_GPG_PRIVATE_KEY" | gpg --batch --import
+  printf '%s\n' "$PKG_GPG_PRIVATE_KEY" | gpg --import
 else
-  printf '%s' "$PKG_GPG_PRIVATE_KEY" | base64 --decode | gpg --batch --import
+  printf '%s' "$PKG_GPG_PRIVATE_KEY" | base64 --decode | gpg --import
 fi
 
 key_fpr="$(gpg --list-secret-keys --with-colons | awk -F: '$1 == "fpr" {print $10; exit}')"
 [ -n "$key_fpr" ] || { echo "publish-linux-repo.sh: no secret GPG key imported" >&2; exit 1; }
 
-gpg_sign_args=(--batch --yes --pinentry-mode loopback --local-user "$key_fpr")
-if [ -n "${PKG_GPG_PASSPHRASE:-}" ]; then
-  gpg_sign_args+=(--passphrase-fd 0)
-fi
-
 gpg_sign() {
-  if [ -n "${PKG_GPG_PASSPHRASE:-}" ]; then
-    printf '%s' "$PKG_GPG_PASSPHRASE" | gpg "${gpg_sign_args[@]}" "$@"
-  else
-    gpg "${gpg_sign_args[@]}" "$@"
-  fi
+  gpg --yes --local-user "$key_fpr" "$@"
 }
 
-# Export public keys for APT (binary keyring + ASCII armor) and RPM (ASCII armor).
+# Export public keys for APT (binary keyring + ASCII armor), RPM (ASCII armor), and Arch (ASCII armor).
 gpg --export "$key_fpr" > "${repo_root}/apt/candle-archive-keyring.gpg"
 gpg --armor --export "$key_fpr" > "${repo_root}/apt/gpg.key"
 cp "${repo_root}/apt/gpg.key" "${repo_root}/rpm/RPM-GPG-KEY-candle"
+cp "${repo_root}/apt/gpg.key" "${repo_root}/arch/candle-repo.asc"
 
 # Generate and sign APT metadata.
+# Scan all *.deb files without --arch (dpkg-scanpackages --arch matches only *_<arch>.deb by
+# filename, missing hyphenated names like candle-<ver>-amd64.deb), then split stanzas by the
+# package's actual Architecture control field.
 (
   cd "${repo_root}/apt"
+  dpkg-scanpackages --multiversion pool/main > "${work}/Packages.all"
+  python3 - "${work}/Packages.all" "dists/stable/main" <<'PYEOF'
+import os
+import sys
+
+all_path, out_root = sys.argv[1], sys.argv[2]
+with open(all_path, "r", encoding="utf-8") as f:
+    raw = f.read().strip()
+
+stanzas = [s.strip() for s in raw.split("\n\n") if s.strip()] if raw else []
+by_arch: dict[str, list[str]] = {"amd64": [], "arm64": []}
+
+for stanza in stanzas:
+    pkg_arch = ""
+    for line in stanza.splitlines():
+        if line.startswith("Architecture:"):
+            pkg_arch = line.split(":", 1)[1].strip()
+            break
+    if pkg_arch == "all":
+        by_arch["amd64"].append(stanza)
+        by_arch["arm64"].append(stanza)
+    elif pkg_arch in by_arch:
+        by_arch[pkg_arch].append(stanza)
+
+for arch, entries in by_arch.items():
+    if not entries:
+        raise RuntimeError(f"no APT packages indexed for architecture {arch}")
+    out_file = os.path.join(out_root, f"binary-{arch}", "Packages")
+    with open(out_file, "w", encoding="utf-8") as f:
+        f.write("\n\n".join(entries) + "\n")
+PYEOF
   for arch in amd64 arm64; do
-    dpkg-scanpackages --multiversion --arch "$arch" pool/main > "dists/stable/main/binary-${arch}/Packages"
     gzip -9nc "dists/stable/main/binary-${arch}/Packages" > "dists/stable/main/binary-${arch}/Packages.gz"
   done
   apt-ftparchive \
@@ -188,23 +581,42 @@ cp "${repo_root}/apt/gpg.key" "${repo_root}/rpm/RPM-GPG-KEY-candle"
 gpg_sign --armor --detach-sign --output "${repo_root}/apt/dists/stable/Release.gpg" "${repo_root}/apt/dists/stable/Release"
 gpg_sign --clearsign --output "${repo_root}/apt/dists/stable/InRelease" "${repo_root}/apt/dists/stable/Release"
 
-# Sign RPM package headers, then generate and sign RPM metadata.
-rpm_gpg_sign_cmd="/usr/bin/gpg --batch --no-verbose --no-armor --pinentry-mode loopback --digest-algo sha256 -u %{?_gpg_name} -sbo %{__signature_filename} %{__plaintext_filename}"
-if [ -n "${PKG_GPG_PASSPHRASE:-}" ]; then
-  passfile="${work}/gpg-passphrase"
-  (umask 077 && printf '%s' "$PKG_GPG_PASSPHRASE" > "$passfile")
-  rpm_gpg_sign_cmd="/usr/bin/gpg --batch --no-verbose --no-armor --pinentry-mode loopback --passphrase-file ${passfile} --digest-algo sha256 -u %{?_gpg_name} -sbo %{__signature_filename} %{__plaintext_filename}"
-fi
+# Sign RPM package headers (using RPM's native %__gpg_sign_cmd + $GNUPGHOME/gpg.conf), then
+# generate and sign RPM metadata.
 for rpm_arch in x86_64 aarch64; do
   rpmsign \
+    --define "_gpg_path ${gnupg_home}" \
     --define "_gpg_name ${key_fpr}" \
-    --define "__gpg_sign_cmd ${rpm_gpg_sign_cmd}" \
+    --define "_openpgp_sign_id ${key_fpr}" \
+    --define "_gpg_digest_algo sha256" \
     --addsign "${repo_root}/rpm/${rpm_arch}/candle-${version}-${rpm_arch}.rpm"
   createrepo_c --update "${repo_root}/rpm/${rpm_arch}"
   gpg_sign --armor --detach-sign --output "${repo_root}/rpm/${rpm_arch}/repodata/repomd.xml.asc" "${repo_root}/rpm/${rpm_arch}/repodata/repomd.xml"
 done
 
-# Sync static APT and RPM trees to Cloudflare R2.
+# Sign Arch packages (binary detached OpenPGP signatures), then generate and sign pacman DBs.
+for arch_arch in x86_64 aarch64; do
+  arch_dir="${repo_root}/arch/${arch_arch}"
+  new_arch_pkg="${arch_dir}/candle-${version}-1-${arch_arch}.pkg.tar.zst"
+  gpg_sign --detach-sign --output "${new_arch_pkg}.sig" "${new_arch_pkg}"
+  for pkg in "${arch_dir}"/*.pkg.tar.zst; do
+    [ -f "$pkg" ] || continue
+    if [ ! -f "${pkg}.sig" ]; then
+      gpg_sign --detach-sign --output "${pkg}.sig" "${pkg}"
+    fi
+  done
+  build_pacman_db "$arch_dir" "candle" "1"
+  gpg_sign --detach-sign --output "${arch_dir}/candle.db.tar.gz.sig" "${arch_dir}/candle.db.tar.gz"
+  cp "${arch_dir}/candle.db.tar.gz.sig" "${arch_dir}/candle.db.sig"
+  gpg_sign --detach-sign --output "${arch_dir}/candle.files.tar.gz.sig" "${arch_dir}/candle.files.tar.gz"
+  cp "${arch_dir}/candle.files.tar.gz.sig" "${arch_dir}/candle.files.sig"
+done
+
+# Sync static APT, RPM, and Arch trees to Cloudflare R2 (packages before DBs for Arch).
 aws s3 sync "${repo_root}/apt/" "s3://${PKG_R2_BUCKET}/apt/" --endpoint-url "$PKG_R2_ENDPOINT"
 aws s3 sync "${repo_root}/rpm/" "s3://${PKG_R2_BUCKET}/rpm/" --endpoint-url "$PKG_R2_ENDPOINT"
-echo "published static APT and RPM repositories for candle ${version} to s3://${PKG_R2_BUCKET}"
+aws s3 sync "${repo_root}/arch/" "s3://${PKG_R2_BUCKET}/arch/" --endpoint-url "$PKG_R2_ENDPOINT" \
+  --exclude "*.db" --exclude "*.db.*" --exclude "*.files" --exclude "*.files.*"
+aws s3 sync "${repo_root}/arch/" "s3://${PKG_R2_BUCKET}/arch/" --endpoint-url "$PKG_R2_ENDPOINT" \
+  --exclude "*" --include "*.db" --include "*.db.*" --include "*.files" --include "*.files.*"
+echo "published static APT, RPM, and Arch pacman repositories for candle ${version} to s3://${PKG_R2_BUCKET}"

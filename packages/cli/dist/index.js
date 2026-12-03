@@ -34491,7 +34491,7 @@ function systemPackageUpgradeCommand(pm) {
     case "dnf":
       return "sudo dnf upgrade candle";
     case "pacman":
-      return "yay -Syu";
+      return "sudo pacman -Syu";
     case "unknown":
       return null;
   }
@@ -34503,7 +34503,7 @@ function systemPackageReinstallCommand(pm) {
     case "dnf":
       return "sudo dnf reinstall candle";
     case "pacman":
-      return "yay -S candle-bin";
+      return "sudo pacman -S candle";
     case "unknown":
       return "reinstall candle with your system package manager";
   }
@@ -122101,13 +122101,13 @@ brew upgrade candle`);
         deps.stdout.write(`${JSON.stringify(payload)}
 `);
       } else {
-        const label = packageManager === "apt" ? "system package manager (apt)" : packageManager === "dnf" ? "system package manager (dnf)" : packageManager === "pacman" ? "system package manager (pacman/AUR)" : "system package manager";
+        const label = packageManager === "apt" ? "system package manager (apt)" : packageManager === "dnf" ? "system package manager (dnf)" : packageManager === "pacman" ? "system package manager (pacman)" : "system package manager";
         writeFields(deps, "stdout", [["Installed by", label]]);
         notice(deps, "stdout", "note", upgradeCommand ? `Run:
 ${upgradeCommand}` : `Upgrade with your system package manager:
 sudo apt upgrade candle (Debian/Ubuntu)
 sudo dnf upgrade candle (Fedora/RHEL)
-yay -Syu (Arch/AUR)`);
+sudo pacman -Syu (Arch Linux)`);
       }
       return 0;
     }

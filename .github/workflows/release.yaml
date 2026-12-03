@@ -2,13 +2,15 @@ name: Release CLI
 
 # Runs on the cli-v<version> tag the monorepo's sync creates. Builds four native binaries and the
 # four candle-fido2 security key helpers beside them (Ember Phase 2 PR E: one executable per
-# target, built in the same loop and signed by the same step), packs tarballs plus Linux .deb and
-# .rpm packages, signs binaries keyless with Sigstore, attests provenance, publishes the GitHub
-# Release, then bumps the Homebrew tap and optional Linux channels (AUR and static APT/RPM repo).
-# The release has twenty-nine assets: candle-<os>-<arch> (4), candle-fido2-<os>-<arch> (4),
+# target, built in the same loop and signed by the same step), packs tarballs plus Linux .deb,
+# .rpm, and Arch .pkg.tar.zst packages, signs binaries keyless with Sigstore, attests provenance,
+# publishes the GitHub Release, then bumps the Homebrew tap and optional Linux channels (static
+# APT/RPM/Arch pacman repo and AUR).
+# The release has thirty-one assets: candle-<os>-<arch> (4), candle-fido2-<os>-<arch> (4),
 # candle-<version>-<os>-<arch>.tar.gz (4, each holding candle, candle-fido2 and LICENSE),
-# candle-<version>-{amd64,arm64}.deb (2), candle-<version>-{x86_64,aarch64}.rpm (2), install.sh,
-# SHA256SUMS, ten *.sigstore.json, latest.json.
+# candle-<version>-{amd64,arm64}.deb (2), candle-<version>-{x86_64,aarch64}.rpm (2),
+# candle-<version>-1-{x86_64,aarch64}.pkg.tar.zst (2), install.sh, SHA256SUMS, ten *.sigstore.json,
+# latest.json.
 #
 # Ember Phase 2 PR F adds the signed macOS Secure Enclave helper, candle-enclave.app, built and
 # Developer ID-signed, notarized and stapled by the macos-helper job below, but ONLY when the
@@ -369,7 +371,7 @@ jobs:
           esac
           rm -rf dist-bin/macos-helper
       - name: Install Linux packaging tools
-        run: sudo apt-get update && sudo apt-get install -y rpm
+        run: sudo apt-get update && sudo apt-get install -y rpm zstd
       - name: Pack tarballs, Linux packages, checksums and the manifest
         working-directory: packages/cli
         env:
@@ -412,8 +414,8 @@ jobs:
             for target in ${RELEASE_TARGETS}; do
               printf '%s\n%s\n%s\n' "candle-${target}" "candle-fido2-${target}" "candle-${VERSION}-${target}.tar.gz"
               case "$target" in
-                linux-x64) printf '%s\n%s\n' "candle-${VERSION}-amd64.deb" "candle-${VERSION}-x86_64.rpm" ;;
-                linux-arm64) printf '%s\n%s\n' "candle-${VERSION}-arm64.deb" "candle-${VERSION}-aarch64.rpm" ;;
+                linux-x64) printf '%s\n%s\n%s\n' "candle-${VERSION}-amd64.deb" "candle-${VERSION}-x86_64.rpm" "candle-${VERSION}-1-x86_64.pkg.tar.zst" ;;
+                linux-arm64) printf '%s\n%s\n%s\n' "candle-${VERSION}-arm64.deb" "candle-${VERSION}-aarch64.rpm" "candle-${VERSION}-1-aarch64.pkg.tar.zst" ;;
               esac
             done
             if [ -n "${HELPER_ASSET}" ]; then printf '%s\n' "${HELPER_ASSET}"; fi
@@ -564,6 +566,7 @@ jobs:
             packages/cli/dist-bin/candle-*.tar.gz
             packages/cli/dist-bin/candle-*.deb
             packages/cli/dist-bin/candle-*.rpm
+            packages/cli/dist-bin/candle-*.pkg.tar.zst
             packages/cli/dist-bin/install.sh
       - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         if: steps.helper.outputs.included == 'true'
@@ -624,6 +627,23 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           bash scripts/release/bump-tap.sh "${VERSION}" packages/cli/dist-bin tap-checkout "${GITHUB_REPOSITORY}"
+      - name: Publish static APT, RPM, and Arch pacman repositories
+        if: github.event_name == 'push'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          PKG_R2_BUCKET: ${{ secrets.PKG_R2_BUCKET }}
+          PKG_R2_ENDPOINT: ${{ secrets.PKG_R2_ENDPOINT }}
+          PKG_GPG_PRIVATE_KEY: ${{ secrets.PKG_GPG_PRIVATE_KEY }}
+          PKG_GPG_PASSPHRASE: ${{ secrets.PKG_GPG_PASSPHRASE }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.PKG_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.PKG_R2_SECRET_ACCESS_KEY }}
+        run: |
+          if [ -z "${PKG_R2_BUCKET}" ] || [ -z "${PKG_GPG_PRIVATE_KEY}" ]; then
+            echo "PKG_R2_BUCKET or PKG_GPG_PRIVATE_KEY is not set; skipping static APT/RPM/Arch repo publish"
+            exit 0
+          fi
+          sudo apt-get update && sudo apt-get install -y dpkg-dev apt-utils createrepo-c zstd
+          bash scripts/release/publish-linux-repo.sh "${VERSION}" packages/cli/dist-bin
       - name: Publish AUR package
         if: github.event_name == 'push'
         env:
@@ -653,20 +673,3 @@ jobs:
           git -c user.name="candle-release-bot" -c user.email="release-bot@candle.tv" commit -m "candle-bin ${VERSION}"
           git push origin HEAD
           echo "AUR candle-bin bumped to ${VERSION}"
-      - name: Publish static APT and RPM repositories
-        if: github.event_name == 'push'
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-          PKG_R2_BUCKET: ${{ secrets.PKG_R2_BUCKET }}
-          PKG_R2_ENDPOINT: ${{ secrets.PKG_R2_ENDPOINT }}
-          PKG_GPG_PRIVATE_KEY: ${{ secrets.PKG_GPG_PRIVATE_KEY }}
-          PKG_GPG_PASSPHRASE: ${{ secrets.PKG_GPG_PASSPHRASE }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.PKG_R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.PKG_R2_SECRET_ACCESS_KEY }}
-        run: |
-          if [ -z "${PKG_R2_BUCKET}" ] || [ -z "${PKG_GPG_PRIVATE_KEY}" ]; then
-            echo "PKG_R2_BUCKET or PKG_GPG_PRIVATE_KEY is not set; skipping static APT/RPM repo publish"
-            exit 0
-          fi
-          sudo apt-get update && sudo apt-get install -y dpkg-dev apt-utils createrepo-c
-          bash scripts/release/publish-linux-repo.sh "${VERSION}" packages/cli/dist-bin

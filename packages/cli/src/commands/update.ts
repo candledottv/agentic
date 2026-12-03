@@ -95,7 +95,7 @@ export async function update(args: string[], ctx: CommandContext, current: strin
     return 0
   }
   if (method === "package-manager") {
-    // A binary in /usr/bin (or /bin) belongs to apt, dnf, or pacman/AUR; self-replacing it would
+    // A binary in /usr/bin (or /bin) belongs to apt, dnf, or pacman; self-replacing it would
     // fail on permissions or fight the distro package database.
     const packageManager = await detectSystemPackageManager(deps)
     const upgradeCommand = systemPackageUpgradeCommand(packageManager)
@@ -116,7 +116,7 @@ export async function update(args: string[], ctx: CommandContext, current: strin
           : packageManager === "dnf"
             ? "system package manager (dnf)"
             : packageManager === "pacman"
-              ? "system package manager (pacman/AUR)"
+              ? "system package manager (pacman)"
               : "system package manager"
       writeFields(deps, "stdout", [["Installed by", label]])
       notice(
@@ -125,7 +125,7 @@ export async function update(args: string[], ctx: CommandContext, current: strin
         "note",
         upgradeCommand
           ? `Run:\n${upgradeCommand}`
-          : "Upgrade with your system package manager:\nsudo apt upgrade candle (Debian/Ubuntu)\nsudo dnf upgrade candle (Fedora/RHEL)\nyay -Syu (Arch/AUR)",
+          : "Upgrade with your system package manager:\nsudo apt upgrade candle (Debian/Ubuntu)\nsudo dnf upgrade candle (Fedora/RHEL)\nsudo pacman -Syu (Arch Linux)",
       )
     }
     return 0
