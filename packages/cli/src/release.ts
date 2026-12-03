@@ -133,14 +133,90 @@ export function platformKey(platform: string, arch: string): PlatformKey | null 
   return `${os}-${cpu}` as PlatformKey
 }
 
-export type InstallMethod = "binary" | "homebrew" | "script"
+export type InstallMethod = "binary" | "homebrew" | "package-manager" | "script"
+
+export type SystemPackageManager = "apt" | "dnf" | "pacman" | "unknown"
+
+const APT_DISTRO_IDS = new Set(["debian", "ubuntu", "pop", "linuxmint", "raspbian", "kali", "elementary", "zorin"])
+const DNF_DISTRO_IDS = new Set(["fedora", "rhel", "centos", "rocky", "almalinux", "ol", "amzn"])
+const PACMAN_DISTRO_IDS = new Set([
+  "arch",
+  "archarm",
+  "endeavouros",
+  "manjaro",
+  "cachyos",
+  "garuda",
+  "omarchy",
+  "steamos",
+])
 
 /** A compiled binary reports its own path as execPath; a script run by node or bun reports the runtime. */
 export function detectInstall(execPath: string, realExecPath: string): InstallMethod {
   const base = execPath.split("/").pop() ?? ""
   if (base === "node" || base === "bun" || base === "node.exe" || base === "bun.exe") return "script"
   if (/\/Cellar\/candle\//.test(realExecPath)) return "homebrew"
+  if (/^\/(?:usr\/)?bin\/candle$/.test(realExecPath) || /^\/(?:usr\/)?bin\/candle$/.test(execPath)) {
+    return "package-manager"
+  }
   return "binary"
+}
+
+/** Parses `/etc/os-release` into the Linux system package manager family that manages `/usr/bin/candle`. */
+export function parseSystemPackageManager(osRelease: string): SystemPackageManager {
+  let id = ""
+  let idLike = ""
+  for (const rawLine of osRelease.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line || line.startsWith("#")) continue
+    const eq = line.indexOf("=")
+    if (eq === -1) continue
+    const key = line.slice(0, eq).trim()
+    const value = line
+      .slice(eq + 1)
+      .trim()
+      .replace(/^["']|["']$/g, "")
+      .toLowerCase()
+    if (key === "ID") id = value
+    else if (key === "ID_LIKE") idLike = value
+  }
+  const tokens = [id, ...idLike.split(/\s+/)].filter(Boolean)
+  for (const token of tokens) {
+    if (APT_DISTRO_IDS.has(token)) return "apt"
+    if (DNF_DISTRO_IDS.has(token)) return "dnf"
+    if (PACMAN_DISTRO_IDS.has(token)) return "pacman"
+  }
+  return "unknown"
+}
+
+export async function detectSystemPackageManager(deps: Pick<Deps, "readFile">): Promise<SystemPackageManager> {
+  const osRelease = await deps.readFile("/etc/os-release").catch(() => "")
+  return parseSystemPackageManager(osRelease)
+}
+
+export function systemPackageUpgradeCommand(pm: SystemPackageManager): string | null {
+  switch (pm) {
+    case "apt":
+      return "sudo apt update && sudo apt upgrade candle"
+    case "dnf":
+      return "sudo dnf upgrade candle"
+    case "pacman":
+      return "yay -Syu"
+    case "unknown":
+      return null
+  }
+}
+
+export function systemPackageReinstallCommand(pm: SystemPackageManager): string {
+  switch (pm) {
+    case "apt":
+      return "sudo apt install --reinstall candle"
+    case "dnf":
+      return "sudo dnf reinstall candle"
+    case "pacman":
+      return "yay -S candle-bin"
+    case "unknown":
+      return "reinstall candle with your system package manager"
+  }
 }
 
 export interface ReleaseAsset {

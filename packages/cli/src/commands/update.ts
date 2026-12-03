@@ -23,6 +23,7 @@ import {
   BRIDGE_VERSION,
   compareVersions,
   detectInstall,
+  detectSystemPackageManager,
   fetchLatest,
   fetchPinned,
   helperAssetName,
@@ -32,6 +33,7 @@ import {
   releaseBaseUrl,
   releaseHomeFor,
   releaseIdentityUri,
+  systemPackageUpgradeCommand,
   updateHomeFor,
   versionOfTag,
 } from "../release"
@@ -89,6 +91,42 @@ export async function update(args: string[], ctx: CommandContext, current: strin
     } else {
       writeFields(deps, "stdout", [["Installed by", "Homebrew"]])
       notice(deps, "stdout", "note", "Run:\nbrew upgrade candle")
+    }
+    return 0
+  }
+  if (method === "package-manager") {
+    // A binary in /usr/bin (or /bin) belongs to apt, dnf, or pacman/AUR; self-replacing it would
+    // fail on permissions or fight the distro package database.
+    const packageManager = await detectSystemPackageManager(deps)
+    const upgradeCommand = systemPackageUpgradeCommand(packageManager)
+    if (json) {
+      const payload = {
+        current,
+        latest: null,
+        updated: false,
+        path: realExec,
+        method,
+        ...(packageManager !== "unknown" ? { packageManager } : {}),
+      }
+      deps.stdout.write(`${JSON.stringify(payload)}\n`)
+    } else {
+      const label =
+        packageManager === "apt"
+          ? "system package manager (apt)"
+          : packageManager === "dnf"
+            ? "system package manager (dnf)"
+            : packageManager === "pacman"
+              ? "system package manager (pacman/AUR)"
+              : "system package manager"
+      writeFields(deps, "stdout", [["Installed by", label]])
+      notice(
+        deps,
+        "stdout",
+        "note",
+        upgradeCommand
+          ? `Run:\n${upgradeCommand}`
+          : "Upgrade with your system package manager:\nsudo apt upgrade candle (Debian/Ubuntu)\nsudo dnf upgrade candle (Fedora/RHEL)\nyay -Syu (Arch/AUR)",
+      )
     }
     return 0
   }

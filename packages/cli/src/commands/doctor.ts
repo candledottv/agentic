@@ -22,7 +22,17 @@ import {
   wrapText,
 } from "../presentation"
 import { apiKeyPrefix, credentialEnvOverrides, effectiveProfileFields, printIdentity } from "../profiles"
-import { compareVersions, detectInstall, fetchLatest, helperAssetName, releaseBaseUrl, updateHomeFor } from "../release"
+import {
+  compareVersions,
+  detectInstall,
+  detectSystemPackageManager,
+  fetchLatest,
+  helperAssetName,
+  releaseBaseUrl,
+  systemPackageReinstallCommand,
+  systemPackageUpgradeCommand,
+  updateHomeFor,
+} from "../release"
 import { formatTime, renderError, writeLocalFailure, writeUsageFailure } from "../render"
 import { parseTeeReadiness, TEE_CHAIN_ASSETS } from "../tee-readiness"
 import { HELPER_ENV, HELPER_NAME, locateFido2Helper } from "../vault/fido2"
@@ -619,12 +629,15 @@ export async function doctor(args: string[], ctx: CommandContext): Promise<numbe
   // fix in its detail, and offline is SKIP.
   const realExec = await deps.realpath(deps.execPath).catch(() => deps.execPath)
   const method = detectInstall(deps.execPath, realExec)
+  const packageManager = method === "package-manager" ? await detectSystemPackageManager(deps) : undefined
   const installDetail =
     method === "binary"
       ? `binary at ${deps.execPath}`
       : method === "homebrew"
         ? `Homebrew (${realExec})`
-        : `script (${deps.execPath}); update with npm`
+        : method === "package-manager"
+          ? `system package manager${packageManager && packageManager !== "unknown" ? ` (${packageManager})` : ""} (${realExec})`
+          : `script (${deps.execPath}); update with npm`
   rows.push({ check: "Install", state: "PASS", detail: installDetail })
   // The home `candle update` would read, so the row and the command agree on what is newer.
   const latest = await fetchLatest(deps, releaseBaseUrl(deps.env, updateHomeFor(CLI_VERSION)))
@@ -671,7 +684,9 @@ export async function doctor(args: string[], ctx: CommandContext): Promise<numbe
     const fix = helper.installable
       ? method === "homebrew"
         ? "brew reinstall candle"
-        : "candle vault factor add security-key --install-helper"
+        : method === "package-manager"
+          ? systemPackageReinstallCommand(packageManager ?? "unknown")
+          : "candle vault factor add security-key --install-helper"
       : `correct or unset ${HELPER_ENV}`
     rows.push({
       check: "Security key helper",
@@ -696,9 +711,14 @@ export async function doctor(args: string[], ctx: CommandContext): Promise<numbe
             ? `${latest.manifest.version} available: ${
                 method === "homebrew"
                   ? "brew upgrade candle"
-                  : method === "script"
-                    ? "npm i -g @candledottv/cli@latest"
-                    : "candle update"
+                  : method === "package-manager"
+                    ? (
+                        systemPackageUpgradeCommand(packageManager ?? "unknown") ??
+                          "upgrade with your system package manager"
+                      )
+                    : method === "script"
+                      ? "npm i -g @candledottv/cli@latest"
+                      : "candle update"
               }`
             : `up to date (${CLI_VERSION})`,
         }
@@ -752,7 +772,7 @@ export async function doctor(args: string[], ctx: CommandContext): Promise<numbe
         provenance,
         ...(account !== undefined ? { account } : {}),
         ...(cachedAccount !== undefined ? { cachedAccount } : {}),
-        install: { method, path: method === "homebrew" ? realExec : deps.execPath },
+        install: { method, path: method === "homebrew" || method === "package-manager" ? realExec : deps.execPath },
         update: updateBody,
       })}\n`,
     )

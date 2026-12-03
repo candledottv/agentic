@@ -279,6 +279,73 @@ describe("update", () => {
     expect(f.calls).toHaveLength(0)
   })
 
+  test("in /usr/bin it defers to the Linux system package manager without touching the network or disk", async () => {
+    for (const [osRelease, expectedCmd, expectedPm] of [
+      ["ID=ubuntu\nID_LIKE=debian\n", "sudo apt upgrade candle", "apt"],
+      ["ID=fedora\n", "sudo dnf upgrade candle", "dnf"],
+      ["ID=arch\n", "yay -Syu", "pacman"],
+    ] as const) {
+      const f = fixture()
+      const { deps, stdout, writes, renames } = binaryDeps(f.fetch, {
+        execPath: "/usr/bin/candle",
+        realpath: async () => "/usr/bin/candle",
+        readFile: async () => osRelease,
+      })
+      expect(await run(["update"], deps)).toBe(0)
+      expect(stdout.text).toContain(expectedCmd)
+      expect(f.calls).toHaveLength(0)
+      expect(writes).toHaveLength(0)
+      expect(renames).toHaveLength(0)
+
+      const jsonRun = binaryDeps(f.fetch, {
+        execPath: "/usr/bin/candle",
+        realpath: async () => "/usr/bin/candle",
+        readFile: async () => osRelease,
+      })
+      expect(await run(["update", "--json"], jsonRun.deps)).toBe(0)
+      expect(JSON.parse(jsonRun.stdout.text)).toEqual({
+        current: CLI_VERSION,
+        latest: null,
+        updated: false,
+        path: "/usr/bin/candle",
+        method: "package-manager",
+        packageManager: expectedPm,
+      })
+      expect(f.calls).toHaveLength(0)
+    }
+
+    // Unknown distro still defers cleanly and omits packageManager in --json.
+    const f = fixture()
+    const unknown = binaryDeps(f.fetch, {
+      execPath: "/usr/bin/candle",
+      realpath: async () => "/usr/bin/candle",
+      readFile: async () => {
+        throw new Error("ENOENT")
+      },
+    })
+    expect(await run(["update"], unknown.deps)).toBe(0)
+    expect(unknown.stdout.text).toContain("sudo apt upgrade candle")
+    expect(unknown.stdout.text).toContain("sudo dnf upgrade candle")
+    expect(unknown.stdout.text).toContain("yay -Syu")
+    expect(f.calls).toHaveLength(0)
+
+    const unknownJson = binaryDeps(f.fetch, {
+      execPath: "/usr/bin/candle",
+      realpath: async () => "/usr/bin/candle",
+      readFile: async () => {
+        throw new Error("ENOENT")
+      },
+    })
+    expect(await run(["update", "--json"], unknownJson.deps)).toBe(0)
+    expect(JSON.parse(unknownJson.stdout.text)).toEqual({
+      current: CLI_VERSION,
+      latest: null,
+      updated: false,
+      path: "/usr/bin/candle",
+      method: "package-manager",
+    })
+  })
+
   test("as a script it points at npm, without asking the release host anything", async () => {
     const f = fixture()
     const { deps, stdout } = binaryDeps(f.fetch, { execPath: "/usr/local/bin/node" })

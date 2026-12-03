@@ -59,7 +59,7 @@ Candle CLI installer
                       (--version <tag> is an alias; the CLI's own flag is: candle update --to)
   --bin-dir <dir>     Where to put the binary (default: ~/.local/bin)
   --no-modify-path    Do not edit your shell rc file
-  --force             Install even if Homebrew already provides candle
+  --force             Install even if Homebrew or a system package manager already provides candle
 EOF
 }
 
@@ -129,14 +129,27 @@ else
   fail "sha256sum or shasum is required"
 fi
 
-# 7 (early). An existing Homebrew install owns its files; defer to brew unless forced.
+# 7 (early). An existing Homebrew or system package manager install owns its files; defer unless forced.
 if [ "$FORCE" -eq 0 ] && command -v candle >/dev/null 2>&1; then
   existing="$(command -v candle)"
   resolved="$(cd "$(dirname "$existing")" && pwd -P)/$(basename "$existing")"
   if [ -L "$existing" ]; then resolved="$(readlink "$existing")"; fi
   case "$resolved" in
-    */Cellar/candle/*|/opt/homebrew/*|/usr/local/Cellar/*)
+    */Cellar/candle/*|/opt/homebrew/*|/usr/local/Cellar/*|/home/linuxbrew/*)
       echo "candle is installed by Homebrew at $existing. Run: brew upgrade candle (or rerun with --force)."
+      exit 0 ;;
+    /usr/bin/candle|/bin/candle)
+      pm_cmd="your system package manager (e.g. sudo apt upgrade candle, sudo dnf upgrade candle, or yay -Syu)"
+      if [ -r /etc/os-release ]; then
+        os_id="$(sed -n 's/^ID=//p' /etc/os-release | head -1 | tr -d "\"'" | tr '[:upper:]' '[:lower:]')"
+        os_like="$(sed -n 's/^ID_LIKE=//p' /etc/os-release | head -1 | tr -d "\"'" | tr '[:upper:]' '[:lower:]')"
+        case " $os_id $os_like " in
+          *" debian "*|*" ubuntu "*) pm_cmd="sudo apt update && sudo apt upgrade candle" ;;
+          *" fedora "*|*" rhel "*|*" centos "*) pm_cmd="sudo dnf upgrade candle" ;;
+          *" arch "*) pm_cmd="yay -Syu" ;;
+        esac
+      fi
+      echo "candle is managed by your system package manager at $existing. Run: $pm_cmd (or rerun with --force)."
       exit 0 ;;
   esac
 fi

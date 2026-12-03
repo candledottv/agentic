@@ -208,7 +208,7 @@ var init_api_key_file = __esm(() => {
 });
 
 // src/version.ts
-var CLI_VERSION = "0.13.61";
+var CLI_VERSION = "0.13.62";
 
 // src/client.ts
 function withCliClientSurface(doFetch) {
@@ -34449,7 +34449,66 @@ function detectInstall(execPath, realExecPath) {
     return "script";
   if (/\/Cellar\/candle\//.test(realExecPath))
     return "homebrew";
+  if (/^\/(?:usr\/)?bin\/candle$/.test(realExecPath) || /^\/(?:usr\/)?bin\/candle$/.test(execPath)) {
+    return "package-manager";
+  }
   return "binary";
+}
+function parseSystemPackageManager(osRelease) {
+  let id = "";
+  let idLike = "";
+  for (const rawLine of osRelease.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#"))
+      continue;
+    const eq = line.indexOf("=");
+    if (eq === -1)
+      continue;
+    const key = line.slice(0, eq).trim();
+    const value = line.slice(eq + 1).trim().replace(/^["']|["']$/g, "").toLowerCase();
+    if (key === "ID")
+      id = value;
+    else if (key === "ID_LIKE")
+      idLike = value;
+  }
+  const tokens = [id, ...idLike.split(/\s+/)].filter(Boolean);
+  for (const token2 of tokens) {
+    if (APT_DISTRO_IDS.has(token2))
+      return "apt";
+    if (DNF_DISTRO_IDS.has(token2))
+      return "dnf";
+    if (PACMAN_DISTRO_IDS.has(token2))
+      return "pacman";
+  }
+  return "unknown";
+}
+async function detectSystemPackageManager(deps) {
+  const osRelease = await deps.readFile("/etc/os-release").catch(() => "");
+  return parseSystemPackageManager(osRelease);
+}
+function systemPackageUpgradeCommand(pm) {
+  switch (pm) {
+    case "apt":
+      return "sudo apt update && sudo apt upgrade candle";
+    case "dnf":
+      return "sudo dnf upgrade candle";
+    case "pacman":
+      return "yay -Syu";
+    case "unknown":
+      return null;
+  }
+}
+function systemPackageReinstallCommand(pm) {
+  switch (pm) {
+    case "apt":
+      return "sudo apt install --reinstall candle";
+    case "dnf":
+      return "sudo dnf reinstall candle";
+    case "pacman":
+      return "yay -S candle-bin";
+    case "unknown":
+      return "reinstall candle with your system package manager";
+  }
 }
 function helperAssetName(platformKey2) {
   return `candle-fido2-${platformKey2}`;
@@ -34537,7 +34596,7 @@ function manifestHomeMismatch(manifest, home, pinnedTag) {
   }
   return null;
 }
-var VERSION, REPOSITORY, HOMES, BRIDGE_VERSION, LEGACY_RELEASE_REPOSITORY, CURRENT_RELEASE_REPOSITORY, RELEASE_ISSUER = "https://token.actions.githubusercontent.com", RELEASE_BASE_URL, RELEASE_IDENTITY_REGEX;
+var VERSION, REPOSITORY, HOMES, BRIDGE_VERSION, LEGACY_RELEASE_REPOSITORY, CURRENT_RELEASE_REPOSITORY, RELEASE_ISSUER = "https://token.actions.githubusercontent.com", RELEASE_BASE_URL, RELEASE_IDENTITY_REGEX, APT_DISTRO_IDS, DNF_DISTRO_IDS, PACMAN_DISTRO_IDS;
 var init_release = __esm(() => {
   init_release_homes();
   VERSION = /^\d+\.\d+\.\d+$/;
@@ -34548,6 +34607,18 @@ var init_release = __esm(() => {
   CURRENT_RELEASE_REPOSITORY = HOMES.current;
   RELEASE_BASE_URL = homeUrl("legacy");
   RELEASE_IDENTITY_REGEX = identityRegex("legacy");
+  APT_DISTRO_IDS = new Set(["debian", "ubuntu", "pop", "linuxmint", "raspbian", "kali", "elementary", "zorin"]);
+  DNF_DISTRO_IDS = new Set(["fedora", "rhel", "centos", "rocky", "almalinux", "ol", "amzn"]);
+  PACMAN_DISTRO_IDS = new Set([
+    "arch",
+    "archarm",
+    "endeavouros",
+    "manjaro",
+    "cachyos",
+    "garuda",
+    "omarchy",
+    "steamos"
+  ]);
 });
 
 // ../../node_modules/@noble/curves/esm/nist.js
@@ -94977,7 +95048,8 @@ async function doctor(args, ctx) {
   });
   const realExec = await deps.realpath(deps.execPath).catch(() => deps.execPath);
   const method = detectInstall(deps.execPath, realExec);
-  const installDetail = method === "binary" ? `binary at ${deps.execPath}` : method === "homebrew" ? `Homebrew (${realExec})` : `script (${deps.execPath}); update with npm`;
+  const packageManager = method === "package-manager" ? await detectSystemPackageManager(deps) : undefined;
+  const installDetail = method === "binary" ? `binary at ${deps.execPath}` : method === "homebrew" ? `Homebrew (${realExec})` : method === "package-manager" ? `system package manager${packageManager && packageManager !== "unknown" ? ` (${packageManager})` : ""} (${realExec})` : `script (${deps.execPath}); update with npm`;
   rows.push({ check: "Install", state: "PASS", detail: installDetail });
   const latest = await fetchLatest(deps, releaseBaseUrl(deps.env, updateHomeFor(CLI_VERSION)));
   const helper = await locateFido2Helper(deps);
@@ -95007,7 +95079,7 @@ async function doctor(args, ctx) {
       detail: `${helper.reason}; release ${latest.manifest.version} ships no ${deps.platformKey ? helperAssetName(deps.platformKey) : HELPER_NAME} for this platform`
     });
   } else {
-    const fix = helper.installable ? method === "homebrew" ? "brew reinstall candle" : "candle vault factor add security-key --install-helper" : `correct or unset ${HELPER_ENV}`;
+    const fix = helper.installable ? method === "homebrew" ? "brew reinstall candle" : method === "package-manager" ? systemPackageReinstallCommand(packageManager ?? "unknown") : "candle vault factor add security-key --install-helper" : `correct or unset ${HELPER_ENV}`;
     rows.push({
       check: "Security key helper",
       state: hasVault ? "FAIL" : "SKIP",
@@ -95022,7 +95094,7 @@ async function doctor(args, ctx) {
   rows.push(latest.ok ? {
     check: "Update",
     state: "PASS",
-    detail: updateBody.available ? `${latest.manifest.version} available: ${method === "homebrew" ? "brew upgrade candle" : method === "script" ? "npm i -g @candledottv/cli@latest" : "candle update"}` : `up to date (${CLI_VERSION})`
+    detail: updateBody.available ? `${latest.manifest.version} available: ${method === "homebrew" ? "brew upgrade candle" : method === "package-manager" ? systemPackageUpgradeCommand(packageManager ?? "unknown") ?? "upgrade with your system package manager" : method === "script" ? "npm i -g @candledottv/cli@latest" : "candle update"}` : `up to date (${CLI_VERSION})`
   } : { check: "Update", state: "SKIP", detail: `could not check: ${latest.message}` });
   rows.push(...signerReport.rows);
   if (storeError || signerReport.locked) {
@@ -95052,7 +95124,7 @@ async function doctor(args, ctx) {
       provenance,
       ...account !== undefined ? { account } : {},
       ...cachedAccount !== undefined ? { cachedAccount } : {},
-      install: { method, path: method === "homebrew" ? realExec : deps.execPath },
+      install: { method, path: method === "homebrew" || method === "package-manager" ? realExec : deps.execPath },
       update: updateBody
     })}
 `);
@@ -122042,6 +122114,31 @@ brew upgrade candle`);
       }
       return 0;
     }
+    if (method === "package-manager") {
+      const packageManager = await detectSystemPackageManager(deps);
+      const upgradeCommand = systemPackageUpgradeCommand(packageManager);
+      if (json) {
+        const payload = {
+          current,
+          latest: null,
+          updated: false,
+          path: realExec,
+          method,
+          ...packageManager !== "unknown" ? { packageManager } : {}
+        };
+        deps.stdout.write(`${JSON.stringify(payload)}
+`);
+      } else {
+        const label = packageManager === "apt" ? "system package manager (apt)" : packageManager === "dnf" ? "system package manager (dnf)" : packageManager === "pacman" ? "system package manager (pacman/AUR)" : "system package manager";
+        writeFields(deps, "stdout", [["Installed by", label]]);
+        notice(deps, "stdout", "note", upgradeCommand ? `Run:
+${upgradeCommand}` : `Upgrade with your system package manager:
+sudo apt upgrade candle (Debian/Ubuntu)
+sudo dnf upgrade candle (Fedora/RHEL)
+yay -Syu (Arch/AUR)`);
+      }
+      return 0;
+    }
     if (method === "script") {
       if (json) {
         const payload = { current, latest: null, updated: false, path: realExec, method };
@@ -130971,9 +131068,16 @@ async function maybeWriteUpdateNotice(deps, opts = {}) {
     const realExec = await deps.realpath(deps.execPath).catch(() => deps.execPath);
     const method = detectInstall(deps.execPath, realExec);
     let latest = seen;
-    let command = "npm i -g @candledottv/cli@latest";
+    let action2 = "Run: npm i -g @candledottv/cli@latest";
     if (method !== "script") {
-      command = method === "homebrew" ? "brew upgrade candle" : "candle update";
+      if (method === "homebrew") {
+        action2 = "Run: brew upgrade candle";
+      } else if (method === "package-manager") {
+        const upgradeCmd = systemPackageUpgradeCommand(await detectSystemPackageManager(deps));
+        action2 = upgradeCmd ? `Run: ${upgradeCmd}` : "Upgrade with your system package manager";
+      } else {
+        action2 = "Run: candle update";
+      }
       const feed = await fetchLatest(deps, releaseBaseUrl(deps.env, updateHomeFor(CLI_VERSION)));
       if (!feed.ok || !isPlainVersion(feed.manifest.version))
         return;
@@ -130985,7 +131089,7 @@ async function maybeWriteUpdateNotice(deps, opts = {}) {
     const prior = config.updateNotice;
     if (prior && prior.version === latest && deps.now() - prior.shownAt < DAY_MS2)
       return;
-    const line = `Update available: candle ${CLI_VERSION} -> ${latest}. Run: ${command}`;
+    const line = `Update available: candle ${CLI_VERSION} -> ${latest}. ${action2}`;
     const tty = terminalStyle(deps, "stderr", opts.json).color !== 0;
     deps.stderr.write(tty ? `\x1B[2m${line}\x1B[0m
 ` : `${line}

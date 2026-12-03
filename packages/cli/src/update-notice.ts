@@ -20,7 +20,16 @@
 import { __resetLatestCliVersionForTest, latestCliVersionFromApi } from "./client"
 import type { Deps } from "./deps"
 import { terminalStyle } from "./presentation"
-import { compareVersions, detectInstall, fetchLatest, isPlainVersion, releaseBaseUrl, updateHomeFor } from "./release"
+import {
+  compareVersions,
+  detectInstall,
+  detectSystemPackageManager,
+  fetchLatest,
+  isPlainVersion,
+  releaseBaseUrl,
+  systemPackageUpgradeCommand,
+  updateHomeFor,
+} from "./release"
 import { CLI_VERSION } from "./version"
 
 export function __resetUpdateNoticeForTest(): void {
@@ -51,9 +60,16 @@ export async function maybeWriteUpdateNotice(
     const realExec = await deps.realpath(deps.execPath).catch(() => deps.execPath)
     const method = detectInstall(deps.execPath, realExec)
     let latest = seen
-    let command = "npm i -g @candledottv/cli@latest"
+    let action = "Run: npm i -g @candledottv/cli@latest"
     if (method !== "script") {
-      command = method === "homebrew" ? "brew upgrade candle" : "candle update"
+      if (method === "homebrew") {
+        action = "Run: brew upgrade candle"
+      } else if (method === "package-manager") {
+        const upgradeCmd = systemPackageUpgradeCommand(await detectSystemPackageManager(deps))
+        action = upgradeCmd ? `Run: ${upgradeCmd}` : "Upgrade with your system package manager"
+      } else {
+        action = "Run: candle update"
+      }
       const feed = await fetchLatest(deps, releaseBaseUrl(deps.env, updateHomeFor(CLI_VERSION)))
       if (!feed.ok || !isPlainVersion(feed.manifest.version)) return
       latest = feed.manifest.version
@@ -65,7 +81,7 @@ export async function maybeWriteUpdateNotice(
     if (prior && prior.version === latest && deps.now() - prior.shownAt < DAY_MS) return
 
     // Dim on a TTY, plain everywhere else; one line, the exact command, nothing to dismiss.
-    const line = `Update available: candle ${CLI_VERSION} -> ${latest}. Run: ${command}`
+    const line = `Update available: candle ${CLI_VERSION} -> ${latest}. ${action}`
     const tty = terminalStyle(deps, "stderr", opts.json).color !== 0
     deps.stderr.write(tty ? `\x1b[2m${line}\x1b[0m\n` : `${line}\n`)
     await deps.writeConfig({ updateNotice: { version: latest, shownAt: deps.now() } })

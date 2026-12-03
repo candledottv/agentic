@@ -159,6 +159,12 @@ describe("update notice", () => {
       expect(stderr.text).toContain("Run: brew upgrade candle")
     })
 
+    test("a system package manager install (/usr/bin/candle) is pointed at the distro manager", async () => {
+      const { deps, stderr } = binaryDeps("99.0.1", "/usr/bin/candle")
+      await run(["wallets"], { ...deps, readFile: async () => "ID=arch\n" })
+      expect(stderr.text).toContain("Run: yay -Syu")
+    })
+
     test("an npm install gets the npm command without asking the feed", async () => {
       const stderr = createCapture()
       await run(["wallets"], depsWith(walletRoutes({ "x-candle-cli-latest": NEWER }).fetch, { stderr }))

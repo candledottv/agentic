@@ -157,11 +157,12 @@ describe("a release publishes exactly what it built", () => {
     const workflow = releaseWorkflow()
     const version = "1.2.3"
     const targets = releaseTargets(workflow)
-    const fromList = targets.flatMap((target) => [
-      `candle-${target}`,
-      `candle-fido2-${target}`,
-      `candle-${version}-${target}.tar.gz`,
-    ])
+    const fromList = targets.flatMap((target) => {
+      const base = [`candle-${target}`, `candle-fido2-${target}`, `candle-${version}-${target}.tar.gz`]
+      if (target === "linux-x64") return [...base, `candle-${version}-amd64.deb`, `candle-${version}-x86_64.rpm`]
+      if (target === "linux-arm64") return [...base, `candle-${version}-arm64.deb`, `candle-${version}-aarch64.rpm`]
+      return base
+    })
     // The validate step only moves this name, and only under signed. Assembled rather than
     // spelled out: check-agentic-skills reads backticked spans in distribution/agentic as CLI
     // samples, and this test's oracle should match that step rather than invent a second name.

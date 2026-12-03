@@ -2,10 +2,12 @@ name: Release CLI
 
 # Runs on the cli-v<version> tag the monorepo's sync creates. Builds four native binaries and the
 # four candle-fido2 security key helpers beside them (Ember Phase 2 PR E: one executable per
-# target, built in the same loop and signed by the same step), signs them keyless with Sigstore,
-# attests provenance, publishes the GitHub Release, then bumps the Homebrew tap. The release has
-# twenty-five assets: candle-<os>-<arch> (4), candle-fido2-<os>-<arch> (4),
-# candle-<version>-<os>-<arch>.tar.gz (4, each holding candle, candle-fido2 and LICENSE), install.sh,
+# target, built in the same loop and signed by the same step), packs tarballs plus Linux .deb and
+# .rpm packages, signs binaries keyless with Sigstore, attests provenance, publishes the GitHub
+# Release, then bumps the Homebrew tap and optional Linux channels (AUR and static APT/RPM repo).
+# The release has twenty-nine assets: candle-<os>-<arch> (4), candle-fido2-<os>-<arch> (4),
+# candle-<version>-<os>-<arch>.tar.gz (4, each holding candle, candle-fido2 and LICENSE),
+# candle-<version>-{amd64,arm64}.deb (2), candle-<version>-{x86_64,aarch64}.rpm (2), install.sh,
 # SHA256SUMS, ten *.sigstore.json, latest.json.
 #
 # Ember Phase 2 PR F adds the signed macOS Secure Enclave helper, candle-enclave.app, built and
@@ -366,12 +368,15 @@ jobs:
             *) echo "unknown helper status ${status}"; exit 1 ;;
           esac
           rm -rf dist-bin/macos-helper
-      - name: Pack tarballs and write checksums and the manifest
+      - name: Install Linux packaging tools
+        run: sudo apt-get update && sudo apt-get install -y rpm
+      - name: Pack tarballs, Linux packages, checksums and the manifest
         working-directory: packages/cli
         env:
           VERSION: ${{ steps.version.outputs.version }}
           HELPER_ASSET: ${{ steps.helper.outputs.asset }}
         run: |
+          bash ../../scripts/release/build-linux-packages.sh "${VERSION}" dist-bin LICENSE
           cd dist-bin
           # shellcheck disable=SC2086
           for target in ${RELEASE_TARGETS}; do
@@ -399,12 +404,17 @@ jobs:
           # nothing else. (Spelling that name in backticks here would trip check-agentic-skills,
           # which reads a code span starting with those letters as an invented command.) The
           # diff is two-sided on purpose, so a MISSING expected asset fails just as loudly. Names
-          # come from RELEASE_TARGETS plus the helper file the validate step actually moved
-          # (HELPER_ASSET is empty under omit, the archive name under signed).
+          # come from RELEASE_TARGETS plus the Linux .deb/.rpm packages and the helper file the
+          # validate step actually moved (HELPER_ASSET is empty under omit, the archive name under
+          # signed).
           {
             # shellcheck disable=SC2086
             for target in ${RELEASE_TARGETS}; do
               printf '%s\n%s\n%s\n' "candle-${target}" "candle-fido2-${target}" "candle-${VERSION}-${target}.tar.gz"
+              case "$target" in
+                linux-x64) printf '%s\n%s\n' "candle-${VERSION}-amd64.deb" "candle-${VERSION}-x86_64.rpm" ;;
+                linux-arm64) printf '%s\n%s\n' "candle-${VERSION}-arm64.deb" "candle-${VERSION}-aarch64.rpm" ;;
+              esac
             done
             if [ -n "${HELPER_ASSET}" ]; then printf '%s\n' "${HELPER_ASSET}"; fi
           } | sort > ../expected-assets.txt
@@ -419,6 +429,11 @@ jobs:
           cd ..
           # shellcheck disable=SC2086
           bun ../../scripts/release/write-manifest.mjs "${VERSION}" dist-bin ${HELPER_ASSET:+--macos-helper "${HELPER_ASSET}"}
+      - name: Generate AUR PKGBUILD and .SRCINFO
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          bash scripts/release/write-aur-pkgbuild.sh "${VERSION}" packages/cli/dist-bin "${RUNNER_TEMP}/aur-pkgbuild" "${GITHUB_REPOSITORY}"
       - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
         with:
           # The signing tool is pinned like everything else in this job: every release so far has
@@ -547,6 +562,8 @@ jobs:
             packages/cli/dist-bin/candle-fido2-linux-x64
             packages/cli/dist-bin/candle-fido2-linux-arm64
             packages/cli/dist-bin/candle-*.tar.gz
+            packages/cli/dist-bin/candle-*.deb
+            packages/cli/dist-bin/candle-*.rpm
             packages/cli/dist-bin/install.sh
       - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         if: steps.helper.outputs.included == 'true'
@@ -607,3 +624,49 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           bash scripts/release/bump-tap.sh "${VERSION}" packages/cli/dist-bin tap-checkout "${GITHUB_REPOSITORY}"
+      - name: Publish AUR package
+        if: github.event_name == 'push'
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if [ -z "${AUR_SSH_PRIVATE_KEY}" ]; then
+            echo "AUR_SSH_PRIVATE_KEY is not set; skipping AUR publish"
+            exit 0
+          fi
+          ssh_dir="$(mktemp -d "${RUNNER_TEMP}/aur-ssh.XXXXXX")"
+          aur_checkout="$(mktemp -d "${RUNNER_TEMP}/aur-checkout.XXXXXX")"
+          trap 'rm -rf "$ssh_dir" "$aur_checkout"' EXIT
+          chmod 700 "$ssh_dir"
+          printf '%s\n' "${AUR_SSH_PRIVATE_KEY}" > "${ssh_dir}/id_aur"
+          chmod 600 "${ssh_dir}/id_aur"
+          ssh-keyscan -t ed25519,rsa aur.archlinux.org > "${ssh_dir}/known_hosts" 2>/dev/null
+          export GIT_SSH_COMMAND="ssh -i ${ssh_dir}/id_aur -o UserKnownHostsFile=${ssh_dir}/known_hosts -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes"
+          git clone ssh://aur@aur.archlinux.org/candle-bin.git "$aur_checkout"
+          bash scripts/release/write-aur-pkgbuild.sh "${VERSION}" packages/cli/dist-bin "$aur_checkout" "${GITHUB_REPOSITORY}"
+          cd "$aur_checkout"
+          git add PKGBUILD .SRCINFO
+          if git diff --cached --quiet; then
+            echo "AUR candle-bin already at ${VERSION}"
+            exit 0
+          fi
+          git -c user.name="candle-release-bot" -c user.email="release-bot@candle.tv" commit -m "candle-bin ${VERSION}"
+          git push origin HEAD
+          echo "AUR candle-bin bumped to ${VERSION}"
+      - name: Publish static APT and RPM repositories
+        if: github.event_name == 'push'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          PKG_R2_BUCKET: ${{ secrets.PKG_R2_BUCKET }}
+          PKG_R2_ENDPOINT: ${{ secrets.PKG_R2_ENDPOINT }}
+          PKG_GPG_PRIVATE_KEY: ${{ secrets.PKG_GPG_PRIVATE_KEY }}
+          PKG_GPG_PASSPHRASE: ${{ secrets.PKG_GPG_PASSPHRASE }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.PKG_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.PKG_R2_SECRET_ACCESS_KEY }}
+        run: |
+          if [ -z "${PKG_R2_BUCKET}" ] || [ -z "${PKG_GPG_PRIVATE_KEY}" ]; then
+            echo "PKG_R2_BUCKET or PKG_GPG_PRIVATE_KEY is not set; skipping static APT/RPM repo publish"
+            exit 0
+          fi
+          sudo apt-get update && sudo apt-get install -y dpkg-dev apt-utils createrepo-c
+          bash scripts/release/publish-linux-repo.sh "${VERSION}" packages/cli/dist-bin

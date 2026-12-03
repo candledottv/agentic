@@ -656,6 +656,36 @@ describe("install.sh", () => {
     await rm(root, { recursive: true, force: true })
   })
 
+  test("an existing system package manager candle (/usr/bin/candle) is left alone, and --force overrides it", async () => {
+    const root = await mkdtemp(join(tmpdir(), "candle-syspm-"))
+    const stubDir = join(root, "bin")
+    await mkdir(stubDir, { recursive: true })
+    const realTarget = join(root, "real-candle")
+    await writeFile(realTarget, '#!/bin/sh\necho "candle 0.0.0"\n')
+    await chmod(realTarget, 0o755)
+    await symlink(realTarget, join(stubDir, "candle"))
+    // Stub readlink so install.sh sees the resolved binary path as /usr/bin/candle without needing root.
+    await writeFile(
+      join(stubDir, "readlink"),
+      `#!/bin/sh\nif [ "$1" = "${join(stubDir, "candle")}" ]; then echo "/usr/bin/candle"; else exec /usr/bin/readlink "$@"; fi\n`,
+    )
+    await chmod(join(stubDir, "readlink"), 0o755)
+
+    const deferred = await runInstaller([], {}, stubDir)
+    expect(deferred.code).toBe(0)
+    expect(deferred.stdout).toContain("managed by your system package manager")
+    expect(deferred.stdout).toContain("--force")
+    await expect(readFile(join(deferred.binDir, "candle"), "utf8")).rejects.toThrow()
+    await rm(deferred.home, { recursive: true, force: true })
+
+    const forced = await runInstaller(["--force"], {}, stubDir)
+    expect(forced.code).toBe(0)
+    expect(await readFile(join(forced.binDir, "candle"), "utf8")).toBe(FAKE_BINARY)
+    await rm(forced.home, { recursive: true, force: true })
+
+    await rm(root, { recursive: true, force: true })
+  })
+
   test("an unsupported platform exits 1 naming the four supported targets", async () => {
     const stubDir = await mkdtemp(join(tmpdir(), "candle-uname-"))
     await writeFile(

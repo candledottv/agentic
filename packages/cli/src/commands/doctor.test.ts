@@ -504,6 +504,43 @@ describe("doctor install and update rows", () => {
     expect(flat(stdout.text)).toMatch(/– Update could not check/)
   })
 
+  test("a system package manager install (/usr/bin/candle) reports the distro upgrade command", async () => {
+    const routes = {
+      ...HEALTHY_ROUTES,
+      "/releases/latest/download/latest.json": () =>
+        jsonResponse(200, { version: "99.0.0", tag: "cli-v99.0.0", assets: {} }),
+    }
+    const { fetch } = createRoutedFetch(routes)
+    const stdout = createCapture()
+    const deps = createTestDeps({
+      fetch,
+      stdout,
+      execPath: "/usr/bin/candle",
+      realpath: async () => "/usr/bin/candle",
+      readFile: async () => "ID=fedora\n",
+      env: { CANDLE_RELEASE_BASE_URL: "https://example.test" },
+      ...healthyStores(),
+    })
+    await run(["doctor"], deps)
+    expect(flat(stdout.text)).toMatch(/✓ Install system package manager \(dnf\) \(\/usr\/bin\/candle\)/)
+    expect(flat(stdout.text)).toMatch(/✓ Update 99\.0\.0 available: sudo dnf upgrade candle/)
+
+    const jsonOut = createCapture()
+    await run(
+      ["doctor", "--json"],
+      createTestDeps({
+        fetch,
+        stdout: jsonOut,
+        execPath: "/usr/bin/candle",
+        realpath: async () => "/usr/bin/candle",
+        readFile: async () => "ID=fedora\n",
+        env: { CANDLE_RELEASE_BASE_URL: "https://example.test" },
+        ...healthyStores(),
+      }),
+    )
+    expect(JSON.parse(jsonOut.text).install).toEqual({ method: "package-manager", path: "/usr/bin/candle" })
+  })
+
   test("--json carries install and update", async () => {
     const routes = {
       ...HEALTHY_ROUTES,
@@ -628,6 +665,22 @@ describe("BE-275 D9: the security key helper row", () => {
     })
     expect(await run(["doctor"], deps)).toBe(1)
     expect(flat(stdout.text)).toMatch(/✗ Security key helper .*Fix: brew reinstall candle/)
+  })
+
+  test("a system package manager install with no helper points at reinstalling the package", async () => {
+    const { fetch } = createRoutedFetch(manifestRoute(withHelper))
+    const stdout = createCapture()
+    const deps = createTestDeps({
+      fetch,
+      stdout,
+      execPath: "/usr/bin/candle",
+      realpath: async () => "/usr/bin/candle",
+      readFile: async () => "ID=ubuntu\nID_LIKE=debian\n",
+      env,
+      ...healthyStores(),
+    })
+    expect(await run(["doctor"], deps)).toBe(1)
+    expect(flat(stdout.text)).toMatch(/✗ Security key helper .*Fix: sudo apt install --reinstall candle/)
   })
 
   test("SKIP on an npm install: there is no helper to install, and the exit code does not move", async () => {

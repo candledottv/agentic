@@ -7,6 +7,7 @@ import {
   CURRENT_RELEASE_REPOSITORY,
   compareVersions,
   detectInstall,
+  detectSystemPackageManager,
   fetchLatest,
   fetchPinned,
   identityRegex,
@@ -14,11 +15,14 @@ import {
   latestUrl,
   manifestHomeMismatch,
   parseReleaseHomes,
+  parseSystemPackageManager,
   platformKey,
   RELEASE_IDENTITY_REGEX,
   RELEASE_ISSUER,
   releaseHomeFor,
   releaseIdentityUri,
+  systemPackageReinstallCommand,
+  systemPackageUpgradeCommand,
   updateHomeFor,
   versionOfTag,
 } from "./release"
@@ -52,9 +56,56 @@ describe("detectInstall", () => {
   test("a binary under a Cellar is a Homebrew install", () => {
     expect(detectInstall("/opt/homebrew/bin/candle", "/opt/homebrew/Cellar/candle/0.6.0/bin/candle")).toBe("homebrew")
     expect(detectInstall("/usr/local/bin/candle", "/usr/local/Cellar/candle/0.6.0/bin/candle")).toBe("homebrew")
+    expect(
+      detectInstall(
+        "/home/linuxbrew/.linuxbrew/bin/candle",
+        "/home/linuxbrew/.linuxbrew/Cellar/candle/0.6.0/bin/candle",
+      ),
+    ).toBe("homebrew")
+  })
+  test("a binary in /usr/bin or /bin is a system package manager install", () => {
+    expect(detectInstall("/usr/bin/candle", "/usr/bin/candle")).toBe("package-manager")
+    expect(detectInstall("/bin/candle", "/usr/bin/candle")).toBe("package-manager")
+    expect(detectInstall("/bin/candle", "/bin/candle")).toBe("package-manager")
   })
   test("any other binary is the installer's", () => {
     expect(detectInstall("/Users/a/.local/bin/candle", "/Users/a/.local/bin/candle")).toBe("binary")
+    expect(detectInstall("/usr/local/bin/candle", "/usr/local/bin/candle")).toBe("binary")
+  })
+})
+
+describe("system package manager detection", () => {
+  test("parses Debian/Ubuntu, Fedora/RHEL, Arch/Omarchy, and unknown /etc/os-release files", () => {
+    expect(parseSystemPackageManager('NAME="Ubuntu"\nID=ubuntu\nID_LIKE=debian\n')).toBe("apt")
+    expect(parseSystemPackageManager('NAME="Pop!_OS"\nID=pop\nID_LIKE="ubuntu debian"\n')).toBe("apt")
+    expect(parseSystemPackageManager('NAME="Fedora Linux"\nID=fedora\n')).toBe("dnf")
+    expect(parseSystemPackageManager('NAME="Rocky Linux"\nID="rocky"\nID_LIKE="rhel centos fedora"\n')).toBe("dnf")
+    expect(parseSystemPackageManager('NAME="Arch Linux"\nID=arch\n')).toBe("pacman")
+    expect(parseSystemPackageManager('NAME="Omarchy"\nID=omarchy\nID_LIKE=arch\n')).toBe("pacman")
+    expect(parseSystemPackageManager('NAME="Alpine Linux"\nID=alpine\n')).toBe("unknown")
+    expect(parseSystemPackageManager("")).toBe("unknown")
+  })
+
+  test("detectSystemPackageManager reads /etc/os-release and fails open to unknown when absent", async () => {
+    expect(await detectSystemPackageManager({ readFile: async () => "ID=debian\n" })).toBe("apt")
+    expect(
+      await detectSystemPackageManager({
+        readFile: async () => {
+          throw new Error("ENOENT")
+        },
+      }),
+    ).toBe("unknown")
+  })
+
+  test("formats distro-specific upgrade and reinstall commands", () => {
+    expect(systemPackageUpgradeCommand("apt")).toContain("sudo apt upgrade candle")
+    expect(systemPackageUpgradeCommand("dnf")).toBe("sudo dnf upgrade candle")
+    expect(systemPackageUpgradeCommand("pacman")).toBe("yay -Syu")
+    expect(systemPackageUpgradeCommand("unknown")).toBeNull()
+    expect(systemPackageReinstallCommand("apt")).toBe("sudo apt install --reinstall candle")
+    expect(systemPackageReinstallCommand("dnf")).toBe("sudo dnf reinstall candle")
+    expect(systemPackageReinstallCommand("pacman")).toBe("yay -S candle-bin")
+    expect(systemPackageReinstallCommand("unknown")).toContain("system package manager")
   })
 })
 
