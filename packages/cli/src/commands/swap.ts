@@ -1092,11 +1092,8 @@ async function hoodSwap(
 ): Promise<number> {
   const { flags, id, from, to } = args
   if (from.asset === to.asset) throw new TradingError("PAIR_UNSUPPORTED", "Choose two distinct assets.")
-  if (!from.base && !to.base)
-    throw new TradingError(
-      "PAIR_UNSUPPORTED",
-      "A Hood token trade must have ETH or USDG on one side; token-to-token routing is unavailable.",
-    )
+  // Two tokens: a sell into the curve's own ERC-20 quote. The build must settle in exactly that token.
+  const quoteToken = !from.base && !to.base ? (to.asset as `0x${string}`) : undefined
   if (flags["--amount"]) rawAmount(flags["--amount"], 18)
   const percent = flags["--percent"] ? BigInt(rawAmount(flags["--percent"], 6)) : undefined
   if (percent !== undefined && percent > 100_000_000n)
@@ -1139,7 +1136,8 @@ async function hoodSwap(
   } else amountRaw = rawAmount(flags["--amount"] as string, decimals)
   if (payer.kind === "embedded" && kind === "trade") await assertDeferredExecuteSupported(ctx, key, id)
   const payerBody = payer.kind === "tee" ? { type: "linked", linkedWalletId: payer.wallet.id } : { type: "main" }
-  const base = (from.base ?? to.base) as string
+  const base = from.base ?? to.base
+  const settles = (base ?? to.asset).toLowerCase()
   const token = from.base ? to.asset : from.asset
   const intent = `Swap ${decimalAmount(amountRaw, decimals)} ${from.asset} to ${to.asset} on Hood`
   const swapBody: Json = {
@@ -1155,7 +1153,7 @@ async function hoodSwap(
     chain: "hood",
     mint: token,
     side: from.base ? "buy" : "sell",
-    quoteAsset: base.toLowerCase(),
+    ...(base ? { quoteAsset: base.toLowerCase() } : {}),
     amountRaw,
     maxSlippageBps: args.slippage,
     payer: payerBody,
@@ -1174,10 +1172,15 @@ async function hoodSwap(
           "INVALID_RESPONSE",
           "The Hood preview does not name the requested payer; nothing was built.",
         )
-      if (kind === "trade" && preview.artifacts.quoteAsset !== base.toLowerCase())
+      if (kind === "trade" && preview.artifacts.quoteAsset !== settles)
         throw new TradingError(
           "PAIR_UNSUPPORTED",
-          `This token settles in ${safeText(preview.artifacts.quoteAsset ?? "an unknown asset")}, not ${base}. Nothing was built.`,
+          `This token settles in ${safeText(preview.artifacts.quoteAsset ?? "an unknown asset")}, not ${safeText(base ?? to.asset)}. Nothing was built.`,
+        )
+      if (quoteToken && preview.artifacts.quoteDecimals !== outDecimals)
+        throw new TradingError(
+          "INVALID_RESPONSE",
+          `The Hood preview names ${preview.artifacts.quoteDecimals ?? "no"} decimals for ${quoteToken}, which reports ${outDecimals}. Nothing was built.`,
         )
       const shown = {
         ...previewQuote(preview, { intent, wallet: payerAddress, kind, token, from, to, outDecimals }),
@@ -1258,12 +1261,20 @@ async function hoodSwap(
         "INVALID_RESPONSE",
         "The Hood build does not name the requested payer; nothing was signed.",
       )
-    const artifacts = kind === "swap" ? { ...data, quoteAsset: undefined, quoteSource: undefined } : data.artifacts
+    const artifacts =
+      kind === "swap"
+        ? { ...data, quoteAsset: undefined, quoteDecimals: undefined, quoteSource: undefined }
+        : data.artifacts
     if (!artifacts) throw new TradingError("INVALID_RESPONSE", "Missing quote artifacts.")
-    if (kind === "trade" && artifacts.quoteAsset !== base.toLowerCase())
+    if (kind === "trade" && artifacts.quoteAsset !== settles)
       throw new TradingError(
         "PAIR_UNSUPPORTED",
-        `This token settles in ${artifacts.quoteAsset ?? "an unknown asset"}, not ${base}. Nothing was signed.`,
+        `This token settles in ${safeText(artifacts.quoteAsset ?? "an unknown asset")}, not ${safeText(base ?? to.asset)}. Nothing was signed.`,
+      )
+    if (quoteToken && artifacts.quoteDecimals !== outDecimals)
+      throw new TradingError(
+        "INVALID_RESPONSE",
+        `The Hood build names ${artifacts.quoteDecimals ?? "no"} decimals for ${quoteToken}, which reports ${outDecimals}. Nothing was signed.`,
       )
     // D4: a Hood TEE wallet signs one leg at a time. A deployment that answers with every leg at
     // once predates the sequenced rail, and its legs are never signed from this wallet.
@@ -1392,14 +1403,14 @@ async function hoodSwap(
     if (wallet.chain !== "evm" || !sequenced)
       throw chainMismatch(`TEE wallet ${wallet.id}`, wallet.chain === "evm" ? "hood" : "solana", "hood")
     const operationId = sequenced.operationId
-    const recorded = kind === "trade" ? token : HOOD_USDG_ADDRESS
+    const recorded = kind === "trade" ? [token, ...(quoteToken ? [quoteToken] : [])] : [HOOD_USDG_ADDRESS]
     const notices: string[] = []
     // Every leg is held to what was confirmed here (hood-legs.ts): the input asset and amount, the
     // pinned routers or the registry's curve for this token, and the fee the quote showed, paid to
     // the treasury the chain names (the build's `fee.treasury` is display only). A base swap carries
     // no fee, so any fee leg on it is refused.
     const feeRaw = BigInt(data.fee.feeRaw)
-    const feeAsset = artifacts.quoteAsset === "usdg" ? "usdg" : "eth"
+    const feeAsset = quoteToken ?? (artifacts.quoteAsset === "usdg" ? "usdg" : "eth")
     const checkLeg = hoodTradeLegCheck({
       wallet: wallet.address,
       inputToken: from.asset === "ETH" ? undefined : from.asset === "USDG" ? HOOD_USDG_ADDRESS : from.asset,
@@ -1426,8 +1437,10 @@ async function hoodSwap(
           signedAny = true
         },
         onLanded: async (_leg: LandedLeg) => {
-          const notice = await recordTradedToken(ctx, wallet.address, toChecksumAddress(recorded))
-          if (notice) notices.push(notice)
+          for (const traded of recorded) {
+            const notice = await recordTradedToken(ctx, wallet.address, toChecksumAddress(traded))
+            if (notice) notices.push(notice)
+          }
         },
       })
     let run: Awaited<ReturnType<typeof execute>>
@@ -1452,7 +1465,7 @@ async function hoodSwap(
       wallet: safeText(wallet.address),
       operationId,
       landedLegs: run.landed,
-      evmRecord: { token: toChecksumAddress(recorded), notices },
+      evmRecord: { token: toChecksumAddress(recorded[0] as string), notices },
     })
   } catch (error) {
     throw holdId && !signedAny ? withCancelHint(error, holdId) : error
@@ -1473,6 +1486,7 @@ export const hoodPreviewSchema = z
         quoteSource: z.string().optional(),
         priceImpactPct: z.string().nullable().optional(),
         quoteAsset: z.string().optional(),
+        quoteDecimals: z.number().int().nonnegative().optional(),
         tokenRisks: z.array(z.object({ mint: z.string(), message: z.string() }).passthrough()).default([]),
       })
       .passthrough(),

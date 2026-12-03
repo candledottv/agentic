@@ -71,6 +71,7 @@ const artifactSchema = z.object({
   tokenRisks: risksSchema.default([]),
   transactionBase64: z.string().optional(),
   quoteAsset: z.string().optional(),
+  quoteDecimals: z.number().int().nonnegative().optional(),
 })
 export const swapBuildSchema = z.object({
   status: z.literal("built"),

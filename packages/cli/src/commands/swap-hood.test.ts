@@ -183,6 +183,10 @@ interface FixtureOptions {
   buildRefusal?: { status: number; error: Record<string, unknown> }
   /** BE-3369: a TEE build that answers with these quote fields (a server that ignored the accept bound). */
   buildQuote?: { minOutRaw?: string; feeBps?: number }
+  /** The preview's and build's `artifacts.quoteAsset`. Default: the request's own `quoteAsset`. */
+  settles?: string
+  /** The preview's and build's `artifacts.quoteDecimals`. Absent by default. */
+  quoteDecimals?: number
 }
 
 async function fixture(opts: FixtureOptions = {}) {
@@ -263,7 +267,8 @@ async function fixture(opts: FixtureOptions = {}) {
           venue: swapRail ? "hood-dex" : (opts.venue ?? "dex"),
           quoteSource: swapRail ? "kyber" : (opts.venue ?? "dex"),
           priceImpactPct: null,
-          quoteAsset: swapRail ? "eth" : body.quoteAsset,
+          quoteAsset: swapRail ? "eth" : (opts.settles ?? body.quoteAsset),
+          ...(opts.quoteDecimals !== undefined ? { quoteDecimals: opts.quoteDecimals } : {}),
           tokenRisks: [],
         },
         fee: swapRail ? { bps: 0, feeRaw: "0" } : { bps: 100, feeRaw: opts.fee ?? "5000" },
@@ -374,7 +379,12 @@ async function fixture(opts: FixtureOptions = {}) {
         },
         expiresAt: opts.expiresAt ?? 10_000,
         walletAddress: main ? hoodEmbedded : hoodTee,
-        artifacts: { venue: opts.venue ?? "dex", quoteAsset: body.quoteAsset, tokenRisks: [] },
+        artifacts: {
+          venue: opts.venue ?? "dex",
+          quoteAsset: opts.settles ?? body.quoteAsset,
+          ...(opts.quoteDecimals !== undefined ? { quoteDecimals: opts.quoteDecimals } : {}),
+          tokenRisks: [],
+        },
       }
       if (main || opts.allLegs) return ok({ ...quote, artifacts: { ...quote.artifacts, legs: planned } })
       return ok({ ...quote, ...sequenced(0, "trade") })
@@ -1506,6 +1516,71 @@ describe("every leg is held to what was confirmed (hood-legs.ts)", () => {
       expect(String(failure.message)).toContain("does not match what this operation confirmed; nothing was signed")
       expect(signCount(f.calls)).toBe(signed)
     })
+})
+
+describe("candle swap <token> <the curve's ERC-20 quote>: a sell into the curve's own quote", () => {
+  const stock = toChecksumAddress("0x322f0929c4625ed5bad873c95208d54e1c003b2d")
+  const stockArgs = ["swap", token, stock, ...sellArgs().slice(3)]
+  const stockFee = (to: string, recipient = treasury, amount = 5000n): Planned => ({
+    kind: "feeTransfer",
+    leg: leg(9, to, bytesToHex(encodeErc20Transfer(recipient, amount)), "0"),
+  })
+  const legs = (fee: Planned): Planned[] => [
+    { kind: "approval", leg: leg(7, token, approveData(tokenCurve)) },
+    { kind: "trade", leg: leg(8, tokenCurve, `${CURVE_SELL_SELECTOR}${word(AMOUNT)}${word(123456n)}`) },
+    fee,
+  ]
+  const settled = { venue: "curve", settles: stock.toLowerCase(), quoteDecimals: 18 }
+  const signCount = <T extends { path: string }>(calls: T[]) => calls.filter((c) => c.path.endsWith("/sign")).length
+
+  test("names no quoteAsset, holds every leg to the stock, pays the fee in the stock and records it", async () => {
+    const recorded: string[] = []
+    const f = await fixture({
+      legs: legs(stockFee(stock)),
+      ...settled,
+      appendEvmRecord: async (entry) => {
+        recorded.push(entry.token)
+        return { appended: true, notice: "" }
+      },
+    })
+    expect(await run(stockArgs, f.deps)).toBe(0)
+    expect(signCount(f.calls)).toBe(3)
+    const build = f.calls.find((call) => call.path === "/api/v1/trade/agent/build")
+    expect(build?.body).toMatchObject({ mint: token, side: "sell" })
+    expect(build?.body && "quoteAsset" in build.body).toBe(false)
+    expect(recorded).toContain(stock)
+    expect(recorded).toContain(token)
+  })
+
+  test("a fee leg in USDG, in another token or to another recipient is refused before it is signed", async () => {
+    for (const fee of [
+      stockFee(HOOD_USDG_ADDRESS),
+      stockFee(toChecksumAddress("0x9999999999999999999999999999999999999999")),
+      stockFee(stock, toChecksumAddress("0x9999999999999999999999999999999999999999")),
+      stockFee(stock, treasury, 5001n),
+    ]) {
+      const f = await fixture({ legs: legs(fee), ...settled })
+      expect(await run(stockArgs, f.deps)).toBe(1)
+      expect(lastJson(f.stdout.text).code).toBe("INVALID_RESPONSE")
+      expect(signCount(f.calls)).toBe(2)
+    }
+  })
+
+  test("a curve that settles in anything but the named token is refused before anything is built", async () => {
+    const f = await fixture({ legs: legs(stockFee(stock)), venue: "curve", settles: "eth", quoteDecimals: 18 })
+    expect(await run(stockArgs, f.deps)).toBe(1)
+    const failure = lastJson(f.stdout.text)
+    expect(failure.code).toBe("PAIR_UNSUPPORTED")
+    expect(String(failure.message)).toContain(`settles in eth, not ${stock}`)
+    expect(f.calls.some((call) => call.path.endsWith("/build"))).toBe(false)
+  })
+
+  test("decimals that disagree with the token's own are refused before anything is built", async () => {
+    const f = await fixture({ legs: legs(stockFee(stock)), ...settled, quoteDecimals: 6 })
+    expect(await run(stockArgs, f.deps)).toBe(1)
+    expect(lastJson(f.stdout.text).code).toBe("INVALID_RESPONSE")
+    expect(f.calls.some((call) => call.path.endsWith("/build"))).toBe(false)
+  })
 })
 
 describe("Phase 4b helpers", () => {

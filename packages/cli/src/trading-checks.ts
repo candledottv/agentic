@@ -581,7 +581,9 @@ export async function swapCheck(args: string[], ctx: CommandContext): Promise<nu
       writeUsageFailure(ctx.deps, "--to selects a bridge destination; --wait cannot be used with --dry-run.", ctx.json)
       return 2
     }
-    if (from.asset === to.asset || (!bridge && !from.base && !to.base))
+    // chain-lint-allowed: two Hood tokens are a sell into the curve's own ERC-20 quote (candle swap --to <quote>).
+    const hoodQuoteSell = from.chain === "hood" && to.chain === "hood"
+    if (from.asset === to.asset || (!bridge && !from.base && !to.base && !hoodQuoteSell))
       throw new TradingError("PAIR_UNSUPPORTED", "Choose distinct assets with a base asset on one side.")
     rawAmount(parsed.values["--amount"], 18)
     const key = await tradingKey(ctx)
@@ -784,7 +786,7 @@ async function previewCheck(
             chain: "hood",
             mint: token,
             side: from.base ? "buy" : "sell",
-            quoteAsset: base?.toLowerCase(),
+            ...(base ? { quoteAsset: base.toLowerCase() } : {}),
             amountRaw,
             maxSlippageBps: slippage,
             payer,
@@ -797,7 +799,8 @@ async function previewCheck(
       )
     if (
       !sameEvmAddress(preview.walletAddress, wallet.address) ||
-      (kind === "trade" && preview.artifacts.quoteAsset !== base?.toLowerCase())
+      (kind === "trade" && preview.artifacts.quoteAsset !== (base ?? to.asset).toLowerCase()) ||
+      (!base && preview.artifacts.quoteDecimals !== outDecimals)
     )
       throw new TradingError("INVALID_RESPONSE", "The preview does not name the requested Hood payer or quote asset.")
     report.quote = {

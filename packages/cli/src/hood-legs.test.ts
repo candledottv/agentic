@@ -10,7 +10,7 @@ import { describe, expect, test } from "bun:test"
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { keccak_256 } from "@noble/hashes/sha3"
-import { bytesToHex, type EvmRpc, HOOD_USDG_ADDRESS, HOOD_WETH_ADDRESS } from "./evm-lite"
+import { bytesToHex, type EvmRpc, encodeErc20Transfer, HOOD_USDG_ADDRESS, HOOD_WETH_ADDRESS } from "./evm-lite"
 import {
   CREATE_CURVE_SELECTOR,
   CURVE_BUY_SELECTOR,
@@ -23,9 +23,11 @@ import {
   feeLegOk,
   HOOD_CURVE_FACTORY,
   HOOD_CURVE_REGISTRIES,
+  HOOD_GEN2_CURVE_REGISTRY,
   HOOD_KYBER_ROUTER,
   HOOD_PERMIT2,
   HOOD_SPLITTER_FACTORY,
+  HOOD_SWAP_AND_BUY_ROUTER,
   HOOD_UNIV3_ROUTER,
   HOOD_V4_UNIVERSAL_ROUTER,
   hoodFeeTreasury,
@@ -40,6 +42,7 @@ import {
   SPLITTER_DEV_SELECTOR,
   SPLITTER_IS_SPLITTER_SELECTOR,
   SPLITTER_PLATFORM_VAULT_SELECTOR,
+  SWAP_AND_BUY_SELECTOR,
   UNIVERSAL_EXECUTE_SELECTOR,
   V3_EXACT_INPUT_SELECTOR,
   V3_EXACT_INPUT_SINGLE_SELECTOR,
@@ -154,6 +157,22 @@ describe("fee legs", () => {
     expect(feeLegOk({ ...ok, to: HOOD_USDG_ADDRESS }, { cap: 10n, asset: "eth", treasury })).toBe(false)
     expect(feeLegOk({ ...ok, value: "-1" }, { cap: 10n, asset: "eth", treasury })).toBe(false)
     expect(feeLegOk({ ...ok, to: HOOD_SPLITTER_FACTORY }, { cap: 10n, asset: "eth", treasury })).toBe(false)
+  })
+
+  test("a curve's own ERC-20 quote: transfer(treasury, <= cap) on that token, with no ETH, and nothing else", () => {
+    const stock = "0x322F0929c4625eD5bAd873c95208D54E1c003b2d" as const
+    const transfer = (recipient: string, amount: bigint) => bytesToHex(encodeErc20Transfer(recipient, amount))
+    const ok = { to: stock, data: transfer(treasury, 10n), value: "0" }
+    const terms = { cap: 10n, asset: stock, treasury }
+    expect(feeLegOk(ok, terms)).toBe(true)
+    expect(feeLegOk({ ...ok, to: stock.toLowerCase() }, terms)).toBe(true)
+    expect(feeLegOk({ ...ok, data: transfer(treasury, 11n) }, terms)).toBe(false)
+    expect(feeLegOk({ ...ok, data: transfer(HOOD_SPLITTER_FACTORY, 10n) }, terms)).toBe(false)
+    expect(feeLegOk({ ...ok, to: HOOD_USDG_ADDRESS }, terms)).toBe(false)
+    expect(feeLegOk({ ...ok, to: treasury }, terms)).toBe(false)
+    expect(feeLegOk({ ...ok, value: "1" }, terms)).toBe(false)
+    expect(feeLegOk(ok, { ...terms, asset: "usdg" })).toBe(false)
+    expect(feeLegOk(ok, { ...terms, asset: "eth" })).toBe(false)
   })
 
   test("hoodFeeTreasury is the splitter factory's platformVault; a zero answer or an RPC error is none", async () => {
@@ -598,5 +617,62 @@ describe("BE-3711: a curve sell is held to a positive floor", () => {
 
   test("a sell whose floor is zero is refused, even when the calldata matches it", async () => {
     expect(await check(0n)("trade", { to: curve, data: sellData(1000n, 0n), value: "0" })).toBe(false)
+  })
+})
+
+describe("a routed ETH buy of a curve quoted in an admitted ERC-20", () => {
+  const wallet = "0xaAaAaAaaAaAaAaaAaAAAAAAAAaaaAaAaAaaAaaAa"
+  const curve = "0x2222222222222222222222222222222222222222"
+  const word64 = (n: bigint | string) =>
+    (typeof n === "string" ? n.slice(2).toLowerCase() : n.toString(16)).padStart(64, "0")
+  const swapBytes = `${word64(4n)}deadbeef${"0".repeat(56)}`
+  const routed = (p: { curve?: string; input?: string; amountIn?: bigint; minOut?: bigint; offset?: bigint } = {}) =>
+    `${SWAP_AND_BUY_SELECTOR}${word64(p.curve ?? curve)}${word64(p.input ?? "0x0")}${word64(p.amountIn ?? 1000n)}${word64(500n)}${word64(p.minOut ?? 900n)}${word64(1800000000n)}${word64(p.offset ?? 224n)}${swapBytes}`
+  const check = (inputToken?: string) =>
+    hoodTradeLegCheck({
+      wallet,
+      venue: "curve",
+      ...(inputToken ? { inputToken } : {}),
+      outputToken: "0x1111111111111111111111111111111111111111",
+      amountRaw: 1000n,
+      minOutRaw: 900n,
+      curve: async () => curve,
+    })
+  const leg = (data: string, value = "1000", to = HOOD_SWAP_AND_BUY_ROUTER) => ({ to, data, value })
+
+  test("the router call for the registry's curve, the confirmed ETH and the quoted floor passes", async () => {
+    expect(await check()("trade", leg(routed()))).toBe(true)
+    expect(await check()("trade", leg(routed({ minOut: 950n })))).toBe(true)
+  })
+
+  test("another curve, an ERC-20 input, another amount, a weaker floor or a bent layout is refused", async () => {
+    for (const data of [
+      routed({ curve: "0x3333333333333333333333333333333333333333" }),
+      routed({ input: HOOD_USDG_ADDRESS }),
+      routed({ amountIn: 999n }),
+      routed({ minOut: 899n }),
+      routed({ offset: 256n }),
+      `${CURVE_BUY_SELECTOR}${word64(900n)}`,
+    ])
+      expect(await check()("trade", leg(data))).toBe(false)
+    expect(await check()("trade", leg(routed({ amountIn: 1001n }), "1001"))).toBe(false)
+    expect(await check()("trade", leg(routed(), "1000", "0x4444444444444444444444444444444444444444"))).toBe(false)
+  })
+
+  test("a sell never goes through the router", async () => {
+    expect(await check("0x1111111111111111111111111111111111111111")("trade", leg(routed(), "0"))).toBe(false)
+  })
+
+  test("the selector, router and generation 2 registry are the ones the server and docs/contracts.md name", () => {
+    expect(SWAP_AND_BUY_SELECTOR).toBe(selector("swapAndBuy((address,address,uint256,uint256,uint256,uint256),bytes)"))
+    const api = join(root, "apps", "api", "src", "lib", "hood-swap-and-buy.ts")
+    const docs = join(root, "docs", "contracts.md")
+    if (!existsSync(api) || !existsSync(docs)) return
+    const server = readFileSync(api, "utf8")
+    expect(server).toContain(`HOOD_SWAP_AND_BUY_ROUTER = "${HOOD_SWAP_AND_BUY_ROUTER}"`)
+    expect(server).toContain(`HOOD_SWAP_AND_BUY_REGISTRY = "${HOOD_GEN2_CURVE_REGISTRY}"`)
+    const contracts = readFileSync(docs, "utf8")
+    expect(contracts).toContain(HOOD_SWAP_AND_BUY_ROUTER)
+    expect(contracts).toContain(HOOD_GEN2_CURVE_REGISTRY)
   })
 })

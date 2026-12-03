@@ -742,6 +742,35 @@ describe("Hood and bridge dry-run previews (BE-3363)", () => {
       })
       await noBuild(f)
     })
+  test("a Hood token sold into the curve's own ERC-20 quote previews with no quoteAsset, held to that token", async () => {
+    const token = "0x0000000000000000000000000000000000000011"
+    const stock = "0x322F0929c4625eD5bAd873c95208D54E1c003b2d"
+    const stockPreview = (artifacts: Record<string, unknown>) =>
+      preview({
+        artifacts: { venue: "curve", quoteSource: "curve", tokenRisks: [], ...artifacts },
+        fee: { bps: 25, feeRaw: "500" },
+        legs: ["approval", "trade", "feeTransfer"],
+      })
+    const args = ["swap", token, stock, "--amount", "0.01", "--wallet", "hood-1", "--dry-run"]
+    const f = await setup(stockPreview({ quoteAsset: stock.toLowerCase(), quoteDecimals: 18 }))
+    const { exit, output } = await f.invoke(args)
+    expect(exit).toBe(0)
+    expect(output.quote.fee).toEqual({ bps: 25, feeRaw: "500" })
+    const sent = f.calls.find((c) => c.path === "/api/v1/trade/agent/preview")?.body as Record<string, unknown>
+    expect(sent).toMatchObject({ chain: "hood", mint: token, side: "sell" })
+    expect("quoteAsset" in sent).toBe(false)
+    await noBuild(f)
+    for (const artifacts of [
+      { quoteAsset: "eth", quoteDecimals: 18 },
+      { quoteAsset: stock.toLowerCase(), quoteDecimals: 6 },
+    ]) {
+      const refused = await setup(stockPreview(artifacts))
+      const answer = await refused.invoke(args)
+      expect(answer.exit).toBe(1)
+      expect(answer.output.checks.some((c: WalletCheck) => c.code === "INVALID_RESPONSE")).toBe(true)
+      await noBuild(refused)
+    }
+  })
   for (const [name, fields, code] of [
     [
       "held",

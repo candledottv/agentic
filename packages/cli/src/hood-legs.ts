@@ -35,6 +35,14 @@ export const HOOD_CURVE_REGISTRIES: readonly string[] = [
   "0x75934c16162075583435358f9F042D8D6E42Bd5C",
   "0xFD54D094ad93349CA316bA309A3C8573E3D6C0cd",
 ]
+/** Generation 2's `CandleCurveRegistryV2`, beside the three stacks above (docs/contracts.md). */
+export const HOOD_GEN2_CURVE_REGISTRY = "0x7F9fef43e7DBeb6bCA85F700bfE72079805A776B"
+/**
+ * `CandleSwapAndBuyRouter`: an ETH buy of a curve quoted in an admitted ERC-20 swaps ETH to that quote
+ * through its pinned Kyber router and buys on a generation 2 curve in one call, paying `msg.sender` and
+ * reverting both legs together.
+ */
+export const HOOD_SWAP_AND_BUY_ROUTER = "0x9A8311Aa0CE982E368BB01781117BF4939757daC"
 export const HOOD_UNIV3_ROUTER = "0xCaf681a66D020601342297493863E78C959E5cb2"
 export const HOOD_V4_UNIVERSAL_ROUTER = "0x8876789976decbfcbbbe364623c63652db8c0904"
 export const HOOD_KYBER_ROUTER = "0x6131B5fae19EA4f9D964eAc0408E4408b66337b5"
@@ -66,6 +74,8 @@ export const CURVE_BUY_SELECTOR = "0xd96a094a"
 export const CURVE_BUY_WITH_QUOTE_SELECTOR = "0x6818735c"
 /** `CandleCurve.sell(uint256 baseIn, uint256 minAmountOut)`. */
 export const CURVE_SELL_SELECTOR = "0xd79875eb"
+/** `swapAndBuy((curve, inputToken, amountIn, minQuoteOut, minAmountOut, deadline), bytes swapData)`. */
+export const SWAP_AND_BUY_SELECTOR = "0x27a90b7d"
 /** SwapRouter02 `multicall(uint256 deadline, bytes[] data)`. */
 export const V3_MULTICALL_SELECTOR = "0x5ae401dc"
 export const V3_EXACT_INPUT_SINGLE_SELECTOR = "0x04e45aaf"
@@ -574,17 +584,18 @@ export function launchFeeCap(buyRaw: string): bigint {
 
 /**
  * A fee leg: no more than `cap`, in the asset the trade settles in, to `treasury` and nowhere else.
- * ETH is a plain transfer (empty data); USDG is exactly `transfer(recipient, amount)` on the USDG
- * contract with no ETH. The treasury is `hoodFeeTreasury`'s, never the build's.
+ * ETH is a plain transfer (empty data); USDG, or the curve's own ERC-20 quote named by address, is
+ * exactly `transfer(recipient, amount)` on that token's contract with no ETH. The treasury is
+ * `hoodFeeTreasury`'s, never the build's.
  */
-export function feeLegOk(leg: Leg, fee: { cap: bigint; asset: "eth" | "usdg"; treasury: string }): boolean {
+export function feeLegOk(leg: Leg, fee: { cap: bigint; asset: HoodFeeAsset; treasury: string }): boolean {
   if (!isDecimal(leg.value)) return false
   if (fee.asset === "eth") {
     if (leg.data !== "0x" && leg.data !== "") return false
     if (BigInt(leg.value) > fee.cap) return false
     return sameEvmAddress(leg.to, fee.treasury)
   }
-  if (leg.value !== "0" || !sameEvmAddress(leg.to, HOOD_USDG_ADDRESS)) return false
+  if (leg.value !== "0" || !sameEvmAddress(leg.to, fee.asset === "usdg" ? HOOD_USDG_ADDRESS : fee.asset)) return false
   const data = bytesOf(leg.data)
   const decoded = data ? decodeErc20Transfer(data) : undefined
   if (!decoded || decoded.amount > fee.cap) return false
@@ -646,6 +657,9 @@ export function launchBuyLegOk(leg: Leg, buyRaw: string, curve: string): boolean
   )
 }
 
+/** What a Hood fee leg pays in: ETH, USDG, or a curve's own ERC-20 quote by its 0x address. */
+export type HoodFeeAsset = "eth" | "usdg" | `0x${string}`
+
 /** What a Hood trade or base swap confirmed, which every one of its legs is held to. */
 export interface HoodTradeTerms {
   /** The TEE wallet that signs: every router call must pay its output here. */
@@ -661,7 +675,7 @@ export interface HoodTradeTerms {
   /** `curve` trades on a Candle curve, held to the registry's curve; anything else is a DEX router. */
   venue: "curve" | "dex"
   /** The fee the quote showed; undefined when the trade carries none, so any fee leg is refused. */
-  fee?: { cap: bigint; asset: "eth" | "usdg" }
+  fee?: { cap: bigint; asset: HoodFeeAsset }
   /** Candle's treasury as the chain names it (`hoodFeeTreasury`). Called only for a fee leg, once. */
   treasury?: () => Promise<string | undefined>
   /** The curve the registry names for the traded token. Called only on the curve venue, once. */
@@ -735,9 +749,26 @@ export function hoodTradeLegCheck(terms: HoodTradeTerms): (kind: LegKind, leg: L
         minOutRaw: terms.minOutRaw,
       })
     const registered = await registeredCurve()
-    if (registered === undefined || !sameEvmAddress(leg.to, registered)) return false
-    // The registry pins the traded token; curve entry points pay msg.sender and enforce this floor.
+    if (registered === undefined) return false
     const selector = selectorOf(data)
+    if (terms.inputToken === undefined && sameEvmAddress(leg.to, HOOD_SWAP_AND_BUY_ROUTER)) {
+      // The router's static params lead its calldata, the swap bytes' offset (7 words) after them.
+      // It enforces both floors and pinned Kyber, and pays msg.sender; the swap bytes are its to check.
+      if (selector !== SWAP_AND_BUY_SELECTOR || data.length < 292) return false
+      const routedCurve = wordAddress(word(data, 0))
+      const inputToken = wordAddress(word(data, 1))
+      return (
+        routedCurve !== undefined &&
+        sameEvmAddress(routedCurve, registered) &&
+        inputToken !== undefined &&
+        BigInt(inputToken) === 0n &&
+        wordUint(word(data, 2)) === value &&
+        (wordUint(word(data, 4)) as bigint) >= terms.minOutRaw &&
+        wordUint(word(data, 6)) === 224n
+      )
+    }
+    // The registry pins the traded token; curve entry points pay msg.sender and enforce this floor.
+    if (!sameEvmAddress(leg.to, registered)) return false
     if (terms.inputToken === undefined)
       return (
         selector === CURVE_BUY_SELECTOR && data.length === 36 && (wordUint(word(data, 0)) as bigint) >= terms.minOutRaw
@@ -762,7 +793,7 @@ export function hoodTradeLegCheck(terms: HoodTradeTerms): (kind: LegKind, leg: L
  */
 export async function registeredCurveFor(rpc: EvmRpc, token: string): Promise<string | undefined> {
   const call = hexToBytes(`${CURVE_FOR_BASE_TOKEN_SELECTOR}${"0".repeat(24)}${token.toLowerCase().replace(/^0x/, "")}`)
-  for (const registry of HOOD_CURVE_REGISTRIES) {
+  for (const registry of [...HOOD_CURVE_REGISTRIES, HOOD_GEN2_CURVE_REGISTRY]) {
     let answer: Uint8Array
     try {
       answer = await rpc.call({ to: registry, data: call })

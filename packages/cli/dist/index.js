@@ -208,7 +208,7 @@ var init_api_key_file = __esm(() => {
 });
 
 // src/version.ts
-var CLI_VERSION = "0.13.65";
+var CLI_VERSION = "0.13.66";
 
 // src/client.ts
 function withCliClientSurface(doFetch) {
@@ -29303,7 +29303,8 @@ var init_trading = __esm(() => {
     priceImpactPct: exports_external.string().nullable().optional(),
     tokenRisks: risksSchema.default([]),
     transactionBase64: exports_external.string().optional(),
-    quoteAsset: exports_external.string().optional()
+    quoteAsset: exports_external.string().optional(),
+    quoteDecimals: exports_external.number().int().nonnegative().optional()
   });
   swapBuildSchema = exports_external.object({
     status: exports_external.literal("built"),
@@ -30023,7 +30024,7 @@ function feeLegOk(leg, fee) {
       return false;
     return sameEvmAddress(leg.to, fee.treasury);
   }
-  if (leg.value !== "0" || !sameEvmAddress(leg.to, HOOD_USDG_ADDRESS))
+  if (leg.value !== "0" || !sameEvmAddress(leg.to, fee.asset === "usdg" ? HOOD_USDG_ADDRESS : fee.asset))
     return false;
   const data = bytesOf(leg.data);
   const decoded = data ? decodeErc20Transfer(data) : undefined;
@@ -30126,9 +30127,18 @@ function hoodTradeLegCheck(terms) {
         minOutRaw: terms.minOutRaw
       });
     const registered = await registeredCurve();
-    if (registered === undefined || !sameEvmAddress(leg.to, registered))
+    if (registered === undefined)
       return false;
     const selector = selectorOf(data);
+    if (terms.inputToken === undefined && sameEvmAddress(leg.to, HOOD_SWAP_AND_BUY_ROUTER)) {
+      if (selector !== SWAP_AND_BUY_SELECTOR || data.length < 292)
+        return false;
+      const routedCurve = wordAddress2(word2(data, 0));
+      const inputToken = wordAddress2(word2(data, 1));
+      return routedCurve !== undefined && sameEvmAddress(routedCurve, registered) && inputToken !== undefined && BigInt(inputToken) === 0n && wordUint2(word2(data, 2)) === value && wordUint2(word2(data, 4)) >= terms.minOutRaw && wordUint2(word2(data, 6)) === 224n;
+    }
+    if (!sameEvmAddress(leg.to, registered))
+      return false;
     if (terms.inputToken === undefined)
       return selector === CURVE_BUY_SELECTOR && data.length === 36 && wordUint2(word2(data, 0)) >= terms.minOutRaw;
     if (data.length !== 68)
@@ -30143,7 +30153,7 @@ function hoodTradeLegCheck(terms) {
 }
 async function registeredCurveFor(rpc, token2) {
   const call2 = hexToBytes2(`${CURVE_FOR_BASE_TOKEN_SELECTOR}${"0".repeat(24)}${token2.toLowerCase().replace(/^0x/, "")}`);
-  for (const registry3 of HOOD_CURVE_REGISTRIES) {
+  for (const registry3 of [...HOOD_CURVE_REGISTRIES, HOOD_GEN2_CURVE_REGISTRY]) {
     let answer;
     try {
       answer = await rpc.call({ to: registry3, data: call2 });
@@ -30156,7 +30166,7 @@ async function registeredCurveFor(rpc, token2) {
   }
   return;
 }
-var HOOD_CURVE_FACTORY = "0xD08f8489F026957EdeD3Bb8Ef8A9d151A7B1DF22", HOOD_CURVE_REGISTRIES, HOOD_UNIV3_ROUTER = "0xCaf681a66D020601342297493863E78C959E5cb2", HOOD_V4_UNIVERSAL_ROUTER = "0x8876789976decbfcbbbe364623c63652db8c0904", HOOD_KYBER_ROUTER = "0x6131B5fae19EA4f9D964eAc0408E4408b66337b5", HOOD_PERMIT2 = "0x000000000022D473030F116dDEE9F6B43aC78BA3", HOOD_SPLITTER_FACTORY = "0x9318bD328Ac32DBAe08bbD85B634E6B6B06683BF", KYBER_NATIVE = "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE", ADDRESS_THIS = "0x0000000000000000000000000000000000000002", DEX_SPENDERS, CREATE_CURVE_SELECTOR = "0x7cf8ad31", ERC20_APPROVE_SELECTOR = "0x095ea7b3", PERMIT2_APPROVE_SELECTOR = "0x87517c45", CURVE_BUY_SELECTOR = "0xd96a094a", CURVE_BUY_WITH_QUOTE_SELECTOR = "0x6818735c", CURVE_SELL_SELECTOR = "0xd79875eb", V3_MULTICALL_SELECTOR = "0x5ae401dc", V3_EXACT_INPUT_SINGLE_SELECTOR = "0x04e45aaf", V3_EXACT_INPUT_SELECTOR = "0xb858183f", V3_UNWRAP_WETH9_SELECTOR = "0x49404b7c", V3_REFUND_ETH_SELECTOR = "0x12210e8a", UNIVERSAL_EXECUTE_SELECTOR = "0x3593564c", KYBER_SWAP_SELECTOR = "0xe21fd0e9", KYBER_SWAP_GENERIC_SELECTOR = "0x59e50fed", KYBER_SWAP_SIMPLE_SELECTOR = "0x8af033fb", SPLITTER_DEV_SELECTOR = "0x91cca3db", SPLITTER_IS_SPLITTER_SELECTOR = "0xa4c597d1", CURVE_FOR_BASE_TOKEN_SELECTOR = "0x446b9253", SPLITTER_PLATFORM_VAULT_SELECTOR = "0x20f094f8", CURVE_CREATED_TOPIC = "0xed3a740542131b3621499825e40efbcaf096e3b1608de865c08a2109378bb36b", LAUNCH_FEE_MAX_BPS = 1000n, MAX_ABI_ARRAY = 64, V3_SINGLE, V3_PATH, KYBER_DESC, KYBER_EXECUTION, V4_POOL_KEY, V4_SWAP_PARAMS, asBytes = (value) => value, asAddress = (value) => value, asNumber = (value) => value, asList = (value) => value, routedInput = (terms) => terms.inputToken ?? HOOD_WETH_ADDRESS, routedOutput = (terms) => terms.outputToken ?? HOOD_WETH_ADDRESS, UR_V3_SWAP_EXACT_IN = 0, UR_WRAP_ETH = 11, UR_UNWRAP_WETH = 12, UR_V4_SWAP = 16, V4_SWAP_EXACT_IN_SINGLE = 6, V4_SETTLE = 11, V4_SETTLE_ALL = 12, V4_TAKE = 14, V4_TAKE_ALL = 15, NATIVE_CURRENCY = "0x0000000000000000000000000000000000000000";
+var HOOD_CURVE_FACTORY = "0xD08f8489F026957EdeD3Bb8Ef8A9d151A7B1DF22", HOOD_CURVE_REGISTRIES, HOOD_GEN2_CURVE_REGISTRY = "0x7F9fef43e7DBeb6bCA85F700bfE72079805A776B", HOOD_SWAP_AND_BUY_ROUTER = "0x9A8311Aa0CE982E368BB01781117BF4939757daC", HOOD_UNIV3_ROUTER = "0xCaf681a66D020601342297493863E78C959E5cb2", HOOD_V4_UNIVERSAL_ROUTER = "0x8876789976decbfcbbbe364623c63652db8c0904", HOOD_KYBER_ROUTER = "0x6131B5fae19EA4f9D964eAc0408E4408b66337b5", HOOD_PERMIT2 = "0x000000000022D473030F116dDEE9F6B43aC78BA3", HOOD_SPLITTER_FACTORY = "0x9318bD328Ac32DBAe08bbD85B634E6B6B06683BF", KYBER_NATIVE = "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE", ADDRESS_THIS = "0x0000000000000000000000000000000000000002", DEX_SPENDERS, CREATE_CURVE_SELECTOR = "0x7cf8ad31", ERC20_APPROVE_SELECTOR = "0x095ea7b3", PERMIT2_APPROVE_SELECTOR = "0x87517c45", CURVE_BUY_SELECTOR = "0xd96a094a", CURVE_BUY_WITH_QUOTE_SELECTOR = "0x6818735c", CURVE_SELL_SELECTOR = "0xd79875eb", SWAP_AND_BUY_SELECTOR = "0x27a90b7d", V3_MULTICALL_SELECTOR = "0x5ae401dc", V3_EXACT_INPUT_SINGLE_SELECTOR = "0x04e45aaf", V3_EXACT_INPUT_SELECTOR = "0xb858183f", V3_UNWRAP_WETH9_SELECTOR = "0x49404b7c", V3_REFUND_ETH_SELECTOR = "0x12210e8a", UNIVERSAL_EXECUTE_SELECTOR = "0x3593564c", KYBER_SWAP_SELECTOR = "0xe21fd0e9", KYBER_SWAP_GENERIC_SELECTOR = "0x59e50fed", KYBER_SWAP_SIMPLE_SELECTOR = "0x8af033fb", SPLITTER_DEV_SELECTOR = "0x91cca3db", SPLITTER_IS_SPLITTER_SELECTOR = "0xa4c597d1", CURVE_FOR_BASE_TOKEN_SELECTOR = "0x446b9253", SPLITTER_PLATFORM_VAULT_SELECTOR = "0x20f094f8", CURVE_CREATED_TOPIC = "0xed3a740542131b3621499825e40efbcaf096e3b1608de865c08a2109378bb36b", LAUNCH_FEE_MAX_BPS = 1000n, MAX_ABI_ARRAY = 64, V3_SINGLE, V3_PATH, KYBER_DESC, KYBER_EXECUTION, V4_POOL_KEY, V4_SWAP_PARAMS, asBytes = (value) => value, asAddress = (value) => value, asNumber = (value) => value, asList = (value) => value, routedInput = (terms) => terms.inputToken ?? HOOD_WETH_ADDRESS, routedOutput = (terms) => terms.outputToken ?? HOOD_WETH_ADDRESS, UR_V3_SWAP_EXACT_IN = 0, UR_WRAP_ETH = 11, UR_UNWRAP_WETH = 12, UR_V4_SWAP = 16, V4_SWAP_EXACT_IN_SINGLE = 6, V4_SETTLE = 11, V4_SETTLE_ALL = 12, V4_TAKE = 14, V4_TAKE_ALL = 15, NATIVE_CURRENCY = "0x0000000000000000000000000000000000000000";
 var init_hood_legs = __esm(() => {
   init_evm_lite();
   HOOD_CURVE_REGISTRIES = [
@@ -30878,7 +30888,8 @@ async function swapCheck(args, ctx) {
       writeUsageFailure(ctx.deps, "--to selects a bridge destination; --wait cannot be used with --dry-run.", ctx.json);
       return 2;
     }
-    if (from.asset === to.asset || !bridge && !from.base && !to.base)
+    const hoodQuoteSell = from.chain === "hood" && to.chain === "hood";
+    if (from.asset === to.asset || !bridge && !from.base && !to.base && !hoodQuoteSell)
       throw new TradingError("PAIR_UNSUPPORTED", "Choose distinct assets with a base asset on one side.");
     rawAmount(parsed.values["--amount"], 18);
     const key = await tradingKey(ctx);
@@ -30986,7 +30997,7 @@ async function previewCheck(ctx, key, wallet3, report, listing, from, to, flags,
       chain: "hood",
       mint: token2,
       side: from.base ? "buy" : "sell",
-      quoteAsset: base2?.toLowerCase(),
+      ...base2 ? { quoteAsset: base2.toLowerCase() } : {},
       amountRaw,
       maxSlippageBps: slippage,
       payer
@@ -30994,7 +31005,7 @@ async function previewCheck(ctx, key, wallet3, report, listing, from, to, flags,
     const preview = await hoodPreview(ctx, key, body, kind);
     if (!preview)
       throw new TradingError("PREVIEW_UNSUPPORTED", "This API has no read-only preview; update the API before using --dry-run. Nothing was built.");
-    if (!sameEvmAddress(preview.walletAddress, wallet3.address) || kind === "trade" && preview.artifacts.quoteAsset !== base2?.toLowerCase())
+    if (!sameEvmAddress(preview.walletAddress, wallet3.address) || kind === "trade" && preview.artifacts.quoteAsset !== (base2 ?? to.asset).toLowerCase() || !base2 && preview.artifacts.quoteDecimals !== outDecimals)
       throw new TradingError("INVALID_RESPONSE", "The preview does not name the requested Hood payer or quote asset.");
     report.quote = {
       ...previewQuote(preview, { intent: "Dry run", wallet: wallet3.address, kind, token: token2, from, to, outDecimals }),
@@ -31674,8 +31685,7 @@ async function hoodSwap(ctx, args) {
   const { flags, id, from, to } = args;
   if (from.asset === to.asset)
     throw new TradingError("PAIR_UNSUPPORTED", "Choose two distinct assets.");
-  if (!from.base && !to.base)
-    throw new TradingError("PAIR_UNSUPPORTED", "A Hood token trade must have ETH or USDG on one side; token-to-token routing is unavailable.");
+  const quoteToken = !from.base && !to.base ? to.asset : undefined;
   if (flags["--amount"])
     rawAmount(flags["--amount"], 18);
   const percent = flags["--percent"] ? BigInt(rawAmount(flags["--percent"], 6)) : undefined;
@@ -31713,6 +31723,7 @@ async function hoodSwap(ctx, args) {
     await assertDeferredExecuteSupported(ctx, key, id);
   const payerBody = payer.kind === "tee" ? { type: "linked", linkedWalletId: payer.wallet.id } : { type: "main" };
   const base2 = from.base ?? to.base;
+  const settles = (base2 ?? to.asset).toLowerCase();
   const token2 = from.base ? to.asset : from.asset;
   const intent = `Swap ${decimalAmount(amountRaw, decimals)} ${from.asset} to ${to.asset} on Hood`;
   const swapBody2 = {
@@ -31728,7 +31739,7 @@ async function hoodSwap(ctx, args) {
     chain: "hood",
     mint: token2,
     side: from.base ? "buy" : "sell",
-    quoteAsset: base2.toLowerCase(),
+    ...base2 ? { quoteAsset: base2.toLowerCase() } : {},
     amountRaw,
     maxSlippageBps: args.slippage,
     payer: payerBody,
@@ -31741,8 +31752,10 @@ async function hoodSwap(ctx, args) {
     if (preview) {
       if (!sameEvmAddress(preview.walletAddress, payerAddress))
         throw new TradingError("INVALID_RESPONSE", "The Hood preview does not name the requested payer; nothing was built.");
-      if (kind === "trade" && preview.artifacts.quoteAsset !== base2.toLowerCase())
-        throw new TradingError("PAIR_UNSUPPORTED", `This token settles in ${safeText(preview.artifacts.quoteAsset ?? "an unknown asset")}, not ${base2}. Nothing was built.`);
+      if (kind === "trade" && preview.artifacts.quoteAsset !== settles)
+        throw new TradingError("PAIR_UNSUPPORTED", `This token settles in ${safeText(preview.artifacts.quoteAsset ?? "an unknown asset")}, not ${safeText(base2 ?? to.asset)}. Nothing was built.`);
+      if (quoteToken && preview.artifacts.quoteDecimals !== outDecimals)
+        throw new TradingError("INVALID_RESPONSE", `The Hood preview names ${preview.artifacts.quoteDecimals ?? "no"} decimals for ${quoteToken}, which reports ${outDecimals}. Nothing was built.`);
       const shown = {
         ...previewQuote(preview, { intent, wallet: payerAddress, kind, token: token2, from, to, outDecimals }),
         ...args.hide ? { hidden: HIDDEN_QUOTE_LINE } : {}
@@ -31803,11 +31816,13 @@ async function hoodSwap(ctx, args) {
     const echoed = kind === "swap" ? body?.recipient : body?.walletAddress;
     if (body?.chain !== "hood" || typeof echoed !== "string" || echoed.toLowerCase() !== payerAddress.toLowerCase())
       throw new TradingError("INVALID_RESPONSE", "The Hood build does not name the requested payer; nothing was signed.");
-    const artifacts = kind === "swap" ? { ...data, quoteAsset: undefined, quoteSource: undefined } : data.artifacts;
+    const artifacts = kind === "swap" ? { ...data, quoteAsset: undefined, quoteDecimals: undefined, quoteSource: undefined } : data.artifacts;
     if (!artifacts)
       throw new TradingError("INVALID_RESPONSE", "Missing quote artifacts.");
-    if (kind === "trade" && artifacts.quoteAsset !== base2.toLowerCase())
-      throw new TradingError("PAIR_UNSUPPORTED", `This token settles in ${artifacts.quoteAsset ?? "an unknown asset"}, not ${base2}. Nothing was signed.`);
+    if (kind === "trade" && artifacts.quoteAsset !== settles)
+      throw new TradingError("PAIR_UNSUPPORTED", `This token settles in ${safeText(artifacts.quoteAsset ?? "an unknown asset")}, not ${safeText(base2 ?? to.asset)}. Nothing was signed.`);
+    if (quoteToken && artifacts.quoteDecimals !== outDecimals)
+      throw new TradingError("INVALID_RESPONSE", `The Hood build names ${artifacts.quoteDecimals ?? "no"} decimals for ${quoteToken}, which reports ${outDecimals}. Nothing was signed.`);
     let sequenced;
     if (payer.kind === "tee") {
       const parsed = sequencedSchema.safeParse(body);
@@ -31894,10 +31909,10 @@ async function hoodSwap(ctx, args) {
     if (wallet3.chain !== "evm" || !sequenced)
       throw chainMismatch(`TEE wallet ${wallet3.id}`, wallet3.chain === "evm" ? "hood" : "solana", "hood");
     const operationId = sequenced.operationId;
-    const recorded = kind === "trade" ? token2 : HOOD_USDG_ADDRESS;
+    const recorded = kind === "trade" ? [token2, ...quoteToken ? [quoteToken] : []] : [HOOD_USDG_ADDRESS];
     const notices = [];
     const feeRaw = BigInt(data.fee.feeRaw);
-    const feeAsset = artifacts.quoteAsset === "usdg" ? "usdg" : "eth";
+    const feeAsset = quoteToken ?? (artifacts.quoteAsset === "usdg" ? "usdg" : "eth");
     const checkLeg = hoodTradeLegCheck({
       wallet: wallet3.address,
       inputToken: from.asset === "ETH" ? undefined : from.asset === "USDG" ? HOOD_USDG_ADDRESS : from.asset,
@@ -31923,9 +31938,11 @@ async function hoodSwap(ctx, args) {
         signedAny = true;
       },
       onLanded: async (_leg) => {
-        const notice2 = await recordTradedToken(ctx, wallet3.address, toChecksumAddress(recorded));
-        if (notice2)
-          notices.push(notice2);
+        for (const traded of recorded) {
+          const notice2 = await recordTradedToken(ctx, wallet3.address, toChecksumAddress(traded));
+          if (notice2)
+            notices.push(notice2);
+        }
       }
     });
     let run;
@@ -31949,7 +31966,7 @@ async function hoodSwap(ctx, args) {
       wallet: safeText(wallet3.address),
       operationId,
       landedLegs: run.landed,
-      evmRecord: { token: toChecksumAddress(recorded), notices }
+      evmRecord: { token: toChecksumAddress(recorded[0]), notices }
     });
   } catch (error) {
     throw holdId && !signedAny ? withCancelHint(error, holdId) : error;
@@ -32473,6 +32490,7 @@ var init_swap = __esm(() => {
       quoteSource: exports_external.string().optional(),
       priceImpactPct: exports_external.string().nullable().optional(),
       quoteAsset: exports_external.string().optional(),
+      quoteDecimals: exports_external.number().int().nonnegative().optional(),
       tokenRisks: exports_external.array(exports_external.object({ mint: exports_external.string(), message: exports_external.string() }).passthrough()).default([])
     }).passthrough(),
     fee: exports_external.object({ bps: exports_external.number().int().nonnegative(), feeRaw: exports_external.string().regex(/^\d+$/) }).passthrough(),
