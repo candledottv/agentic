@@ -42,6 +42,7 @@ import {
   perpsRequest,
   perpsWallet,
   runPerpsWrite,
+  settleAfterSubmit,
   sharedWrite,
   slippage,
   termsLines,
@@ -190,10 +191,18 @@ export async function perpsScheduleCancel(args: string[], ctx: CommandContext): 
 
 // ── tpsl and flatten: plans ──────────────────────────────────────────────────────────────────
 
+type SettlingIo = PerpsWorkflowIo & { settle: () => Promise<Json[] | null> }
+
+/** A plan with a confirmed step reads the wallet back once, as a single write does. */
+async function settledPlan(io: SettlingIo, result: PerpsWorkflowResult): Promise<PerpsWorkflowResult> {
+  if (!result.steps.some((s) => s.status === "confirmed")) return result
+  return { ...result, settled: await io.settle() } as PerpsWorkflowResult
+}
+
 async function workflowIo(
   ctx: CommandContext,
   opts: { wallet?: string; yes: boolean; submit: boolean; signOnly: boolean },
-): Promise<PerpsWorkflowIo> {
+): Promise<SettlingIo> {
   const key = await tradingKey(ctx)
   const { wallet: signerWallet, row: wallet } = await perpsWallet(ctx, key, opts.wallet, PERPS_SCOPE)
   const builder = builderPin(ctx)
@@ -258,6 +267,7 @@ async function workflowIo(
       )
     },
     cloid: () => `0x${randomBytes(16).toString("hex")}`,
+    settle: () => settleAfterSubmit(ctx, key, wallet.id),
   }
 }
 
@@ -349,7 +359,7 @@ export async function perpsTpsl(args: string[], ctx: CommandContext): Promise<nu
   try {
     const shared = sharedWrite(values, booleans)
     const io = await workflowIo(ctx, shared)
-    return workflowExit(ctx, await runPerpsTpsl(io, params), io.mode)
+    return workflowExit(ctx, await settledPlan(io, await runPerpsTpsl(io, params)), io.mode)
   } catch (error) {
     return workflowFailure(ctx, error)
   }
@@ -366,7 +376,7 @@ export async function perpsFlatten(args: string[], ctx: CommandContext): Promise
   if (parsed.positionals.length !== 0) return usage(ctx, "Usage: candle perps flatten [--wallet <tee>] [--yes]")
   try {
     const io = await workflowIo(ctx, sharedWrite(parsed.values, parsed.booleans))
-    return workflowExit(ctx, await runPerpsFlatten(io), io.mode)
+    return workflowExit(ctx, await settledPlan(io, await runPerpsFlatten(io)), io.mode)
   } catch (error) {
     return workflowFailure(ctx, error)
   }

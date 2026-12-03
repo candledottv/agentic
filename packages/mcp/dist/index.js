@@ -101,7 +101,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 
 // src/version.ts
-var SERVER_VERSION = "0.10.56";
+var SERVER_VERSION = "0.10.57";
 
 // src/client.ts
 var DEFAULT_API_URL = "https://api.alpha.candle.tv";
@@ -4515,6 +4515,10 @@ async function executePerps(tool, args, cfg, env, fetch2) {
         throw new Refusal(fail("INVALID_RESPONSE", "The relay did not return a signature."));
       return relay.signature;
     };
+    const settleBack = async () => {
+      const answer = await call(cfg, fetch2, "POST", "/api/v1/agent/perps/reconcile", { walletId: row.id }).catch(() => null);
+      return Array.isArray(answer?.settled) ? answer.settled : null;
+    };
     if (tool === "candle_perps_tpsl" || tool === "candle_perps_flatten") {
       const reduceOnly = await call(cfg, fetch2, "GET", "/api/v1/agent/keys/self/perps-reduce-only").catch(() => null);
       const io = {
@@ -4538,7 +4542,8 @@ async function executePerps(tool, args, cfg, env, fetch2) {
       try {
         const result = tool === "candle_perps_tpsl" ? await runPerpsTpsl(io, fields) : await runPerpsFlatten(io);
         const failed = willSubmit ? !result.complete : result.steps.some((s) => s.status === "rejected");
-        return { text: JSON.stringify(result), ...failed ? { isError: true } : {} };
+        const settled = result.steps.some((s) => s.status === "confirmed") ? { settled: await settleBack() } : {};
+        return { text: JSON.stringify({ ...result, ...settled }), ...failed ? { isError: true } : {} };
       } catch (error) {
         if (error instanceof PerpsWorkflowError)
           return fail(error.code, error.message, error.details);
@@ -4653,6 +4658,8 @@ async function executePerps(tool, args, cfg, env, fetch2) {
       }
       Object.assign(extra, { requestedMode: fields.mode, confirmedMode });
     }
+    if (accepted)
+      extra.settled = await settleBack();
     if (outcome.status === "rejected" && method === "scheduleCancel")
       return fail("PERPS_SCHEDULE_CANCEL_REJECTED", `Hyperliquid refused the scheduled cancel: ${outcome.error}`, {
         limit: "scheduleCancel",

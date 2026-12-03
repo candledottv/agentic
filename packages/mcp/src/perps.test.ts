@@ -75,6 +75,8 @@ function fake(
     positions?: unknown[]
     reduceOnly?: Record<string, unknown>
     builds?: (path: string, body: Record<string, unknown> | undefined) => unknown
+    /** The read-back after a confirmed submit: an answer, or an Error to throw. */
+    reconcile?: unknown
   } = {},
 ) {
   const calls: { url: string; body?: Record<string, unknown> }[] = []
@@ -121,6 +123,10 @@ function fake(
       )
     if (url === "https://api.test/api/v1/agent/perps/schedule-cancel/ack")
       return ok({ success: true, acknowledged: true })
+    if (url === "https://api.test/api/v1/agent/perps/reconcile") {
+      if (opts.reconcile instanceof Error) throw opts.reconcile
+      return (opts.reconcile as ReturnType<typeof ok> | undefined) ?? ok({ success: true, settled: [] })
+    }
     if (opts.builds && url.startsWith("https://api.test/api/v1/agent/perps/")) {
       const answer = opts.builds(url.replace("https://api.test", "").split("?")[0] as string, body)
       if (answer !== undefined) return ok(answer)
@@ -304,7 +310,9 @@ describe("candle_perps_open", () => {
       "https://api.hyperliquid.xyz/info",
       "https://api.test/api/v1/agent/wallets/wallet/sign",
       "https://api.hyperliquid.xyz/exchange",
+      "https://api.test/api/v1/agent/perps/reconcile",
     ])
+    expect(f.calls[5]?.body).toEqual({ walletId: "wallet" })
     expect(f.calls[1]?.body).toEqual({ walletId: "wallet", ...OPEN, type: "market" })
     expect(f.calls[2]?.body).toEqual({ type: "metaAndAssetCtxs" })
     const relay = f.calls[3]?.body as { authorizationSignature: string; body: unknown }
@@ -318,7 +326,29 @@ describe("candle_perps_open", () => {
     expect(
       verify("sha256", Buffer.from(payload), pair.publicKey, Buffer.from(relay.authorizationSignature, "base64")),
     ).toBe(true)
-    expect(JSON.parse(result.text)).toMatchObject({ success: true, signature: SIGNATURE, nonce: NONCE })
+    expect(JSON.parse(result.text)).toMatchObject({ success: true, signature: SIGNATURE, nonce: NONCE, settled: [] })
+  })
+
+  test("a confirmed submit reads back once; a read-back that fails never fails the submit", async () => {
+    const landed = [{ perpOrderId: "perp-1", status: "landed" }]
+    const down = { ok: false, status: 503, text: async () => JSON.stringify({ success: false, error: "UPSTREAM" }) }
+    for (const [reconcile, settled] of [
+      [{ ok: true, status: 200, text: async () => JSON.stringify({ success: true, settled: landed }) }, landed],
+      [new Error("socket hang up"), null],
+      [down, null],
+    ] as const) {
+      const f = fake({ reconcile })
+      const result = await executePerps("candle_perps_open", OPEN, cfg, env(), f.fetch)
+      expect(result.isError).toBeUndefined()
+      expect(f.calls.filter((c) => c.url.endsWith("/perps/reconcile"))).toHaveLength(1)
+      expect(JSON.parse(result.text)).toMatchObject({ success: true, signature: SIGNATURE, settled })
+    }
+    const refused = fake({
+      exchange: { status: "ok", response: { type: "order", data: { statuses: [{ error: "Insufficient margin" }] } } },
+    })
+    const answer = await executePerps("candle_perps_open", OPEN, cfg, env(), refused.fetch)
+    expect(answer.isError).toBe(true)
+    expect(refused.calls.some((c) => c.url.endsWith("/perps/reconcile"))).toBe(false)
   })
 
   test("a dishonest build is refused before the relay", async () => {
@@ -700,7 +730,8 @@ describe("the management tools (BE-1584)", () => {
       scope: "main-perps",
       steps: [],
     })
-    expect(f.calls.some((c) => c.url.endsWith("/sign"))).toBe(false)
+    expect(JSON.parse(result.text)).not.toHaveProperty("settled")
+    expect(f.calls.some((c) => c.url.endsWith("/sign") || c.url.endsWith("/perps/reconcile"))).toBe(false)
     const g = fake()
     const noSigner = await executePerps("candle_perps_tpsl", { coin: "BTC", takeProfit: "66000" }, cfg, {}, g.fetch)
     expect(JSON.parse(noSigner.text).error.code).toBe("SIGNER_UNAVAILABLE")
@@ -734,7 +765,10 @@ describe("the management tools (BE-1584)", () => {
     })
     const result = await executePerps("candle_perps_tpsl", { coin: "BTC", takeProfit: "66000" }, cfg, env(), f.fetch)
     expect(result.isError).toBeUndefined()
-    expect(JSON.parse(result.text)).toMatchObject({ operation: "tpsl", complete: true })
+    expect(JSON.parse(result.text)).toMatchObject({ operation: "tpsl", complete: true, settled: [] })
+    expect(f.calls.filter((c) => c.url.endsWith("/perps/reconcile")).map((c) => c.body)).toEqual([
+      { walletId: "wallet" },
+    ])
   })
 })
 
@@ -852,7 +886,10 @@ describe("BE-3996: hide on perps orders", () => {
     const result = await executePerps("candle_perps_open", { ...OPEN, hide: true }, cfg, env(), f.fetch)
     expect(result.isError).toBeUndefined()
     expect(f.calls[1]?.body).toEqual({ walletId: "wallet", ...OPEN, hide: true, type: "market" })
-    expect(f.calls.at(-1)?.url).toBe("https://api.hyperliquid.xyz/exchange")
+    expect(f.calls.slice(-2).map((c) => c.url)).toEqual([
+      "https://api.hyperliquid.xyz/exchange",
+      "https://api.test/api/v1/agent/perps/reconcile",
+    ])
 
     for (const hide of [false, "false", undefined]) {
       const plain = fake()

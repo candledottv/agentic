@@ -154,6 +154,7 @@ async function fixture(opts: Options = {}) {
       })
     if (url.pathname === "/api/v1/agent/perps/config") return ok({ success: true, builder: BUILDER })
     if (url.pathname === "/api/v1/agent/perps/schedule-cancel/ack") return ok({ success: true, acknowledged: true })
+    if (url.pathname === "/api/v1/agent/perps/reconcile") return ok({ success: true, settled: [] })
     if (url.pathname.startsWith("/api/v1/agent/perps/")) {
       const built = opts.build?.(url.pathname, body)
       if (built instanceof Response) return built
@@ -346,8 +347,11 @@ describe("plans", () => {
     })
     expect(await run(["perps", "tpsl", "BTC", "--take-profit", "66000", "--yes", "--json"], g.deps)).toBe(0)
     const result = JSON.parse(g.stdout.text.trim())
-    expect(result).toMatchObject({ operation: "tpsl", complete: true })
+    expect(result).toMatchObject({ operation: "tpsl", complete: true, settled: [] })
     expect(result.steps).toEqual([expect.objectContaining({ kind: "attach", status: "confirmed" })])
+    expect(g.calls.filter((c) => c.path === "/api/v1/agent/perps/reconcile").map((c) => c.body)).toEqual([
+      { walletId: "wallet" },
+    ])
     expect(sent(g, "/perps/tpsl")).toMatchObject({
       walletId: "wallet",
       coin: "BTC",
@@ -460,6 +464,8 @@ describe("plans", () => {
       complete: true,
       scope: "main-perps",
     })
+    expect(JSON.parse(f.stdout.text.trim())).not.toHaveProperty("settled")
+    expect(f.calls.map((c) => c.path)).not.toContain("/api/v1/agent/perps/reconcile")
 
     const close = {
       type: "order",

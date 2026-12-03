@@ -126,6 +126,7 @@ describe("candle perps spot buy", () => {
       "hl:/info",
       "/api/v1/agent/wallets/wallet/sign",
       "hl:/exchange",
+      "/api/v1/agent/perps/reconcile",
     ])
     expect(f.calls[1]?.body).toEqual({
       walletId: "wallet",

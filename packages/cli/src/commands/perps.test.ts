@@ -95,6 +95,8 @@ interface Options {
   mode?: unknown
   /** `/info` history answers: userFillsByTime and userFunding. */
   history?: (body: Record<string, unknown>) => unknown
+  /** The read-back after a confirmed submit. */
+  reconcile?: Response | Error
 }
 
 async function fixture(opts: Options = {}) {
@@ -170,6 +172,10 @@ async function fixture(opts: Options = {}) {
     if (url.pathname.startsWith("/api/v1/agent/perps/")) {
       if (opts.perpsDisabled) return new Response("404 Not Found", { status: 404 })
       if (url.pathname === "/api/v1/agent/perps/config") return ok({ success: true, builder: BUILDER })
+      if (url.pathname === "/api/v1/agent/perps/reconcile") {
+        if (opts.reconcile instanceof Error) throw opts.reconcile
+        return opts.reconcile ?? ok({ success: true, settled: [] })
+      }
       if (url.pathname === "/api/v1/agent/perps/setup" && opts.setupReady)
         return ok({
           success: true,
@@ -229,7 +235,9 @@ describe("candle perps open", () => {
       "hl:/info",
       "/api/v1/agent/wallets/wallet/sign",
       "hl:/exchange",
+      "/api/v1/agent/perps/reconcile",
     ])
+    expect(f.calls[5]?.body).toEqual({ walletId: "wallet" })
     expect(f.calls[1]?.body).toEqual({ walletId: "wallet", coin: "BTC", side: "long", size: "0.01", type: "market" })
     expect(f.calls[2]?.body).toEqual({ type: "metaAndAssetCtxs" })
     const relay = f.calls[3]?.body as { authorizationSignature: string; body: Record<string, unknown> }
@@ -370,6 +378,29 @@ describe("candle perps open", () => {
     const out = JSON.parse(f.stdout.text.trim())
     expect(out.code).toBe("PERPS_SUBMIT_FAILED")
     expect(out.details.exchangeBody.nonce).toBe(NONCE)
+    expect(f.calls.map((c) => c.path)).not.toContain("/api/v1/agent/perps/reconcile")
+  })
+
+  test("a confirmed submit reads back once; a read-back that fails never fails the submit", async () => {
+    const landed = [{ perpOrderId: "perp-1", status: "landed" }]
+    for (const [reconcile, settled] of [
+      [Response.json({ success: true, settled: landed }), landed],
+      [new Error("socket hang up"), null],
+      [Response.json({ success: false, error: "UPSTREAM_UNAVAILABLE" }, { status: 503 }), null],
+    ] as const) {
+      const f = await fixture({ reconcile })
+      expect(await run(OPEN, f.deps)).toBe(0)
+      expect(f.calls.filter((c) => c.path === "/api/v1/agent/perps/reconcile")).toHaveLength(1)
+      expect(JSON.parse(f.stdout.text.trim())).toMatchObject({ success: true, perpOrderId: "perp-1", settled })
+    }
+    const refused = await fixture({
+      exchange: Response.json({
+        status: "ok",
+        response: { type: "order", data: { statuses: [{ error: "Insufficient margin" }] } },
+      }),
+    })
+    expect(await run(OPEN, refused.deps)).toBe(1)
+    expect(refused.calls.map((c) => c.path)).not.toContain("/api/v1/agent/perps/reconcile")
   })
 
   test("usage errors answer before any request", async () => {
@@ -886,7 +917,7 @@ describe("BE-3996: --hide on perps orders", () => {
       hide: true,
       type: "market",
     })
-    expect(f.calls.at(-1)?.path).toBe("/exchange")
+    expect(f.calls.slice(-2).map((c) => c.path)).toEqual(["/exchange", "/api/v1/agent/perps/reconcile"])
   })
 
   test("without --hide the body carries no hide key", async () => {

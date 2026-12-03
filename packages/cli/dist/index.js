@@ -208,7 +208,7 @@ var init_api_key_file = __esm(() => {
 });
 
 // src/version.ts
-var CLI_VERSION = "0.13.63";
+var CLI_VERSION = "0.13.64";
 
 // src/client.ts
 function withCliClientSurface(doFetch) {
@@ -10060,6 +10060,10 @@ async function executePerps(tool, args, cfg, env, fetch2) {
         throw new Refusal(fail("INVALID_RESPONSE", "The relay did not return a signature."));
       return relay.signature;
     };
+    const settleBack = async () => {
+      const answer = await call(cfg, fetch2, "POST", "/api/v1/agent/perps/reconcile", { walletId: row.id }).catch(() => null);
+      return Array.isArray(answer?.settled) ? answer.settled : null;
+    };
     if (tool === "candle_perps_tpsl" || tool === "candle_perps_flatten") {
       const reduceOnly = await call(cfg, fetch2, "GET", "/api/v1/agent/keys/self/perps-reduce-only").catch(() => null);
       const io = {
@@ -10083,7 +10087,8 @@ async function executePerps(tool, args, cfg, env, fetch2) {
       try {
         const result2 = tool === "candle_perps_tpsl" ? await runPerpsTpsl(io, fields2) : await runPerpsFlatten(io);
         const failed = willSubmit ? !result2.complete : result2.steps.some((s) => s.status === "rejected");
-        return { text: JSON.stringify(result2), ...failed ? { isError: true } : {} };
+        const settled = result2.steps.some((s) => s.status === "confirmed") ? { settled: await settleBack() } : {};
+        return { text: JSON.stringify({ ...result2, ...settled }), ...failed ? { isError: true } : {} };
       } catch (error) {
         if (error instanceof PerpsWorkflowError)
           return fail(error.code, error.message, error.details);
@@ -10198,6 +10203,8 @@ async function executePerps(tool, args, cfg, env, fetch2) {
       }
       Object.assign(extra, { requestedMode: fields2.mode, confirmedMode });
     }
+    if (accepted)
+      extra.settled = await settleBack();
     if (outcome.status === "rejected" && method === "scheduleCancel")
       return fail("PERPS_SCHEDULE_CANCEL_REJECTED", `Hyperliquid refused the scheduled cancel: ${outcome.error}`, {
         limit: "scheduleCancel",
@@ -11033,7 +11040,7 @@ var init_chain_registry = __esm(() => {
 });
 
 // ../mcp/src/version.ts
-var SERVER_VERSION = "0.10.56";
+var SERVER_VERSION = "0.10.57";
 
 // ../mcp/src/client.ts
 function isLoopbackHost2(hostname) {
@@ -110157,6 +110164,7 @@ async function runPerpsWrite(ctx, opts) {
       }
     });
   const extra = await afterConfirmed(ctx, key, net, wallet3, build, method, opts.body, exchange);
+  const settled = await settleAfterSubmit(ctx, key, wallet3.id);
   return printTradingResult(ctx, {
     ...extra,
     success: true,
@@ -110169,6 +110177,7 @@ async function runPerpsWrite(ctx, opts) {
     nonce: build.nonce,
     signature,
     exchange,
+    settled,
     preview: { builderTrust: build.preview.builderTrust }
   });
 }
@@ -110186,6 +110195,14 @@ function slippage(value) {
     return;
   const n = Number(value);
   return Number.isInteger(n) && n >= 1 ? n : null;
+}
+async function settleAfterSubmit(ctx, key, walletId) {
+  try {
+    const answer2 = await perpsRequest(ctx, key, "/api/v1/agent/perps/reconcile", { walletId });
+    return Array.isArray(answer2.settled) ? answer2.settled : null;
+  } catch {
+    return null;
+  }
 }
 async function afterConfirmed(ctx, key, net, wallet3, build, method, body, exchange) {
   if (method === "scheduleCancel") {
@@ -111457,6 +111474,11 @@ async function perpsScheduleCancel(args, ctx) {
     return tradingFailure(ctx, error);
   }
 }
+async function settledPlan(io, result2) {
+  if (!result2.steps.some((s) => s.status === "confirmed"))
+    return result2;
+  return { ...result2, settled: await io.settle() };
+}
 async function workflowIo(ctx, opts) {
   const key = await tradingKey(ctx);
   const { wallet: signerWallet, row: wallet3 } = await perpsWallet(ctx, key, opts.wallet, PERPS_SCOPE);
@@ -111516,7 +111538,8 @@ async function workflowIo(ctx, opts) {
         throw new TradingError("CONFIRMATION_REQUIRED", "Run interactively to confirm this fee, or use --yes.");
       return (await ctx.deps.promptLine(`Accept this venue fee for step ${step.step + 1}? [y/N] `)).trim().toLowerCase() === "y";
     },
-    cloid: () => `0x${randomBytes10(16).toString("hex")}`
+    cloid: () => `0x${randomBytes10(16).toString("hex")}`,
+    settle: () => settleAfterSubmit(ctx, key, wallet3.id)
   };
 }
 function stepLine(step) {
@@ -111589,7 +111612,7 @@ async function perpsTpsl(args, ctx) {
   try {
     const shared = sharedWrite(values, booleans);
     const io = await workflowIo(ctx, shared);
-    return workflowExit(ctx, await runPerpsTpsl2(io, params), io.mode);
+    return workflowExit(ctx, await settledPlan(io, await runPerpsTpsl2(io, params)), io.mode);
   } catch (error) {
     return workflowFailure(ctx, error);
   }
@@ -111602,7 +111625,7 @@ async function perpsFlatten(args, ctx) {
     return usage10(ctx, "Usage: candle perps flatten [--wallet <tee>] [--yes]");
   try {
     const io = await workflowIo(ctx, sharedWrite(parsed.values, parsed.booleans));
-    return workflowExit(ctx, await runPerpsFlatten2(io), io.mode);
+    return workflowExit(ctx, await settledPlan(io, await runPerpsFlatten2(io)), io.mode);
   } catch (error) {
     return workflowFailure(ctx, error);
   }

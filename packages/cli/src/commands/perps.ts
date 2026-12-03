@@ -571,6 +571,7 @@ export async function runPerpsWrite(
       },
     )
   const extra = await afterConfirmed(ctx, key, net, wallet, build, method, opts.body, exchange)
+  const settled = await settleAfterSubmit(ctx, key, wallet.id)
   return printTradingResult(ctx, {
     ...extra,
     success: true,
@@ -583,6 +584,7 @@ export async function runPerpsWrite(
     nonce: build.nonce,
     signature,
     exchange,
+    settled,
     preview: { builderTrust: (build.preview as Json).builderTrust },
   } as Json)
 }
@@ -602,6 +604,19 @@ export function slippage(value: string | undefined): number | undefined | null {
   if (value === undefined) return undefined
   const n = Number(value)
   return Number.isInteger(n) && n >= 1 ? n : null
+}
+
+/**
+ * Candle learns what a submit did only by reading Hyperliquid back, so a confirmed write asks once
+ * (`POST /perps/reconcile`). Best effort: null when the read-back failed, never a failed submit.
+ */
+export async function settleAfterSubmit(ctx: CommandContext, key: string, walletId: string): Promise<Json[] | null> {
+  try {
+    const answer = await perpsRequest(ctx, key, "/api/v1/agent/perps/reconcile", { walletId })
+    return Array.isArray(answer.settled) ? (answer.settled as Json[]) : null
+  } catch {
+    return null
+  }
 }
 
 /**

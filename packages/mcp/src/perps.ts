@@ -651,6 +651,15 @@ export async function executePerps(
       return relay.signature
     }
 
+    // Candle learns what a submit did only by reading Hyperliquid back, so a confirmed write asks once.
+    // Best effort: null when the read-back failed, never a failed submit.
+    const settleBack = async (): Promise<unknown[] | null> => {
+      const answer = await call(cfg, fetch, "POST", "/api/v1/agent/perps/reconcile", { walletId: row.id }).catch(
+        () => null,
+      )
+      return Array.isArray(answer?.settled) ? answer.settled : null
+    }
+
     if (tool === "candle_perps_tpsl" || tool === "candle_perps_flatten") {
       // Calling the tool is the caller's intent: no prompt is invented (spec D, section 3).
       // The workflow retains previews/terms and fee warnings in this tool's JSON result, even
@@ -678,7 +687,8 @@ export async function executePerps(
         const result =
           tool === "candle_perps_tpsl" ? await runPerpsTpsl(io, fields as never) : await runPerpsFlatten(io)
         const failed = willSubmit ? !result.complete : result.steps.some((s) => s.status === "rejected")
-        return { text: JSON.stringify(result), ...(failed ? { isError: true } : {}) }
+        const settled = result.steps.some((s) => s.status === "confirmed") ? { settled: await settleBack() } : {}
+        return { text: JSON.stringify({ ...result, ...settled }), ...(failed ? { isError: true } : {}) }
       } catch (error) {
         if (error instanceof PerpsWorkflowError) return fail(error.code, error.message, error.details)
         throw error
@@ -835,6 +845,7 @@ export async function executePerps(
       }
       Object.assign(extra, { requestedMode: fields.mode, confirmedMode })
     }
+    if (accepted) extra.settled = await settleBack()
     if (outcome.status === "rejected" && method === "scheduleCancel")
       return fail("PERPS_SCHEDULE_CANCEL_REJECTED", `Hyperliquid refused the scheduled cancel: ${outcome.error}`, {
         limit: "scheduleCancel",
