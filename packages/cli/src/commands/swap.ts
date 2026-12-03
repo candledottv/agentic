@@ -1845,14 +1845,6 @@ export async function swapCancel(args: string[], ctx: CommandContext): Promise<n
           { exitCode: 3, details: { ...(error.details ?? {}), operationId: id } },
         ),
       )
-    if (error instanceof TradingError && error.code === "FEATURE_DISABLED")
-      return tradingFailure(
-        ctx,
-        new TradingError(error.code, error.message, {
-          suggestion: `Wait for the operation's 30-minute window to close. Read: ${statusCommand}`,
-          details: { ...(error.details ?? {}), operationId: id },
-        }),
-      )
     return tradingFailure(ctx, error)
   }
 }

@@ -3,7 +3,7 @@
  * `launchRules` object, and the dry run's "Launch rules" block. The checks mirror the API's own
  * `parseLaunchRules` (apps/api/src/lib/launch-rules-request.ts, spec 3.3), in its words with the
  * flag names, so a bad value is refused here before any request. The server stays the authority:
- * the switch (CURVE_LAUNCH_RULES_ENABLED), the curve generation and the size are its to decide.
+ * the curve generation and the size are its to decide.
  */
 import { readFile, stat } from "node:fs/promises"
 import { z } from "zod"

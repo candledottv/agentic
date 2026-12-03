@@ -7,7 +7,7 @@
     "addressFormat": "solana-base58",
     "native": { "symbol": "SOL", "name": "Solana", "decimals": 9 },
     "explorer": { "url": "https://solscan.io", "urlEnv": null, "api": "solscan" },
-    "rpc": { "env": {}, "publicUrl": null, "fallbackSwitchEnv": null }
+    "rpc": { "env": {}, "publicUrl": null }
   },
   {
     "slug": "hood",
@@ -25,8 +25,7 @@
         "feed": "FEED_HOOD_RPC_URL",
         "browser": "NEXT_PUBLIC_HOOD_RPC_URL"
       },
-      "publicUrl": "https://rpc.mainnet.chain.robinhood.com",
-      "fallbackSwitchEnv": "HOOD_RPC_FALLBACK"
+      "publicUrl": "https://rpc.mainnet.chain.robinhood.com"
     },
     "evm": {
       "chainId": 4663,

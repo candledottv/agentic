@@ -586,34 +586,6 @@ describe("TEE CLI trading", () => {
     expect(JSON.stringify(failure)).toContain("buyAmount")
     expect(f.calls.some((call) => call.path.endsWith("/build"))).toBe(false)
   })
-  test("BE-869: a server that refuses a TEE first buy is relayed unchanged with the next step, nothing signed", async () => {
-    const f = await fixture({
-      launchBuildError: {
-        code: "VALIDATION_FAILED",
-        message: "A TEE wallet launches with buyAmount 0; buy the new token with a separate swap once it lands",
-        field: "buyAmount",
-      },
-    })
-    expect(await run([...launchArgs, "--buy", "0.1"], f.deps)).toBe(1)
-    const failure = JSON.parse(f.stdout.text.trim().split("\n").at(-1) ?? "")
-    expect(failure.code).toBe("VALIDATION_FAILED")
-    expect(failure.message).toContain(
-      "A TEE wallet launches with buyAmount 0; buy the new token with a separate swap once it lands",
-    )
-    expect(failure.suggestion).toContain("Launch without --buy")
-    expect(failure.details).toMatchObject({ field: "buyAmount" })
-    expect(f.calls.some((call) => call.path.endsWith("/sign") || call.path.endsWith("/submit"))).toBe(false)
-    expect(f.calls.some((call) => call.body?.method === "sendTransaction")).toBe(false)
-  })
-  test("BE-869: any other build refusal passes through unchanged", async () => {
-    const f = await fixture({
-      launchBuildError: { code: "VALIDATION_FAILED", message: "name is required", field: "name" },
-    })
-    expect(await run([...launchArgs, "--buy", "0.1"], f.deps)).toBe(1)
-    const failure = JSON.parse(f.stdout.text.trim().split("\n").at(-1) ?? "")
-    expect(failure.message).toStartWith("name is required")
-    expect(failure.message).not.toContain("TEE_LAUNCH_BUYS_ENABLED")
-  })
   for (const opts of [{ allowLaunch: false }, { scopes: ["swap:write"] }])
     test(`launch requires scope and operator capability ${JSON.stringify(opts)}`, async () => {
       const f = await fixture(opts)

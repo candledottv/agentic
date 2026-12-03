@@ -47,7 +47,7 @@ export interface LaunchPreflight {
     selfLaunch: boolean
     embeddedWalletPermission: "allowed" | "denied"
   }
-  switches: { headlessLaunch: boolean; agentTrading: boolean; teeLaunchBuys: boolean }
+  switches: { agentTrading: boolean }
   embedded?: {
     solana?: { address: string; delegated?: boolean } | null
     evm?: { address: string; delegated?: boolean } | null
@@ -141,7 +141,7 @@ export function readLaunchCheck(value: unknown, input: LaunchCheckRequest): Laun
     !key.scopes.every((s) => typeof s === "string") ||
     typeof key.selfLaunch !== "boolean" ||
     !["allowed", "denied"].includes(String(key.embeddedWalletPermission)) ||
-    ["headlessLaunch", "agentTrading", "teeLaunchBuys"].some((k) => typeof switches[k] !== "boolean")
+    typeof switches.agentTrading !== "boolean"
   )
     return fail("The server returned incomplete launch permissions.")
   for (const wallet of value.wallets)
@@ -235,7 +235,6 @@ export function readLaunchCheck(value: unknown, input: LaunchCheckRequest): Laun
   })
   const walletWorks =
     key.scopes.includes("launch:write") &&
-    switches.headlessLaunch === true &&
     (((input.wallet === undefined || embeddedOnly) && key.embeddedWalletPermission === "allowed" && embedded) ||
       (!embeddedOnly &&
         key.selfLaunch === true &&

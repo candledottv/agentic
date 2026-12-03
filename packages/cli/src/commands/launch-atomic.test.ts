@@ -584,18 +584,6 @@ describe("BE-1721: candle launch --wallet <solana tee> --buy is an atomic launch
     expect(f.paths()).not.toContain("/api/v1/launch/atomic/build")
   })
 
-  test("the TEE buy gate preserves the server code and message, adds a no-buy next step and signs nothing", async () => {
-    const message = "TEE launch buys are disabled on this deployment"
-    const f = await fixture({
-      buildError: { status: 400, error: { code: "VALIDATION_FAILED", message, field: "buyAmount" } },
-    })
-    expect(await run(buyArgs, f.deps)).toBe(1)
-    expect(lastJson(f.stdout.text).code).toBe("VALIDATION_FAILED")
-    expect(lastJson(f.stdout.text).message).toStartWith(message)
-    expect(humanText(lastJson(f.stdout.text).suggestion)).toContain(humanText("Launch without --buy"))
-    expect(writes(f.paths())).toEqual(["/api/v1/launch/self/build"])
-  })
-
   test("any other build refusal passes through", async () => {
     const f = await fixture({
       buildError: { status: 403, error: { code: "TIER_REQUIRED", message: "Atomic launches require Pro or Max tier" } },

@@ -4849,12 +4849,10 @@ var LAUNCH_DEFINITION = {
     {
       key: "mode",
       type: "enum",
-      help: "The curve mode: open or exclusive; test-open or test-exclusive need ENABLE_TEST_CURVES; exp-a, exp-b, exp-c and exp-custom are Solana sol/cndl only.",
+      help: "The curve mode: open or exclusive; exp-a, exp-b, exp-c and exp-custom are Solana sol/cndl only.",
       values: [
         "open",
         "exclusive",
-        "test-open",
-        "test-exclusive",
         "exp-a",
         "exp-b",
         "exp-c",
@@ -4955,7 +4953,7 @@ var LAUNCH_DEFINITION = {
     {
       key: "creatorFeeBps",
       type: "integer",
-      help: "Extra creator fee in bps: on Solana exp- modes, 0, 100 or 200 on the curve and pool; on Hood generation 2 (while HOOD_GEN2_LAUNCH_ENABLED is on), a whole number from 0 to the factory's maxCreatorFeeBps, with curve fee + creatorFeeBps + snipeFeeStartBps under 10000.",
+      help: "Extra creator fee in bps: on Solana exp- modes, 0, 100 or 200 on the curve and pool; on Hood generation 2, a whole number from 0 to the factory's maxCreatorFeeBps, with curve fee + creatorFeeBps + snipeFeeStartBps under 10000.",
       wireType: "number | null",
       valuesByChain: {
         solana: [
@@ -5215,7 +5213,7 @@ var LAUNCH_DEFINITION = {
     {
       key: "feeWallet",
       type: "string",
-      help: "The launch fee wallet: on Solana, an on-curve wallet or a Squads v4 vault earning curve and pool fees (defaults to the launching wallet where LAUNCH_FEE_WALLET_FROM_LAUNCHER is on, else the account wallet, except an embedded launch); on Hood generation 2 (while HOOD_GEN2_LAUNCH_ENABLED is on), a non-zero 0x EOA or Safe earning the extra creator fee (send creatorFeeBps above 0 unless it is the creator).",
+      help: "The launch fee wallet: on Solana, an on-curve wallet or a Squads v4 vault earning curve and pool fees (defaults to the launching wallet; an embedded launch earns to its embedded wallet); on Hood generation 2, a non-zero 0x EOA or Safe earning the extra creator fee (send creatorFeeBps above 0 unless it is the creator).",
       surfaces: {
         cli: {
           flag: "--fee-wallet",
@@ -5283,7 +5281,7 @@ var LAUNCH_DEFINITION = {
     {
       key: "buy",
       type: "decimal",
-      help: "An optional first buy in whole quote units; zero or empty means no buy, and the server applies dev-buy ceilings and TEE_LAUNCH_BUYS_ENABLED for TEE buys.",
+      help: "An optional first buy in whole quote units; zero or empty means no buy, and the server applies dev-buy ceilings.",
       default: "0",
       range: {
         min: "0",
@@ -5306,7 +5304,7 @@ var LAUNCH_DEFINITION = {
     {
       key: "launchRules.openDelaySecs",
       type: "duration",
-      help: "Launch rules (Solana where CURVE_LAUNCH_RULES_ENABLED is on; Hood generation 2 where HOOD_GEN2_LAUNCH_ENABLED is on): how long after the launch buys open, at most 7 days (604800 seconds); before then only the launching wallet may buy. The CLI takes a duration (90m, 6h, 2d, or seconds); the request field is whole seconds.",
+      help: "Launch rules (Solana; Hood generation 2): how long after the launch buys open, at most 7 days (604800 seconds); before then only the launching wallet may buy. The CLI takes a duration (90m, 6h, 2d, or seconds); the request field is whole seconds.",
       wireType: "number",
       range: {
         min: "0",
@@ -5465,7 +5463,7 @@ var LAUNCH_DEFINITION = {
     {
       key: "launchRules.snipeFeeStartBps",
       type: "integer",
-      help: "Hood generation 2 only (while HOOD_GEN2_LAUNCH_ENABLED is on): starting sniper fee on buys, 0 to 2500 bps; needs --snipe-fee-decay above 0 when non-zero, and curve fee + creatorFeeBps + snipeFeeStartBps must stay under 10000.",
+      help: "Hood generation 2 only: starting sniper fee on buys, 0 to 2500 bps; needs --snipe-fee-decay above 0 when non-zero, and curve fee + creatorFeeBps + snipeFeeStartBps must stay under 10000.",
       wireType: "number | null",
       range: {
         min: "0",
@@ -5491,7 +5489,7 @@ var LAUNCH_DEFINITION = {
     {
       key: "launchRules.snipeFeeDecaySecs",
       type: "duration",
-      help: "Hood generation 2 only (while HOOD_GEN2_LAUNCH_ENABLED is on): how long the sniper fee decays from snipeFeeStartBps to 0 after the open, 0 to 600 seconds (or a duration such as 2m or 10m); must be above 0 when snipeFeeStartBps is above 0.",
+      help: "Hood generation 2 only: how long the sniper fee decays from snipeFeeStartBps to 0 after the open, 0 to 600 seconds (or a duration such as 2m or 10m); must be above 0 when snipeFeeStartBps is above 0.",
       wireType: "number | null",
       range: {
         min: "0",
@@ -5517,7 +5515,7 @@ var LAUNCH_DEFINITION = {
     {
       key: "snipeExempt",
       type: "string",
-      help: "Hood generation 2 only (while HOOD_GEN2_LAUNCH_ENABLED is on): up to 32 distinct non-zero 0x EVM bundle wallets exempt from the sniper fee. Comma-separated on the CLI; an array on MCP and the SDK.",
+      help: "Hood generation 2 only: up to 32 distinct non-zero 0x EVM bundle wallets exempt from the sniper fee. Comma-separated on the CLI; an array on MCP and the SDK.",
       wireType: "string[]",
       range: {
         min: "0",
@@ -5543,7 +5541,7 @@ var LAUNCH_DEFINITION = {
     {
       key: "teamAllocation.recipient",
       type: "string",
-      help: "Hood generation 2 only (while HOOD_GEN2_LAUNCH_ENABLED is on): the non-zero 0x EVM recipient of the team vesting escrow; takes --team-percent, --team-cliff-days and optional --team-vesting-days.",
+      help: "Hood generation 2 only: the non-zero 0x EVM recipient of the team vesting escrow; takes --team-percent, --team-cliff-days and optional --team-vesting-days.",
       chains: [
         "hood"
       ],
@@ -5567,7 +5565,7 @@ var LAUNCH_DEFINITION = {
     {
       key: "teamAllocation.percent",
       type: "decimal",
-      help: "Hood generation 2 only (while HOOD_GEN2_LAUNCH_ENABLED is on): team supply share above 0 and at most 5%, with at most two decimals; takes --team-recipient and --team-cliff-days.",
+      help: "Hood generation 2 only: team supply share above 0 and at most 5%, with at most two decimals; takes --team-recipient and --team-cliff-days.",
       wireType: "number",
       range: {
         min: "0.01",
@@ -5597,7 +5595,7 @@ var LAUNCH_DEFINITION = {
     {
       key: "teamAllocation.cliffDays",
       type: "integer",
-      help: "Hood generation 2 only (while HOOD_GEN2_LAUNCH_ENABLED is on): whole days before team vesting begins, 30 to 3650; required with --team-recipient and --team-percent.",
+      help: "Hood generation 2 only: whole days before team vesting begins, 30 to 3650; required with --team-recipient and --team-percent.",
       wireType: "number",
       range: {
         min: "30",
@@ -5627,7 +5625,7 @@ var LAUNCH_DEFINITION = {
     {
       key: "teamAllocation.vestingDays",
       type: "integer",
-      help: "Hood generation 2 only (while HOOD_GEN2_LAUNCH_ENABLED is on): whole days of linear team vesting after the cliff, 0 to 3650 (defaults to 0, unlocking at the cliff).",
+      help: "Hood generation 2 only: whole days of linear team vesting after the cliff, 0 to 3650 (defaults to 0, unlocking at the cliff).",
       wireType: "number | null",
       range: {
         min: "0",
@@ -5746,7 +5744,7 @@ function readLaunchCheck(value, input) {
   if (!object2(value) || value.success !== true || !object2(value.key) || !object2(value.switches) || !Array.isArray(value.wallets))
     return fail("The server returned an invalid launch preflight.");
   const { key, switches } = value;
-  if (typeof key.keyPrefix !== "string" || typeof key.tier !== "string" || !Array.isArray(key.scopes) || !key.scopes.every((s) => typeof s === "string") || typeof key.selfLaunch !== "boolean" || !["allowed", "denied"].includes(String(key.embeddedWalletPermission)) || ["headlessLaunch", "agentTrading", "teeLaunchBuys"].some((k) => typeof switches[k] !== "boolean"))
+  if (typeof key.keyPrefix !== "string" || typeof key.tier !== "string" || !Array.isArray(key.scopes) || !key.scopes.every((s) => typeof s === "string") || typeof key.selfLaunch !== "boolean" || !["allowed", "denied"].includes(String(key.embeddedWalletPermission)) || typeof switches.agentTrading !== "boolean")
     return fail("The server returned incomplete launch permissions.");
   for (const wallet of value.wallets)
     if (!object2(wallet) || ["id", "address", "chain"].some((k) => typeof wallet[k] !== "string") || !(wallet.label === null || typeof wallet.label === "string") || typeof wallet.allowLaunch !== "boolean" || typeof wallet.active !== "boolean")
@@ -5783,7 +5781,7 @@ function readLaunchCheck(value, input) {
     const wallet = c === "solana" ? answer.embedded?.solana : answer.embedded?.evm;
     return wallet != null && wallet.delegated !== false;
   });
-  const walletWorks = key.scopes.includes("launch:write") && switches.headlessLaunch === true && ((input.wallet === undefined || embeddedOnly) && key.embeddedWalletPermission === "allowed" && embedded || !embeddedOnly && key.selfLaunch === true && named.some((w) => w.active && w.allowLaunch && (!chain || (w.chain === "evm" ? "hood" : w.chain) === chain)));
+  const walletWorks = key.scopes.includes("launch:write") && ((input.wallet === undefined || embeddedOnly) && key.embeddedWalletPermission === "allowed" && embedded || !embeddedOnly && key.selfLaunch === true && named.some((w) => w.active && w.allowLaunch && (!chain || (w.chain === "evm" ? "hood" : w.chain) === chain)));
   return {
     ...answer,
     check: true,
@@ -9044,7 +9042,7 @@ function generateClientLaunchId() {
 function generateClientTradeId() {
   return generateSdkId();
 }
-var SDK_VERSION = "0.6.47";
+var SDK_VERSION = "0.6.48";
 var sdkUpdateWarned = false;
 function noteLatestSdkVersion(value) {
   if (sdkUpdateWarned || !value || !/^\d+\.\d+\.\d+$/.test(value))

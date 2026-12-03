@@ -19,10 +19,7 @@ function preflightBody(opts: {
   embeddedPermission?: "allowed" | "denied"
   embeddedSolana?: { address: string; delegated?: boolean } | null
   embeddedEvm?: { address: string; delegated?: boolean } | null
-  headlessLaunch?: boolean
   agentTrading?: boolean
-  teeLaunchBuys?: boolean
-  teeLaunchByScope?: boolean
   wallets?: Array<{
     id: string
     address: string
@@ -44,10 +41,11 @@ function preflightBody(opts: {
       embeddedWalletPermission: opts.embeddedPermission ?? "denied",
     },
     switches: {
-      headlessLaunch: opts.headlessLaunch ?? true,
+      headlessLaunch: true,
       agentTrading: opts.agentTrading ?? true,
-      teeLaunchBuys: opts.teeLaunchBuys ?? false,
-      ...(opts.teeLaunchByScope === undefined ? {} : { teeLaunchByScope: opts.teeLaunchByScope }),
+      teeLaunchBuys: true,
+      teeLaunchByScope: true,
+      feeWalletFromLauncher: true,
     },
     embedded: {
       solana:
@@ -85,43 +83,27 @@ async function fixture(body: Record<string, unknown>) {
 
 describe("candle launch --check", () => {
   test("the card's screen: one call answers the three refusals that used to be serial", async () => {
-    // The desk report's exact situation: spider-01 can launch with no buy, a first buy from
-    // spider-01 is off on this server, and the embedded wallet is denied on this key.
+    // The desk report's situation: spider-01 can launch, with or without a first buy, and the
+    // embedded wallet is denied on this key.
     const f = await fixture(preflightBody({}))
     expect(await run(["launch", "--check", "--json"], f.deps)).toBe(0)
     expect(f.calls).toEqual(["/api/v1/launch/preflight"])
     const out = json(f.stdout.text)
     expect(out).toMatchObject({ success: true, check: true, works: true })
     expect(out.key.embeddedWalletPermission).toBe("denied")
-    expect(out.switches.teeLaunchBuys).toBe(false)
-    expect(out.wallets[0]).toMatchObject({ id: "lw_spider", canLaunch: true, canBuy: false })
+    expect(out.switches).toMatchObject({ agentTrading: true, teeLaunchByScope: true })
+    expect(out.wallets[0]).toMatchObject({ id: "lw_spider", canLaunch: true, canBuy: true })
   })
 
   test("the plain screen speaks the card's three sentences", async () => {
     const f = await fixture(preflightBody({}))
     expect(await run(["launch", "--check"], f.deps)).toBe(0)
     const screen = f.stdout.text
+    expect(screen).toContain("The key's launch:write decides a TEE launch")
     expect(screen).toContain("This key can launch from spider-01 with no first buy.")
-    expect(screen).toContain("A first buy from spider-01 is off on this server")
+    expect(screen).toContain("A first buy from spider-01 rides the launch.")
     expect(screen).toContain("The embedded wallet is denied on this key.")
     expect(screen).toContain("Nothing was uploaded, built or sent")
-  })
-
-  test("teeLaunchByScope is printed and passed through; an older server's answer prints no such line (BE-2724)", async () => {
-    const on = await fixture(preflightBody({ teeLaunchByScope: true }))
-    expect(await run(["launch", "--check"], on.deps)).toBe(0)
-    expect(on.stdout.text).toContain("TEE_LAUNCH_BY_SCOPE_ENABLED is on")
-    expect(on.stdout.text).toContain("This key can launch from spider-01 with no first buy.")
-    const onJson = await fixture(preflightBody({ teeLaunchByScope: true }))
-    expect(await run(["launch", "--check", "--json"], onJson.deps)).toBe(0)
-    expect(json(onJson.stdout.text).switches.teeLaunchByScope).toBe(true)
-
-    const off = await fixture(preflightBody({ teeLaunchByScope: false }))
-    expect(await run(["launch", "--check"], off.deps)).toBe(0)
-    expect(off.stdout.text).not.toContain("TEE_LAUNCH_BY_SCOPE_ENABLED")
-    const older = await fixture(preflightBody({}))
-    expect(await run(["launch", "--check"], older.deps)).toBe(0)
-    expect(older.stdout.text).not.toContain("TEE_LAUNCH_BY_SCOPE_ENABLED")
   })
 
   test("no name, symbol, image or wallet is required, and a nonexistent --image is never read", async () => {
@@ -130,12 +112,10 @@ describe("candle launch --check", () => {
     expect(f.calls).toEqual(["/api/v1/launch/preflight"])
   })
 
-  test("a working first-buy path says so when the server switches are on", async () => {
-    const f = await fixture(
-      preflightBody({ tier: "max", selfLaunch: true, embeddedPermission: "allowed", teeLaunchBuys: true }),
-    )
+  test("a working first-buy path says so", async () => {
+    const f = await fixture(preflightBody({ tier: "max", selfLaunch: true, embeddedPermission: "allowed" }))
     expect(await run(["launch", "--check"], f.deps)).toBe(0)
-    expect(f.stdout.text).toContain("A first buy from spider-01 rides the launch (TEE_LAUNCH_BUYS_ENABLED is on).")
+    expect(f.stdout.text).toContain("A first buy from spider-01 rides the launch.")
     expect(f.stdout.text).toContain("This key can launch from the Solana embedded wallet with no first buy.")
   })
 
@@ -318,14 +298,6 @@ describe("candle launch --check", () => {
     expect(await run(["launch", "--check", "--wallet", "nope"], f.deps)).toBe(1)
     expect(f.stderr.text).toContain("No TEE wallet on this key is called")
     expect(f.stderr.text).toContain("spider-01")
-  })
-
-  test("launches off on the server is the first line, and no path works", async () => {
-    const f = await fixture(
-      preflightBody({ headlessLaunch: false, tier: "max", selfLaunch: true, embeddedPermission: "allowed" }),
-    )
-    expect(await run(["launch", "--check"], f.deps)).toBe(1)
-    expect(f.stdout.text).toContain("launches are off on this server (HEADLESS_LAUNCH_ENABLED off).")
   })
 
   test("a key without launch:write is told so before anything else", async () => {

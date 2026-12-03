@@ -168,31 +168,6 @@ function launchBuy(flags: Record<string, string>, chain: TradeChain): LaunchBuy 
 }
 
 /**
- * What `/launch/atomic/build` answers for a TEE creator while TEE_LAUNCH_BUYS_ENABLED=0 turns it off
- * (BE-868): the payer resolver's refusal of a TEE wallet on the `launch` route class, on field
- * `linkedWalletId`. The route has no code of its own for it, so the CLI reads the message.
- */
-const ATOMIC_TEE_REFUSAL = "This is a TEE wallet: agents may only trade it through the trade rail"
-
-/**
- * The server's refusal of a TEE wallet's first buy, said plainly (BE-869). Candle takes a first
- * buy on a TEE launch unless a server sets TEE_LAUNCH_BUYS_ENABLED=0 (it is on by default). While it is off, `/launch/self/build`
- * (Hood) answers `VALIDATION_FAILED` on field `buyAmount`, and `/launch/atomic/build` (a Solana
- * `--buy`, BE-1721) refuses the TEE creator with `ATOMIC_TEE_REFUSAL`. Any other error passes
- * through as is.
- */
-function buyRefusal(error: unknown): unknown {
-  if (!(error instanceof TradingError) || error.code !== "VALIDATION_FAILED") return error
-  const field = error.details?.field
-  if (field !== "buyAmount" && !(field === "linkedWalletId" && error.message.includes(ATOMIC_TEE_REFUSAL))) return error
-  return new TradingError("VALIDATION_FAILED", error.message, {
-    suggestion:
-      "Launch without --buy under a new --client-trade-id, then make the first buy with candle swap once the token lands.",
-    details: error.details,
-  })
-}
-
-/**
  * BE-1806: what is wrong with `--mode`'s companions, before any request, or undefined. `--curve-v`
  * and `--curve-g` are exp-custom's V and G, in whole units of the quote asset, and go together;
  * `--creator-fee-bps` is 0, 100 or 200 on an exp- mode. The API checks the curve's limits.
@@ -605,11 +580,7 @@ export async function launch(args: string[], ctx: CommandContext): Promise<numbe
       key,
       "/api/v1/launch/self/build",
       solanaSelfBody({ flags, id, wallet, buy, imageUrl, bannerUrl, rules }),
-    )
-      .catch((error) => {
-        throw buyRefusal(error)
-      })
-      .then((answered) => requireHideEcho(flags, answered))
+    ).then((answered) => requireHideEcho(flags, answered))
     const built = launchBuildSchema.parse(answer)
     if (!built.transaction || !/^\d+$/.test(built.maxDebitLamports ?? ""))
       throw new TradingError(
@@ -1003,11 +974,7 @@ async function dryRunLaunch(
   const { chain } = args
   const path = "/api/v1/launch/self/dry-run"
   const body = chain === "hood" ? hoodBody(args) : solanaSelfBody(args)
-  const answer = await request(ctx, key, path, body)
-    .catch((error) => {
-      throw buyRefusal(error)
-    })
-    .then((answered) => requireHideEcho(args.flags, answered))
+  const answer = await request(ctx, key, path, body).then((answered) => requireHideEcho(args.flags, answered))
   const solanaFeeWallet = chain === "solana" ? feeWalletSelection(args.flags) : undefined
   ctx.deps.stderr.write(
     `Dry run: nothing was built, signed or recorded, and launch id ${args.id} is unused.\n${previewLines(answer, chain, solanaFeeWallet)}`,
@@ -1161,11 +1128,9 @@ async function atomicLaunch(
       "This machine already started this launch id; no write was resent.",
     )
   writeFields(ctx.deps, "stderr", [["Operation", id]])
-  const answer = await request(ctx, key, "/api/v1/launch/self/build", solanaSelfBody(args))
-    .catch((error) => {
-      throw buyRefusal(error)
-    })
-    .then((answered) => requireHideEcho(flags, answered))
+  const answer = await request(ctx, key, "/api/v1/launch/self/build", solanaSelfBody(args)).then((answered) =>
+    requireHideEcho(flags, answered),
+  )
   const built = atomicBuildSchema.parse(answer)
   const [launchLeg, buyLeg] = built.legs
   if (
@@ -1726,11 +1691,9 @@ async function hoodLaunch(
       "This machine already started this launch id; no write was resent.",
     )
   writeFields(ctx.deps, "stderr", [["Operation", id]])
-  const built = await request(ctx, key, "/api/v1/launch/self/build", hoodBody(args))
-    .catch((error) => {
-      throw buyRefusal(error)
-    })
-    .then((answered) => requireHideEcho(args.flags, answered))
+  const built = await request(ctx, key, "/api/v1/launch/self/build", hoodBody(args)).then((answered) =>
+    requireHideEcho(args.flags, answered),
+  )
   // D4: a Hood TEE wallet signs one leg at a time. An answer without the sequenced envelope is a
   // deployment that predates it, and its transaction is never signed from this wallet.
   const parsed = sequencedSchema.safeParse(built)

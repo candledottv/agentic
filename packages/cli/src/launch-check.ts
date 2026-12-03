@@ -4,7 +4,7 @@
  *
  * The desk report behind the card met these refusals serially, each only after the launch image was
  * already published: the embedded allowance at /launch/headless, then the tier gate and allowLaunch
- * at /launch/self, then TEE_LAUNCH_BUYS_ENABLED at the build. One GET /api/v1/launch/preflight
+ * at /launch/self. One GET /api/v1/launch/preflight
  * answers all of them, and no upload, build, reservation or id claim ever happens under --check.
  */
 import { z } from "zod"
@@ -25,15 +25,7 @@ const checkSchema = z
       selfLaunch: z.boolean(),
       embeddedWalletPermission: z.enum(["allowed", "denied"]),
     }),
-    switches: z.object({
-      headlessLaunch: z.boolean(),
-      agentTrading: z.boolean(),
-      teeLaunchBuys: z.boolean(),
-      // BE-2599: LAUNCH_FEE_WALLET_FROM_LAUNCHER. Absent from an older server: the account-wallet default.
-      feeWalletFromLauncher: z.boolean().optional(),
-      // BE-2724: TEE_LAUNCH_BY_SCOPE_ENABLED. Absent from an older server: allowLaunch is still asked for.
-      teeLaunchByScope: z.boolean().optional(),
-    }),
+    switches: z.object({}).passthrough().optional(),
     embedded: z
       .object({
         solana: z.object({ address: z.string(), delegated: z.boolean().optional() }).nullable().optional(),
@@ -86,20 +78,15 @@ function walletLines(answer: CheckAnswer, row: CheckAnswer["wallets"][number], r
   else if (!row.active) lines.push(`${name} (${chain}) cannot launch: it is not a verified-active TEE wallet.`)
   else {
     lines.push(`This key can launch from ${name} with no first buy.`)
-    if (!answer.switches.teeLaunchBuys)
-      lines.push(`A first buy from ${name} is off on this server; launch with no first buy, then buy with candle swap.`)
-    else if (chain === "Solana" && !answer.switches.agentTrading)
-      lines.push(`A first buy from ${name} is off on this server (AGENT_TRADING_ENABLED off for Solana first buys).`)
-    else lines.push(`A first buy from ${name} rides the launch (TEE_LAUNCH_BUYS_ENABLED is on).`)
+    lines.push(`A first buy from ${name} rides the launch.`)
   }
   return lines
 }
 
-/** The one line that names a switch no launch path can pass, or undefined when none is off. */
+/** The one line that names a gate no launch path can pass, or undefined when none is closed. */
 function gatedOff(answer: CheckAnswer): string | undefined {
   if (!answer.key.scopes.includes("launch:write"))
     return "this key lacks launch:write, so no launch path works under it."
-  if (!answer.switches.headlessLaunch) return "launches are off on this server (HEADLESS_LAUNCH_ENABLED off)."
   return undefined
 }
 
@@ -131,14 +118,11 @@ function embeddedLines(answer: CheckAnswer, requestedChain?: TradeChain): string
       continue
     }
     lines.push(`This key can launch from the ${chainName(chain)} embedded wallet with no first buy.`)
-    if (chain === "solana" && !answer.switches.agentTrading)
-      lines.push("A Solana first buy from the embedded wallet is off on this server (AGENT_TRADING_ENABLED off).")
-    else
-      lines.push(
-        chain === "solana"
-          ? "A Solana first buy can ride the launch as one bundle signed by Candle."
-          : "A Hood first buy can ride the launch best effort after creation.",
-      )
+    lines.push(
+      chain === "solana"
+        ? "A Solana first buy can ride the launch as one bundle signed by Candle."
+        : "A Hood first buy can ride the launch best effort after creation.",
+    )
   }
   return lines
 }
@@ -226,14 +210,11 @@ export async function launchCheck(
   const shownWallets = walletFlag === undefined ? answer.wallets : named
   const lines: string[] = [`Launch paths for key ${answer.key.keyPrefix} (tier ${answer.key.tier}):`]
   if (requestedChain) lines.push(`Requested launch chain: ${chainName(requestedChain)}.`)
-  if (answer.switches.teeLaunchByScope === true)
-    lines.push(
-      "This server lets the key's launch:write decide a TEE launch (TEE_LAUNCH_BY_SCOPE_ENABLED is on); allowLaunch is deprecated, and a first buy also needs swap:write.",
-    )
+  lines.push(
+    "The key's launch:write decides a TEE launch; allowLaunch is deprecated, and a first buy also needs swap:write.",
+  )
   // BE-2519: the fee wallet the launch would use, chosen or defaulted, before anything is sent.
-  const launcherDefault = answer.switches.feeWalletFromLauncher === true
-  if (!requestedChain || requestedChain === "solana")
-    lines.push(...feeWalletLines(feeWallet, undefined, launcherDefault))
+  if (!requestedChain || requestedChain === "solana") lines.push(...feeWalletLines(feeWallet, undefined, true))
   if (walletFlag === undefined || embeddedOnly) lines.push(...embeddedLines(answer, requestedChain))
   for (const row of shownWallets) lines.push(...walletLines(answer, row, requestedChain))
   const walletWorksForRequest =
@@ -258,15 +239,12 @@ export async function launchCheck(
     switches: answer.switches,
     ...(feeWallet
       ? { feeWallet: { ...feeWallet, set: true } }
-      : { feeWallet: { default: launcherDefault ? "launching wallet" : "account wallet", set: false } }),
+      : { feeWallet: { default: "launching wallet", set: false } }),
     ...(answer.embedded ? { embedded: answer.embedded } : {}),
     wallets: shownWallets.map((row) => ({
       ...row,
       canLaunch: walletWorks(answer, row, requestedChain),
-      canBuy:
-        walletWorks(answer, row, requestedChain) &&
-        answer.switches.teeLaunchBuys &&
-        (row.chain !== "solana" || answer.switches.agentTrading),
+      canBuy: walletWorks(answer, row, requestedChain),
     })),
     ...(embeddedOnly || walletFlag === undefined ? { embeddedCanLaunch: embeddedWorks(answer, requestedChain) } : {}),
   }

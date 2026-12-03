@@ -47,9 +47,7 @@ export interface LaunchPreflight {
         embeddedWalletPermission: "allowed" | "denied";
     };
     switches: {
-        headlessLaunch: boolean;
         agentTrading: boolean;
-        teeLaunchBuys: boolean;
     };
     embedded?: {
         solana?: {

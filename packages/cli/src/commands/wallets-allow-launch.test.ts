@@ -53,7 +53,7 @@ function api(
     preview?: unknown
     previewStatus?: number
     putStatus?: Record<string, number>
-    /** A full response for one id's PUT, e.g. the 409 a server with TEE_LAUNCH_BY_SCOPE_ENABLED on sends. */
+    /** A full response for one id's PUT, e.g. the ALLOW_LAUNCH_NOT_ENFORCED 409. */
     putResponse?: Record<string, { status: number; body: unknown }>
   } = {},
 ) {

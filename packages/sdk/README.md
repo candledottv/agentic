@@ -211,8 +211,7 @@ A TEE wallet passed to `launch()` needs Pro or Max and the agent signs locally; 
 `selfLaunch()` follows the same path. `launchAtomic()` lands the launch and 1 to 4 first buys in one Jito bundle: several
 transactions in the same block, all or none. Each buy is paid by the embedded wallet or a linked
 wallet; the same payer may fund more than one leg. A TEE wallet can be the creator or a buyer, and
-A TEE `launch()` can carry `buy`. It is on by default; a server turns it off with
-`TEE_LAUNCH_BUYS_ENABLED=0`, and a TEE wallet is refused a buy there.
+A TEE `launch()` can carry `buy`.
 
 ## One launch method
 
@@ -239,7 +238,7 @@ locally. `socials` accepts only `website`, `twitter`, `telegram` and `discord`, 
 The remaining limits, defaults and field help come from the shared launch definition; the server
 validates ranges and eligibility.
 
-On Solana, where the server has `CURVE_LAUNCH_RULES_ENABLED` on, `launchRules` sets the curve's
+On Solana `launchRules` sets the curve's
 launch rules, fixed at launch and enforced by the curve program. It is the API's nested object, in
 seconds and raw units: `openDelaySecs` (at most 604800), `maxBuyPerWalletRaw` with `capWindowSecs`,
 `allowlist` (1 to 4,096 addresses) with `allowlistWindowSecs` (each window 1 to 86400, from the
@@ -248,7 +247,7 @@ open), and `devBuyMaxRaw` (only with a delay). The dry run and the build answer 
 caller that builds `register_buyer` itself; Candle's own buys attach it. See
 [Launch rules](https://docs.candle.tv/developers/headless-launch#launch-rules-solana).
 
-On Hood, where the server has `HOOD_GEN2_LAUNCH_ENABLED` on, `launch()` and `dryRunLaunch()` send
+On Hood, `launch()` and `dryRunLaunch()` send
 the generation 2 options as top-level request keys (never nested under `hoodGen2Options`):
 `launchRules` (the same window and raw-unit fields with an EVM allowlist of 1 to 10,000 `0x`
 addresses, plus `snipeFeeStartBps` 0 to 2500 paired with `snipeFeeDecaySecs` 0 to 600),

@@ -719,22 +719,6 @@ describe("H11: candle launch from a Hood TEE wallet", () => {
     expect(signs(f.calls)).toEqual([])
   })
 
-  test("BE-869: a server that refuses a TEE first buy is told plainly: TEE_LAUNCH_BUYS_ENABLED, nothing signed", async () => {
-    const f = await fixture({
-      buildError: {
-        code: "VALIDATION_FAILED",
-        message: "A TEE wallet launches with buyAmount 0; buy the new token with a separate swap once it lands",
-        field: "buyAmount",
-      },
-    })
-    expect(await run(hoodLaunch(["--buy", "0.001"]), f.deps)).toBe(1)
-    const failure = lastJson(f.stdout.text)
-    expect(failure.code).toBe("VALIDATION_FAILED")
-    expect(String(failure.message)).toStartWith("A TEE wallet launches with buyAmount 0;")
-    expect(String(failure.suggestion)).toContain("candle swap")
-    expect(signs(f.calls)).toEqual([])
-  })
-
   test("a single-leg launch (no fee) signs one leg and records the token", async () => {
     const f = await fixture({ launchLegs: [{ kind: "createCurve", leg: leg(3, factory, curveCall) }] })
     expect(await run(hoodLaunch(), f.deps)).toBe(0)

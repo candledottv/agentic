@@ -128,7 +128,7 @@ export async function keysRotate(args: string[], ctx: CommandContext): Promise<n
     const second = await attempt()
     return second.ok || second.status !== 0 || second.code ? second : "unknown"
   }
-  // A 503 here is the identity service not ready (`rotation_verifier_not_ready`): nothing changed.
+  // A 503 here is the identity service unavailable: nothing changed.
   const writeRefusal = (result: Extract<ApiResult, { ok: false }>): number => {
     if (result.status === 503) {
       writeScreenLocalFailure(

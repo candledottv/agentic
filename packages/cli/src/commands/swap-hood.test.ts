@@ -1828,7 +1828,7 @@ describe("BE-3369 (BE-3361 B3): preview before confirmation, and swap cancel", (
   test("T22: legacy decline where cancel refuses names the refusal and the hold", async () => {
     const f = await fixture({
       preview: "missing",
-      cancel: { status: 503, error: { code: "FEATURE_DISABLED", message: "Cancel is switched off" } },
+      cancel: { status: 409, error: { code: "NOT_CANCELLABLE", message: "A leg was already sent" } },
       prompt: "n",
     })
     expect(await run(noYes(sellArgs()), f.deps)).toBe(5)
@@ -1836,9 +1836,9 @@ describe("BE-3369 (BE-3361 B3): preview before confirmation, and swap cancel", (
     expect(result).toMatchObject({
       walletHeld: true,
       walletHeldUntil: 10_000,
-      cancelRefused: { code: "FEATURE_DISABLED" },
+      cancelRefused: { code: "NOT_CANCELLABLE" },
     })
-    expect(humanText(f.stderr.text)).toContain(humanText("cancel answered FEATURE_DISABLED (Cancel is switched off)."))
+    expect(humanText(f.stderr.text)).toContain(humanText("cancel answered NOT_CANCELLABLE (A leg was already sent)."))
   })
 
   test("T23: a held wallet exits WALLET_BUSY with no prompt and prints the cancel command", async () => {
@@ -2096,14 +2096,6 @@ describe("BE-3369 (BE-3361 B3): preview before confirmation, and swap cancel", (
       const failure = lastJson(f.stdout.text)
       expect(failure.code).toBe("CANCEL_UNAVAILABLE")
       expect(failure.message).toContain("30-minute window")
-    })
-
-    test("FEATURE_DISABLED says to wait for the window", async () => {
-      const f = await fixture({
-        cancel: { status: 503, error: { code: "FEATURE_DISABLED", message: "Cancel is switched off" } },
-      })
-      expect(await run(cancelArgs(["--json"]), f.deps)).toBe(1)
-      expect(lastJson(f.stdout.text).suggestion).toContain("Wait for the operation's 30-minute window")
     })
 
     test("usage: --operation is required, and nothing is sent", async () => {

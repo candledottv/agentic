@@ -278,7 +278,7 @@ describe("keys rotate", () => {
   test("a 503 says the old secret is unchanged; --idempotency-key length is checked", async () => {
     const { fetch } = routes(() =>
       jsonResponse(503, {
-        error: { code: "IDENTITY_UNAVAILABLE", message: "x", reason: "rotation_verifier_not_ready" },
+        error: { code: "IDENTITY_UNAVAILABLE", message: "x" },
       }),
     )
     const stderr = createCapture()

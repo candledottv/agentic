@@ -19,16 +19,11 @@ import { type WalletChain } from "./wallet-import";
 /** A chain slug: `solana`, `hood`, or any registry EVM chain a later release adds (Multi-EVM F5). */
 export type Chain = "solana" | "hood" | (string & {});
 /**
- * The two shipped tiers plus their low-threshold TEST twins (~1/80 economics, same identity and
- * NFT gate; see docs/superpowers/specs/2026-08-04-test-curve-configs-design.md). Test tiers are
- * creatable only where the API's ENABLE_TEST_CURVES flag is on; the server refuses them
- * otherwise, so client code needs no gate of its own.
- *
- * Then the experimental fast curves (Solana, SOL or CNDL): the presets `exp-a`, `exp-b` and
+ * The two shipped tiers, then the experimental fast curves (Solana, SOL or CNDL): the presets `exp-a`, `exp-b` and
  * `exp-c`, and `exp-custom`, which takes the launcher's own V and G in `curve`. Custom curves are
  * permanently available.
  */
-export type LaunchTier = "open" | "exclusive" | "test-open" | "test-exclusive" | "exp-a" | "exp-b" | "exp-c" | "exp-custom";
+export type LaunchTier = "open" | "exclusive" | "exp-a" | "exp-b" | "exp-c" | "exp-custom";
 /**
  * `finalstretch`: pump.fun tokens at 50% or more of their bonding curve, most complete first, at most the 200 most
  * complete (`getFeed` returns all of them; each row carries `progress`); no delta, read the whole list.
@@ -398,8 +393,7 @@ export interface DryRunResult {
         /** `"ok"` when a `bannerUrl` was sent and checked; absent otherwise. */
         banner?: string;
         /**
-         * Present only for an exclusive (or test-exclusive) mode, the modes that run the Believer
-         * check, and then `true`: an ineligible account gets EXCLUSIVE_NOT_ELIGIBLE instead. Absent in
+         * Present only for the exclusive mode, the mode that runs the Believer check, and then `true`: an ineligible account gets EXCLUSIVE_NOT_ELIGIBLE instead. Absent in
          * any other mode, where nothing was checked.
          */
         exclusiveEligible?: boolean;
@@ -4721,8 +4715,7 @@ export declare class CandleClient {
      * written, and any key scope may call it.
      *
      * With `wallet` (a Solana TEE wallet's linked-wallet id, BE-1687), the same preview for that TEE
-     * wallet, by any key bound to it. Off on a deployment until it is enabled
-     * (`AGENT_TEE_CLOSE_EMPTY_ENABLED`): until then it throws LAUNCH_DISABLED.
+     * wallet, by any key bound to it.
      */
     previewCloseEmptyAccounts(req?: PreviewCloseEmptyAccountsRequest): Promise<CloseEmptyAccountsPreview>;
     /**
@@ -4746,8 +4739,7 @@ export declare class CandleClient {
      * `nothing_to_close` without signing. A `recovering` result means a transaction may still land:
      * nothing is sent again, and getCloseEmptyAccountsJob(clientTradeId, { wallet }) reads it until
      * it settles. A TEE wallet's build is signable once: after a lost answer, read the job rather
-     * than calling this again. Off on a deployment until it is enabled
-     * (`AGENT_TEE_CLOSE_EMPTY_ENABLED`): until then it throws LAUNCH_DISABLED.
+     * than calling this again.
      */
     closeEmptyAccounts(req: CloseEmptyAccountsRequest): Promise<CloseEmptyAccountsResult>;
     /**
@@ -5401,8 +5393,6 @@ export declare class CandleClient {
      * headers. Header-capable WebSocket required, so browsers are out of this surface (E14): Bun
      * and Node 22+ use their global WebSocket, Node 18 and 20 fall back to undici's (this
      * package's runtime dependency), and CandleClientOptions.perpsStreamWebSocket overrides both.
-     * Requires the server's risk monitor (`HYPERLIQUID_MONITOR` shadow or on): with it off the
-     * upgrade is refused 503 and the socket closes with that refusal.
      *
      * `onMessage` receives every frame as parsed JSON: `snapshot` on connect (the account line,
      * positions, open orders, the risk report, the monitor block and `ordersSource` "push" or
@@ -5592,7 +5582,7 @@ export declare function __setEvmReceiptWaitForTest(opts: {
     pollMs?: number;
 } | null): void;
 /** This build's own version. Kept in lockstep with package.json by the release-bump CI guard. */
-export declare const SDK_VERSION = "0.6.47";
+export declare const SDK_VERSION = "0.6.48";
 /** Test seam: the once-per-process latch would otherwise weld the suite's first case to the rest. */
 export declare function __resetSdkUpdateNoticeForTest(): void;
 export {};

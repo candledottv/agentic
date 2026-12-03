@@ -1,16 +1,15 @@
 /**
  * BE-2519: the launch fee-wallet flags, mirroring the API's own `parseFeeWallet`
  * (apps/api/src/lib/fee-wallet.ts) so a bad value or a bad multisig pair is refused here, before
- * any request. The server stays the authority (FEE_WALLET_MULTISIG_ENABLED and the on-chain
- * multisig account check are its to make); this is the early refusal in the API's own words.
+ * any request. The server stays the authority (the on-chain multisig account check is its to
+ * make); this is the early refusal in the API's own words.
  */
 import { decodePubkey, encodePubkey, findProgramAddress, isOnCurve } from "./solana-lite"
 
 export const FEE_WALLET_FLAGS = ["--fee-wallet", "--fee-wallet-multisig", "--fee-wallet-multisig-vault-index"]
 
 const SQUADS_V4_PROGRAM_ID = decodePubkey("SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf")
-const UNSUPPORTED =
-  "Fee wallet must be an on-curve Solana wallet or a verified Squads v4 vault when multisig fees are enabled"
+const UNSUPPORTED = "Fee wallet must be an on-curve Solana wallet or a verified Squads v4 vault"
 
 type Flags = Partial<Record<string, string | undefined>>
 
@@ -123,8 +122,8 @@ export function feeWalletLines(
 
 /**
  * BE-2572 (W6): the stderr warning a live Solana launch prints when no fee wallet was given. It is
- * printed before any request, so it cannot know whether this server records the launching wallet
- * (BE-2599, LAUNCH_FEE_WALLET_FROM_LAUNCHER) or leaves the fees on the account wallet: it says both, and
+ * printed before any request, so it cannot know whether this launch records the launching wallet
+ * (BE-2599) or leaves the fees on the account wallet: it says both, and
  * the confirmation names the wallet the server chose. Dry runs and `--check` keep the ordinary info lines.
  */
 export const FEE_WALLET_DEFAULT_WARNING =

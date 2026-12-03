@@ -16,8 +16,7 @@
  *
  * Where the funds may go is Candle's decision, not this command's: from a TEE wallet, only that
  * wallet's own pinned vault, another of the account's wallets the owner linked while signed in
- * or marked trusted, or (BE-2601, where Candle has `TEE_WITHDRAWALS_ENABLED` on) an address on the
- * account's withdrawal allowlist (the bound key must hold `transfer:bound`). `--to` names an
+ * or marked trusted, or (BE-2601) an address on the account's withdrawal allowlist (the bound key must hold `transfer:bound`). `--to` names an
  * allowlisted address by its label, id or address. The confirmation names the destination and
  * which of those it is, so the operator reads what they are approving.
  *

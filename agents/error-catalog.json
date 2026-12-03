@@ -258,13 +258,12 @@
     },
     "availability": {
       "retryable": true,
-      "action": "The capability is switched off or a required leg is absent in this environment. Retry later; escalate if it persists. TEST_FLEET_PRODUCTION_DISABLED is a standing refusal on any deployment that is not staging: do not retry it there. TELEGRAM_NOTIFICATIONS_DISABLED with reason paused clears by itself; with reason disabled it waits on a switch. FEATURE_DISABLED on `candle swap cancel`: the cancel switch is off; the operation's lock lapses at its expiresAt (30 minutes).",
+      "action": "The capability is switched off or a required leg is absent in this environment. Retry later; escalate if it persists. TEST_FLEET_PRODUCTION_DISABLED is a standing refusal on any deployment that is not staging: do not retry it there. TELEGRAM_NOTIFICATIONS_DISABLED with reason paused clears by itself; with reason disabled it waits on a switch.",
       "codes": [
         "LAUNCH_DISABLED",
         "FEE_LEG_MISSING",
         "HOOD_LAUNCH_UNAVAILABLE",
         "CLOSE_LEDGER_UNAVAILABLE",
-        "PERPS_WITHDRAW_DISABLED",
         "TOKEN_EVENTS_DISABLED",
         "TOKEN_CARD_DISABLED",
         "LAUNCH_RULES_DISABLED",
@@ -272,8 +271,7 @@
         "TEST_FLEET_PRODUCTION_DISABLED",
         "ACCOUNTS_UNAVAILABLE",
         "METADATA_EDIT_DISABLED",
-        "TELEGRAM_NOTIFICATIONS_DISABLED",
-        "FEATURE_DISABLED"
+        "TELEGRAM_NOTIFICATIONS_DISABLED"
       ]
     },
     "venue_refused": {

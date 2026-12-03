@@ -208,7 +208,7 @@ var init_api_key_file = __esm(() => {
 });
 
 // src/version.ts
-var CLI_VERSION = "0.13.62";
+var CLI_VERSION = "0.13.63";
 
 // src/client.ts
 function withCliClientSurface(doFetch) {
@@ -10747,7 +10747,7 @@ var init_registry = __esm(() => {
       addressFormat: "solana-base58",
       native: { symbol: "SOL", name: "Solana", decimals: 9 },
       explorer: { url: "https://solscan.io", urlEnv: null, api: "solscan" },
-      rpc: { env: {}, publicUrl: null, fallbackSwitchEnv: null }
+      rpc: { env: {}, publicUrl: null }
     },
     {
       slug: "hood",
@@ -10765,8 +10765,7 @@ var init_registry = __esm(() => {
           feed: "FEED_HOOD_RPC_URL",
           browser: "NEXT_PUBLIC_HOOD_RPC_URL"
         },
-        publicUrl: "https://rpc.mainnet.chain.robinhood.com",
-        fallbackSwitchEnv: "HOOD_RPC_FALLBACK"
+        publicUrl: "https://rpc.mainnet.chain.robinhood.com"
       },
       evm: {
         chainId: 4663,
@@ -10941,7 +10940,6 @@ function validateChainEntries(raw) {
     const rpc = needObject(item, "rpc", path);
     needObject(rpc, "env", `${path}.rpc`);
     needNullableString(rpc, "publicUrl", `${path}.rpc`);
-    needNullableString(rpc, "fallbackSwitchEnv", `${path}.rpc`);
     if (slugs.has(item.slug))
       fail2(path, `has duplicate slug "${item.slug}"`);
     slugs.add(item.slug);
@@ -11035,7 +11033,7 @@ var init_chain_registry = __esm(() => {
 });
 
 // ../mcp/src/version.ts
-var SERVER_VERSION = "0.10.55";
+var SERVER_VERSION = "0.10.56";
 
 // ../mcp/src/client.ts
 function isLoopbackHost2(hostname) {
@@ -13823,12 +13821,10 @@ var init_launch_definition = __esm(() => {
       {
         key: "mode",
         type: "enum",
-        help: "The curve mode: open or exclusive; test-open or test-exclusive need ENABLE_TEST_CURVES; exp-a, exp-b, exp-c and exp-custom are Solana sol/cndl only.",
+        help: "The curve mode: open or exclusive; exp-a, exp-b, exp-c and exp-custom are Solana sol/cndl only.",
         values: [
           "open",
           "exclusive",
-          "test-open",
-          "test-exclusive",
           "exp-a",
           "exp-b",
           "exp-c",
@@ -13929,7 +13925,7 @@ var init_launch_definition = __esm(() => {
       {
         key: "creatorFeeBps",
         type: "integer",
-        help: "Extra creator fee in bps: on Solana exp- modes, 0, 100 or 200 on the curve and pool; on Hood generation 2 (while HOOD_GEN2_LAUNCH_ENABLED is on), a whole number from 0 to the factory's maxCreatorFeeBps, with curve fee + creatorFeeBps + snipeFeeStartBps under 10000.",
+        help: "Extra creator fee in bps: on Solana exp- modes, 0, 100 or 200 on the curve and pool; on Hood generation 2, a whole number from 0 to the factory's maxCreatorFeeBps, with curve fee + creatorFeeBps + snipeFeeStartBps under 10000.",
         wireType: "number | null",
         valuesByChain: {
           solana: [
@@ -14189,7 +14185,7 @@ var init_launch_definition = __esm(() => {
       {
         key: "feeWallet",
         type: "string",
-        help: "The launch fee wallet: on Solana, an on-curve wallet or a Squads v4 vault earning curve and pool fees (defaults to the launching wallet where LAUNCH_FEE_WALLET_FROM_LAUNCHER is on, else the account wallet, except an embedded launch); on Hood generation 2 (while HOOD_GEN2_LAUNCH_ENABLED is on), a non-zero 0x EOA or Safe earning the extra creator fee (send creatorFeeBps above 0 unless it is the creator).",
+        help: "The launch fee wallet: on Solana, an on-curve wallet or a Squads v4 vault earning curve and pool fees (defaults to the launching wallet; an embedded launch earns to its embedded wallet); on Hood generation 2, a non-zero 0x EOA or Safe earning the extra creator fee (send creatorFeeBps above 0 unless it is the creator).",
         surfaces: {
           cli: {
             flag: "--fee-wallet",
@@ -14257,7 +14253,7 @@ var init_launch_definition = __esm(() => {
       {
         key: "buy",
         type: "decimal",
-        help: "An optional first buy in whole quote units; zero or empty means no buy, and the server applies dev-buy ceilings and TEE_LAUNCH_BUYS_ENABLED for TEE buys.",
+        help: "An optional first buy in whole quote units; zero or empty means no buy, and the server applies dev-buy ceilings.",
         default: "0",
         range: {
           min: "0",
@@ -14280,7 +14276,7 @@ var init_launch_definition = __esm(() => {
       {
         key: "launchRules.openDelaySecs",
         type: "duration",
-        help: "Launch rules (Solana where CURVE_LAUNCH_RULES_ENABLED is on; Hood generation 2 where HOOD_GEN2_LAUNCH_ENABLED is on): how long after the launch buys open, at most 7 days (604800 seconds); before then only the launching wallet may buy. The CLI takes a duration (90m, 6h, 2d, or seconds); the request field is whole seconds.",
+        help: "Launch rules (Solana; Hood generation 2): how long after the launch buys open, at most 7 days (604800 seconds); before then only the launching wallet may buy. The CLI takes a duration (90m, 6h, 2d, or seconds); the request field is whole seconds.",
         wireType: "number",
         range: {
           min: "0",
@@ -14439,7 +14435,7 @@ var init_launch_definition = __esm(() => {
       {
         key: "launchRules.snipeFeeStartBps",
         type: "integer",
-        help: "Hood generation 2 only (while HOOD_GEN2_LAUNCH_ENABLED is on): starting sniper fee on buys, 0 to 2500 bps; needs --snipe-fee-decay above 0 when non-zero, and curve fee + creatorFeeBps + snipeFeeStartBps must stay under 10000.",
+        help: "Hood generation 2 only: starting sniper fee on buys, 0 to 2500 bps; needs --snipe-fee-decay above 0 when non-zero, and curve fee + creatorFeeBps + snipeFeeStartBps must stay under 10000.",
         wireType: "number | null",
         range: {
           min: "0",
@@ -14465,7 +14461,7 @@ var init_launch_definition = __esm(() => {
       {
         key: "launchRules.snipeFeeDecaySecs",
         type: "duration",
-        help: "Hood generation 2 only (while HOOD_GEN2_LAUNCH_ENABLED is on): how long the sniper fee decays from snipeFeeStartBps to 0 after the open, 0 to 600 seconds (or a duration such as 2m or 10m); must be above 0 when snipeFeeStartBps is above 0.",
+        help: "Hood generation 2 only: how long the sniper fee decays from snipeFeeStartBps to 0 after the open, 0 to 600 seconds (or a duration such as 2m or 10m); must be above 0 when snipeFeeStartBps is above 0.",
         wireType: "number | null",
         range: {
           min: "0",
@@ -14491,7 +14487,7 @@ var init_launch_definition = __esm(() => {
       {
         key: "snipeExempt",
         type: "string",
-        help: "Hood generation 2 only (while HOOD_GEN2_LAUNCH_ENABLED is on): up to 32 distinct non-zero 0x EVM bundle wallets exempt from the sniper fee. Comma-separated on the CLI; an array on MCP and the SDK.",
+        help: "Hood generation 2 only: up to 32 distinct non-zero 0x EVM bundle wallets exempt from the sniper fee. Comma-separated on the CLI; an array on MCP and the SDK.",
         wireType: "string[]",
         range: {
           min: "0",
@@ -14517,7 +14513,7 @@ var init_launch_definition = __esm(() => {
       {
         key: "teamAllocation.recipient",
         type: "string",
-        help: "Hood generation 2 only (while HOOD_GEN2_LAUNCH_ENABLED is on): the non-zero 0x EVM recipient of the team vesting escrow; takes --team-percent, --team-cliff-days and optional --team-vesting-days.",
+        help: "Hood generation 2 only: the non-zero 0x EVM recipient of the team vesting escrow; takes --team-percent, --team-cliff-days and optional --team-vesting-days.",
         chains: [
           "hood"
         ],
@@ -14541,7 +14537,7 @@ var init_launch_definition = __esm(() => {
       {
         key: "teamAllocation.percent",
         type: "decimal",
-        help: "Hood generation 2 only (while HOOD_GEN2_LAUNCH_ENABLED is on): team supply share above 0 and at most 5%, with at most two decimals; takes --team-recipient and --team-cliff-days.",
+        help: "Hood generation 2 only: team supply share above 0 and at most 5%, with at most two decimals; takes --team-recipient and --team-cliff-days.",
         wireType: "number",
         range: {
           min: "0.01",
@@ -14571,7 +14567,7 @@ var init_launch_definition = __esm(() => {
       {
         key: "teamAllocation.cliffDays",
         type: "integer",
-        help: "Hood generation 2 only (while HOOD_GEN2_LAUNCH_ENABLED is on): whole days before team vesting begins, 30 to 3650; required with --team-recipient and --team-percent.",
+        help: "Hood generation 2 only: whole days before team vesting begins, 30 to 3650; required with --team-recipient and --team-percent.",
         wireType: "number",
         range: {
           min: "30",
@@ -14601,7 +14597,7 @@ var init_launch_definition = __esm(() => {
       {
         key: "teamAllocation.vestingDays",
         type: "integer",
-        help: "Hood generation 2 only (while HOOD_GEN2_LAUNCH_ENABLED is on): whole days of linear team vesting after the cliff, 0 to 3650 (defaults to 0, unlocking at the cliff).",
+        help: "Hood generation 2 only: whole days of linear team vesting after the cliff, 0 to 3650 (defaults to 0, unlocking at the cliff).",
         wireType: "number | null",
         range: {
           min: "0",
@@ -14710,7 +14706,7 @@ function readLaunchCheck(value, input) {
   if (!object2(value) || value.success !== true || !object2(value.key) || !object2(value.switches) || !Array.isArray(value.wallets))
     return fail3("The server returned an invalid launch preflight.");
   const { key, switches } = value;
-  if (typeof key.keyPrefix !== "string" || typeof key.tier !== "string" || !Array.isArray(key.scopes) || !key.scopes.every((s) => typeof s === "string") || typeof key.selfLaunch !== "boolean" || !["allowed", "denied"].includes(String(key.embeddedWalletPermission)) || ["headlessLaunch", "agentTrading", "teeLaunchBuys"].some((k) => typeof switches[k] !== "boolean"))
+  if (typeof key.keyPrefix !== "string" || typeof key.tier !== "string" || !Array.isArray(key.scopes) || !key.scopes.every((s) => typeof s === "string") || typeof key.selfLaunch !== "boolean" || !["allowed", "denied"].includes(String(key.embeddedWalletPermission)) || typeof switches.agentTrading !== "boolean")
     return fail3("The server returned incomplete launch permissions.");
   for (const wallet3 of value.wallets)
     if (!object2(wallet3) || ["id", "address", "chain"].some((k) => typeof wallet3[k] !== "string") || !(wallet3.label === null || typeof wallet3.label === "string") || typeof wallet3.allowLaunch !== "boolean" || typeof wallet3.active !== "boolean")
@@ -14747,7 +14743,7 @@ function readLaunchCheck(value, input) {
     const wallet3 = c === "solana" ? answer.embedded?.solana : answer.embedded?.evm;
     return wallet3 != null && wallet3.delegated !== false;
   });
-  const walletWorks = key.scopes.includes("launch:write") && switches.headlessLaunch === true && ((input.wallet === undefined || embeddedOnly) && key.embeddedWalletPermission === "allowed" && embedded || !embeddedOnly && key.selfLaunch === true && named.some((w) => w.active && w.allowLaunch && (!chain || (w.chain === "evm" ? "hood" : w.chain) === chain)));
+  const walletWorks = key.scopes.includes("launch:write") && ((input.wallet === undefined || embeddedOnly) && key.embeddedWalletPermission === "allowed" && embedded || !embeddedOnly && key.selfLaunch === true && named.some((w) => w.active && w.allowLaunch && (!chain || (w.chain === "evm" ? "hood" : w.chain) === chain)));
   return {
     ...answer,
     check: true,
@@ -32141,11 +32137,6 @@ async function swapCancel(args, ctx) {
   } catch (error) {
     if (error instanceof TradingError && error.code === "MAY_BE_SIGNED")
       return tradingFailure(ctx, new TradingError(error.code, `A leg of ${id} may have been signed. Not released. Do not repeat the trade. Read: ${statusCommand}.`, { exitCode: 3, details: { ...error.details ?? {}, operationId: id } }));
-    if (error instanceof TradingError && error.code === "FEATURE_DISABLED")
-      return tradingFailure(ctx, new TradingError(error.code, error.message, {
-        suggestion: `Wait for the operation's 30-minute window to close. Read: ${statusCommand}`,
-        details: { ...error.details ?? {}, operationId: id }
-      }));
     return tradingFailure(ctx, error);
   }
 }
@@ -80991,7 +80982,7 @@ var registry_default2 = [
     addressFormat: "solana-base58",
     native: { symbol: "SOL", name: "Solana", decimals: 9 },
     explorer: { url: "https://solscan.io", urlEnv: null, api: "solscan" },
-    rpc: { env: {}, publicUrl: null, fallbackSwitchEnv: null }
+    rpc: { env: {}, publicUrl: null }
   },
   {
     slug: "hood",
@@ -81009,8 +81000,7 @@ var registry_default2 = [
         feed: "FEED_HOOD_RPC_URL",
         browser: "NEXT_PUBLIC_HOOD_RPC_URL"
       },
-      publicUrl: "https://rpc.mainnet.chain.robinhood.com",
-      fallbackSwitchEnv: "HOOD_RPC_FALLBACK"
+      publicUrl: "https://rpc.mainnet.chain.robinhood.com"
     },
     evm: {
       chainId: 4663,
@@ -81197,7 +81187,6 @@ function validateChainEntries2(raw2) {
     const rpc = needObject2(item, "rpc", path);
     needObject2(rpc, "env", `${path}.rpc`);
     needNullableString2(rpc, "publicUrl", `${path}.rpc`);
-    needNullableString2(rpc, "fallbackSwitchEnv", `${path}.rpc`);
     if (slugs.has(item.slug))
       fail4(path, `has duplicate slug "${item.slug}"`);
     slugs.add(item.slug);
@@ -82772,12 +82761,10 @@ var LAUNCH_DEFINITION2 = {
     {
       key: "mode",
       type: "enum",
-      help: "The curve mode: open or exclusive; test-open or test-exclusive need ENABLE_TEST_CURVES; exp-a, exp-b, exp-c and exp-custom are Solana sol/cndl only.",
+      help: "The curve mode: open or exclusive; exp-a, exp-b, exp-c and exp-custom are Solana sol/cndl only.",
       values: [
         "open",
         "exclusive",
-        "test-open",
-        "test-exclusive",
         "exp-a",
         "exp-b",
         "exp-c",
@@ -82878,7 +82865,7 @@ var LAUNCH_DEFINITION2 = {
     {
       key: "creatorFeeBps",
       type: "integer",
-      help: "Extra creator fee in bps: on Solana exp- modes, 0, 100 or 200 on the curve and pool; on Hood generation 2 (while HOOD_GEN2_LAUNCH_ENABLED is on), a whole number from 0 to the factory's maxCreatorFeeBps, with curve fee + creatorFeeBps + snipeFeeStartBps under 10000.",
+      help: "Extra creator fee in bps: on Solana exp- modes, 0, 100 or 200 on the curve and pool; on Hood generation 2, a whole number from 0 to the factory's maxCreatorFeeBps, with curve fee + creatorFeeBps + snipeFeeStartBps under 10000.",
       wireType: "number | null",
       valuesByChain: {
         solana: [
@@ -83138,7 +83125,7 @@ var LAUNCH_DEFINITION2 = {
     {
       key: "feeWallet",
       type: "string",
-      help: "The launch fee wallet: on Solana, an on-curve wallet or a Squads v4 vault earning curve and pool fees (defaults to the launching wallet where LAUNCH_FEE_WALLET_FROM_LAUNCHER is on, else the account wallet, except an embedded launch); on Hood generation 2 (while HOOD_GEN2_LAUNCH_ENABLED is on), a non-zero 0x EOA or Safe earning the extra creator fee (send creatorFeeBps above 0 unless it is the creator).",
+      help: "The launch fee wallet: on Solana, an on-curve wallet or a Squads v4 vault earning curve and pool fees (defaults to the launching wallet; an embedded launch earns to its embedded wallet); on Hood generation 2, a non-zero 0x EOA or Safe earning the extra creator fee (send creatorFeeBps above 0 unless it is the creator).",
       surfaces: {
         cli: {
           flag: "--fee-wallet",
@@ -83206,7 +83193,7 @@ var LAUNCH_DEFINITION2 = {
     {
       key: "buy",
       type: "decimal",
-      help: "An optional first buy in whole quote units; zero or empty means no buy, and the server applies dev-buy ceilings and TEE_LAUNCH_BUYS_ENABLED for TEE buys.",
+      help: "An optional first buy in whole quote units; zero or empty means no buy, and the server applies dev-buy ceilings.",
       default: "0",
       range: {
         min: "0",
@@ -83229,7 +83216,7 @@ var LAUNCH_DEFINITION2 = {
     {
       key: "launchRules.openDelaySecs",
       type: "duration",
-      help: "Launch rules (Solana where CURVE_LAUNCH_RULES_ENABLED is on; Hood generation 2 where HOOD_GEN2_LAUNCH_ENABLED is on): how long after the launch buys open, at most 7 days (604800 seconds); before then only the launching wallet may buy. The CLI takes a duration (90m, 6h, 2d, or seconds); the request field is whole seconds.",
+      help: "Launch rules (Solana; Hood generation 2): how long after the launch buys open, at most 7 days (604800 seconds); before then only the launching wallet may buy. The CLI takes a duration (90m, 6h, 2d, or seconds); the request field is whole seconds.",
       wireType: "number",
       range: {
         min: "0",
@@ -83388,7 +83375,7 @@ var LAUNCH_DEFINITION2 = {
     {
       key: "launchRules.snipeFeeStartBps",
       type: "integer",
-      help: "Hood generation 2 only (while HOOD_GEN2_LAUNCH_ENABLED is on): starting sniper fee on buys, 0 to 2500 bps; needs --snipe-fee-decay above 0 when non-zero, and curve fee + creatorFeeBps + snipeFeeStartBps must stay under 10000.",
+      help: "Hood generation 2 only: starting sniper fee on buys, 0 to 2500 bps; needs --snipe-fee-decay above 0 when non-zero, and curve fee + creatorFeeBps + snipeFeeStartBps must stay under 10000.",
       wireType: "number | null",
       range: {
         min: "0",
@@ -83414,7 +83401,7 @@ var LAUNCH_DEFINITION2 = {
     {
       key: "launchRules.snipeFeeDecaySecs",
       type: "duration",
-      help: "Hood generation 2 only (while HOOD_GEN2_LAUNCH_ENABLED is on): how long the sniper fee decays from snipeFeeStartBps to 0 after the open, 0 to 600 seconds (or a duration such as 2m or 10m); must be above 0 when snipeFeeStartBps is above 0.",
+      help: "Hood generation 2 only: how long the sniper fee decays from snipeFeeStartBps to 0 after the open, 0 to 600 seconds (or a duration such as 2m or 10m); must be above 0 when snipeFeeStartBps is above 0.",
       wireType: "number | null",
       range: {
         min: "0",
@@ -83440,7 +83427,7 @@ var LAUNCH_DEFINITION2 = {
     {
       key: "snipeExempt",
       type: "string",
-      help: "Hood generation 2 only (while HOOD_GEN2_LAUNCH_ENABLED is on): up to 32 distinct non-zero 0x EVM bundle wallets exempt from the sniper fee. Comma-separated on the CLI; an array on MCP and the SDK.",
+      help: "Hood generation 2 only: up to 32 distinct non-zero 0x EVM bundle wallets exempt from the sniper fee. Comma-separated on the CLI; an array on MCP and the SDK.",
       wireType: "string[]",
       range: {
         min: "0",
@@ -83466,7 +83453,7 @@ var LAUNCH_DEFINITION2 = {
     {
       key: "teamAllocation.recipient",
       type: "string",
-      help: "Hood generation 2 only (while HOOD_GEN2_LAUNCH_ENABLED is on): the non-zero 0x EVM recipient of the team vesting escrow; takes --team-percent, --team-cliff-days and optional --team-vesting-days.",
+      help: "Hood generation 2 only: the non-zero 0x EVM recipient of the team vesting escrow; takes --team-percent, --team-cliff-days and optional --team-vesting-days.",
       chains: [
         "hood"
       ],
@@ -83490,7 +83477,7 @@ var LAUNCH_DEFINITION2 = {
     {
       key: "teamAllocation.percent",
       type: "decimal",
-      help: "Hood generation 2 only (while HOOD_GEN2_LAUNCH_ENABLED is on): team supply share above 0 and at most 5%, with at most two decimals; takes --team-recipient and --team-cliff-days.",
+      help: "Hood generation 2 only: team supply share above 0 and at most 5%, with at most two decimals; takes --team-recipient and --team-cliff-days.",
       wireType: "number",
       range: {
         min: "0.01",
@@ -83520,7 +83507,7 @@ var LAUNCH_DEFINITION2 = {
     {
       key: "teamAllocation.cliffDays",
       type: "integer",
-      help: "Hood generation 2 only (while HOOD_GEN2_LAUNCH_ENABLED is on): whole days before team vesting begins, 30 to 3650; required with --team-recipient and --team-percent.",
+      help: "Hood generation 2 only: whole days before team vesting begins, 30 to 3650; required with --team-recipient and --team-percent.",
       wireType: "number",
       range: {
         min: "30",
@@ -83550,7 +83537,7 @@ var LAUNCH_DEFINITION2 = {
     {
       key: "teamAllocation.vestingDays",
       type: "integer",
-      help: "Hood generation 2 only (while HOOD_GEN2_LAUNCH_ENABLED is on): whole days of linear team vesting after the cliff, 0 to 3650 (defaults to 0, unlocking at the cliff).",
+      help: "Hood generation 2 only: whole days of linear team vesting after the cliff, 0 to 3650 (defaults to 0, unlocking at the cliff).",
       wireType: "number | null",
       range: {
         min: "0",
@@ -84463,7 +84450,7 @@ var HELP = {
     group: "Trade",
     intro: "Move funds out of the embedded wallet or a TEE wallet",
     summary: "Move funds out of the embedded wallet (Candle signs) or a TEE wallet to your own wallets or its vault, through its bound key",
-    description: "Moves one asset out of the embedded wallet (through Candle's transfer rail, as MCP candle_transfer: --to a plain address, one of the account's own wallets or an owner-approved withdrawal address; transfer:write; Candle signs) or out of a TEE wallet this machine can sign for. From the embedded wallet --client-id names the transfer too (the CLI picks one when it is absent and prints it before it sends): a repeat of a sent transfer replays its answer and sends nothing, a repeat of a transfer that may have landed is refused, and candle transfer status <id> reads it; a failure that is not a definite refusal (no answer, a timeout, a 5xx, TRANSFER_FAILED) exits 3 and names the id, so read it, or check candle activity or the chain, before sending again. For a TEE wallet the bound key must be a Withdraw key (transfer:bound); from that wallet, Candle allows only its own pinned vault or another of the account's wallets you linked while signed in or marked trusted, and, where the server has TEE_WITHDRAWALS_ENABLED on, an address on the account's withdrawal allowlist (named by its label, id or address). To a linked wallet or an approved address only configured raw caps and USD limits apply (unset means unlimited, zero still binds), and the asset must be a base asset; to the vault any token and max are allowed. Candle builds the transaction, this machine approves the relay, Privy signs, Candle broadcasts. The destination and its kind are shown before you confirm. candle transfer status <id> reads a transfer by its id or your --client-id: built, expired, submitted with its signature, unconfirmed (check the chain or candle activity before using a new client id), or failed (kept for 24 hours; older transfers are in candle activity). The asset decides the chain: ETH, USDG or --token is Hood, from a Hood TEE wallet, where this machine checks the one leg moves exactly what you confirmed before it is signed, and ETH max leaves the gas reserve.",
+    description: "Moves one asset out of the embedded wallet (through Candle's transfer rail, as MCP candle_transfer: --to a plain address, one of the account's own wallets or an owner-approved withdrawal address; transfer:write; Candle signs) or out of a TEE wallet this machine can sign for. From the embedded wallet --client-id names the transfer too (the CLI picks one when it is absent and prints it before it sends): a repeat of a sent transfer replays its answer and sends nothing, a repeat of a transfer that may have landed is refused, and candle transfer status <id> reads it; a failure that is not a definite refusal (no answer, a timeout, a 5xx, TRANSFER_FAILED) exits 3 and names the id, so read it, or check candle activity or the chain, before sending again. For a TEE wallet the bound key must be a Withdraw key (transfer:bound); from that wallet, Candle allows only its own pinned vault or another of the account's wallets you linked while signed in or marked trusted, and an address on the account's withdrawal allowlist (named by its label, id or address). To a linked wallet or an approved address only configured raw caps and USD limits apply (unset means unlimited, zero still binds), and the asset must be a base asset; to the vault any token and max are allowed. Candle builds the transaction, this machine approves the relay, Privy signs, Candle broadcasts. The destination and its kind are shown before you confirm. candle transfer status <id> reads a transfer by its id or your --client-id: built, expired, submitted with its signature, unconfirmed (check the chain or candle activity before using a new client id), or failed (kept for 24 hours; older transfers are in candle activity). The asset decides the chain: ETH, USDG or --token is Hood, from a Hood TEE wallet, where this machine checks the one leg moves exactly what you confirmed before it is signed, and ETH max leaves the gas reserve.",
     usage: [
       "candle transfer --to <address|wallet name|allowlist label|vault> --asset <SOL|USDC|CNDL|ETH|USDG>|--mint <mint>|--token <0x...> --amount <decimal|max> [--wallet <tee>] [--client-id <id>] [--yes] [--json]",
       "candle transfer status <transfer id|client id> [--json]"
@@ -84503,7 +84490,7 @@ var HELP = {
   launch: {
     group: "Trade",
     summary: "Create a token on Solana or Hood, with an optional first buy",
-    description: "Creates a token from the wallet you name, with an optional first buy. Embedded launches use /launch/headless on every plan, with the key's embedded-wallet allowance and launch:write; no swap:write is needed. A Solana first buy is a creator bundle, signed by Candle. A Hood first buy is best effort after creation. TEE launches use /launch/self and require Pro or Max, launch:write, a bound key and verified authority; a server with TEE_LAUNCH_BY_SCOPE_ENABLED off also asks for the owner's allowLaunch (deprecated), and with it on a TEE first buy also needs swap:write. TEE buys are on by default; a server turns them off with TEE_LAUNCH_BUYS_ENABLED=0; Solana buys also need AGENT_TRADING_ENABLED and Jito. Existing server gates and ceilings apply. The embedded path previews the launch before confirmation; --dry-run stops at the preview. No buy creates only the token. Local image and banner uploads happen before confirmation and are public and permanent even if the launch is declined; --dry-run checks the files and uploads nothing. Reuse --client-trade-id for recovery. On Solana, --fee-wallet <address> sets the wallet the launch's curve and pool fees earn to, an on-curve wallet by itself or a Squads v4 vault with --fee-wallet-multisig <address> and --fee-wallet-multisig-vault-index <n>; without it the fees earn to the wallet that launches the token where the server has LAUNCH_FEE_WALLET_FROM_LAUNCHER on (an embedded launch already earns to its embedded wallet), otherwise to the account wallet, and the preview, the confirm and --check all say which; a live launch also warns on stderr when it defaults, and --require-fee-wallet refuses the launch without one. On Solana, where the server has CURVE_LAUNCH_RULES_ENABLED on, launch rules are fixed at launch and enforced by the curve program: --open-in delays the open (until then only the launching wallet may buy, up to --dev-buy-max, which defaults to the buy), --max-buy-per-wallet with --cap-window caps what each wallet spends on the curve after the open, and --allowlist <file> with --allowlist-window lets only the listed wallets buy; durations are seconds or 90m, 6h, 2d and amounts are whole quote units, each is checked here before any request, and the preview prints a Launch rules block. On Hood generation 2 (while HOOD_GEN2_LAUNCH_ENABLED is on), the same launch-rule flags apply (allowlist up to 10,000 non-zero 0x EVM addresses) plus --snipe-fee-start-bps (0 to 2500) with --snipe-fee-decay (0 to 600s), --snipe-exempt (up to 32 comma-separated 0x bundle wallets), --fee-wallet (a non-zero 0x EOA or Safe earning the extra creator fee), --creator-fee-bps (whole bps up to the factory's maxCreatorFeeBps, with curve fee + creatorFeeBps + snipeFeeStartBps under 10000), and team vesting (--team-recipient, --team-percent up to 5%, --team-cliff-days 30 to 3650, optional --team-vesting-days 0 to 3650), sent as top-level request fields. Nobody can change the rules after the launch. --check answers first, before any of it: which launch path works on this key and server (embedded allowance, tier, allowLaunch, TEE_LAUNCH_BUYS_ENABLED) in one call, with nothing uploaded, built or sent; name a wallet with --wallet to narrow it, and it exits 1 when no path works. status reads one launch by its mint or clientLaunchId: build, signed, confirmed, trading, bonded, then migrated, with the market's lifecycle and migration fields. --wait follows it until the token is trading, the launch has failed, or ten minutes pass. An embedded Solana launch that Candle could not confirm in time is read on chain over the Solana RPC before anything is reported: finalized without an error prints status landed (exit 0), finalized with an error is LAUNCH_FAILED (exit 1), and anything else is LAUNCH_UNCONFIRMED (exit 3); never launch it again under a new id.",
+    description: "Creates a token from the wallet you name, with an optional first buy. Embedded launches use /launch/headless on every plan, with the key's embedded-wallet allowance and launch:write; no swap:write is needed. A Solana first buy is a creator bundle, signed by Candle. A Hood first buy is best effort after creation. TEE launches use /launch/self and require Pro or Max, launch:write, a bound key and verified authority, and a TEE first buy also needs swap:write. Solana buys also need Jito. Existing server gates and ceilings apply. The embedded path previews the launch before confirmation; --dry-run stops at the preview. No buy creates only the token. Local image and banner uploads happen before confirmation and are public and permanent even if the launch is declined; --dry-run checks the files and uploads nothing. Reuse --client-trade-id for recovery. On Solana, --fee-wallet <address> sets the wallet the launch's curve and pool fees earn to, an on-curve wallet by itself or a Squads v4 vault with --fee-wallet-multisig <address> and --fee-wallet-multisig-vault-index <n>; without it the fees earn to the wallet that launches the token (an embedded launch earns to its embedded wallet), and the preview, the confirm and --check all say which; a live launch also warns on stderr when it defaults, and --require-fee-wallet refuses the launch without one. On Solana, launch rules are fixed at launch and enforced by the curve program: --open-in delays the open (until then only the launching wallet may buy, up to --dev-buy-max, which defaults to the buy), --max-buy-per-wallet with --cap-window caps what each wallet spends on the curve after the open, and --allowlist <file> with --allowlist-window lets only the listed wallets buy; durations are seconds or 90m, 6h, 2d and amounts are whole quote units, each is checked here before any request, and the preview prints a Launch rules block. On Hood generation 2, the same launch-rule flags apply (allowlist up to 10,000 non-zero 0x EVM addresses) plus --snipe-fee-start-bps (0 to 2500) with --snipe-fee-decay (0 to 600s), --snipe-exempt (up to 32 comma-separated 0x bundle wallets), --fee-wallet (a non-zero 0x EOA or Safe earning the extra creator fee), --creator-fee-bps (whole bps up to the factory's maxCreatorFeeBps, with curve fee + creatorFeeBps + snipeFeeStartBps under 10000), and team vesting (--team-recipient, --team-percent up to 5%, --team-cliff-days 30 to 3650, optional --team-vesting-days 0 to 3650), sent as top-level request fields. Nobody can change the rules after the launch. --check answers first, before any of it: which launch path works on this key and server (embedded allowance, tier, allowLaunch) in one call, with nothing uploaded, built or sent; name a wallet with --wallet to narrow it, and it exits 1 when no path works. status reads one launch by its mint or clientLaunchId: build, signed, confirmed, trading, bonded, then migrated, with the market's lifecycle and migration fields. --wait follows it until the token is trading, the launch has failed, or ten minutes pass. An embedded Solana launch that Candle could not confirm in time is read on chain over the Solana RPC before anything is reported: finalized without an error prints status landed (exit 0), finalized with an error is LAUNCH_FAILED (exit 1), and anything else is LAUNCH_UNCONFIRMED (exit 3); never launch it again under a new id.",
     usage: [LAUNCH_USAGE, "candle launch status <mint-or-client-launch-id> [--wait]"],
     rows: [
       {
@@ -85382,11 +85369,11 @@ var HELP = {
       },
       {
         invocation: "allow-launch <label|address|id|prefix*>...",
-        description: "Deprecated: a key's launch:write decides TEE launches where the server has TEE_LAUNCH_BY_SCOPE_ENABLED on. Otherwise lets TEE wallets pay for a launch (candle launch), after a screen of label, address and bound key (owner only; typed confirm)"
+        description: "Deprecated: a key's launch:write decides TEE launches. Saves the stored value after a screen of label, address and bound key (owner only; typed confirm)"
       },
       {
         invocation: "disallow-launch <label|address|id|prefix*>... [--yes]",
-        description: "Deprecated: where the server has TEE_LAUNCH_BY_SCOPE_ENABLED on it saves the value but cannot stop a launch, and exits 1 with the server's message; pause the key (candle keys stop) instead. Otherwise stops TEE wallets paying for a launch; trading is unchanged (owner only)"
+        description: "Deprecated: saves the value but cannot stop a launch, and exits 1 with the server's message; pause the key (candle keys stop) instead (owner only)"
       },
       {
         invocation: "close-empty [--wallet embedded|<tee address|label>] [--keep <mint>]... [--client-trade-id <id>] [--preview] [--yes]",
@@ -102998,7 +102985,7 @@ import { randomUUID as randomUUID9 } from "node:crypto";
 init_solana_lite();
 var FEE_WALLET_FLAGS = ["--fee-wallet", "--fee-wallet-multisig", "--fee-wallet-multisig-vault-index"];
 var SQUADS_V4_PROGRAM_ID = decodePubkey("SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf");
-var UNSUPPORTED = "Fee wallet must be an on-curve Solana wallet or a verified Squads v4 vault when multisig fees are enabled";
+var UNSUPPORTED = "Fee wallet must be an on-curve Solana wallet or a verified Squads v4 vault";
 function feeWalletGiven(flags) {
   return FEE_WALLET_FLAGS.some((flag) => flags[flag] !== undefined);
 }
@@ -103436,13 +103423,7 @@ var checkSchema = exports_external.object({
     selfLaunch: exports_external.boolean(),
     embeddedWalletPermission: exports_external.enum(["allowed", "denied"])
   }),
-  switches: exports_external.object({
-    headlessLaunch: exports_external.boolean(),
-    agentTrading: exports_external.boolean(),
-    teeLaunchBuys: exports_external.boolean(),
-    feeWalletFromLauncher: exports_external.boolean().optional(),
-    teeLaunchByScope: exports_external.boolean().optional()
-  }),
+  switches: exports_external.object({}).passthrough().optional(),
   embedded: exports_external.object({
     solana: exports_external.object({ address: exports_external.string(), delegated: exports_external.boolean().optional() }).nullable().optional(),
     evm: exports_external.object({ address: exports_external.string(), delegated: exports_external.boolean().optional() }).nullable().optional()
@@ -103482,20 +103463,13 @@ function walletLines(answer2, row2, requestedChain) {
     lines.push(`${name2} (${chain2}) cannot launch: it is not a verified-active TEE wallet.`);
   else {
     lines.push(`This key can launch from ${name2} with no first buy.`);
-    if (!answer2.switches.teeLaunchBuys)
-      lines.push(`A first buy from ${name2} is off on this server; launch with no first buy, then buy with candle swap.`);
-    else if (chain2 === "Solana" && !answer2.switches.agentTrading)
-      lines.push(`A first buy from ${name2} is off on this server (AGENT_TRADING_ENABLED off for Solana first buys).`);
-    else
-      lines.push(`A first buy from ${name2} rides the launch (TEE_LAUNCH_BUYS_ENABLED is on).`);
+    lines.push(`A first buy from ${name2} rides the launch.`);
   }
   return lines;
 }
 function gatedOff(answer2) {
   if (!answer2.key.scopes.includes("launch:write"))
     return "this key lacks launch:write, so no launch path works under it.";
-  if (!answer2.switches.headlessLaunch)
-    return "launches are off on this server (HEADLESS_LAUNCH_ENABLED off).";
   return;
 }
 function embeddedLines(answer2, requestedChain) {
@@ -103522,10 +103496,7 @@ function embeddedLines(answer2, requestedChain) {
       continue;
     }
     lines.push(`This key can launch from the ${chainName(chain2)} embedded wallet with no first buy.`);
-    if (chain2 === "solana" && !answer2.switches.agentTrading)
-      lines.push("A Solana first buy from the embedded wallet is off on this server (AGENT_TRADING_ENABLED off).");
-    else
-      lines.push(chain2 === "solana" ? "A Solana first buy can ride the launch as one bundle signed by Candle." : "A Hood first buy can ride the launch best effort after creation.");
+    lines.push(chain2 === "solana" ? "A Solana first buy can ride the launch as one bundle signed by Candle." : "A Hood first buy can ride the launch best effort after creation.");
   }
   return lines;
 }
@@ -103573,11 +103544,9 @@ async function launchCheck2(ctx, key, walletFlag, requestedChain, feeWallet = un
   const lines = [`Launch paths for key ${answer2.key.keyPrefix} (tier ${answer2.key.tier}):`];
   if (requestedChain)
     lines.push(`Requested launch chain: ${chainName(requestedChain)}.`);
-  if (answer2.switches.teeLaunchByScope === true)
-    lines.push("This server lets the key's launch:write decide a TEE launch (TEE_LAUNCH_BY_SCOPE_ENABLED is on); allowLaunch is deprecated, and a first buy also needs swap:write.");
-  const launcherDefault = answer2.switches.feeWalletFromLauncher === true;
+  lines.push("The key's launch:write decides a TEE launch; allowLaunch is deprecated, and a first buy also needs swap:write.");
   if (!requestedChain || requestedChain === "solana")
-    lines.push(...feeWalletLines(feeWallet, undefined, launcherDefault));
+    lines.push(...feeWalletLines(feeWallet, undefined, true));
   if (walletFlag === undefined || embeddedOnly)
     lines.push(...embeddedLines(answer2, requestedChain));
   for (const row2 of shownWallets)
@@ -103595,12 +103564,12 @@ async function launchCheck2(ctx, key, walletFlag, requestedChain, feeWallet = un
     ...requestedChain ? { requestedChain } : {},
     key: answer2.key,
     switches: answer2.switches,
-    ...feeWallet ? { feeWallet: { ...feeWallet, set: true } } : { feeWallet: { default: launcherDefault ? "launching wallet" : "account wallet", set: false } },
+    ...feeWallet ? { feeWallet: { ...feeWallet, set: true } } : { feeWallet: { default: "launching wallet", set: false } },
     ...answer2.embedded ? { embedded: answer2.embedded } : {},
     wallets: shownWallets.map((row2) => ({
       ...row2,
       canLaunch: walletWorks(answer2, row2, requestedChain),
-      canBuy: walletWorks(answer2, row2, requestedChain) && answer2.switches.teeLaunchBuys && (row2.chain !== "solana" || answer2.switches.agentTrading)
+      canBuy: walletWorks(answer2, row2, requestedChain)
     })),
     ...embeddedOnly || walletFlag === undefined ? { embeddedCanLaunch: embeddedWorks(answer2, requestedChain) } : {}
   };
@@ -103745,18 +103714,6 @@ function launchBuy(flags, chain2) {
     throw new TradingError("INVALID_AMOUNT", `--buy is in the launch's quote asset, and ${safeText(quote)} is not one on ${chainName(chain2)}. Nothing was built.`);
   const raw2 = launchBuyRaw(amount, decimals);
   return { raw: raw2, display: `${decimalAmount(raw2, decimals)} ${quote}` };
-}
-var ATOMIC_TEE_REFUSAL = "This is a TEE wallet: agents may only trade it through the trade rail";
-function buyRefusal(error) {
-  if (!(error instanceof TradingError) || error.code !== "VALIDATION_FAILED")
-    return error;
-  const field = error.details?.field;
-  if (field !== "buyAmount" && !(field === "linkedWalletId" && error.message.includes(ATOMIC_TEE_REFUSAL)))
-    return error;
-  return new TradingError("VALIDATION_FAILED", error.message, {
-    suggestion: "Launch without --buy under a new --client-trade-id, then make the first buy with candle swap once the token lands.",
-    details: error.details
-  });
 }
 function curveFlagProblem(flags) {
   const mode = flags["--mode"];
@@ -104075,9 +104032,7 @@ async function launch(args, ctx) {
     if (!await claimOperation(ctx, key, id, "launch"))
       throw new TradingError("OPERATION_ALREADY_STARTED", "This machine already started this launch id; no write was resent.");
     writeFields(ctx.deps, "stderr", [["Operation", id]]);
-    const answer2 = await request(ctx, key, "/api/v1/launch/self/build", solanaSelfBody({ flags, id, wallet: wallet3, buy, imageUrl, bannerUrl, rules })).catch((error) => {
-      throw buyRefusal(error);
-    }).then((answered) => requireHideEcho(flags, answered));
+    const answer2 = await request(ctx, key, "/api/v1/launch/self/build", solanaSelfBody({ flags, id, wallet: wallet3, buy, imageUrl, bannerUrl, rules })).then((answered) => requireHideEcho(flags, answered));
     const built = launchBuildSchema.parse(answer2);
     if (!built.transaction || !/^\d+$/.test(built.maxDebitLamports ?? ""))
       throw new TradingError("INVALID_RESPONSE", "Candle did not return a launch transaction and maximum debit; nothing was signed.");
@@ -104328,9 +104283,7 @@ async function dryRunLaunch(ctx, key, args) {
   const { chain: chain2 } = args;
   const path = "/api/v1/launch/self/dry-run";
   const body = chain2 === "hood" ? hoodBody(args) : solanaSelfBody(args);
-  const answer2 = await request(ctx, key, path, body).catch((error) => {
-    throw buyRefusal(error);
-  }).then((answered) => requireHideEcho(args.flags, answered));
+  const answer2 = await request(ctx, key, path, body).then((answered) => requireHideEcho(args.flags, answered));
   const solanaFeeWallet = chain2 === "solana" ? feeWalletSelection(args.flags) : undefined;
   ctx.deps.stderr.write(`Dry run: nothing was built, signed or recorded, and launch id ${args.id} is unused.
 ${previewLines(answer2, chain2, solanaFeeWallet)}`);
@@ -104408,9 +104361,7 @@ async function atomicLaunch(ctx, key, args) {
   if (!args.retry && !await claimOperation(ctx, key, id, "launch"))
     throw new TradingError("OPERATION_ALREADY_STARTED", "This machine already started this launch id; no write was resent.");
   writeFields(ctx.deps, "stderr", [["Operation", id]]);
-  const answer2 = await request(ctx, key, "/api/v1/launch/self/build", solanaSelfBody(args)).catch((error) => {
-    throw buyRefusal(error);
-  }).then((answered) => requireHideEcho(flags, answered));
+  const answer2 = await request(ctx, key, "/api/v1/launch/self/build", solanaSelfBody(args)).then((answered) => requireHideEcho(flags, answered));
   const built = atomicBuildSchema.parse(answer2);
   const [launchLeg, buyLeg] = built.legs;
   if (built.legs.length !== 2 || launchLeg?.role !== "launch" || buyLeg?.role !== "buy" || built.legs.some((leg, index) => leg.index !== index || leg.signer !== "client" || !leg.unsignedTxBase64))
@@ -104736,9 +104687,7 @@ async function hoodLaunch(ctx, key, args) {
   if (!await claimOperation(ctx, key, id, "launch"))
     throw new TradingError("OPERATION_ALREADY_STARTED", "This machine already started this launch id; no write was resent.");
   writeFields(ctx.deps, "stderr", [["Operation", id]]);
-  const built = await request(ctx, key, "/api/v1/launch/self/build", hoodBody(args)).catch((error) => {
-    throw buyRefusal(error);
-  }).then((answered) => requireHideEcho(args.flags, answered));
+  const built = await request(ctx, key, "/api/v1/launch/self/build", hoodBody(args)).then((answered) => requireHideEcho(args.flags, answered));
   const parsed = sequencedSchema.safeParse(built);
   if (!parsed.success)
     throw new TradingError("SEQUENCED_RAIL_REQUIRED", "A Hood TEE wallet launches one leg at a time, and this Candle deployment did not answer with a sequenced leg. Nothing was signed.");

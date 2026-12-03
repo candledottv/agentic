@@ -1,11 +1,8 @@
 /**
  * `candle wallets allow-launch` and `candle wallets disallow-launch` (BE-850): the owner lets a TEE
- * wallet pay for a launch, or takes that back. Deprecated (BE-2724): a server with
- * TEE_LAUNCH_BY_SCOPE_ENABLED on does not enforce allowLaunch, and the bound key's `launch:write`
- * decides. Such a server says so with `enforced: false` in the preview; the commands go on as before
- * and the stored value is kept for when the server turns the switch off. `candle launch` refuses a TEE wallet until its
- * `allowLaunch` is on, and before these commands the only way to turn it on was to hand-build
- * `PUT /api/v1/agent/wallets/<id>/capabilities`.
+ * wallet pay for a launch, or takes that back. Deprecated (BE-2724): the server does not enforce
+ * allowLaunch, and the bound key's `launch:write` decides. The server says so with `enforced: false`
+ * in the preview; the commands go on as before and the stored value is kept.
  *
  * Both take the device token, the owner's CLI credential: an API key cannot grant a wallet the right
  * to launch, its own included. Neither opens the vault.

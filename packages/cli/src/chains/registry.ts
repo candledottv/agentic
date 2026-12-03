@@ -133,7 +133,6 @@ export function validateChainEntries(raw: unknown): ChainEntry[] {
     const rpc = needObject(item, "rpc", path)
     needObject(rpc, "env", `${path}.rpc`)
     needNullableString(rpc, "publicUrl", `${path}.rpc`)
-    needNullableString(rpc, "fallbackSwitchEnv", `${path}.rpc`)
     if (slugs.has(item.slug as string)) fail(path, `has duplicate slug "${item.slug}"`)
     slugs.add(item.slug as string)
     if (item.family === "evm") {

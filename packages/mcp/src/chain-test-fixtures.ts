@@ -18,7 +18,7 @@ export const TESTEVM_ENTRY = (enabled: boolean): ChainEntry => ({
   addressFormat: "evm-hex20",
   native: { symbol: "TST", name: "Test EVM Token", decimals: 8 },
   explorer: null,
-  rpc: { env: {}, publicUrl: "https://rpc.testevm.example", fallbackSwitchEnv: null },
+  rpc: { env: {}, publicUrl: "https://rpc.testevm.example" },
   evm: {
     chainId: TESTEVM_CHAIN_ID,
     wrappedNative: { symbol: "WTEVM", address: "0x00000000000000000000000000000000000a0001", decimals: 8 },

@@ -2,8 +2,8 @@
  * The two reads that may cost a per-use x402 payment (spec 7.2, 7.4 and 10.1): token forensics past
  * the free rate, and the vamp finder without a key or past a Free account's daily allowance. Each
  * is an ordinary read until the API answers a payable 402; then `paidRequest` pays inside the local
- * spending rules or prints the price and stops (`packages/cli/src/x402/pay.ts`). With the API's
- * `X402_PER_USE` off nothing is ever charged and these behave as plain reads.
+ * spending rules or prints the price and stops (`packages/cli/src/x402/pay.ts`). Without a 402 nothing
+ * is ever charged and these behave as plain reads.
  *
  * A configured API key is sent when there is one: the key's account is credited for the payment and
  * its credits are drawn first (5.1 rule 1, 3.7).

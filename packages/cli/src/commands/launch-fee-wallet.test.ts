@@ -33,7 +33,7 @@ afterEach(async () => {
 })
 
 /** The preflight facts `--check` reads, as launch-check.test.ts serves them. */
-function preflightBody(feeWalletFromLauncher?: boolean) {
+function preflightBody() {
   return {
     success: true,
     key: {
@@ -47,8 +47,9 @@ function preflightBody(feeWalletFromLauncher?: boolean) {
     switches: {
       headlessLaunch: true,
       agentTrading: true,
-      teeLaunchBuys: false,
-      ...(feeWalletFromLauncher !== undefined ? { feeWalletFromLauncher } : {}),
+      teeLaunchBuys: true,
+      teeLaunchByScope: true,
+      feeWalletFromLauncher: true,
     },
     embedded: { solana: { address: WALLET, delegated: true }, evm: null },
     wallets: [{ id: "wallet", address: WALLET, chain: "solana", label: "tee", allowLaunch: true, active: true }],
@@ -59,7 +60,7 @@ function preflightBody(feeWalletFromLauncher?: boolean) {
  * The self-route surface the fee wallet rides: the trading wallets, the dry run (echoing the fee
  * wallet as the API does), a build that records its body, the job read, and the --check preflight.
  */
-async function fixture(server: { feeWalletSource?: string; feeWalletFromLauncher?: boolean } = {}) {
+async function fixture(server: { feeWalletSource?: string } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "candle-fee-wallet-"))
   folders.push(dir)
   const calls: { path: string; body: Record<string, unknown> | undefined }[] = []
@@ -98,7 +99,7 @@ async function fixture(server: { feeWalletSource?: string; feeWalletFromLauncher
     if (path === "/api/v1/launch/self/build") return ok({ success: true, built: true })
     if (path.startsWith("/api/v1/launch/headless/jobs/"))
       return ok({ error: { code: "JOB_NOT_FOUND", message: "not found" } }, 404)
-    if (path === "/api/v1/launch/preflight") return ok(preflightBody(server.feeWalletFromLauncher))
+    if (path === "/api/v1/launch/preflight") return ok(preflightBody())
     throw new Error(`Unexpected ${path}`)
   }) as typeof fetch
   const stdout = createCapture()
@@ -235,36 +236,28 @@ describe("BE-2519: candle launch --fee-wallet", () => {
     expect(await run(["launch", "--check"], defaulted.deps)).toBe(0)
     expect(defaulted.paths()).toEqual(["/api/v1/launch/preflight"])
     expect(humanText(defaulted.stdout.text)).toContain(
-      humanText("Fee wallet: defaults to the account wallet (pass --fee-wallet <address> to change it)."),
+      humanText("Fee wallet: defaults to the launching wallet (pass --fee-wallet <address> to change it)."),
     )
   })
 
-  // BE-2599: a server that records the launching wallet is named as such; an older one keeps the old words.
+  // BE-2599: a server that records the launching wallet is named as such.
   test("the preview and --check name the launching wallet when the server records it", async () => {
     const launcher = await fixture({ feeWalletSource: "launching_wallet" })
     expect(await run([...launchArgs, "--dry-run"], launcher.deps)).toBe(0)
     expect(humanText(launcher.stderr.text)).toContain(
       humanText(`Fee wallet: ${WALLET} (defaults to the launching wallet; pass --fee-wallet <address> to change it)`),
     )
-    const checked = await fixture({ feeWalletFromLauncher: true })
+    const checked = await fixture()
     expect(await run(["launch", "--check"], checked.deps)).toBe(0)
     expect(humanText(checked.stdout.text)).toContain(
       humanText("Fee wallet: defaults to the launching wallet (pass --fee-wallet <address> to change it)."),
     )
-    const json = await fixture({ feeWalletFromLauncher: true })
+    const json = await fixture()
     expect(await run(["launch", "--check", "--json"], json.deps)).toBe(0)
     expect(JSON.parse(json.stdout.text.trimEnd().split("\n").at(-1) ?? "").feeWallet).toEqual({
       default: "launching wallet",
       set: false,
     })
-    // Switch reported off, or absent from an older server: the account-wallet words, as before.
-    for (const feeWalletFromLauncher of [false, undefined]) {
-      const off = await fixture({ feeWalletFromLauncher })
-      expect(await run(["launch", "--check"], off.deps)).toBe(0)
-      expect(humanText(off.stdout.text)).toContain(
-        humanText("Fee wallet: defaults to the account wallet (pass --fee-wallet <address> to change it)."),
-      )
-    }
   })
 
   // BE-2572 (W6): a real warning on a live launch, and the opt-in refusal.

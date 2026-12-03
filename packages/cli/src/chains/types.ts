@@ -25,8 +25,6 @@ export interface ChainRpc {
   env: Partial<Record<RpcRole, string>>
   /** Public node used when no env value is set; null when there is none. */
   publicUrl: string | null
-  /** Env switch that opts the read role into the public fallback (Hood: HOOD_RPC_FALLBACK=on). */
-  fallbackSwitchEnv: string | null
 }
 interface ChainEntryBase {
   slug: ChainSlug

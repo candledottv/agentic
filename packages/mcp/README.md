@@ -102,14 +102,14 @@ rest, and omitted uses `curve_price` when allocations fit, otherwise `legacy`. `
 `discord`. See
 [Custom curves](https://docs.candle.tv/developers/headless-launch#custom-curves-choose-v-and-g-switched-off).
 
-On Solana, where the API has `CURVE_LAUNCH_RULES_ENABLED` on, both launch tools take
+On Solana both launch tools take
 `launchRules`, the request's nested object in seconds and raw units like their other amounts:
 `openDelaySecs`, `maxBuyPerWalletRaw` with `capWindowSecs`, `allowlist` with
 `allowlistWindowSecs`, and `devBuyMaxRaw`. The API checks the bounds and answers
 `LAUNCH_RULES_INVALID` with the field and the reason. See
 [Launch rules](https://docs.candle.tv/developers/headless-launch#launch-rules-solana).
 
-On Hood, where the API has `HOOD_GEN2_LAUNCH_ENABLED` on, `candle_launch_token` and
+On Hood, `candle_launch_token` and
 `candle_launch_and_seed` take the generation 2 options as top-level arguments (never
 `hoodGen2Options`): `launchRules` (with up to 10,000 `0x` allowlist addresses, plus
 `snipeFeeStartBps` 0 to 2500 and `snipeFeeDecaySecs` 0 to 600), `snipeExempt` (0 to 32 `0x`
