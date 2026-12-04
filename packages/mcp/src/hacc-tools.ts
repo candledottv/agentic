@@ -328,7 +328,13 @@ export const haccShapes = {
     pattern: signalPatternEnum.optional().describe("Signal pattern filter"),
     source_kind: z.string().min(1).optional().describe("Source kind filter (e.g. pattern, quant_call)"),
     min_score_1h: z.number().min(0).max(1).optional().describe("Minimum 1h scorer probability (0 to 1)"),
-    limit: z.number().int().min(1).max(HACC_LEDGER_EXPORT_LIMIT_MAX).optional().describe("Maximum rows (1 to 500)"),
+    limit: z
+      .number()
+      .int()
+      .min(1)
+      .max(HACC_LEDGER_EXPORT_LIMIT_MAX)
+      .optional()
+      .describe("Maximum rows (ledger 1 to 500; alpha and launch_marks 1 to 200)"),
     after_at: z.string().min(1).optional().describe("Cursor timestamp from previous ledger export page"),
     after_key: z.string().min(1).optional().describe("Cursor key from previous ledger export page"),
     since: isoTime.optional().describe("Window start (launch_marks; default the last 24 h, at most 90 days)"),

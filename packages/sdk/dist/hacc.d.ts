@@ -88,14 +88,17 @@ export declare const HACC_SCORECARD_ENTRIES: readonly ["e60", "e30", "e120"];
 export type HaccScorecardEntry = (typeof HACC_SCORECARD_ENTRIES)[number];
 export declare const HACC_SCORECARD_MEASURES: readonly ["lift", "avoided_loss"];
 export type HaccScorecardMeasure = (typeof HACC_SCORECARD_MEASURES)[number];
-export declare const HACC_SCORECARD_LIMIT_MAX = 1000;
+/** hacc refuses a customer `limit` above 200 outside its lab routes (ledger export, replays, slices). */
+export declare const HACC_CUSTOMER_ROWS_MAX = 200;
+export declare const HACC_SCORECARD_LIMIT_MAX = 200;
 export declare const HACC_SLICE_WALLET_CAP = 1000;
 export declare const HACC_SLICE_COVERAGE_MAX_DAYS = 90;
-export declare const HACC_GROUPS_LIMIT_MAX = 1000;
+export declare const HACC_GROUPS_LIMIT_MAX = 200;
 export declare const HACC_GROUP_SORTS: readonly ["name", "recent"];
 export type HaccGroupSort = (typeof HACC_GROUP_SORTS)[number];
-export declare const HACC_REGIME_HISTORY_LIMIT_MAX = 2000;
-export declare const HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX = 5000;
+export declare const HACC_REGIME_HISTORY_LIMIT_MAX = 200;
+export declare const HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX = 200;
+export declare const HACC_ALPHA_EXPORT_LIMIT_MAX = 200;
 export type HaccRecord = Record<string, unknown>;
 export interface X402Offer {
     status: 402;

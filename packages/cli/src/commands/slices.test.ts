@@ -198,5 +198,7 @@ describe("candle groups, signals health, score frames and launch marks", () => {
     )
     expect(await labExport(["--launch-marks", "--after-at", "2026-12-01T00:05:00Z"], t.ctx)).toBe(2)
     expect(await labExport(["--launch-marks", "--days", "3"], t.ctx)).toBe(2)
+    expect(await labExport(["--launch-marks", "--limit", "201"], t.ctx)).toBe(2)
+    expect(await labExport(["--alpha", "--limit", "201"], t.ctx)).toBe(2)
   })
 })

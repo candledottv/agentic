@@ -148,14 +148,17 @@ export type HaccScorecardEntry = (typeof HACC_SCORECARD_ENTRIES)[number]
 export const HACC_SCORECARD_MEASURES = ["lift", "avoided_loss"] as const
 export type HaccScorecardMeasure = (typeof HACC_SCORECARD_MEASURES)[number]
 
-export const HACC_SCORECARD_LIMIT_MAX = 1_000
+/** hacc refuses a customer `limit` above 200 outside its lab routes (ledger export, replays, slices). */
+export const HACC_CUSTOMER_ROWS_MAX = 200
+export const HACC_SCORECARD_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX
 export const HACC_SLICE_WALLET_CAP = 1_000
 export const HACC_SLICE_COVERAGE_MAX_DAYS = 90
-export const HACC_GROUPS_LIMIT_MAX = 1_000
+export const HACC_GROUPS_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX
 export const HACC_GROUP_SORTS = ["name", "recent"] as const
 export type HaccGroupSort = (typeof HACC_GROUP_SORTS)[number]
-export const HACC_REGIME_HISTORY_LIMIT_MAX = 2_000
-export const HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX = 5_000
+export const HACC_REGIME_HISTORY_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX
+export const HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX
+export const HACC_ALPHA_EXPORT_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX
 
 export type HaccRecord = Record<string, unknown>
 
@@ -2128,7 +2131,7 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
         assertRangeNumber(params.days, 1, HACC_EXPORT_MAX_DAYS, "INVALID_DAYS", "days", true)
         assertRangeNumber(params.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h")
         assertRangeNumber(params.after_id, 1, Number.MAX_SAFE_INTEGER, "INVALID_AFTER_ID", "after_id", true)
-        assertRangeNumber(params.limit, 1, 100_000, "INVALID_LIMIT", "limit", true)
+        assertRangeNumber(params.limit, 1, HACC_ALPHA_EXPORT_LIMIT_MAX, "INVALID_LIMIT", "limit", true)
         const response = await fetchWithX402(
           "GET",
           `/v1/strategy-lab/alpha-export${buildSearch({

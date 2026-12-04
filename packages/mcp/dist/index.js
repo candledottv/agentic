@@ -101,7 +101,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 
 // src/version.ts
-var SERVER_VERSION = "0.10.60";
+var SERVER_VERSION = "0.10.61";
 
 // src/client.ts
 var DEFAULT_API_URL = "https://api.alpha.candle.tv";
@@ -5544,13 +5544,15 @@ var HACC_SCORECARD_STATUSES = ["proven", "candidate", "failed_confirmation", "un
 var HACC_SCORECARD_HORIZONS = ["15m", "1h", "4h", "24h"];
 var HACC_SCORECARD_ENTRIES = ["e60", "e30", "e120"];
 var HACC_SCORECARD_MEASURES = ["lift", "avoided_loss"];
-var HACC_SCORECARD_LIMIT_MAX = 1000;
+var HACC_CUSTOMER_ROWS_MAX = 200;
+var HACC_SCORECARD_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX;
 var HACC_SLICE_WALLET_CAP = 1000;
 var HACC_SLICE_COVERAGE_MAX_DAYS = 90;
-var HACC_GROUPS_LIMIT_MAX = 1000;
+var HACC_GROUPS_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX;
 var HACC_GROUP_SORTS = ["name", "recent"];
-var HACC_REGIME_HISTORY_LIMIT_MAX = 2000;
-var HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX = 5000;
+var HACC_REGIME_HISTORY_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX;
+var HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX;
+var HACC_ALPHA_EXPORT_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX;
 
 class PaymentRequiredError extends Error {
   status = 402;
@@ -6791,7 +6793,7 @@ function createHaccClient(options) {
         assertRangeNumber(params.days, 1, HACC_EXPORT_MAX_DAYS, "INVALID_DAYS", "days", true);
         assertRangeNumber(params.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
         assertRangeNumber(params.after_id, 1, Number.MAX_SAFE_INTEGER, "INVALID_AFTER_ID", "after_id", true);
-        assertRangeNumber(params.limit, 1, 1e5, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.limit, 1, HACC_ALPHA_EXPORT_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
         const response = await fetchWithX402("GET", `/v1/strategy-lab/alpha-export${buildSearch({
           days: params.days,
           from: params.from,
@@ -7040,7 +7042,7 @@ var haccShapes = {
     pattern: signalPatternEnum.optional().describe("Signal pattern filter"),
     source_kind: z7.string().min(1).optional().describe("Source kind filter (e.g. pattern, quant_call)"),
     min_score_1h: z7.number().min(0).max(1).optional().describe("Minimum 1h scorer probability (0 to 1)"),
-    limit: z7.number().int().min(1).max(HACC_LEDGER_EXPORT_LIMIT_MAX).optional().describe("Maximum rows (1 to 500)"),
+    limit: z7.number().int().min(1).max(HACC_LEDGER_EXPORT_LIMIT_MAX).optional().describe("Maximum rows (ledger 1 to 500; alpha and launch_marks 1 to 200)"),
     after_at: z7.string().min(1).optional().describe("Cursor timestamp from previous ledger export page"),
     after_key: z7.string().min(1).optional().describe("Cursor key from previous ledger export page"),
     since: isoTime.optional().describe("Window start (launch_marks; default the last 24 h, at most 90 days)"),

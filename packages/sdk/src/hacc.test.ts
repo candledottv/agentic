@@ -717,7 +717,12 @@ describe("createHaccClient: signal truth, slices, groups, regime history and lau
     expect(() => client.slices.get(0)).toThrow(HaccValidationError)
     expect(() => client.slices.backtest(1, { from: "a", to: "b", exit: null as never })).toThrow(HaccValidationError)
     expect(() => client.signals.scorecard({ horizon: "2h" as never })).toThrow(HaccValidationError)
-    expect(() => client.signals.scorecard({ limit: 1001 })).toThrow(HaccValidationError)
+    // hacc refuses a customer limit above 200 on these routes, so the client refuses it first.
+    expect(() => client.signals.scorecard({ limit: 201 })).toThrow(HaccValidationError)
+    expect(() => client.groups.list({ limit: 201 })).toThrow(HaccValidationError)
+    expect(() => client.market.regimeHistory({ chain: "solana", limit: 201 })).toThrow(HaccValidationError)
+    await expect(client.lab.launchMarksExport({ limit: 201 })).rejects.toThrow(HaccValidationError)
+    await expect(client.lab.alphaExport({ limit: 201 })).rejects.toThrow(HaccValidationError)
     expect(() => client.groups.list({ sort: "size" as never })).toThrow(HaccValidationError)
     await expect(client.lab.launchMarksExport({ after_at: "2026-12-01T00:00:00Z" })).rejects.toThrow(
       HaccValidationError,

@@ -4,6 +4,7 @@ import { apiRequest } from "../client"
 import { type CommandContext, resolveApiKey } from "../deps"
 import {
   HACC_ALPHA_EXPORT_FORMATS,
+  HACC_ALPHA_EXPORT_LIMIT_MAX,
   HACC_CHAINS,
   HACC_EXPORT_MAX_DAYS,
   HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX,
@@ -346,7 +347,7 @@ export const labEdges = (args: string[], ctx: CommandContext) => report(args, ct
 const EXPORT_USAGE =
   `Usage: candle lab export [--days 1-${HACC_EXPORT_MAX_DAYS}] [--chain ${HACC_CHAINS.join("|")}] ` +
   `[--pattern ${HACC_SIGNAL_PATTERNS.join("|")}] [--source-kind <kind>] [--min-score <0-1>] ` +
-  `[--format ${HACC_ALPHA_EXPORT_FORMATS.join("|")}] [--alpha|--ledger] [--limit 1-${HACC_LEDGER_EXPORT_LIMIT_MAX}] ` +
+  `[--format ${HACC_ALPHA_EXPORT_FORMATS.join("|")}] [--alpha|--ledger] [--limit 1-${HACC_LEDGER_EXPORT_LIMIT_MAX}, alpha 1-${HACC_ALPHA_EXPORT_LIMIT_MAX}] ` +
   "[--after-at <iso>] [--after-key <key>] [--out <path>]\n" +
   `       candle lab export --launch-marks [--since <iso>] [--until <iso>] [--limit 1-${HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX}] ` +
   "[--after-at <iso> --after-mint <mint>] [--out <path>]"
@@ -457,6 +458,7 @@ export async function labExport(args: string[], ctx: CommandContext): Promise<nu
     return usage(ctx, EXPORT_USAGE)
 
   const useAlpha = alphaFlag || (!ledgerFlag && format !== undefined)
+  if (useAlpha && limit !== undefined && limit > HACC_ALPHA_EXPORT_LIMIT_MAX) return usage(ctx, EXPORT_USAGE)
   if (!useAlpha && format !== undefined) {
     return usage(ctx, `--format is only supported with --alpha exports.\n${EXPORT_USAGE}`)
   }

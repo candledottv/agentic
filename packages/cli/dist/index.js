@@ -208,7 +208,7 @@ var init_api_key_file = __esm(() => {
 });
 
 // src/version.ts
-var CLI_VERSION = "0.13.70";
+var CLI_VERSION = "0.13.71";
 
 // src/client.ts
 function withCliClientSurface(doFetch) {
@@ -11040,7 +11040,7 @@ var init_chain_registry = __esm(() => {
 });
 
 // ../mcp/src/version.ts
-var SERVER_VERSION = "0.10.60";
+var SERVER_VERSION = "0.10.61";
 
 // ../mcp/src/client.ts
 function isLoopbackHost2(hostname) {
@@ -12559,7 +12559,7 @@ function createHaccClient(options) {
         assertRangeNumber(params.days, 1, HACC_EXPORT_MAX_DAYS, "INVALID_DAYS", "days", true);
         assertRangeNumber(params.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
         assertRangeNumber(params.after_id, 1, Number.MAX_SAFE_INTEGER, "INVALID_AFTER_ID", "after_id", true);
-        assertRangeNumber(params.limit, 1, 1e5, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.limit, 1, HACC_ALPHA_EXPORT_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
         const response = await fetchWithX402("GET", `/v1/strategy-lab/alpha-export${buildSearch({
           days: params.days,
           from: params.from,
@@ -12674,7 +12674,7 @@ function createHaccClient(options) {
     }
   };
 }
-var HACC_DEFAULT_URL = "https://api.hacc.fun", HACC_CALL_TIMEOUT_MS = 15000, HACC_BATCH_MAX = 50, HACC_SIGNALS_LIMIT_MAX = 200, HACC_LEDGER_EXPORT_LIMIT_MAX = 500, HACC_EXPORT_MAX_DAYS = 90, HACC_CHAINS, HACC_RISK_PATTERNS, HACC_SMART_MONEY_PATTERNS, HACC_SIGNAL_PATTERNS, HACC_CATALOG_PATTERNS, HACC_RISK_SEVERITIES, HACC_STREAM_EXCLUDE_FLAGS, HACC_META_CLUSTER_WINDOWS, HACC_LAUNCH_MARK_OFFSETS, HACC_PAYER_BURST_STATES, HACC_HOOD_VENUES, HACC_LEADERBOARD_WINDOWS, HACC_LEADERBOARD_SORTS, HACC_TRADE_SIGNAL_STATUSES, HACC_TRADE_SIGNAL_SIDES, HACC_ALPHA_EXPORT_FORMATS, HACC_SCORECARD_STATUSES, HACC_SCORECARD_HORIZONS, HACC_SCORECARD_ENTRIES, HACC_SCORECARD_MEASURES, HACC_SCORECARD_LIMIT_MAX = 1000, HACC_SLICE_WALLET_CAP = 1000, HACC_SLICE_COVERAGE_MAX_DAYS = 90, HACC_GROUPS_LIMIT_MAX = 1000, HACC_GROUP_SORTS, HACC_REGIME_HISTORY_LIMIT_MAX = 2000, HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX = 5000, PaymentRequiredError, HaccApiError, HaccValidationError;
+var HACC_DEFAULT_URL = "https://api.hacc.fun", HACC_CALL_TIMEOUT_MS = 15000, HACC_BATCH_MAX = 50, HACC_SIGNALS_LIMIT_MAX = 200, HACC_LEDGER_EXPORT_LIMIT_MAX = 500, HACC_EXPORT_MAX_DAYS = 90, HACC_CHAINS, HACC_RISK_PATTERNS, HACC_SMART_MONEY_PATTERNS, HACC_SIGNAL_PATTERNS, HACC_CATALOG_PATTERNS, HACC_RISK_SEVERITIES, HACC_STREAM_EXCLUDE_FLAGS, HACC_META_CLUSTER_WINDOWS, HACC_LAUNCH_MARK_OFFSETS, HACC_PAYER_BURST_STATES, HACC_HOOD_VENUES, HACC_LEADERBOARD_WINDOWS, HACC_LEADERBOARD_SORTS, HACC_TRADE_SIGNAL_STATUSES, HACC_TRADE_SIGNAL_SIDES, HACC_ALPHA_EXPORT_FORMATS, HACC_SCORECARD_STATUSES, HACC_SCORECARD_HORIZONS, HACC_SCORECARD_ENTRIES, HACC_SCORECARD_MEASURES, HACC_CUSTOMER_ROWS_MAX = 200, HACC_SCORECARD_LIMIT_MAX, HACC_SLICE_WALLET_CAP = 1000, HACC_SLICE_COVERAGE_MAX_DAYS = 90, HACC_GROUPS_LIMIT_MAX, HACC_GROUP_SORTS, HACC_REGIME_HISTORY_LIMIT_MAX, HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX, HACC_ALPHA_EXPORT_LIMIT_MAX, PaymentRequiredError, HaccApiError, HaccValidationError;
 var init_hacc = __esm(() => {
   HACC_CHAINS = ["solana", "hood"];
   HACC_RISK_PATTERNS = [
@@ -12733,7 +12733,12 @@ var init_hacc = __esm(() => {
   HACC_SCORECARD_HORIZONS = ["15m", "1h", "4h", "24h"];
   HACC_SCORECARD_ENTRIES = ["e60", "e30", "e120"];
   HACC_SCORECARD_MEASURES = ["lift", "avoided_loss"];
+  HACC_SCORECARD_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX;
+  HACC_GROUPS_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX;
   HACC_GROUP_SORTS = ["name", "recent"];
+  HACC_REGIME_HISTORY_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX;
+  HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX;
+  HACC_ALPHA_EXPORT_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX;
   PaymentRequiredError = class PaymentRequiredError extends Error {
     status = 402;
     code;
@@ -13300,7 +13305,7 @@ var init_hacc_tools = __esm(() => {
       pattern: signalPatternEnum.optional().describe("Signal pattern filter"),
       source_kind: exports_external.string().min(1).optional().describe("Source kind filter (e.g. pattern, quant_call)"),
       min_score_1h: exports_external.number().min(0).max(1).optional().describe("Minimum 1h scorer probability (0 to 1)"),
-      limit: exports_external.number().int().min(1).max(HACC_LEDGER_EXPORT_LIMIT_MAX).optional().describe("Maximum rows (1 to 500)"),
+      limit: exports_external.number().int().min(1).max(HACC_LEDGER_EXPORT_LIMIT_MAX).optional().describe("Maximum rows (ledger 1 to 500; alpha and launch_marks 1 to 200)"),
       after_at: exports_external.string().min(1).optional().describe("Cursor timestamp from previous ledger export page"),
       after_key: exports_external.string().min(1).optional().describe("Cursor key from previous ledger export page"),
       since: isoTime.optional().describe("Window start (launch_marks; default the last 24 h, at most 90 days)"),
@@ -99182,13 +99187,15 @@ var HACC_SCORECARD_STATUSES2 = ["proven", "candidate", "failed_confirmation", "u
 var HACC_SCORECARD_HORIZONS2 = ["15m", "1h", "4h", "24h"];
 var HACC_SCORECARD_ENTRIES2 = ["e60", "e30", "e120"];
 var HACC_SCORECARD_MEASURES2 = ["lift", "avoided_loss"];
-var HACC_SCORECARD_LIMIT_MAX2 = 1000;
+var HACC_CUSTOMER_ROWS_MAX2 = 200;
+var HACC_SCORECARD_LIMIT_MAX2 = HACC_CUSTOMER_ROWS_MAX2;
 var HACC_SLICE_WALLET_CAP2 = 1000;
 var HACC_SLICE_COVERAGE_MAX_DAYS2 = 90;
-var HACC_GROUPS_LIMIT_MAX2 = 1000;
+var HACC_GROUPS_LIMIT_MAX2 = HACC_CUSTOMER_ROWS_MAX2;
 var HACC_GROUP_SORTS2 = ["name", "recent"];
-var HACC_REGIME_HISTORY_LIMIT_MAX2 = 2000;
-var HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX2 = 5000;
+var HACC_REGIME_HISTORY_LIMIT_MAX2 = HACC_CUSTOMER_ROWS_MAX2;
+var HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX2 = HACC_CUSTOMER_ROWS_MAX2;
+var HACC_ALPHA_EXPORT_LIMIT_MAX2 = HACC_CUSTOMER_ROWS_MAX2;
 
 class PaymentRequiredError2 extends Error {
   status = 402;
@@ -100444,7 +100451,7 @@ function createHaccClient2(options) {
         assertRangeNumber2(params.days, 1, HACC_EXPORT_MAX_DAYS2, "INVALID_DAYS", "days", true);
         assertRangeNumber2(params.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
         assertRangeNumber2(params.after_id, 1, Number.MAX_SAFE_INTEGER, "INVALID_AFTER_ID", "after_id", true);
-        assertRangeNumber2(params.limit, 1, 1e5, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber2(params.limit, 1, HACC_ALPHA_EXPORT_LIMIT_MAX2, "INVALID_LIMIT", "limit", true);
         const response = await fetchWithX402("GET", `/v1/strategy-lab/alpha-export${buildSearch2({
           days: params.days,
           from: params.from,
@@ -103649,7 +103656,7 @@ async function report(args, ctx, kind) {
 }
 var labRunners = (args, ctx) => report(args, ctx, "runners");
 var labEdges = (args, ctx) => report(args, ctx, "edges");
-var EXPORT_USAGE = `Usage: candle lab export [--days 1-${HACC_EXPORT_MAX_DAYS2}] [--chain ${HACC_CHAINS2.join("|")}] ` + `[--pattern ${HACC_SIGNAL_PATTERNS2.join("|")}] [--source-kind <kind>] [--min-score <0-1>] ` + `[--format ${HACC_ALPHA_EXPORT_FORMATS2.join("|")}] [--alpha|--ledger] [--limit 1-${HACC_LEDGER_EXPORT_LIMIT_MAX2}] ` + `[--after-at <iso>] [--after-key <key>] [--out <path>]
+var EXPORT_USAGE = `Usage: candle lab export [--days 1-${HACC_EXPORT_MAX_DAYS2}] [--chain ${HACC_CHAINS2.join("|")}] ` + `[--pattern ${HACC_SIGNAL_PATTERNS2.join("|")}] [--source-kind <kind>] [--min-score <0-1>] ` + `[--format ${HACC_ALPHA_EXPORT_FORMATS2.join("|")}] [--alpha|--ledger] [--limit 1-${HACC_LEDGER_EXPORT_LIMIT_MAX2}, alpha 1-${HACC_ALPHA_EXPORT_LIMIT_MAX2}] ` + `[--after-at <iso>] [--after-key <key>] [--out <path>]
 ` + `       candle lab export --launch-marks [--since <iso>] [--until <iso>] [--limit 1-${HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX2}] ` + "[--after-at <iso> --after-mint <mint>] [--out <path>]";
 async function launchMarksExport(ctx, v) {
   const limit = parseStrictInt(v["--limit"], 1, HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX2);
@@ -103750,6 +103757,8 @@ ${EXPORT_USAGE}`);
   if (parsed.positionals.length > 0 || days === null || chain2 !== undefined && !isHaccChain2(chain2) || pattern !== undefined && !isHaccSignalPattern2(pattern) || minScore === null || format !== undefined && !isHaccAlphaExportFormat2(format) || limit === null)
     return usage5(ctx, EXPORT_USAGE);
   const useAlpha = alphaFlag || !ledgerFlag && format !== undefined;
+  if (useAlpha && limit !== undefined && limit > HACC_ALPHA_EXPORT_LIMIT_MAX2)
+    return usage5(ctx, EXPORT_USAGE);
   if (!useAlpha && format !== undefined) {
     return usage5(ctx, `--format is only supported with --alpha exports.
 ${EXPORT_USAGE}`);
