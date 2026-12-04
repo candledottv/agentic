@@ -1,7 +1,8 @@
 /**
- * `candle signals scorecard|records|record` (BE-3411, hacc north-star CL1): hacc's public
- * scorecard and per-signal measured records, read with this profile's production agent key.
- * Read-only: three GETs to `api.hacc.fun/v1/public/...` and nothing else.
+ * `candle signals scorecard|records|record` (BE-3411, hacc north-star CL1): hacc's scorecard cube
+ * (`/v1/signals/scorecard`), its daily public scorecard (`--daily`) and per-signal measured
+ * records, read with this profile's production agent key. `candle signals health` reads each
+ * pattern's health. Read-only GETs to `api.hacc.fun` and nothing else.
  *
  * Every output carries the fixed line "Measured record, not a forecast." exactly: the last line of
  * a human answer (stdout on success, stderr on a refusal), and `measure` in every `--json` value,
@@ -15,23 +16,34 @@ import {
   HACC_CHAINS,
   HACC_RISK_PATTERNS,
   HACC_RISK_SEVERITIES,
+  HACC_SCORECARD_ENTRIES,
+  HACC_SCORECARD_HORIZONS,
+  HACC_SCORECARD_LIMIT_MAX,
+  HACC_SCORECARD_MEASURES,
+  HACC_SCORECARD_STATUSES,
   HACC_SIGNALS_LIMIT_MAX,
   HACC_STREAM_EXCLUDE_FLAGS,
   HACC_TRADE_SIGNAL_SIDES,
   HACC_TRADE_SIGNAL_STATUSES,
+  type HaccScorecardParams,
   type HaccSignalPattern,
+  type HaccSignalStreamEvent,
   type HaccStreamExcludeFlag,
   isHaccCatalogPattern,
   isHaccChain,
   isHaccRiskPattern,
   isHaccRiskSeverity,
+  isHaccScorecardEntry,
+  isHaccScorecardHorizon,
+  isHaccScorecardMeasure,
+  isHaccScorecardStatus,
   isHaccSignalPattern,
   isHaccStreamExcludeFlag,
   isHaccTradeSignalSide,
   isHaccTradeSignalStatus,
 } from "../hacc"
 import { writeFields, writeTable } from "../human-output"
-import { terminalText, writeUsageFailure } from "../render"
+import { type TableColumn, terminalText, writeUsageFailure } from "../render"
 import {
   createSignalRecordsClient,
   isRecordSource,
@@ -55,7 +67,11 @@ import {
 } from "./hacc-support"
 
 const PRODUCTION_KEY_MESSAGE = "Signal records need a production agent key. Create one with `candle keys create`."
-const SCORECARD_USAGE = "Usage: candle signals scorecard [--date YYYY-MM-DD]"
+const SCORECARD_USAGE =
+  "Usage: candle signals scorecard [--pattern <p>] [--wallet-group <g>] [--age-band <b>] [--mcap-band <b>] " +
+  `[--chain ${HACC_CHAINS.join("|")}] [--horizon ${HACC_SCORECARD_HORIZONS.join("|")}] [--entry ${HACC_SCORECARD_ENTRIES.join("|")}] ` +
+  `[--status ${HACC_SCORECARD_STATUSES.join("|")}] [--measure ${HACC_SCORECARD_MEASURES.join("|")}] ` +
+  `[--limit 1-${HACC_SCORECARD_LIMIT_MAX}] [--offset n]\n       candle signals scorecard --daily [--date YYYY-MM-DD]`
 const RECORDS_USAGE = `Usage: candle signals records [--source ${RECORD_SOURCES.join("|")}] [--before <id>] [--limit 1-${RECORDS_LIMIT_MAX}]`
 const RECORD_USAGE = `Usage: candle signals record <${RECORD_SOURCES.join("|")}> <source-id>`
 const HORIZONS = ["15m", "1h", "4h", "24h"] as const
@@ -141,11 +157,153 @@ function answer(ctx: CommandContext, result: SignalRecordsAnswer, render: (body:
   return 0
 }
 
+const CUBE_FLAGS = {
+  "--pattern": "pattern",
+  "--wallet-group": "wallet_group",
+  "--age-band": "age_band",
+  "--mcap-band": "mcap_band",
+  "--chain": "chain",
+  "--horizon": "horizon",
+  "--entry": "entry",
+  "--status": "status",
+  "--measure": "measure",
+} as const
+
+/** A signed fraction as a percent with its sign, as hacc serves lifts. */
+function lift(value: unknown): string {
+  return percent(value, true)
+}
+
+/** Scorecard cells (the cube's, or one slice's when `bands` is false) as one table. */
+export function scorecardTable(ctx: CommandContext, cells: Row[], bands: boolean): void {
+  const headers = [
+    "Pattern",
+    ...(bands ? ["Group", "Age/Mcap"] : []),
+    "Chain",
+    "Horizon",
+    "Status",
+    "n",
+    "Lift",
+    "95% CI",
+    "q",
+    "Confirm n",
+    "Confirm lift",
+  ]
+  const rows = cells.map((cell) => {
+    const d = object(cell.discovery)
+    const c = object(cell.confirmation)
+    const ci = object(object(d.ci).token)
+    return [
+      text(cell.pattern),
+      ...(bands ? [text(cell.wallet_group), `${text(cell.age_band)}/${text(cell.mcap_band)}`] : []),
+      text(cell.chain),
+      `${text(cell.horizon)} ${text(cell.entry)}`,
+      text(cell.status),
+      text(d.n),
+      lift(d.mean_diff),
+      `${lift(ci.lower)} to ${lift(ci.upper)}`,
+      typeof d.q === "number" ? d.q.toPrecision(2) : "-",
+      text(c.n),
+      lift(c.mean_diff),
+    ]
+  })
+  const drop: Record<string, TableColumn> = {
+    Pattern: { id: true },
+    Group: { priority: 5 },
+    "Age/Mcap": { priority: 4 },
+    Chain: { priority: 6 },
+    Lift: { signed: true },
+    "95% CI": { priority: 2 },
+    q: { priority: 3 },
+    "Confirm n": { priority: 1 },
+    "Confirm lift": { signed: true, priority: 7 },
+  }
+  writeTable(
+    ctx.deps,
+    "stdout",
+    headers,
+    rows,
+    headers.map((h) => drop[h] ?? {}),
+  )
+}
+
+async function signalsCube(parsed: { values: Record<string, string | undefined> }, ctx: CommandContext) {
+  const v = parsed.values
+  const limit = parseStrictInt(v["--limit"], 1, HACC_SCORECARD_LIMIT_MAX)
+  const offset = parseStrictInt(v["--offset"], 0, Number.MAX_SAFE_INTEGER)
+  if (
+    limit === null ||
+    offset === null ||
+    (v["--chain"] !== undefined && !isHaccChain(v["--chain"])) ||
+    (v["--horizon"] !== undefined && !isHaccScorecardHorizon(v["--horizon"])) ||
+    (v["--entry"] !== undefined && !isHaccScorecardEntry(v["--entry"])) ||
+    (v["--status"] !== undefined && !isHaccScorecardStatus(v["--status"])) ||
+    (v["--measure"] !== undefined && !isHaccScorecardMeasure(v["--measure"]))
+  )
+    return usage(ctx, SCORECARD_USAGE)
+  const params: Record<string, string | number> = {}
+  for (const [flag, key] of Object.entries(CUBE_FLAGS)) if (v[flag] !== undefined) params[key] = v[flag] as string
+  if (limit !== undefined) params.limit = limit
+  if (offset !== undefined) params.offset = offset
+  const hacc = await resolveHaccClient(ctx)
+  if (!hacc) return 1
+  let body: Row
+  try {
+    body = await hacc.signals.scorecard(params as HaccScorecardParams)
+  } catch (err) {
+    return handleHaccFailure(ctx, err)
+  }
+  if (ctx.json) {
+    ctx.deps.stdout.write(`${JSON.stringify({ ...body, measure: MEASURE })}\n`)
+    return 0
+  }
+  const run = object(body.run)
+  if (!body.run) {
+    ctx.deps.stdout.write(`${text(body.note ?? "The scorecard cube has not run yet.")}\n`)
+    measureLine(ctx, "stdout")
+    return 0
+  }
+  const discovery = object(run.discovery)
+  const confirmation = object(run.confirmation)
+  writeFields(
+    ctx.deps,
+    "stdout",
+    [
+      ["Round", text(run.round)],
+      ["Computed", text(run.computed_at)],
+      ["Discovery week", `${text(discovery.from)} to ${text(discovery.to)}`],
+      ["Confirmation week", `${text(confirmation.from)} to ${text(confirmation.to)}`],
+      ["Cells", text(run.cells)],
+      ["Trials", text(run.trials)],
+      ...(run.slice_trials !== undefined ? [["Slice trials", text(run.slice_trials)] as [string, string]] : []),
+      ["Raw significant", text(run.raw_significant)],
+      ["Expected false positives", text(run.expected_false_positives)],
+      ["Selected", text(run.selected)],
+      ["Confirmed", text(run.confirmed)],
+    ],
+    "hacc scorecard cube",
+  )
+  ctx.deps.stdout.write("\n")
+  const cells = Array.isArray(body.cells) ? body.cells.map(object) : []
+  if (!cells.length) ctx.deps.stdout.write("No cells matched.\n")
+  else scorecardTable(ctx, cells, true)
+  measureLine(ctx, "stdout")
+  return 0
+}
+
 export async function signalsScorecard(args: string[], ctx: CommandContext): Promise<number> {
-  const parsed = parseArgs(args, { valueFlags: ["--date"] })
+  const parsed = parseArgs(args, {
+    valueFlags: ["--date", "--limit", "--offset", ...Object.keys(CUBE_FLAGS)],
+    booleanFlags: ["--daily"],
+  })
   if ("error" in parsed) return usage(ctx, `${parsed.error}\n${SCORECARD_USAGE}`)
+  if (parsed.positionals.length) return usage(ctx, SCORECARD_USAGE)
   const date = parsed.values["--date"]
-  if (parsed.positionals.length || (date !== undefined && !isScorecardDate(date))) return usage(ctx, SCORECARD_USAGE)
+  const daily = parsed.booleans.has("--daily") || date !== undefined
+  const cubeFlags = ["--limit", "--offset", ...Object.keys(CUBE_FLAGS)].filter((f) => parsed.values[f] !== undefined)
+  if (daily && cubeFlags.length) return usage(ctx, `--daily takes only --date.\n${SCORECARD_USAGE}`)
+  if (!daily) return signalsCube(parsed, ctx)
+  if (date !== undefined && !isScorecardDate(date)) return usage(ctx, SCORECARD_USAGE)
   const hacc = await client(ctx)
   if (!hacc) return 1
   return answer(ctx, await hacc.scorecard(date), (body) => {
@@ -370,7 +528,9 @@ export async function signalsRecord(args: string[], ctx: CommandContext): Promis
 const LIST_USAGE =
   `Usage: candle signals list [--chain ${HACC_CHAINS.join("|")}] [--pattern <pattern>] ` +
   `[--group <name>] [--asset <mint|id>] [--min-score <0-1>] [--exclude-flags ${HACC_STREAM_EXCLUDE_FLAGS.join(",")}] ` +
-  `[--after-id <id>] [--limit 1-${HACC_SIGNALS_LIMIT_MAX}]`
+  `[--after-id <id>] [--since <iso>] [--until <iso>] [--group-by token] [--rank-by wallets_effective] ` +
+  `[--limit 1-${HACC_SIGNALS_LIMIT_MAX}]`
+const HEALTH_USAGE = "Usage: candle signals health"
 const CATALOG_USAGE = `Usage: candle signals catalog [--pattern ${HACC_CATALOG_PATTERNS.join("|")}]`
 const STREAM_USAGE =
   `Usage: candle signals stream [--chain ${HACC_CHAINS.join("|")}] [--pattern <p1,p2>] ` +
@@ -378,7 +538,8 @@ const STREAM_USAGE =
   "[--after-id <id>] [--me] [--max-events <n>] [--transport sse|ws]"
 const RISK_USAGE =
   `Usage: candle signals risk [--chain ${HACC_CHAINS.join("|")}] [--pattern ${HACC_RISK_PATTERNS.join("|")}] ` +
-  `[--asset <mint|id>] [--severity ${HACC_RISK_SEVERITIES.join("|")}] [--after-id <id>] [--limit 1-${HACC_SIGNALS_LIMIT_MAX}]`
+  `[--asset <mint|id>] [--severity ${HACC_RISK_SEVERITIES.join("|")}] [--exclude-flags ${HACC_STREAM_EXCLUDE_FLAGS.join(",")}] ` +
+  `[--after-id <id>] [--limit 1-${HACC_SIGNALS_LIMIT_MAX}]`
 const SCORES_USAGE =
   `Usage: candle signals scores [--chain ${HACC_CHAINS.join("|")}] [--pattern <pattern>] ` +
   `[--min-score <0-1>] [--signal-id <id>] [--model-version <v>] [--since <iso>] [--until <iso>] [--limit 1-${HACC_SIGNALS_LIMIT_MAX}]`
@@ -415,6 +576,10 @@ export async function signalsList(args: string[], ctx: CommandContext): Promise<
       "--min-score",
       "--exclude-flags",
       "--after-id",
+      "--since",
+      "--until",
+      "--group-by",
+      "--rank-by",
       "--limit",
     ],
   })
@@ -425,13 +590,17 @@ export async function signalsList(args: string[], ctx: CommandContext): Promise<
   const minScore = parseStrictFloat(v["--min-score"], 0, 1)
   const excludeFlags = parseExcludeFlagsFlag(v["--exclude-flags"])
   const limit = parseStrictInt(v["--limit"], 1, HACC_SIGNALS_LIMIT_MAX)
+  const rankBy = v["--rank-by"]
+  const groupBy = v["--group-by"] ?? (rankBy !== undefined ? "token" : undefined)
   if (
     parsed.positionals.length > 0 ||
     (chain !== undefined && !isHaccChain(chain)) ||
     (pattern !== undefined && !isHaccSignalPattern(pattern)) ||
     minScore === null ||
     excludeFlags === null ||
-    limit === null
+    limit === null ||
+    (groupBy !== undefined && groupBy !== "token") ||
+    (rankBy !== undefined && rankBy !== "wallets_effective")
   )
     return streamUsage(ctx, LIST_USAGE)
 
@@ -446,10 +615,49 @@ export async function signalsList(args: string[], ctx: CommandContext): Promise<
       ...(minScore !== undefined ? { min_score_1h: minScore } : {}),
       ...(excludeFlags !== undefined ? { exclude_flags: excludeFlags } : {}),
       ...(v["--after-id"] ? { after_id: v["--after-id"] } : {}),
+      ...(v["--since"] ? { since: v["--since"] } : {}),
+      ...(v["--until"] ? { until: v["--until"] } : {}),
+      ...(groupBy === "token" ? { group_by: groupBy } : {}),
+      ...(rankBy === "wallets_effective" ? { rank_by: rankBy } : {}),
       ...(limit !== undefined ? { limit } : {}),
     })
     if (ctx.json) {
       ctx.deps.stdout.write(`${JSON.stringify(body)}\n`)
+    } else if (groupBy === "token") {
+      const tokens = Array.isArray(body.tokens) ? body.tokens.map(haccObject) : []
+      if (tokens.length === 0) ctx.deps.stdout.write("No tokens matched.\n")
+      else
+        writeTable(
+          ctx.deps,
+          "stdout",
+          ["Rank", "Chain", "Symbol", "Address", "Signals", "Wallets", "Effective", "Patterns", "Last signal"],
+          tokens.map((t, i) => [
+            String(i + 1),
+            haccCell(t.chain),
+            haccCell(t.symbol),
+            haccCell(t.address ?? t.asset_id),
+            haccCell(t.signals),
+            haccCell(t.wallets),
+            haccCell(t.wallets_effective),
+            terminalText(
+              Object.entries(haccObject(t.patterns))
+                .map(([pattern, n]) => `${pattern} ${n}`)
+                .join(", ") || "-",
+            ),
+            haccCell(t.last_signal_at),
+          ]),
+          [
+            {},
+            { priority: 3 },
+            { priority: 4 },
+            { id: true },
+            {},
+            { priority: 5 },
+            {},
+            { priority: 1 },
+            { priority: 2 },
+          ],
+        )
     } else {
       const signals = Array.isArray(body.signals) ? body.signals.map(haccObject) : []
       if (signals.length === 0) {
@@ -480,19 +688,21 @@ export async function signalsList(args: string[], ctx: CommandContext): Promise<
 
 export async function signalsRisk(args: string[], ctx: CommandContext): Promise<number> {
   const parsed = parseArgs(args, {
-    valueFlags: ["--chain", "--pattern", "--asset", "--severity", "--after-id", "--limit"],
+    valueFlags: ["--chain", "--pattern", "--asset", "--severity", "--exclude-flags", "--after-id", "--limit"],
   })
   if ("error" in parsed) return streamUsage(ctx, `${parsed.error}\n${RISK_USAGE}`)
   const v = parsed.values
   const chain = v["--chain"]
   const pattern = v["--pattern"]
   const severity = v["--severity"]
+  const excludeFlags = parseExcludeFlagsFlag(v["--exclude-flags"])
   const limit = parseStrictInt(v["--limit"], 1, HACC_SIGNALS_LIMIT_MAX)
   if (
     parsed.positionals.length > 0 ||
     (chain !== undefined && !isHaccChain(chain)) ||
     (pattern !== undefined && !isHaccRiskPattern(pattern)) ||
     (severity !== undefined && !isHaccRiskSeverity(severity)) ||
+    excludeFlags === null ||
     limit === null
   )
     return streamUsage(ctx, RISK_USAGE)
@@ -505,6 +715,7 @@ export async function signalsRisk(args: string[], ctx: CommandContext): Promise<
       ...(pattern !== undefined ? { pattern } : {}),
       ...(v["--asset"] ? { asset: v["--asset"] } : {}),
       ...(severity !== undefined ? { severity } : {}),
+      ...(excludeFlags !== undefined ? { exclude_flags: excludeFlags } : {}),
       ...(v["--after-id"] ? { after_id: v["--after-id"] } : {}),
       ...(limit !== undefined ? { limit } : {}),
     })
@@ -718,14 +929,16 @@ export async function signalsCatalog(args: string[], ctx: CommandContext): Promi
         writeTable(
           ctx.deps,
           "stdout",
-          ["Pattern", "Kind", "Coverage", "Definition"],
+          ["Pattern", "Kind", "Status", "Why", "Coverage", "Definition"],
           entries.map((entry) => [
             haccCell(entry.pattern),
             haccCell(entry.kind),
+            haccCell(entry.status),
+            Array.isArray(entry.status_reasons) ? terminalText(entry.status_reasons.join("; ")) : "-",
             haccCell(entry.coverage),
             haccCell(entry.definition),
           ]),
-          [{}, {}, {}, {}],
+          [{}, {}, {}, {}, {}, {}],
         )
       }
     }
@@ -784,26 +997,102 @@ export async function signalsStream(args: string[], ctx: CommandContext): Promis
       ...(v["--after-id"] ? { after_id: v["--after-id"] } : {}),
       ...(maxEvents !== undefined ? { maxEvents } : {}),
     })) {
-      if (ctx.json) {
-        ctx.deps.stdout.write(`${JSON.stringify(event)}\n`)
-      } else if (event.type === "signal") {
-        const s = event.signal
-        ctx.deps.stdout.write(
-          `[signal] id=${haccCell(event.id ?? s.id)} chain=${haccCell(s.chain)} pattern=${haccCell(s.pattern)} ` +
-            `symbol=${haccCell(s.symbol)} asset=${haccCell(s.asset_address ?? s.mint ?? s.asset_id)} score_1h=${haccCell(s.score_1h)}\n`,
-        )
-      } else if (event.type === "snapshot") {
-        ctx.deps.stdout.write(`[snapshot] count=${event.signals.length}\n`)
-      } else if (event.type === "gap") {
-        ctx.deps.stdout.write(
-          `[gap] from=${haccCell(event.from_id)} to=${haccCell(event.to_id)} dropped=${haccCell(event.dropped)} reason=${haccCell(event.reason)}\n`,
-        )
-      } else if (event.type === "error") {
-        ctx.deps.stderr.write(`[stream-error] ${terminalText(event.message)}\n`)
-      }
+      writeStreamEvent(ctx, event)
     }
     return 0
   } catch (err) {
     return handleHaccFailure(ctx, err)
   }
+}
+
+/** One stream event: a JSON line under --json, else a tagged line (errors on stderr). */
+export function writeStreamEvent(ctx: CommandContext, event: HaccSignalStreamEvent): void {
+  if (ctx.json) {
+    ctx.deps.stdout.write(`${JSON.stringify(event)}\n`)
+  } else if (event.type === "signal") {
+    const s = event.signal
+    ctx.deps.stdout.write(
+      `[signal] id=${haccCell(event.id ?? s.id)} chain=${haccCell(s.chain)} pattern=${haccCell(s.pattern)} ` +
+        `symbol=${haccCell(s.symbol)} asset=${haccCell(s.asset_address ?? s.mint ?? s.asset_id)} score_1h=${haccCell(s.score_1h)}\n`,
+    )
+  } else if (event.type === "score") {
+    ctx.deps.stdout.write(
+      `[score] signal=${haccCell(event.signal_id)} score_1h=${haccCell(event.score_1h)} score_24h=${haccCell(event.score_24h)}\n`,
+    )
+  } else if (event.type === "snapshot") {
+    ctx.deps.stdout.write(`[snapshot] count=${event.signals.length}\n`)
+  } else if (event.type === "gap") {
+    ctx.deps.stdout.write(
+      `[gap] from=${haccCell(event.from_id)} to=${haccCell(event.to_id)} dropped=${haccCell(event.dropped)} reason=${haccCell(event.reason)}\n`,
+    )
+  } else if (event.type === "error") {
+    ctx.deps.stderr.write(`[stream-error] ${terminalText(event.message)}\n`)
+  }
+}
+
+function share(value: unknown): string {
+  return typeof value === "number" && Number.isFinite(value) ? `${(value * 100).toFixed(0)}%` : "-"
+}
+
+export async function signalsHealth(args: string[], ctx: CommandContext): Promise<number> {
+  const parsed = parseArgs(args, {})
+  if ("error" in parsed) return streamUsage(ctx, `${parsed.error}\n${HEALTH_USAGE}`)
+  if (parsed.positionals.length) return streamUsage(ctx, HEALTH_USAGE)
+  const hacc = await resolveHaccClient(ctx)
+  if (!hacc) return 1
+  let body: Row
+  try {
+    body = await hacc.signals.health()
+  } catch (err) {
+    return handleHaccFailure(ctx, err)
+  }
+  if (ctx.json) {
+    ctx.deps.stdout.write(`${JSON.stringify(body)}\n`)
+    return 0
+  }
+  const failures = Array.isArray(body.failures) ? body.failures.map(object) : []
+  const invariants = Array.isArray(body.invariants) ? body.invariants.length : 0
+  writeFields(
+    ctx.deps,
+    "stdout",
+    [
+      ["Healthy", body.ok === true ? "yes" : "no"],
+      ["Computed", text(body.computed_at)],
+      ["Stale", bool(body.stale)],
+      ["Red invariants", `${failures.length} of ${invariants}`],
+    ],
+    "hacc signal health",
+  )
+  if (failures.length) {
+    ctx.deps.stdout.write("\n")
+    writeTable(
+      ctx.deps,
+      "stdout",
+      ["Invariant", "Scope", "Value", "Limit"],
+      failures.map((f) => [text(f.invariant), text(f.scope), haccCell(f.value), haccCell(f.threshold)]),
+      [{}, {}, {}, {}],
+    )
+  }
+  const patterns = Array.isArray(body.patterns) ? body.patterns.map(object) : []
+  if (patterns.length) {
+    ctx.deps.stdout.write("\n")
+    writeTable(
+      ctx.deps,
+      "stdout",
+      ["Pattern", "Chain", "Kind", "Rows 24h", "Mints", "Rows/mint", "Tradeable", "Scored", "Newest s"],
+      patterns.map((r) => [
+        text(r.pattern),
+        text(r.chain),
+        text(r.kind),
+        haccCell(r.rows_24h),
+        haccCell(r.distinct_mints),
+        typeof r.rows_per_mint === "number" ? r.rows_per_mint.toFixed(2) : "-",
+        share(r.tradeable_share),
+        share(r.scored_share),
+        haccCell(r.newest_age_s === null || r.newest_age_s === undefined ? null : Math.round(Number(r.newest_age_s))),
+      ]),
+      Array.from({ length: 9 }, () => ({})),
+    )
+  }
+  return 0
 }

@@ -170,6 +170,7 @@ export const MCP_TOOL_NAMES = [
   "candle_preflight",
   "candle_market_intel",
   "candle_lab_export",
+  "candle_slices",
 ] as const
 
 /**

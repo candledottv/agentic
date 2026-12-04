@@ -8,11 +8,20 @@
  *   (`GET /v1/signals/catalog`), and live streaming over SSE (`GET /v1/signals/events` or
  *   `me: true` -> `GET /v1/me/signals/events`) or WebSocket (`GET /v1/signals/stream` or
  *   `me: true` -> `GET /v1/me/signals/stream`), with server-side filters (`pattern`, `group`,
- *   `asset`, `min_score_1h`, `exclude_flags`), `after_id` cursor resume, and `gap` frames.
+ *   `asset`, `min_score_1h`, `exclude_flags`), `after_id` cursor resume, `gap` frames and
+ *   `score` frames (a score landing on a signal already sent).
+ * - Signal truth: per-signal health (`GET /v1/signals/health`) and the scorecard cube with trial
+ *   counts (`GET /v1/signals/scorecard`).
+ * - Slices: wallet slices from a list or a typed predicate (`POST /v1/slices`, `GET /v1/slices`,
+ *   `GET|DELETE /v1/slices/:id`, `GET /v1/slices/:id/coverage`), a one-call backtest with
+ *   coverage (`POST /v1/slices/:id/backtest`), the slice's scorecard
+ *   (`POST /v1/slices/:id/scorecard`), going live (`POST /v1/slices/:id/live`) and the live
+ *   slice's personal stream; wallet groups (`GET /v1/groups`, `GET /v1/groups/:id`).
  * - Preflight: single (`GET /v1/preflight/:chain/:mint`) and batch (`POST /v1/preflight/batch`,
  *   validated <= 50 items client-side).
  * - Market & Wallet Intel: batch prices, batch token summaries, developer trades, risk reports,
- *   trade fees, funding clusters, market regime (`GET /v1/market/regime`), launch meta-clusters
+ *   trade fees, funding clusters, market regime (`GET /v1/market/regime`) and its history
+ *   (`GET /v1/market/regime/history`), launch meta-clusters
  *   (`GET /v1/launches/meta-clusters`), launch marks (`GET /v1/launches/marks` and
  *   `GET /v1/tokens/:mint/launch-marks`), holder quality (`GET /v1/tokens/:mint/holder-quality`),
  *   leaderboard PnL (`GET /v1/leaderboard/pnl`), and per-token wallet PnL (batch <= 50).
@@ -21,7 +30,8 @@
  *   (`GET /v1/hood/venue-mix`), and payer-burst days (`GET /v1/hood/payer-burst-days`).
  * - Strategy Lab Export: filtered ledger export (`GET /v1/strategy-lab/ledger-export`) and
  *   90-day alpha-mining export (`GET /v1/strategy-lab/alpha-export`, NDJSON or Parquet, with
- *   a streaming line iterator helper).
+ *   a streaming line iterator helper), and launch marks with outcomes
+ *   (`GET /v1/strategy-lab/launch-marks-export`, cursor-paged NDJSON).
  * - x402 overflow hook: optional `onPaymentRequired` callback that receives a parsed `X402Offer`
  *   on HTTP 402 and retries the request once with `X-PAYMENT` (zero secrets handled here; fails
  *   cleanly with typed `PaymentRequiredError` when unhandled).
@@ -126,6 +136,27 @@ export type HaccTradeSignalSide = (typeof HACC_TRADE_SIGNAL_SIDES)[number]
 export const HACC_ALPHA_EXPORT_FORMATS = ["ndjson", "parquet"] as const
 export type HaccAlphaExportFormat = (typeof HACC_ALPHA_EXPORT_FORMATS)[number]
 
+export const HACC_SCORECARD_STATUSES = ["proven", "candidate", "failed_confirmation", "unproven", "untested"] as const
+export type HaccScorecardStatus = (typeof HACC_SCORECARD_STATUSES)[number]
+
+export const HACC_SCORECARD_HORIZONS = ["15m", "1h", "4h", "24h"] as const
+export type HaccScorecardHorizon = (typeof HACC_SCORECARD_HORIZONS)[number]
+
+export const HACC_SCORECARD_ENTRIES = ["e60", "e30", "e120"] as const
+export type HaccScorecardEntry = (typeof HACC_SCORECARD_ENTRIES)[number]
+
+export const HACC_SCORECARD_MEASURES = ["lift", "avoided_loss"] as const
+export type HaccScorecardMeasure = (typeof HACC_SCORECARD_MEASURES)[number]
+
+export const HACC_SCORECARD_LIMIT_MAX = 1_000
+export const HACC_SLICE_WALLET_CAP = 1_000
+export const HACC_SLICE_COVERAGE_MAX_DAYS = 90
+export const HACC_GROUPS_LIMIT_MAX = 1_000
+export const HACC_GROUP_SORTS = ["name", "recent"] as const
+export type HaccGroupSort = (typeof HACC_GROUP_SORTS)[number]
+export const HACC_REGIME_HISTORY_LIMIT_MAX = 2_000
+export const HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX = 5_000
+
 export type HaccRecord = Record<string, unknown>
 
 export interface X402Offer {
@@ -161,13 +192,16 @@ export class HaccApiError extends Error {
   readonly status: number
   readonly code: string
   readonly body: unknown
+  /** The request that failed, as `METHOD /path` without the query, when one was sent. */
+  readonly route?: string
 
-  constructor(message: string, status: number, code: string, body?: unknown) {
+  constructor(message: string, status: number, code: string, body?: unknown, route?: string) {
     super(message)
     this.name = "HaccApiError"
     this.status = status
     this.code = code
     this.body = body
+    if (route !== undefined) this.route = route
   }
 }
 
@@ -241,6 +275,7 @@ export interface HaccSignalsRiskParams {
   pattern?: HaccRiskPattern
   asset?: string
   severity?: HaccRiskSeverity
+  exclude_flags?: HaccStreamExcludeFlag | readonly HaccStreamExcludeFlag[]
   since?: string
   until?: string
   after?: string
@@ -248,6 +283,77 @@ export interface HaccSignalsRiskParams {
   order?: "asc" | "desc"
   limit?: number
   offset?: number
+}
+
+/** Filters on the scorecard cube (`GET /v1/signals/scorecard`). Bands are the ledger's band names or `all`. */
+export interface HaccScorecardParams {
+  pattern?: string
+  wallet_group?: string
+  age_band?: string
+  mcap_band?: string
+  chain?: HaccChain
+  horizon?: HaccScorecardHorizon
+  entry?: HaccScorecardEntry
+  status?: HaccScorecardStatus
+  measure?: HaccScorecardMeasure
+  limit?: number
+  offset?: number
+}
+
+/**
+ * A slice's wallet side: a list of addresses, or `where`, a typed predicate tree over the
+ * point-in-time wallet attributes (`GET /v1/pit/attributes` lists them), for example
+ * `["and", [">=", "win_rate_lb_30d", 0.6], [">=", "round_trips_30d", 20]]`.
+ */
+export type HaccSliceCreateInput = { name: string; chain: HaccChain } & (
+  | { wallets: readonly string[]; where?: never }
+  | { where: unknown; wallets?: never }
+)
+
+export interface HaccSliceBacktestInput {
+  from: string
+  to: string
+  /** Default `{ source: "slice_pattern", pattern: "confluence" }`; a `pattern` entry is gated to the slice. */
+  entry?: HaccRecord
+  exit: HaccRecord
+  sizing?: HaccRecord
+  cost?: { fee_bps_per_side?: number; slippage_bps_per_side?: number }
+}
+
+export interface HaccSliceStreamOptions
+  extends Omit<HaccSignalsStreamOptions, "me" | "group" | "webSocket" | "transport"> {
+  transport?: "sse" | "ws"
+}
+
+export interface HaccGroupsListParams {
+  q?: string
+  sort?: HaccGroupSort
+  limit?: number
+  offset?: number
+}
+
+export interface HaccRegimeHistoryParams {
+  chain?: HaccChain
+  since?: string
+  until?: string
+  limit?: number
+}
+
+export interface HaccLaunchMarksExportPage {
+  schema_version: string | null
+  row_count: number
+  truncated: boolean
+  next_after_at?: string
+  next_after_mint?: string
+  rows: HaccRecord[]
+}
+
+export interface HaccLaunchMarksExportParams {
+  since?: string
+  until?: string
+  limit?: number
+  after_at?: string
+  after_mint?: string
 }
 
 export interface HaccSignalsScoresParams {
@@ -287,6 +393,14 @@ export type HaccSignalStreamEvent =
       to_id?: string | number
       dropped?: number
       reason?: string
+      raw: HaccRecord
+    }
+  | {
+      type: "score"
+      id?: string
+      signal_id?: string | number
+      score_1h: number | null
+      score_24h: number | null
       raw: HaccRecord
     }
   | { type: "ping" | "heartbeat"; id?: string; raw?: unknown }
@@ -457,6 +571,29 @@ export interface HaccClient {
     tradeSignals(params?: HaccTradeSignalsParams): Promise<HaccRecord>
     catalog(params?: HaccSignalsCatalogParams): Promise<HaccRecord>
     stream(opts?: HaccSignalsStreamOptions): AsyncIterable<HaccSignalStreamEvent>
+    /** Each pattern's last-24h health and every invariant on it; `ok` is false while any is red. */
+    health(): Promise<HaccRecord>
+    /** The scorecard cube: per cell, the conservative lift against the matched baseline, with trial counts. */
+    scorecard(params?: HaccScorecardParams): Promise<HaccRecord>
+  }
+  slices: {
+    create(input: HaccSliceCreateInput): Promise<HaccRecord>
+    list(): Promise<HaccRecord>
+    get(id: number, opts?: { at?: string }): Promise<HaccRecord>
+    delete(id: number): Promise<HaccRecord>
+    coverage(id: number, opts?: { from?: string; to?: string }): Promise<HaccRecord>
+    /** Queues the slice's entry rule as a replay (202 `{ job_id, slice_id, poll }`); poll with the lab client. */
+    backtest(id: number, input: HaccSliceBacktestInput): Promise<HaccRecord>
+    /** The slice on the scorecard cube; every read is a counted trial of the cube's round. */
+    scorecard(id: number): Promise<HaccRecord>
+    /** Saves the slice as your user group and follows its members (Candle accounts). */
+    live(id: number, opts?: { group_name?: string }): Promise<HaccRecord>
+    /** The live slice's signals: your personal stream filtered to the slice's group. */
+    stream(id: number, opts?: HaccSliceStreamOptions): AsyncIterable<HaccSignalStreamEvent>
+  }
+  groups: {
+    list(params?: HaccGroupsListParams): Promise<HaccRecord>
+    get(id: number): Promise<HaccRecord>
   }
   preflight: {
     get(chain: HaccChain, mint: string, opts?: HaccPreflightOptions): Promise<HaccRecord>
@@ -470,6 +607,7 @@ export interface HaccClient {
     tradeFee(mint: string, opts?: { chain?: HaccChain }): Promise<HaccRecord>
     clusters(params?: HaccClustersParams): Promise<HaccRecord>
     regime(params?: HaccMarketRegimeParams): Promise<HaccRecord>
+    regimeHistory(params?: HaccRegimeHistoryParams): Promise<HaccRecord>
     metaClusters(params?: HaccMetaClustersParams): Promise<HaccRecord>
     launchMarks(params?: HaccLaunchMarksParams): Promise<HaccRecord>
     tokenLaunchMarks(mint: string): Promise<HaccRecord>
@@ -489,6 +627,12 @@ export interface HaccClient {
     ledgerExport(params?: HaccLedgerExportParams): Promise<HaccRecord>
     alphaExport(params?: HaccAlphaExportParams): Promise<HaccAlphaExportResponse>
     alphaExportLines(params?: Omit<HaccAlphaExportParams, "format">): AsyncIterable<HaccRecord>
+    /**
+     * One page of launch marks with their outcomes, oldest first:
+     * `{ schema_version, rows, row_count, truncated, next_after_at?, next_after_mint? }`.
+     * Pass `next_after_at` and `next_after_mint` back as `after_at` and `after_mint` while `truncated`.
+     */
+    launchMarksExport(params?: HaccLaunchMarksExportParams): Promise<HaccLaunchMarksExportPage>
   }
 }
 
@@ -550,6 +694,26 @@ export function isHaccTradeSignalSide(value: unknown): value is HaccTradeSignalS
 
 export function isHaccAlphaExportFormat(value: unknown): value is HaccAlphaExportFormat {
   return typeof value === "string" && (HACC_ALPHA_EXPORT_FORMATS as readonly string[]).includes(value)
+}
+
+export function isHaccScorecardStatus(value: unknown): value is HaccScorecardStatus {
+  return typeof value === "string" && (HACC_SCORECARD_STATUSES as readonly string[]).includes(value)
+}
+
+export function isHaccScorecardHorizon(value: unknown): value is HaccScorecardHorizon {
+  return typeof value === "string" && (HACC_SCORECARD_HORIZONS as readonly string[]).includes(value)
+}
+
+export function isHaccScorecardEntry(value: unknown): value is HaccScorecardEntry {
+  return typeof value === "string" && (HACC_SCORECARD_ENTRIES as readonly string[]).includes(value)
+}
+
+export function isHaccScorecardMeasure(value: unknown): value is HaccScorecardMeasure {
+  return typeof value === "string" && (HACC_SCORECARD_MEASURES as readonly string[]).includes(value)
+}
+
+export function isHaccGroupSort(value: unknown): value is HaccGroupSort {
+  return typeof value === "string" && (HACC_GROUP_SORTS as readonly string[]).includes(value)
 }
 
 /** Resolves the hacc base URL override from environment variables (CANDLE_HACC_URL first, then HACC_API_URL). */
@@ -653,6 +817,19 @@ function assertStreamPatterns(value: HaccSignalPattern | readonly HaccSignalPatt
   }
 }
 
+function assertId(value: unknown, label: string): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1) {
+    throw new HaccValidationError("INVALID_ID", `${label} must be a positive integer.`)
+  }
+  return value
+}
+
+function assertOneOf<T extends string>(value: T | undefined, allowed: readonly T[], code: string, label: string): void {
+  if (value !== undefined && !allowed.includes(value)) {
+    throw new HaccValidationError(code, `${label} must be one of: ${allowed.join(", ")}.`)
+  }
+}
+
 function assertIsoDay(value: string | undefined, label: string): void {
   if (value === undefined) return
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
@@ -671,6 +848,17 @@ function buildSearch(entries: Record<string, string | number | boolean | readonl
     }
   }
   return search.size ? `?${search}` : ""
+}
+
+type HttpMethod = "GET" | "POST" | "DELETE"
+
+function routeOf(method: HttpMethod, path: string): string {
+  const q = path.indexOf("?")
+  return `${method} ${q === -1 ? path : path.slice(0, q)}`
+}
+
+function formatSeconds(ms: number): string {
+  return `${Number((ms / 1000).toFixed(3))} s`
 }
 
 function tryDecodeBase64Json(raw: string | null): HaccRecord | null {
@@ -797,6 +985,18 @@ export function parseSignalStreamPayload(
       ...(typeof rec.to_id === "string" || typeof rec.to_id === "number" ? { to_id: rec.to_id } : {}),
       ...(typeof rec.dropped === "number" ? { dropped: rec.dropped } : {}),
       ...(typeof rec.reason === "string" ? { reason: rec.reason } : {}),
+      raw: rec,
+    }
+  }
+  if (kind === "score") {
+    const rec = isRecord(parsed) ? parsed : {}
+    const score = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null)
+    return {
+      type: "score",
+      ...(eventId ? { id: eventId } : {}),
+      ...(typeof rec.signal_id === "string" || typeof rec.signal_id === "number" ? { signal_id: rec.signal_id } : {}),
+      score_1h: score(rec.score_1h),
+      score_24h: score(rec.score_24h),
       raw: rec,
     }
   }
@@ -964,7 +1164,7 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
   }
 
   async function fetchWithX402(
-    method: "GET" | "POST",
+    method: HttpMethod,
     path: string,
     opts: {
       accept: string
@@ -1005,12 +1205,25 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
           ...(opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}),
         })
       } catch (err) {
-        if (timedOut) throw new HaccApiError("The hacc request timed out.", 0, "TIMEOUT")
-        if (opts.signal?.aborted) throw new HaccApiError("The hacc request was aborted.", 0, "ABORTED")
+        const route = routeOf(method, path)
+        if (timedOut) {
+          throw new HaccApiError(
+            `hacc ${route} timed out after ${formatSeconds(opts.timeoutMs ?? 0)}.`,
+            0,
+            "TIMEOUT",
+            undefined,
+            route,
+          )
+        }
+        if (opts.signal?.aborted) throw new HaccApiError(`hacc ${route} was aborted.`, 0, "ABORTED", undefined, route)
         throw new HaccApiError(
-          err instanceof Error && err.message ? `Could not reach hacc: ${err.message}` : "Could not reach hacc.",
+          err instanceof Error && err.message
+            ? `Could not reach hacc for ${route}: ${err.message}`
+            : `Could not reach hacc for ${route}.`,
           0,
           "NETWORK_ERROR",
+          undefined,
+          route,
         )
       } finally {
         if (timer !== undefined) clearTimeout(timer)
@@ -1037,7 +1250,8 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
     return response
   }
 
-  async function callJson(method: "GET" | "POST", path: string, body?: unknown): Promise<HaccRecord> {
+  async function callJson(method: HttpMethod, path: string, body?: unknown): Promise<HaccRecord> {
+    const route = routeOf(method, path)
     const response = await fetchWithX402(method, path, {
       accept: "application/json",
       body,
@@ -1051,11 +1265,17 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
           ? received.error
           : isRecord(received) && typeof received.message === "string"
             ? received.message
-            : `hacc request failed (${response.status}).`
-      throw new HaccApiError(message, response.status, code, received)
+            : `hacc ${route} failed (${response.status}).`
+      throw new HaccApiError(message, response.status, code, received, route)
     }
     if (!isRecord(received)) {
-      throw new HaccApiError("hacc returned an unreadable JSON response.", response.status, "BAD_RESPONSE", received)
+      throw new HaccApiError(
+        `hacc ${route} returned an unreadable JSON response.`,
+        response.status,
+        "BAD_RESPONSE",
+        received,
+        route,
+      )
     }
     return received
   }
@@ -1208,8 +1428,8 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
         const message =
           isRecord(received) && typeof received.error === "string"
             ? received.error
-            : `Signal stream failed (${response.status}).`
-        throw new HaccApiError(message, response.status, code, received)
+            : `hacc GET ${path} failed (${response.status}).`
+        throw new HaccApiError(message, response.status, code, received, `GET ${path}`)
       }
 
       if (!response.body) {
@@ -1233,6 +1453,17 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
       }
       return
     }
+  }
+
+  function streamFor(opts: HaccSignalsStreamOptions): AsyncIterable<HaccSignalStreamEvent> {
+    if (opts.chain !== undefined) assertChain(opts.chain)
+    assertStreamPatterns(opts.pattern)
+    const excludeFlags = normalizeExcludeFlags(opts.exclude_flags)
+    assertRangeNumber(opts.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h")
+    assertRangeNumber(opts.maxEvents, 1, Number.MAX_SAFE_INTEGER, "INVALID_MAX_EVENTS", "maxEvents", true)
+    const normalizedOpts: HaccSignalsStreamOptions =
+      excludeFlags !== undefined ? { ...opts, exclude_flags: excludeFlags as readonly HaccStreamExcludeFlag[] } : opts
+    return normalizedOpts.transport === "ws" ? streamWs(normalizedOpts) : streamSse(normalizedOpts)
   }
 
   return {
@@ -1292,6 +1523,7 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
             `severity must be one of: ${HACC_RISK_SEVERITIES.join(", ")}.`,
           )
         }
+        const excludeFlags = normalizeExcludeFlags(params.exclude_flags)
         assertRangeNumber(params.limit, 1, HACC_SIGNALS_LIMIT_MAX, "INVALID_LIMIT", "limit", true)
         assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true)
         return callJson(
@@ -1301,6 +1533,7 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
             pattern: params.pattern,
             asset: params.asset,
             severity: params.severity,
+            exclude_flags: excludeFlags,
             since: params.since,
             until: params.until,
             after: params.after,
@@ -1379,16 +1612,160 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
       },
 
       stream(opts = {}) {
-        if (opts.chain !== undefined) assertChain(opts.chain)
-        assertStreamPatterns(opts.pattern)
-        const excludeFlags = normalizeExcludeFlags(opts.exclude_flags)
-        assertRangeNumber(opts.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h")
-        assertRangeNumber(opts.maxEvents, 1, Number.MAX_SAFE_INTEGER, "INVALID_MAX_EVENTS", "maxEvents", true)
-        const normalizedOpts: HaccSignalsStreamOptions =
-          excludeFlags !== undefined
-            ? { ...opts, exclude_flags: excludeFlags as readonly HaccStreamExcludeFlag[] }
-            : opts
-        return normalizedOpts.transport === "ws" ? streamWs(normalizedOpts) : streamSse(normalizedOpts)
+        return streamFor(opts)
+      },
+
+      health() {
+        return callJson("GET", "/v1/signals/health")
+      },
+
+      scorecard(params = {}) {
+        if (params.chain !== undefined) assertChain(params.chain)
+        assertOneOf(params.horizon, HACC_SCORECARD_HORIZONS, "INVALID_HORIZON", "horizon")
+        assertOneOf(params.entry, HACC_SCORECARD_ENTRIES, "INVALID_ENTRY", "entry")
+        assertOneOf(params.status, HACC_SCORECARD_STATUSES, "INVALID_STATUS", "status")
+        assertOneOf(params.measure, HACC_SCORECARD_MEASURES, "INVALID_MEASURE", "measure")
+        assertRangeNumber(params.limit, 1, HACC_SCORECARD_LIMIT_MAX, "INVALID_LIMIT", "limit", true)
+        assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true)
+        return callJson(
+          "GET",
+          `/v1/signals/scorecard${buildSearch({
+            pattern: params.pattern,
+            wallet_group: params.wallet_group,
+            age_band: params.age_band,
+            mcap_band: params.mcap_band,
+            chain: params.chain,
+            horizon: params.horizon,
+            entry: params.entry,
+            status: params.status,
+            measure: params.measure,
+            limit: params.limit,
+            offset: params.offset,
+          })}`,
+        )
+      },
+    },
+
+    slices: {
+      create(input) {
+        const name = assertNonEmptyString(input?.name, "INVALID_NAME", "name")
+        if (name.length > 80) throw new HaccValidationError("INVALID_NAME", "name must be at most 80 characters.")
+        assertChain(input.chain)
+        const hasWallets = input.wallets !== undefined
+        if (hasWallets === (input.where !== undefined)) {
+          throw new HaccValidationError("INVALID_SLICE", "A slice takes exactly one of wallets or where.")
+        }
+        if (hasWallets) {
+          const wallets = input.wallets ?? []
+          if (!Array.isArray(wallets) || wallets.length === 0 || wallets.length > HACC_SLICE_WALLET_CAP) {
+            throw new HaccValidationError(
+              "INVALID_WALLETS",
+              `wallets must hold 1 to ${HACC_SLICE_WALLET_CAP} addresses.`,
+            )
+          }
+          const list = wallets.map((w, i) => assertNonEmptyString(w, "INVALID_WALLETS", `wallets[${i}]`))
+          return callJson("POST", "/v1/slices", { name, chain: input.chain, wallets: list })
+        }
+        return callJson("POST", "/v1/slices", { name, chain: input.chain, where: input.where })
+      },
+
+      list() {
+        return callJson("GET", "/v1/slices")
+      },
+
+      get(id, opts = {}) {
+        const sliceId = assertId(id, "id")
+        return callJson("GET", `/v1/slices/${sliceId}${buildSearch({ at: opts.at })}`)
+      },
+
+      delete(id) {
+        const sliceId = assertId(id, "id")
+        return callJson("DELETE", `/v1/slices/${sliceId}`)
+      },
+
+      coverage(id, opts = {}) {
+        const sliceId = assertId(id, "id")
+        return callJson("GET", `/v1/slices/${sliceId}/coverage${buildSearch({ from: opts.from, to: opts.to })}`)
+      },
+
+      backtest(id, input) {
+        const sliceId = assertId(id, "id")
+        const from = assertNonEmptyString(input?.from, "INVALID_WINDOW", "from")
+        const to = assertNonEmptyString(input?.to, "INVALID_WINDOW", "to")
+        if (!isRecord(input.exit)) throw new HaccValidationError("INVALID_EXIT", "exit must be an object.")
+        return callJson("POST", `/v1/slices/${sliceId}/backtest`, {
+          from,
+          to,
+          exit: input.exit,
+          ...(input.entry !== undefined ? { entry: input.entry } : {}),
+          ...(input.sizing !== undefined ? { sizing: input.sizing } : {}),
+          ...(input.cost !== undefined ? { cost: input.cost } : {}),
+        })
+      },
+
+      scorecard(id) {
+        const sliceId = assertId(id, "id")
+        return callJson("POST", `/v1/slices/${sliceId}/scorecard`, {})
+      },
+
+      live(id, opts = {}) {
+        const sliceId = assertId(id, "id")
+        const groupName = opts.group_name?.trim()
+        if (opts.group_name !== undefined && (!groupName || groupName.length > 80)) {
+          throw new HaccValidationError("INVALID_NAME", "group_name must be 1 to 80 characters.")
+        }
+        return callJson("POST", `/v1/slices/${sliceId}/live`, groupName ? { group_name: groupName } : {})
+      },
+
+      stream(id, opts = {}) {
+        const sliceId = assertId(id, "id")
+        return (async function* sliceStream() {
+          const got = await callJson("GET", `/v1/slices/${sliceId}`)
+          const slice = isRecord(got.slice) ? got.slice : {}
+          const groupId = slice.group_id
+          if (typeof groupId !== "number") {
+            throw new HaccApiError(
+              `Slice ${sliceId} is not live. Take it live first; its signals then arrive on your personal stream.`,
+              409,
+              "SLICE_NOT_LIVE",
+              got,
+              `GET /v1/slices/${sliceId}`,
+            )
+          }
+          const mine = await callJson("GET", "/v1/me/groups")
+          const groups = Array.isArray(mine.groups) ? mine.groups.filter(isRecord) : []
+          const group = groups.find((g) => Number(g.id) === groupId)
+          if (!group || typeof group.name !== "string") {
+            throw new HaccApiError(
+              `Slice ${sliceId}'s group ${groupId} is not among your groups.`,
+              404,
+              "SLICE_GROUP_NOT_FOUND",
+              mine,
+              "GET /v1/me/groups",
+            )
+          }
+          yield* streamFor({ ...opts, me: true, group: group.name })
+        })()
+      },
+    },
+
+    groups: {
+      list(params = {}) {
+        if (params.q !== undefined && (params.q.length < 1 || params.q.length > 80)) {
+          throw new HaccValidationError("INVALID_QUERY", "q must be 1 to 80 characters.")
+        }
+        assertOneOf(params.sort, HACC_GROUP_SORTS, "INVALID_SORT", "sort")
+        assertRangeNumber(params.limit, 1, HACC_GROUPS_LIMIT_MAX, "INVALID_LIMIT", "limit", true)
+        assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true)
+        return callJson(
+          "GET",
+          `/v1/groups${buildSearch({ q: params.q, sort: params.sort, limit: params.limit, offset: params.offset })}`,
+        )
+      },
+
+      get(id) {
+        const groupId = assertId(id, "id")
+        return callJson("GET", `/v1/groups/${groupId}`)
       },
     },
 
@@ -1501,6 +1878,20 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
       regime(params = {}) {
         if (params.chain !== undefined) assertChain(params.chain)
         return callJson("GET", `/v1/market/regime${buildSearch({ chain: params.chain })}`)
+      },
+
+      regimeHistory(params = {}) {
+        if (params.chain !== undefined) assertChain(params.chain)
+        assertRangeNumber(params.limit, 1, HACC_REGIME_HISTORY_LIMIT_MAX, "INVALID_LIMIT", "limit", true)
+        return callJson(
+          "GET",
+          `/v1/market/regime/history${buildSearch({
+            chain: params.chain,
+            since: params.since,
+            until: params.until,
+            limit: params.limit,
+          })}`,
+        )
       },
 
       metaClusters(params = {}) {
@@ -1767,8 +2158,8 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
           const message =
             isRecord(received) && typeof received.error === "string"
               ? received.error
-              : `Alpha export failed (${response.status}).`
-          throw new HaccApiError(message, response.status, code, received)
+              : `hacc GET /v1/strategy-lab/alpha-export failed (${response.status}).`
+          throw new HaccApiError(message, response.status, code, received, "GET /v1/strategy-lab/alpha-export")
         }
         const contentType =
           response.headers.get("content-type") ??
@@ -1810,6 +2201,57 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
         const res = await this.alphaExport({ ...params, format: "ndjson" })
         for await (const row of res.lines()) {
           yield row
+        }
+      },
+
+      async launchMarksExport(params = {}) {
+        assertRangeNumber(params.limit, 1, HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX, "INVALID_LIMIT", "limit", true)
+        if ((params.after_at === undefined) !== (params.after_mint === undefined)) {
+          throw new HaccValidationError("INVALID_CURSOR", "after_at and after_mint go together.")
+        }
+        const path = `/v1/strategy-lab/launch-marks-export${buildSearch({
+          since: params.since,
+          until: params.until,
+          limit: params.limit,
+          after_at: params.after_at,
+          after_mint: params.after_mint,
+        })}`
+        const route = routeOf("GET", path)
+        const response = await fetchWithX402("GET", path, {
+          accept: "application/x-ndjson, application/json",
+          timeoutMs: callMs,
+        })
+        if (!response.ok) {
+          const received: unknown = await response.json().catch(() => undefined)
+          const code =
+            isRecord(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`
+          const message =
+            isRecord(received) && typeof received.error === "string"
+              ? received.error
+              : `hacc ${route} failed (${response.status}).`
+          throw new HaccApiError(message, response.status, code, received, route)
+        }
+        const rows: HaccRecord[] = []
+        for (const line of (await response.text()).split(/\r?\n/)) {
+          const trimmed = line.trim()
+          if (!trimmed) continue
+          let parsed: unknown
+          try {
+            parsed = JSON.parse(trimmed)
+          } catch {
+            throw new HaccApiError(`hacc ${route} sent a malformed NDJSON row.`, 200, "BAD_RESPONSE", trimmed, route)
+          }
+          if (isRecord(parsed)) rows.push(parsed)
+        }
+        const header = (name: string) => response.headers.get(`x-launch-marks-export-${name}`)
+        const nextAt = header("next-after-at")
+        const nextMint = header("next-after-mint")
+        return {
+          schema_version: header("schema-version"),
+          row_count: rows.length,
+          truncated: header("truncated") === "true",
+          ...(nextAt && nextMint ? { next_after_at: nextAt, next_after_mint: nextMint } : {}),
+          rows,
         }
       },
     },

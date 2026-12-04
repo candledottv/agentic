@@ -311,7 +311,11 @@ describe("BE-2039 strategy lab tools: calls", () => {
     const r = await call("candle_lab_runners")
     if ("invalid" in r) throw new Error("schema refused")
     expect(r.isError).toBe(true)
-    expect(r.body).toEqual({ error: "Could not reach the lab.", code: "NETWORK_ERROR", status: 0 })
+    expect(r.body).toEqual({
+      error: "Could not reach hacc for GET /v1/strategy-lab/runners.",
+      code: "NETWORK_ERROR",
+      status: 0,
+    })
   })
 })
 

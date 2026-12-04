@@ -103,9 +103,10 @@ describe("the help data stays in step with dispatch", () => {
     expect(topic.description).toContain("The lab never trades")
   })
 
-  test("signals help documents measured records, live list/risk/scores/trade-calls/catalog/stream, the fixed line and hacc override", () => {
+  test("signals help documents health, the cube, measured records, live list/risk/scores/trade-calls/catalog/stream, the fixed line and hacc override", () => {
     const topic = HELP.signals as Topic
     expect(documentedSubcommands(topic)).toEqual([
+      "health",
       "scorecard",
       "records",
       "record",

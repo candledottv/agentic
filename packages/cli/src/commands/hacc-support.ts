@@ -40,6 +40,10 @@ export async function resolveHaccClient(ctx: CommandContext): Promise<HaccClient
     )
     return undefined
   }
+  return haccClientFor(ctx, apiKey)
+}
+
+export function haccClientFor(ctx: CommandContext, apiKey: string): HaccClient | undefined {
   try {
     return createHaccClient({
       apiKey,
@@ -85,7 +89,8 @@ export function handleHaccFailure(ctx: CommandContext, err: unknown): number {
     if (ctx.json && err.body !== undefined) {
       ctx.deps.stdout.write(`${JSON.stringify(err.body)}\n`)
     } else {
-      writeLocalFailure(ctx.deps, { code: err.code, message: terminalText(err.message) }, ctx.json)
+      const message = err.route && !err.message.includes(err.route) ? `${err.message} (${err.route})` : err.message
+      writeLocalFailure(ctx.deps, { code: err.code, message: terminalText(message) }, ctx.json)
     }
     return 1
   }

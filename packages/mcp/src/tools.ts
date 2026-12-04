@@ -322,6 +322,7 @@ export const TOOL_NAMES = [
   "candle_preflight",
   "candle_market_intel",
   "candle_lab_export",
+  "candle_slices",
 ] as const
 
 export type ToolName = (typeof TOOL_NAMES)[number]
@@ -349,6 +350,7 @@ export const HACC_TOOL_NAMES = [
   "candle_preflight",
   "candle_market_intel",
   "candle_lab_export",
+  "candle_slices",
 ] as const satisfies readonly (ToolName & HaccToolName)[]
 const isSignalRecordTool = (name: ToolName): name is SignalRecordToolName =>
   (SIGNAL_RECORD_TOOL_NAMES as readonly ToolName[]).includes(name)
@@ -4149,6 +4151,19 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
       annotations: labRead,
     },
     haccTool("candle_lab_export"),
+  )
+
+  register(
+    "candle_slices",
+    {
+      title: HACC_TOOL_TITLES.candle_slices,
+      description: HACC_TOOL_DESCRIPTIONS.candle_slices,
+      inputSchema: haccShapes.candle_slices,
+      // Moves no funds. create, live and delete change the key's slices and follows; a backtest
+      // spends a daily replay and a scorecard read a daily read.
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    },
+    haccTool("candle_slices"),
   )
 }
 

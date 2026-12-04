@@ -102,7 +102,7 @@ describe("candle signals: success carries the fixed line", () => {
   test("scorecard renders hacc's figures as percents and ends with the fixed line; JSON is hacc's body", async () => {
     for (const json of [false, true]) {
       const t = setup({ "/v1/public/scorecard": () => jsonResponse(200, scorecard) }, {}, json)
-      expect(await signalsScorecard([], t.ctx)).toBe(0)
+      expect(await signalsScorecard(["--daily"], t.ctx)).toBe(0)
       expect(t.unmatched).toEqual([])
       const call = t.calls[0]
       expect(new URL(call?.url ?? "").origin).toBe("https://api.hacc.fun")
@@ -190,7 +190,7 @@ describe("candle signals: empty results carry the fixed line", () => {
 
   test("a scorecard with no rows says so and ends with the fixed line", async () => {
     const t = setup({ "/v1/public/scorecard": () => jsonResponse(200, { ...scorecard, rows: [] }) })
-    expect(await signalsScorecard([], t.ctx)).toBe(0)
+    expect(await signalsScorecard(["--daily"], t.ctx)).toBe(0)
     expect(t.stdout.text).toContain("No scorecard rows for this day.")
     expect(lastLine(t.stdout.text)).toBe(MEASURE)
   })
@@ -201,7 +201,7 @@ describe("candle signals: errors carry the fixed line", () => {
     const notFound = { error: "no scorecard yet", measure: MEASURE }
     for (const json of [false, true]) {
       const t = setup({ "/v1/public/scorecard": () => jsonResponse(404, notFound) }, {}, json)
-      expect(await signalsScorecard([], t.ctx)).toBe(1)
+      expect(await signalsScorecard(["--daily"], t.ctx)).toBe(1)
       if (json) {
         expect(JSON.parse(t.stdout.text)).toEqual({
           ok: false,
@@ -250,7 +250,7 @@ describe("candle signals: errors carry the fixed line", () => {
   test("a network failure is NETWORK_ERROR with the fixed line", async () => {
     for (const json of [false, true]) {
       const t = setup({}, {}, json)
-      expect(await signalsScorecard([], t.ctx)).toBe(1)
+      expect(await signalsScorecard(["--daily"], t.ctx)).toBe(1)
       if (json) expect(JSON.parse(t.stdout.text)).toMatchObject({ ok: false, code: "NETWORK_ERROR", measure: MEASURE })
       else expect(lastLine(t.stderr.text)).toBe(MEASURE)
     }
@@ -260,7 +260,7 @@ describe("candle signals: errors carry the fixed line", () => {
     for (const store of [createFakeStore({ api_key: "cndl_test_stagingkey" }), createFakeStore()]) {
       for (const json of [false, true]) {
         const t = setup({}, { store }, json)
-        expect(await signalsScorecard([], t.ctx)).toBe(1)
+        expect(await signalsScorecard(["--daily"], t.ctx)).toBe(1)
         expect(t.calls).toEqual([])
         if (json)
           expect(JSON.parse(t.stdout.text)).toMatchObject({
@@ -284,7 +284,7 @@ describe("candle signals: errors carry the fixed line", () => {
       { "/v1/public/scorecard": () => jsonResponse(200, scorecard) },
       { env: { CANDLE_HACC_URL: "https://hacc.example/" } },
     )
-    expect(await signalsScorecard([], t.ctx)).toBe(0)
+    expect(await signalsScorecard(["--daily"], t.ctx)).toBe(0)
     expect(new URL(t.calls[0]?.url ?? "").origin).toBe("https://hacc.example")
   })
 

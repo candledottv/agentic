@@ -114,6 +114,7 @@ import { setup } from "./commands/setup"
 import { sign, signMessage } from "./commands/sign"
 import {
   signalsCatalog,
+  signalsHealth,
   signalsList,
   signalsRecord,
   signalsRecords,
@@ -123,6 +124,19 @@ import {
   signalsStream,
   signalsTradeCalls,
 } from "./commands/signals"
+import {
+  groupsGet,
+  groupsList,
+  slicesBacktest,
+  slicesCoverage,
+  slicesCreate,
+  slicesDelete,
+  slicesGet,
+  slicesList,
+  slicesLive,
+  slicesScore,
+  slicesStream,
+} from "./commands/slices"
 import { spendLimit, spendMaxPerCall, spendPause, spendResume, spendShow } from "./commands/spend"
 import { stake, stakeAdd, stakeClaim, stakeFinish, stakeRemove } from "./commands/stake"
 import { swap, swapCancel, swapReceipt, swapRecover, swapStatus } from "./commands/swap"
@@ -383,6 +397,7 @@ const COMMANDS: Record<string, CommandRoute> = {
   // BE-3411 + Waves 2 & 3: hacc's public signal records, live tape list/risk/scores/trade-calls/catalog/stream. Read-only.
   signals: {
     subcommands: {
+      health: signalsHealth,
       scorecard: signalsScorecard,
       records: signalsRecords,
       record: signalsRecord,
@@ -394,6 +409,22 @@ const COMMANDS: Record<string, CommandRoute> = {
       stream: signalsStream,
     },
   },
+  // hacc custom wallet slices: list or predicate, coverage, scorecard, backtest, live group and stream.
+  slices: {
+    subcommands: {
+      create: slicesCreate,
+      list: slicesList,
+      get: slicesGet,
+      coverage: slicesCoverage,
+      score: slicesScore,
+      backtest: slicesBacktest,
+      live: slicesLive,
+      stream: slicesStream,
+      delete: slicesDelete,
+    },
+  },
+  // hacc wallet groups. Read-only.
+  groups: { subcommands: { list: groupsList, get: groupsGet } },
   // Wave 2 PR 4: single-call and batch execution & safety preflight on hacc. Read-only.
   preflight: { bare: preflight },
   // Waves 2 & 3: direct hacc market, Hood alpha and wallet intelligence reads. Read-only.
@@ -731,6 +762,20 @@ export const NEVER_GUARDED = new Set([
   // BE-1665: `tui` acts as no identity; the core it starts guards itself.
   "tui",
 ])
+
+/**
+ * hacc commands send no Candle request: hacc names the account from the key itself, so the guard's
+ * account lookup (about 2.5 s) would be their only Candle call. A lab replay and a slice backtest
+ * spend the account's daily replay quota and `slices live` follows wallets on it, so those keep
+ * the check.
+ */
+const HACC_COMMANDS = new Set(["signals", "intel", "preflight", "groups", "slices", "lab"])
+export function haccSkipsAccountCheck(word: string, sub: string | undefined): boolean {
+  if (!HACC_COMMANDS.has(word)) return false
+  if (word === "lab") return sub !== "replay"
+  if (word === "slices") return sub !== "backtest" && sub !== "live"
+  return true
+}
 
 /**
  * BE-2948 (owner confirm 7.1): `--open` and `--no-wait` belong to the browser confirm, for any command that
@@ -1072,7 +1117,9 @@ async function runCommand(argv: string[], deps: Deps): Promise<number> {
   const publicPerpsRead = word === "perps" && ["markets", "market", "book", "candles"].includes(sub ?? "")
   // BE-1665 (A-5): `core mcp` talks to the local core with a harness token and makes no Candle request.
   const coreFace = word === "core" && sub === "mcp"
-  const actsAsIdentity = !publicPerpsRead && !coreFace && (word !== "mcp" || mcpActsAsIdentity(tokens.slice(1)))
+  const haccRead = haccSkipsAccountCheck(word, sub)
+  const actsAsIdentity =
+    !publicPerpsRead && !coreFace && !haccRead && (word !== "mcp" || mcpActsAsIdentity(tokens.slice(1)))
   // BE-1959: `token` is unguarded for its reads, but a token page write (and the private
   // capabilities read) acts as the key's account, so it pays for the same check. BE-2140: so does
   // `token edit`, the creator metadata write.

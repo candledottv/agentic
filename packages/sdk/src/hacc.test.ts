@@ -630,3 +630,196 @@ describe("createHaccClient: Wave 2 + Wave 3 signals, market, Hood alpha and vali
     expect(calls).toBe(0)
   })
 })
+
+describe("createHaccClient: signal truth, slices, groups, regime history and launch-marks export", () => {
+  function recorder(answer: (url: URL, method: string) => Response) {
+    const calls: Array<{ method: string; url: URL; body: unknown }> = []
+    const client = createHaccClient({
+      apiKey: KEY,
+      apiUrl: "https://hacc.example",
+      fetch: asFetch(async (input, init) => {
+        const url = new URL(String(input))
+        const method = init?.method ?? "GET"
+        calls.push({ method, url, body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined })
+        return answer(url, method)
+      }),
+    })
+    return { client, calls }
+  }
+
+  test("each operation sends the contract's method, path, query and body", async () => {
+    const { client, calls } = recorder((url) =>
+      url.pathname === "/v1/slices/7/backtest"
+        ? Response.json({ job_id: 41, slice_id: 7, poll: "/v1/strategy-lab/replay/41" }, { status: 202 })
+        : Response.json({ ok: true }),
+    )
+    await client.signals.health()
+    await client.signals.scorecard({
+      pattern: "confluence",
+      chain: "solana",
+      horizon: "1h",
+      status: "proven",
+      limit: 5,
+    })
+    await client.signals.risk({ exclude_flags: ["serial_farm", "burst"], after_id: 9 })
+    await client.slices.create({ name: "lb60", chain: "solana", where: [">=", "win_rate_lb_30d", 0.6] })
+    await client.slices.create({ name: "two", chain: "hood", wallets: ["0xabc", "0xdef"] })
+    await client.slices.list()
+    await client.slices.get(7, { at: "2026-12-01T00:00:00Z" })
+    await client.slices.coverage(7, { from: "2026-11-20T00:00:00Z" })
+    const started = await client.slices.backtest(7, {
+      from: "2026-11-20T00:00:00Z",
+      to: "2026-12-01T00:00:00Z",
+      exit: { take_profit_pct: 100, stop_loss_pct: 40, max_hold_hours: 24 },
+    })
+    await client.slices.scorecard(7)
+    await client.slices.live(7, { group_name: "lb60 live" })
+    await client.slices.delete(7)
+    await client.groups.list({ q: "kol", sort: "recent", limit: 20 })
+    await client.groups.get(12)
+    await client.market.regimeHistory({ chain: "hood", limit: 3 })
+
+    expect(started.job_id).toBe(41)
+    expect(calls.map((c) => `${c.method} ${c.url.pathname}${c.url.search}`)).toEqual([
+      "GET /v1/signals/health",
+      "GET /v1/signals/scorecard?pattern=confluence&chain=solana&horizon=1h&status=proven&limit=5",
+      "GET /v1/signals/risk?exclude_flags=serial_farm%2Cburst&after_id=9",
+      "POST /v1/slices",
+      "POST /v1/slices",
+      "GET /v1/slices",
+      "GET /v1/slices/7?at=2026-12-01T00%3A00%3A00Z",
+      "GET /v1/slices/7/coverage?from=2026-11-20T00%3A00%3A00Z",
+      "POST /v1/slices/7/backtest",
+      "POST /v1/slices/7/scorecard",
+      "POST /v1/slices/7/live",
+      "DELETE /v1/slices/7",
+      "GET /v1/groups?q=kol&sort=recent&limit=20",
+      "GET /v1/groups/12",
+      "GET /v1/market/regime/history?chain=hood&limit=3",
+    ])
+    expect(calls[3]?.body).toEqual({ name: "lb60", chain: "solana", where: [">=", "win_rate_lb_30d", 0.6] })
+    expect(calls[4]?.body).toEqual({ name: "two", chain: "hood", wallets: ["0xabc", "0xdef"] })
+    expect(calls[8]?.body).toEqual({
+      from: "2026-11-20T00:00:00Z",
+      to: "2026-12-01T00:00:00Z",
+      exit: { take_profit_pct: 100, stop_loss_pct: 40, max_hold_hours: 24 },
+    })
+    expect(calls[10]?.body).toEqual({ group_name: "lb60 live" })
+  })
+
+  test("refuses a bad slice, id, cursor or scorecard filter before any request", async () => {
+    const { client, calls } = recorder(() => Response.json({ ok: true }))
+    expect(() => client.slices.create({ name: "x", chain: "solana" } as never)).toThrow(HaccValidationError)
+    expect(() =>
+      client.slices.create({ name: "x", chain: "solana", wallets: ["a"], where: ["known", "x"] } as never),
+    ).toThrow(HaccValidationError)
+    expect(() => client.slices.create({ name: "x", chain: "solana", wallets: [] })).toThrow(HaccValidationError)
+    expect(() => client.slices.get(0)).toThrow(HaccValidationError)
+    expect(() => client.slices.backtest(1, { from: "a", to: "b", exit: null as never })).toThrow(HaccValidationError)
+    expect(() => client.signals.scorecard({ horizon: "2h" as never })).toThrow(HaccValidationError)
+    expect(() => client.signals.scorecard({ limit: 1001 })).toThrow(HaccValidationError)
+    expect(() => client.groups.list({ sort: "size" as never })).toThrow(HaccValidationError)
+    await expect(client.lab.launchMarksExport({ after_at: "2026-12-01T00:00:00Z" })).rejects.toThrow(
+      HaccValidationError,
+    )
+    expect(calls).toHaveLength(0)
+  })
+
+  test("a timeout names the route and the limit", async () => {
+    const client = createHaccClient({
+      apiKey: KEY,
+      callTimeoutMs: 20,
+      fetch: asFetch(
+        (_input, init) =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")))
+          }),
+      ),
+    })
+    const err = await client.signals.scorecard({ chain: "solana" }).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(HaccApiError)
+    expect((err as HaccApiError).code).toBe("TIMEOUT")
+    expect((err as HaccApiError).route).toBe("GET /v1/signals/scorecard")
+    expect((err as HaccApiError).message).toBe("hacc GET /v1/signals/scorecard timed out after 0.02 s.")
+  })
+
+  test("launchMarksExport reads NDJSON rows and the cursor headers", async () => {
+    const { client, calls } = recorder(
+      () =>
+        new Response('{"mint":"m1","launched_at":"2026-12-01T00:00:00Z"}\n{"mint":"m2"}\n', {
+          headers: {
+            "content-type": "application/x-ndjson",
+            "x-launch-marks-export-schema-version": "launch_marks_export_v1",
+            "x-launch-marks-export-truncated": "true",
+            "x-launch-marks-export-next-after-at": "2026-12-01T00:05:00Z",
+            "x-launch-marks-export-next-after-mint": "m2",
+          },
+        }),
+    )
+    const page = await client.lab.launchMarksExport({ since: "2026-12-01T00:00:00Z", limit: 2 })
+    expect(calls[0]?.url.pathname).toBe("/v1/strategy-lab/launch-marks-export")
+    expect(calls[0]?.url.searchParams.get("limit")).toBe("2")
+    expect(page).toEqual({
+      schema_version: "launch_marks_export_v1",
+      row_count: 2,
+      truncated: true,
+      next_after_at: "2026-12-01T00:05:00Z",
+      next_after_mint: "m2",
+      rows: [{ mint: "m1", launched_at: "2026-12-01T00:00:00Z" }, { mint: "m2" }],
+    })
+  })
+
+  test("score frames are their own event and never move the resume cursor", async () => {
+    const urls: string[] = []
+    let round = 0
+    const client = createHaccClient({
+      apiKey: KEY,
+      fetch: asFetch(async (input) => {
+        urls.push(String(input))
+        round++
+        const body =
+          round === 1
+            ? 'id: 10\nevent: signal\ndata: {"type":"signal","signal":{"id":10}}\n\nevent: score\ndata: {"type":"score","signal_id":3,"score_1h":0.71,"score_24h":null}\n\n'
+            : 'id: 11\nevent: signal\ndata: {"type":"signal","signal":{"id":11}}\n\n'
+        return new Response(streamFromChunks([body]), { headers: { "content-type": "text/event-stream" } })
+      }),
+    })
+    const events: HaccSignalStreamEvent[] = []
+    for await (const ev of client.signals.stream({ reconnect: true, maxReconnects: 1, maxEvents: 3 })) events.push(ev)
+    expect(events.map((e) => e.type)).toEqual(["signal", "score", "signal"])
+    expect(events[1]).toEqual({
+      type: "score",
+      signal_id: 3,
+      score_1h: 0.71,
+      score_24h: null,
+      raw: { type: "score", signal_id: 3, score_1h: 0.71, score_24h: null },
+    })
+    expect(new URL(urls[1] ?? "").searchParams.get("after_id")).toBe("10")
+  })
+
+  test("a live slice streams its group on the personal stream; a slice not live is refused", async () => {
+    const seen: string[] = []
+    const client = createHaccClient({
+      apiKey: KEY,
+      fetch: asFetch(async (input) => {
+        const url = new URL(String(input))
+        seen.push(`${url.pathname}${url.search}`)
+        if (url.pathname === "/v1/slices/7") return Response.json({ slice: { id: 7, group_id: 55 } })
+        if (url.pathname === "/v1/slices/8") return Response.json({ slice: { id: 8, group_id: null } })
+        if (url.pathname === "/v1/me/groups") return Response.json({ groups: [{ id: 55, name: "lb60 live" }] })
+        return new Response(streamFromChunks(['id: 1\nevent: signal\ndata: {"signal":{"id":1}}\n\n']), {
+          headers: { "content-type": "text/event-stream" },
+        })
+      }),
+    })
+    const events: HaccSignalStreamEvent[] = []
+    for await (const ev of client.slices.stream(7, { chain: "solana", maxEvents: 1 })) events.push(ev)
+    expect(events).toHaveLength(1)
+    expect(seen).toEqual(["/v1/slices/7", "/v1/me/groups", "/v1/me/signals/events?chain=solana&group=lb60+live"])
+
+    const refused = await (async () => {
+      for await (const _ of client.slices.stream(8)) return null
+    })().catch((e: unknown) => e)
+    expect((refused as HaccApiError).code).toBe("SLICE_NOT_LIVE")
+  })
+})

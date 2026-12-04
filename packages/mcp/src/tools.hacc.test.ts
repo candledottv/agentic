@@ -67,13 +67,14 @@ async function connect(opts: { apiKey?: string; env?: Record<string, string | un
 }
 
 describe("Wave 2 PR 4 MCP hacc tools: registration and schemas", () => {
-  test("all five tools are in TOOL_NAMES, default allowlist, read-only and listed over MCP", async () => {
+  test("all six tools are in TOOL_NAMES and the default allowlist; all but candle_slices are read-only", async () => {
     expect([...HACC_TOOL_NAMES]).toEqual([
       "candle_signals",
       "candle_signal_catalog",
       "candle_preflight",
       "candle_market_intel",
       "candle_lab_export",
+      "candle_slices",
     ])
     const allow = resolveToolAllowlist({})
     for (const name of HACC_TOOL_NAMES) {
@@ -85,9 +86,73 @@ describe("Wave 2 PR 4 MCP hacc tools: registration and schemas", () => {
     const listed = await t.list()
     expect(listed.map((tool) => tool.name).sort()).toEqual([...HACC_TOOL_NAMES].sort())
     for (const tool of listed) {
-      expect(tool.annotations?.readOnlyHint).toBe(true)
-      expect(tool.annotations?.destructiveHint).toBe(false)
+      expect(tool.annotations?.readOnlyHint).toBe(tool.name !== "candle_slices")
+      expect(tool.annotations?.destructiveHint).toBe(tool.name === "candle_slices")
     }
+  })
+})
+
+describe("MCP hacc tools: signal truth, slices, groups, regime history and launch marks", () => {
+  test("each new mode and action maps to its route", async () => {
+    const t = await connect()
+    const calls: Array<[string, Record<string, unknown>]> = [
+      ["candle_signals", { mode: "health" }],
+      ["candle_signals", { mode: "scorecard", pattern: "confluence", horizon: "1h", cell_status: "proven", limit: 5 }],
+      ["candle_signals", { mode: "risk", exclude_flags: ["burst"] }],
+      ["candle_signals", { rank_by: "wallets_effective", limit: 3 }],
+      ["candle_market_intel", { kind: "regime_history", chain: "hood", limit: 2 }],
+      ["candle_market_intel", { kind: "groups", q: "kol" }],
+      ["candle_market_intel", { kind: "group", group_id: 9 }],
+      ["candle_slices", { action: "create", name: "lb60", chain: "solana", where: [">=", "win_rate_lb_30d", 0.6] }],
+      ["candle_slices", { action: "scorecard", id: 7 }],
+      [
+        "candle_slices",
+        {
+          action: "backtest",
+          id: 7,
+          from: "2026-11-27T00:00:00Z",
+          to: "2026-12-04T00:00:00Z",
+          exit: { max_hold_hours: 24 },
+          fee_bps_per_side: 50,
+        },
+      ],
+      ["candle_slices", { action: "coverage", id: 7, from: "2026-11-27T00:00:00Z" }],
+      ["candle_slices", { action: "live", id: 7, group_name: "lb60" }],
+      ["candle_slices", { action: "delete", id: 7 }],
+    ]
+    for (const [name, args] of calls) expect((await t.call(name, args)).isError).toBe(false)
+    expect(t.calls.map((c) => `${c.method} ${new URL(c.url).pathname}${new URL(c.url).search}`)).toEqual([
+      "GET /v1/signals/health",
+      "GET /v1/signals/scorecard?pattern=confluence&horizon=1h&status=proven&limit=5",
+      "GET /v1/signals/risk?exclude_flags=burst",
+      "GET /v1/signals?group_by=token&rank_by=wallets_effective&limit=3",
+      "GET /v1/market/regime/history?chain=hood&limit=2",
+      "GET /v1/groups?q=kol&limit=50",
+      "GET /v1/groups/9",
+      "POST /v1/slices",
+      "POST /v1/slices/7/scorecard",
+      "POST /v1/slices/7/backtest",
+      "GET /v1/slices/7/coverage?from=2026-11-27T00%3A00%3A00Z",
+      "POST /v1/slices/7/live",
+      "DELETE /v1/slices/7",
+    ])
+    expect(t.calls[9]?.body).toEqual({
+      from: "2026-11-27T00:00:00Z",
+      to: "2026-12-04T00:00:00Z",
+      exit: { max_hold_hours: 24 },
+      cost: { fee_bps_per_side: 50 },
+    })
+  })
+
+  test("a slice action without what it needs is refused before any request", async () => {
+    const t = await connect()
+    for (const args of [
+      { action: "get" },
+      { action: "create", name: "x", chain: "solana" },
+      { action: "backtest", id: 7, from: "2026-11-27T00:00:00Z" },
+    ])
+      expect((await t.call("candle_slices", args)).body.code).toBe("INVALID_ARGUMENTS")
+    expect(t.calls).toHaveLength(0)
   })
 })
 
@@ -96,7 +161,8 @@ describe("Wave 2 PR 4 MCP hacc tools: execution and validation", () => {
     for (const badKey of ["", "cndl_test_nope"]) {
       const t = await connect({ apiKey: badKey })
       for (const name of HACC_TOOL_NAMES) {
-        const args = name === "candle_market_intel" ? { kind: "clusters" } : {}
+        const args =
+          name === "candle_market_intel" ? { kind: "clusters" } : name === "candle_slices" ? { action: "list" } : {}
         const r = await t.call(name, args)
         expect(r.isError).toBe(true)
         expect(r.body.code).toBe("HACC_PRODUCTION_KEY_REQUIRED")

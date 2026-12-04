@@ -1,12 +1,14 @@
 /**
  * Full hacc intelligence, signals, preflight and dataset export MCP tools (Waves 2 + 3):
- * - `candle_signals` (`GET /v1/signals`, `/v1/signals/risk`, `/v1/signals/scores`, `/v1/trade-signals`)
+ * - `candle_signals` (`GET /v1/signals`, `/v1/signals/risk`, `/v1/signals/scores`, `/v1/trade-signals`,
+ *   `/v1/signals/health`, `/v1/signals/scorecard`)
  * - `candle_signal_catalog` (`GET /v1/signals/catalog`)
  * - `candle_preflight` (`GET /v1/preflight/:chain/:mint` or `POST /v1/preflight/batch` <= 50)
  * - `candle_market_intel` (prices, tokens_batch, developer_trades, risk_report, trade_fee,
  *   clusters, leaderboard_pnl, token_pnl, regime, meta_clusters, hood_equities, hood_flows,
- *   hood_venues, hood_payer_bursts, launch_marks, holder_quality)
- * - `candle_lab_export` (`GET /v1/strategy-lab/ledger-export` or `GET /v1/strategy-lab/alpha-export`)
+ *   hood_venues, hood_payer_bursts, launch_marks, holder_quality, regime_history, groups, group)
+ * - `candle_lab_export` (`GET /v1/strategy-lab/ledger-export`, `/alpha-export` or `/launch-marks-export`)
+ * - `candle_slices` (`/v1/slices`: create, list, get, coverage, scorecard, backtest, live, delete)
  *
  * Stdio only, like the strategy lab and signal record tools: the hosted server never registers
  * these because Candle's API does not proxy hacc for the member (`apps/api/src/mcp/hosted.ts`).
@@ -20,14 +22,21 @@ import {
   HACC_CATALOG_PATTERNS,
   HACC_CHAINS,
   HACC_EXPORT_MAX_DAYS,
+  HACC_GROUP_SORTS,
   HACC_HOOD_VENUES,
   HACC_LEADERBOARD_SORTS,
   HACC_LEDGER_EXPORT_LIMIT_MAX,
   HACC_META_CLUSTER_WINDOWS,
   HACC_PAYER_BURST_STATES,
   HACC_RISK_SEVERITIES,
+  HACC_SCORECARD_ENTRIES,
+  HACC_SCORECARD_HORIZONS,
+  HACC_SCORECARD_MEASURES,
+  HACC_SCORECARD_STATUSES,
   HACC_SIGNAL_PATTERNS,
   HACC_SIGNALS_LIMIT_MAX,
+  HACC_SLICE_COVERAGE_MAX_DAYS,
+  HACC_SLICE_WALLET_CAP,
   HACC_STREAM_EXCLUDE_FLAGS,
   HACC_TRADE_SIGNAL_SIDES,
   HACC_TRADE_SIGNAL_STATUSES,
@@ -60,6 +69,7 @@ export type HaccToolName =
   | "candle_preflight"
   | "candle_market_intel"
   | "candle_lab_export"
+  | "candle_slices"
 
 export interface HaccToolResult {
   text: string
@@ -94,7 +104,7 @@ const payerBurstStateEnum = z.enum(
 )
 const leaderboardSortEnum = z.enum(HACC_LEADERBOARD_SORTS as unknown as [HaccLeaderboardSort, ...HaccLeaderboardSort[]])
 
-export const HACC_SIGNALS_MODES = ["list", "risk", "scores", "trade_signals"] as const
+export const HACC_SIGNALS_MODES = ["list", "risk", "scores", "trade_signals", "health", "scorecard"] as const
 export type HaccSignalsMode = (typeof HACC_SIGNALS_MODES)[number]
 
 export const HACC_MARKET_INTEL_KINDS = [
@@ -114,8 +124,26 @@ export const HACC_MARKET_INTEL_KINDS = [
   "hood_payer_bursts",
   "launch_marks",
   "holder_quality",
+  "regime_history",
+  "groups",
+  "group",
 ] as const
 export type HaccMarketIntelKind = (typeof HACC_MARKET_INTEL_KINDS)[number]
+
+export const HACC_SLICE_ACTIONS = [
+  "create",
+  "list",
+  "get",
+  "coverage",
+  "scorecard",
+  "backtest",
+  "live",
+  "delete",
+] as const
+export type HaccSliceAction = (typeof HACC_SLICE_ACTIONS)[number]
+
+const enumOf = <T extends string>(values: readonly T[]) => z.enum(values as unknown as [T, ...T[]])
+const isoTime = z.string().datetime({ offset: true })
 
 export const haccShapes = {
   candle_signals: {
@@ -123,7 +151,7 @@ export const haccShapes = {
       .enum(HACC_SIGNALS_MODES as unknown as [HaccSignalsMode, ...HaccSignalsMode[]])
       .optional()
       .describe(
-        "Query mode: list (default, /v1/signals), risk (negative/abstain risk signals, /v1/signals/risk), scores (calibrated ML scores, /v1/signals/scores), or trade_signals (curated analyst calls, /v1/trade-signals)",
+        "Query mode: list (default, /v1/signals), risk (negative/abstain risk signals, /v1/signals/risk), scores (calibrated ML scores, /v1/signals/scores), trade_signals (curated analyst calls, /v1/trade-signals), health (each pattern's health and the red invariants, /v1/signals/health), or scorecard (the scorecard cube: run, trial counts and cells, /v1/signals/scorecard)",
       ),
     pattern: signalPatternEnum
       .optional()
@@ -143,7 +171,7 @@ export const haccShapes = {
       .array(streamExcludeFlagEnum)
       .min(1)
       .optional()
-      .describe("Exclude flags for mode=list (serial_farm, hood_payer_burst, dev_dumped, burst, sell_refused)"),
+      .describe("Exclude flags for mode=list or risk (serial_farm, hood_payer_burst, dev_dumped, burst, sell_refused)"),
     severity: riskSeverityEnum.optional().describe("Risk severity filter for mode=risk (medium, high, critical)"),
     signal_id: z.number().int().positive().optional().describe("Specific signal id for mode=scores"),
     model_version: z.string().min(1).max(80).optional().describe("ML model version filter for mode=scores"),
@@ -159,10 +187,21 @@ export const haccShapes = {
       .describe("Resume cursor signal id (mode=list or risk)"),
     since: z.string().min(1).optional().describe("Start timestamp (ISO 8601)"),
     until: z.string().min(1).optional().describe("End timestamp (ISO 8601)"),
-    group_by: z
-      .enum(["token"])
+    group_by: z.enum(["token"]).optional().describe("One row per token instead of listing signals (mode=list)"),
+    rank_by: z
+      .enum(["wallets_effective"])
       .optional()
-      .describe("Rank tokens by signal count instead of listing signals (mode=list)"),
+      .describe("Rank tokens by effective wallets (mode=list; implies group_by token)"),
+    wallet_group: z.string().min(1).max(120).optional().describe("Scorecard cube wallet group (mode=scorecard)"),
+    age_band: z.string().min(1).max(40).optional().describe("Scorecard cube token age band (mode=scorecard)"),
+    mcap_band: z.string().min(1).max(40).optional().describe("Scorecard cube market-cap band (mode=scorecard)"),
+    horizon: enumOf(HACC_SCORECARD_HORIZONS).optional().describe("Scorecard cube horizon (mode=scorecard)"),
+    entry: enumOf(HACC_SCORECARD_ENTRIES).optional().describe("Scorecard cube entry delay (mode=scorecard)"),
+    measure: enumOf(HACC_SCORECARD_MEASURES).optional().describe("Scorecard cube measure (mode=scorecard)"),
+    cell_status: enumOf(HACC_SCORECARD_STATUSES)
+      .optional()
+      .describe("Scorecard cube cell status: proven, candidate, failed_confirmation, unproven or untested"),
+    offset: z.number().int().min(0).optional().describe("Rows to skip (mode=scorecard)"),
     quality: z.enum(["curated", "all"]).optional().describe("Signal feed quality tier (mode=list)"),
     limit: z.number().int().min(1).max(HACC_SIGNALS_LIMIT_MAX).optional().describe("Maximum rows (1 to 200)"),
   },
@@ -268,14 +307,22 @@ export const haccShapes = {
       .describe("Solana launch mark offset in seconds (launch_marks: 60, 300, 900 or 3600)"),
     pool: z.string().min(1).max(64).optional().describe("Launch pool filter (launch_marks)"),
     coverage: z.enum(["full", "partial"]).optional().describe("Launch mark coverage filter (launch_marks)"),
-    limit: z.number().int().min(1).max(200).optional().describe("Maximum rows to return"),
+    since: isoTime.optional().describe("Window start (regime_history)"),
+    until: isoTime.optional().describe("Window end (regime_history)"),
+    q: z.string().min(1).max(80).optional().describe("Group name search (groups)"),
+    group_sort: enumOf(HACC_GROUP_SORTS).optional().describe("Group order: name or recent (groups)"),
+    group_id: z.number().int().positive().optional().describe("Group id (group)"),
+    offset: z.number().int().min(0).optional().describe("Rows to skip (groups)"),
+    limit: z.number().int().min(1).max(200).optional().describe("Maximum rows to return (groups default 50)"),
     fresh: z.boolean().optional().describe("Request fresh risk report when permitted (risk_report)"),
   },
   candle_lab_export: {
     mode: z
-      .enum(["ledger", "alpha"])
+      .enum(["ledger", "alpha", "launch_marks"])
       .optional()
-      .describe("Export mode: ledger (paged forward-return ledger, default) or alpha (point-in-time feature rows)"),
+      .describe(
+        "Export mode: ledger (paged forward-return ledger, default), alpha (point-in-time feature rows) or launch_marks (launch marks with outcomes, cursor after_at + after_mint)",
+      ),
     days: z.number().int().min(1).max(HACC_EXPORT_MAX_DAYS).optional().describe("Look-back days (1 to 90)"),
     chain: chainEnum.optional().describe("Chain filter: solana or hood"),
     pattern: signalPatternEnum.optional().describe("Signal pattern filter"),
@@ -284,6 +331,47 @@ export const haccShapes = {
     limit: z.number().int().min(1).max(HACC_LEDGER_EXPORT_LIMIT_MAX).optional().describe("Maximum rows (1 to 500)"),
     after_at: z.string().min(1).optional().describe("Cursor timestamp from previous ledger export page"),
     after_key: z.string().min(1).optional().describe("Cursor key from previous ledger export page"),
+    since: isoTime.optional().describe("Window start (launch_marks; default the last 24 h, at most 90 days)"),
+    until: isoTime.optional().describe("Window end (launch_marks)"),
+    after_mint: z.string().min(1).optional().describe("Cursor mint from the previous launch_marks page, with after_at"),
+  },
+  candle_slices: {
+    action: enumOf(HACC_SLICE_ACTIONS).describe(
+      "create, list, get, coverage, scorecard (a counted trial of the cube round, at most 20 a day), backtest (spends a daily lab replay; poll the job_id with candle_lab_replay_result), live (saves the slice as your user group and follows its members) or delete",
+    ),
+    id: z.number().int().positive().optional().describe("Slice id (every action but create and list)"),
+    name: z.string().min(1).max(80).optional().describe("Slice name (create)"),
+    chain: chainEnum.optional().describe("Slice chain (create)"),
+    wallets: z
+      .array(z.string().min(1).max(64))
+      .min(1)
+      .max(HACC_SLICE_WALLET_CAP)
+      .optional()
+      .describe("Member addresses for a list slice (create; exactly one of wallets or where)"),
+    where: z
+      .array(z.unknown())
+      .min(1)
+      .optional()
+      .describe(
+        'Typed predicate over the point-in-time wallet attributes (create), e.g. ["and", [">=", "win_rate_lb_30d", 0.6], [">=", "round_trips_30d", 20]]; ops and, or, not, <, <=, >, >=, =, !=, between, in, is, tag, known',
+      ),
+    at: isoTime.optional().describe("Members as of this moment (get)"),
+    from: isoTime
+      .optional()
+      .describe(`Window start (coverage, at most ${HACC_SLICE_COVERAGE_MAX_DAYS} days; backtest, required)`),
+    to: isoTime.optional().describe("Window end (coverage; backtest, required)"),
+    entry: z
+      .record(z.unknown())
+      .optional()
+      .describe('Backtest entry; default {"source":"slice_pattern","pattern":"confluence"}'),
+    exit: z
+      .record(z.unknown())
+      .optional()
+      .describe("Backtest exit (required): take_profit_pct, stop_loss_pct, max_hold_hours, exit_on_signal, trailing"),
+    sizing: z.record(z.unknown()).optional().describe("Backtest sizing; default usd_per_trade 100, max_concurrent 5"),
+    fee_bps_per_side: z.number().int().min(0).max(1_000).optional().describe("Backtest fee per side in bps"),
+    slippage_bps_per_side: z.number().int().min(0).max(1_000).optional().describe("Backtest slippage per side"),
+    group_name: z.string().min(1).max(80).optional().describe("User group name (live; default the slice's name)"),
   },
 } satisfies Record<HaccToolName, z.ZodRawShape>
 
@@ -293,24 +381,28 @@ export const HACC_TOOL_TITLES: Record<HaccToolName, string> = {
   candle_preflight: "hacc execution & safety preflight",
   candle_market_intel: "hacc market & wallet intelligence",
   candle_lab_export: "hacc strategy lab dataset export",
+  candle_slices: "hacc custom wallet slices",
 }
 
 export const HACC_TOOL_DESCRIPTIONS: Record<HaccToolName, string> = {
   candle_signals:
-    "Query hacc signals on Solana and Hood Chain across four modes: list (all 21 Wave 2 + Wave 3 patterns including risk/abstain triggers and smart-money divergence patterns, with exclude_flags and after_id), risk (negative/abstain risk signals), scores (calibrated ML scores with 14d percentiles/quintiles), and trade_signals (curated analyst calls). Facts about what wallets did, not advice." +
+    "Query hacc signals on Solana and Hood Chain: list (every pattern, with exclude_flags, after_id, and rank_by wallets_effective for tokens ranked by effective wallets), risk (negative/abstain risk signals), scores (calibrated ML scores with 14d percentiles/quintiles), trade_signals (curated analyst calls), health (each pattern's rows, mints, tradeable and scored shares, and the red invariants), and scorecard (the cube: each pattern's lift by wallet group, age and market-cap band, chain, horizon and entry, selected on a discovery week over every counted trial and proven only when the next week confirms it). Facts about what wallets did, not advice." +
     KEY_NOTE,
   candle_signal_catalog:
-    "What each hacc signal pattern means: definition, inputs, delay, coverage and what its record shows. Read it before choosing a pattern to follow, backtest or explain." +
+    "What each hacc signal pattern means and how it measures: status (measured from data, with its reasons), definition, inputs, delay, coverage and what its record shows. Read it before choosing a pattern to follow, backtest or explain." +
     KEY_NOTE,
   candle_preflight:
     "Single-call (chain + mint) or batch (items, up to 50) execution and safety preflight on hacc: two-sided executable quote and round-trip impact, trade fees, launch forensics, holder quality and freshness." +
     KEY_NOTE,
   candle_market_intel:
-    "Query hacc market, Hood alpha and wallet intelligence datasets: batch token prices (<= 50), batch token summaries (<= 50), developer trades, cached RugCheck risk reports, multi-DEX trade fees, funding clusters, snapshot leaderboard PnL (/v1/leaderboard/pnl), per-token wallet PnL (<= 50 wallets), rolling market regime, launch meta-clusters, Hood tokenized equity spreads, Solana/Hood cross-chain bridge flows, Hood launchpad venue mix and v4 hook safety, Hood payer-burst days, Solana launch marks, and token holder quality." +
+    "Query hacc market, Hood alpha and wallet intelligence datasets: batch token prices (<= 50), batch token summaries (<= 50), developer trades, cached RugCheck risk reports, multi-DEX trade fees, funding clusters, snapshot leaderboard PnL (/v1/leaderboard/pnl), per-token wallet PnL (<= 50 wallets), rolling market regime, launch meta-clusters, Hood tokenized equity spreads, Solana/Hood cross-chain bridge flows, Hood launchpad venue mix and v4 hook safety, Hood payer-burst days, Solana launch marks, token holder quality, stored market regime history, and wallet groups (list, or one group by id)." +
     KEY_NOTE,
   candle_lab_export:
-    "Export filtered strategy lab datasets from hacc: paged forward-return ledger rows (mode: ledger, default) or 90-day point-in-time alpha-mining feature rows (mode: alpha, NDJSON bounded by limit). Backtests and historical datasets model the past and never trade." +
+    "Export filtered strategy lab datasets from hacc: paged forward-return ledger rows (mode: ledger, default), 90-day point-in-time alpha-mining feature rows (mode: alpha, NDJSON bounded by limit), or launch marks with outcomes (mode: launch_marks, paged by after_at + after_mint). Exports count against the plan's daily export cap. Backtests and historical datasets model the past and never trade." +
     KEY_NOTE,
+  candle_slices:
+    "Custom wallet slices on hacc: a list of up to 1,000 addresses or a typed predicate over point-in-time wallet attributes. create (returns members now and 14-day coverage), list, get (members, optionally as of a moment), coverage (per-day ingest share, so no signals can be told from no data), scorecard (the slice on the scorecard cube with the trial count it adds), backtest (the slice's entry rule as a lab replay; returns a job_id for candle_lab_replay_result, whose result carries the slice coverage), live (saves the slice as your user group and follows its members; its signals then arrive on candle_signals with group set to that name) and delete. Never trades." +
+    KEY_NOTE.replace("read-only and ", ""),
 }
 
 function refusal(code: string, error: string, extra?: Record<string, unknown>): HaccToolResult {
@@ -331,6 +423,7 @@ function errorToResult(err: unknown): HaccToolResult {
   if (err instanceof HaccApiError) {
     return refusal(err.code, err.message, {
       ...(err.status ? { status: err.status } : {}),
+      ...(err.route ? { route: err.route } : {}),
       ...(err.body !== undefined ? { body: err.body } : {}),
     })
   }
@@ -367,6 +460,23 @@ export async function executeHaccTool(
       case "candle_signals": {
         const a = args as z.infer<z.ZodObject<typeof haccShapes.candle_signals>>
         const mode = a.mode ?? "list"
+        if (mode === "health") return { text: JSON.stringify(await hacc.signals.health()), isError: false }
+        if (mode === "scorecard") {
+          const body = await hacc.signals.scorecard({
+            pattern: a.pattern,
+            wallet_group: a.wallet_group,
+            age_band: a.age_band,
+            mcap_band: a.mcap_band,
+            chain: a.chain,
+            horizon: a.horizon,
+            entry: a.entry,
+            status: a.cell_status,
+            measure: a.measure,
+            limit: a.limit,
+            offset: a.offset,
+          })
+          return { text: JSON.stringify(body), isError: false }
+        }
         if (mode === "risk") {
           if (a.pattern !== undefined && !isHaccRiskPattern(a.pattern)) {
             return refusal(
@@ -379,6 +489,7 @@ export async function executeHaccTool(
             pattern: a.pattern as HaccRiskPattern | undefined,
             asset: a.asset,
             severity: a.severity,
+            exclude_flags: a.exclude_flags,
             since: a.since,
             until: a.until,
             after_id: a.after_id,
@@ -421,7 +532,8 @@ export async function executeHaccTool(
           after_id: a.after_id,
           since: a.since,
           until: a.until,
-          group_by: a.group_by,
+          group_by: a.group_by ?? (a.rank_by ? "token" : undefined),
+          rank_by: a.rank_by,
           quality: a.quality,
           limit: a.limit,
         })
@@ -580,11 +692,38 @@ export async function executeHaccTool(
             const body = await hacc.market.holderQuality(a.mint)
             return { text: JSON.stringify(body), isError: false }
           }
+          case "regime_history": {
+            const body = await hacc.market.regimeHistory({
+              chain: a.chain,
+              since: a.since,
+              until: a.until,
+              limit: a.limit,
+            })
+            return { text: JSON.stringify(body), isError: false }
+          }
+          case "groups": {
+            const body = await hacc.groups.list({ q: a.q, sort: a.group_sort, limit: a.limit ?? 50, offset: a.offset })
+            return { text: JSON.stringify(body), isError: false }
+          }
+          case "group": {
+            if (!a.group_id) return refusal("INVALID_ARGUMENTS", "kind=group requires group_id.")
+            return { text: JSON.stringify(await hacc.groups.get(a.group_id)), isError: false }
+          }
         }
         return refusal("INVALID_ARGUMENTS", `Unknown kind: ${String(a.kind)}`)
       }
       case "candle_lab_export": {
         const a = args as z.infer<z.ZodObject<typeof haccShapes.candle_lab_export>>
+        if (a.mode === "launch_marks") {
+          const page = await hacc.lab.launchMarksExport({
+            since: a.since,
+            until: a.until,
+            limit: a.limit,
+            after_at: a.after_at,
+            after_mint: a.after_mint,
+          })
+          return { text: JSON.stringify({ mode: "launch_marks", ...page }), isError: false }
+        }
         if (a.mode === "alpha") {
           const maxRows = a.limit ?? 200
           const rows: Record<string, unknown>[] = []
@@ -618,6 +757,56 @@ export async function executeHaccTool(
           pattern: a.pattern,
           min_score_1h: a.min_score_1h,
         })
+        return { text: JSON.stringify(body), isError: false }
+      }
+      case "candle_slices": {
+        const a = args as z.infer<z.ZodObject<typeof haccShapes.candle_slices>>
+        if (a.action === "list") return { text: JSON.stringify(await hacc.slices.list()), isError: false }
+        if (a.action === "create") {
+          if (!a.name || !a.chain) return refusal("INVALID_ARGUMENTS", "action=create requires name and chain.")
+          if ((a.wallets === undefined) === (a.where === undefined)) {
+            return refusal("INVALID_ARGUMENTS", "action=create takes exactly one of wallets or where.")
+          }
+          const body = await hacc.slices.create(
+            a.wallets
+              ? { name: a.name, chain: a.chain, wallets: a.wallets }
+              : { name: a.name, chain: a.chain, where: a.where },
+          )
+          return { text: JSON.stringify(body), isError: false }
+        }
+        if (a.id === undefined) return refusal("INVALID_ARGUMENTS", `action=${a.action} requires id.`)
+        const id = a.id
+        const run = async (): Promise<unknown> => {
+          switch (a.action) {
+            case "get":
+              return hacc.slices.get(id, { at: a.at })
+            case "coverage":
+              return hacc.slices.coverage(id, { from: a.from, to: a.to })
+            case "scorecard":
+              return hacc.slices.scorecard(id)
+            case "live":
+              return hacc.slices.live(id, { group_name: a.group_name })
+            case "delete":
+              return hacc.slices.delete(id)
+            case "backtest": {
+              if (!a.from || !a.to || !a.exit) return null
+              const cost =
+                a.fee_bps_per_side !== undefined || a.slippage_bps_per_side !== undefined
+                  ? { fee_bps_per_side: a.fee_bps_per_side, slippage_bps_per_side: a.slippage_bps_per_side }
+                  : undefined
+              return hacc.slices.backtest(id, {
+                from: a.from,
+                to: a.to,
+                exit: a.exit,
+                ...(a.entry ? { entry: a.entry } : {}),
+                ...(a.sizing ? { sizing: a.sizing } : {}),
+                ...(cost ? { cost } : {}),
+              })
+            }
+          }
+        }
+        const body = await run()
+        if (body === null) return refusal("INVALID_ARGUMENTS", "action=backtest requires from, to and exit.")
         return { text: JSON.stringify(body), isError: false }
       }
     }

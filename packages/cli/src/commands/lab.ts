@@ -6,6 +6,7 @@ import {
   HACC_ALPHA_EXPORT_FORMATS,
   HACC_CHAINS,
   HACC_EXPORT_MAX_DAYS,
+  HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX,
   HACC_LEDGER_EXPORT_LIMIT_MAX,
   HACC_SIGNAL_PATTERNS,
   isHaccAlphaExportFormat,
@@ -35,7 +36,7 @@ function usage(ctx: CommandContext, message: string): number {
   return 2
 }
 
-async function client(ctx: CommandContext): Promise<{ lab: LabClient; apiKey: string } | undefined> {
+export async function labConnection(ctx: CommandContext): Promise<{ lab: LabClient; apiKey: string } | undefined> {
   const apiKey = await resolveApiKey(ctx.deps, ctx.profile)
   if (!apiKey?.startsWith("cndl_live_")) {
     writeLocalFailure(ctx.deps, { code: "LAB_PRODUCTION_KEY_REQUIRED", message: PRODUCTION_KEY_MESSAGE }, ctx.json)
@@ -64,7 +65,11 @@ async function client(ctx: CommandContext): Promise<{ lab: LabClient; apiKey: st
   }
 }
 
-function failure(answer: Extract<LabAnswer<unknown>, { ok: false }>, ctx: CommandContext, statusRoute = false): number {
+export function labFailure(
+  answer: Extract<LabAnswer<unknown>, { ok: false }>,
+  ctx: CommandContext,
+  statusRoute = false,
+): number {
   const { refusal } = answer
   if (ctx.json && refusal.body !== undefined) ctx.deps.stdout.write(`${JSON.stringify(refusal.body)}\n`)
   else {
@@ -78,7 +83,7 @@ function failure(answer: Extract<LabAnswer<unknown>, { ok: false }>, ctx: Comman
   return 1
 }
 
-function replayOutput(body: LabRecord, ctx: CommandContext): number {
+export function replayOutput(body: LabRecord, ctx: CommandContext): number {
   if (ctx.json) ctx.deps.stdout.write(`${JSON.stringify(body)}\n`)
   else {
     const result = object(body.result)
@@ -137,10 +142,10 @@ function replayOutput(body: LabRecord, ctx: CommandContext): number {
 export async function labStatus(args: string[], ctx: CommandContext): Promise<number> {
   const parsed = parseArgs(args, {})
   if ("error" in parsed || parsed.positionals.length) return usage(ctx, "Usage: candle lab status")
-  const connected = await client(ctx)
+  const connected = await labConnection(ctx)
   if (!connected) return 1
   const answer = await connected.lab.status()
-  if (!answer.ok) return failure(answer, ctx, true)
+  if (!answer.ok) return labFailure(answer, ctx, true)
   if (ctx.json) ctx.deps.stdout.write(`${JSON.stringify(answer.body)}\n`)
   else
     writeFields(
@@ -165,7 +170,7 @@ function numberFlag(value: string | undefined, min: number, max: number, integer
   return n
 }
 
-async function memberFee(ctx: CommandContext, apiKey: string): Promise<number | undefined> {
+export async function memberFee(ctx: CommandContext, apiKey: string): Promise<number | undefined> {
   const answer = await apiRequest("/api/v1/agent/tier", {
     apiUrl: ctx.apiUrl,
     auth: "key",
@@ -183,11 +188,11 @@ export async function labReplay(args: string[], ctx: CommandContext): Promise<nu
     const parsed = parseArgs(args.slice(1), {})
     if ("error" in parsed || parsed.positionals.length !== 1)
       return usage(ctx, `Usage: candle lab replay ${action} <job-id>`)
-    const connected = await client(ctx)
+    const connected = await labConnection(ctx)
     if (!connected) return 1
     const id = parsed.positionals[0] as string
     const answer = action === "get" ? await connected.lab.replayGet(id) : await connected.lab.replayCancel(id)
-    if (!answer.ok) return failure(answer, ctx)
+    if (!answer.ok) return labFailure(answer, ctx)
     if (action === "get") return replayOutput(answer.body, ctx)
     if (ctx.json) ctx.deps.stdout.write(`${JSON.stringify(answer.body)}\n`)
     else
@@ -251,7 +256,7 @@ export async function labReplay(args: string[], ctx: CommandContext): Promise<nu
   } catch {
     return usage(ctx, "--definition must name a readable JSON object file, or - for JSON on stdin.")
   }
-  const connected = await client(ctx)
+  const connected = await labConnection(ctx)
   if (!connected) return 1
   if (fee === undefined) fee = await memberFee(ctx, connected.apiKey)
   const body: LabReplayInput = {
@@ -264,14 +269,14 @@ export async function labReplay(args: string[], ctx: CommandContext): Promise<nu
       : {}),
   }
   const started = await connected.lab.replay(body)
-  if (!started.ok) return failure(started, ctx)
+  if (!started.ok) return labFailure(started, ctx)
   if (parsed.booleans.has("--no-wait")) {
     if (ctx.json) ctx.deps.stdout.write(`${JSON.stringify(started.body)}\n`)
     else writeFields(ctx.deps, "stdout", [["Job", text(started.body.job_id)]])
     return 0
   }
   const result = await connected.lab.waitForReplay(started.body.job_id)
-  return result.ok ? replayOutput(result.body, ctx) : failure(result, ctx)
+  return result.ok ? replayOutput(result.body, ctx) : labFailure(result, ctx)
 }
 
 async function report(args: string[], ctx: CommandContext, kind: "runners" | "edges"): Promise<number> {
@@ -294,10 +299,10 @@ async function report(args: string[], ctx: CommandContext, kind: "runners" | "ed
   } catch {
     return usage(ctx, help)
   }
-  const connected = await client(ctx)
+  const connected = await labConnection(ctx)
   if (!connected) return 1
   const answer = kind === "runners" ? await connected.lab.runners(q) : await connected.lab.edges(q)
-  if (!answer.ok) return failure(answer, ctx)
+  if (!answer.ok) return labFailure(answer, ctx)
   if (ctx.json) ctx.deps.stdout.write(`${JSON.stringify(answer.body)}\n`)
   else {
     const body = answer.body
@@ -342,7 +347,57 @@ const EXPORT_USAGE =
   `Usage: candle lab export [--days 1-${HACC_EXPORT_MAX_DAYS}] [--chain ${HACC_CHAINS.join("|")}] ` +
   `[--pattern ${HACC_SIGNAL_PATTERNS.join("|")}] [--source-kind <kind>] [--min-score <0-1>] ` +
   `[--format ${HACC_ALPHA_EXPORT_FORMATS.join("|")}] [--alpha|--ledger] [--limit 1-${HACC_LEDGER_EXPORT_LIMIT_MAX}] ` +
-  "[--after-at <iso>] [--after-key <key>] [--out <path>]"
+  "[--after-at <iso>] [--after-key <key>] [--out <path>]\n" +
+  `       candle lab export --launch-marks [--since <iso>] [--until <iso>] [--limit 1-${HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX}] ` +
+  "[--after-at <iso> --after-mint <mint>] [--out <path>]"
+
+async function launchMarksExport(ctx: CommandContext, v: Record<string, string | undefined>): Promise<number> {
+  const limit = parseStrictInt(v["--limit"], 1, HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX)
+  if (limit === null || (v["--after-at"] === undefined) !== (v["--after-mint"] === undefined))
+    return usage(ctx, EXPORT_USAGE)
+  const hacc = await resolveHaccClient(ctx)
+  if (!hacc) return 1
+  try {
+    const page = await hacc.lab.launchMarksExport({
+      ...(v["--since"] ? { since: v["--since"] } : {}),
+      ...(v["--until"] ? { until: v["--until"] } : {}),
+      ...(limit !== undefined ? { limit } : {}),
+      ...(v["--after-at"] ? { after_at: v["--after-at"], after_mint: v["--after-mint"] } : {}),
+    })
+    const { rows, ...cursor } = page
+    const outPath = v["--out"]
+    if (outPath) await ctx.deps.writeFile(outPath, rows.map((row) => `${JSON.stringify(row)}\n`).join(""))
+    if (ctx.json && outPath) ctx.deps.stdout.write(`${JSON.stringify({ ok: true, path: outPath, ...cursor })}\n`)
+    else if (!outPath) for (const row of rows) ctx.deps.stdout.write(`${JSON.stringify(row)}\n`)
+    const kept = (["--since", "--until", "--limit"] as const).flatMap((flag) => (v[flag] ? [flag, v[flag]] : []))
+    const next = cursor.next_after_at
+      ? [
+          "candle lab export --launch-marks",
+          ...kept,
+          "--after-at",
+          cursor.next_after_at,
+          "--after-mint",
+          cursor.next_after_mint,
+        ].join(" ")
+      : undefined
+    if (!ctx.json)
+      writeFields(
+        ctx.deps,
+        outPath ? "stdout" : "stderr",
+        [
+          ...(outPath ? [["Path", terminalText(outPath)] as [string, string]] : []),
+          ["Rows", String(cursor.row_count)],
+          ["Schema", text(cursor.schema_version)],
+          ["Truncated", cursor.truncated ? "yes" : "no"],
+          ...(next ? [["Next page", terminalText(next)] as [string, string]] : []),
+        ],
+        "Launch marks export",
+      )
+    return 0
+  } catch (err) {
+    return handleHaccFailure(ctx, err)
+  }
+}
 
 export async function labExport(args: string[], ctx: CommandContext): Promise<number> {
   const parsed = parseArgs(args, {
@@ -356,16 +411,32 @@ export async function labExport(args: string[], ctx: CommandContext): Promise<nu
       "--limit",
       "--after-at",
       "--after-key",
+      "--after-mint",
+      "--since",
+      "--until",
       "--out",
     ],
-    booleanFlags: ["--alpha", "--ledger"],
+    booleanFlags: ["--alpha", "--ledger", "--launch-marks"],
     pathFlags: ["--out"],
   })
   if ("error" in parsed) return usage(ctx, `${parsed.error}\n${EXPORT_USAGE}`)
   const v = parsed.values
   const alphaFlag = parsed.booleans.has("--alpha")
   const ledgerFlag = parsed.booleans.has("--ledger")
-  if (alphaFlag && ledgerFlag) return usage(ctx, `Choose either --alpha or --ledger, not both.\n${EXPORT_USAGE}`)
+  const marksFlag = parsed.booleans.has("--launch-marks")
+  if ([alphaFlag, ledgerFlag, marksFlag].filter(Boolean).length > 1)
+    return usage(ctx, `Choose one of --alpha, --ledger or --launch-marks.\n${EXPORT_USAGE}`)
+  const marksOnly = ["--since", "--until", "--after-mint"].filter((f) => v[f] !== undefined)
+  const notMarks = ["--days", "--chain", "--pattern", "--source-kind", "--min-score", "--format", "--after-key"]
+  if (marksFlag) {
+    if (parsed.positionals.length || notMarks.some((f) => v[f] !== undefined))
+      return usage(
+        ctx,
+        `--launch-marks takes --since, --until, --limit, --after-at with --after-mint, and --out.\n${EXPORT_USAGE}`,
+      )
+    return launchMarksExport(ctx, v)
+  }
+  if (marksOnly.length) return usage(ctx, `${marksOnly.join(", ")} go with --launch-marks.\n${EXPORT_USAGE}`)
 
   const days = parseStrictInt(v["--days"], 1, HACC_EXPORT_MAX_DAYS)
   const chain = v["--chain"]

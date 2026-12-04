@@ -16,6 +16,8 @@ import {
   HACC_LEADERBOARD_WINDOWS,
   HACC_META_CLUSTER_WINDOWS,
   HACC_PAYER_BURST_STATES,
+  HACC_REGIME_HISTORY_LIMIT_MAX,
+  type HaccChain,
   isHaccChain,
   isHaccHoodVenue,
   isHaccLaunchMarkOffset,
@@ -46,7 +48,9 @@ const LEADERBOARD_USAGE =
   `Usage: candle intel leaderboard [--chain ${CHAINS}] [--days ${HACC_LEADERBOARD_WINDOWS.join("|")}] ` +
   `[--sort ${HACC_LEADERBOARD_SORTS.join("|")}] [--limit 1-200]`
 const TOKEN_PNL_USAGE = `Usage: candle intel token-pnl <address> <wallet1,wallet2,...> [--chain ${CHAINS}] (1-${HACC_BATCH_MAX} wallets)`
-const REGIME_USAGE = `Usage: candle intel regime [--chain ${CHAINS}]`
+const REGIME_USAGE =
+  `Usage: candle intel regime [--chain ${CHAINS}]\n` +
+  `       candle intel regime --history [--chain ${CHAINS}] [--since <iso>] [--until <iso>] [--limit 1-${HACC_REGIME_HISTORY_LIMIT_MAX}]`
 const META_CLUSTERS_USAGE =
   `Usage: candle intel meta-clusters [--chain ${CHAINS}] [--window ${HACC_META_CLUSTER_WINDOWS.join("|")}] ` +
   "[--min-size 2-50] [--limit 1-100]"
@@ -402,11 +406,68 @@ export async function intelTokenPnl(args: string[], ctx: CommandContext): Promis
   }
 }
 
+async function regimeHistory(
+  ctx: CommandContext,
+  chain: HaccChain | undefined,
+  values: Record<string, string | undefined>,
+): Promise<number> {
+  const limit = parseStrictInt(values["--limit"], 1, HACC_REGIME_HISTORY_LIMIT_MAX)
+  if (limit === null) return usage(ctx, REGIME_USAGE)
+  const hacc = await resolveHaccClient(ctx)
+  if (!hacc) return 1
+  try {
+    const body = await hacc.market.regimeHistory({
+      ...(chain !== undefined ? { chain } : {}),
+      ...(values["--since"] ? { since: values["--since"] } : {}),
+      ...(values["--until"] ? { until: values["--until"] } : {}),
+      ...(limit !== undefined ? { limit } : {}),
+    })
+    if (ctx.json) {
+      ctx.deps.stdout.write(`${JSON.stringify(body)}\n`)
+      return 0
+    }
+    const snapshots = Array.isArray(body.snapshots) ? body.snapshots.map(haccObject) : []
+    if (!snapshots.length) {
+      ctx.deps.stdout.write("No regime snapshots in that window.\n")
+      return 0
+    }
+    writeTable(
+      ctx.deps,
+      "stdout",
+      ["Observed", "Regime", "1h launches/hr", "1h grad rate", "1h buy/sell", "Native USD", "Ingest OK"],
+      snapshots.map((row) => {
+        const snap = haccObject(row.snapshot)
+        const w1h = haccObject(haccObject(snap.windows)["1h"])
+        return [
+          haccCell(row.observed_at),
+          haccCell(row.regime_label),
+          haccCell(w1h.launch_rate_per_hour),
+          haccCell(w1h.graduation_rate),
+          haccCell(w1h.buy_sell_ratio),
+          haccCell(haccObject(snap.native).price_usd),
+          haccCell(haccObject(snap.health).ingest_ok),
+        ]
+      }),
+      Array.from({ length: 7 }, () => ({})),
+    )
+    return 0
+  } catch (err) {
+    return handleHaccFailure(ctx, err)
+  }
+}
+
 export async function intelRegime(args: string[], ctx: CommandContext): Promise<number> {
-  const parsed = parseArgs(args, { valueFlags: ["--chain"] })
+  const parsed = parseArgs(args, {
+    valueFlags: ["--chain", "--since", "--until", "--limit"],
+    booleanFlags: ["--history"],
+  })
   if ("error" in parsed) return usage(ctx, `${parsed.error}\n${REGIME_USAGE}`)
   const chain = parsed.values["--chain"]
-  if (parsed.positionals.length > 0 || (chain !== undefined && !isHaccChain(chain))) return usage(ctx, REGIME_USAGE)
+  const history = parsed.booleans.has("--history")
+  const historyFlags = ["--since", "--until", "--limit"].some((f) => parsed.values[f] !== undefined)
+  if (parsed.positionals.length > 0 || (chain !== undefined && !isHaccChain(chain)) || (historyFlags && !history))
+    return usage(ctx, REGIME_USAGE)
+  if (history) return regimeHistory(ctx, chain, parsed.values)
   const hacc = await resolveHaccClient(ctx)
   if (!hacc) return 1
   try {

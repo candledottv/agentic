@@ -9042,7 +9042,7 @@ function generateClientLaunchId() {
 function generateClientTradeId() {
   return generateSdkId();
 }
-var SDK_VERSION = "0.6.50";
+var SDK_VERSION = "0.6.51";
 var sdkUpdateWarned = false;
 function noteLatestSdkVersion(value) {
   if (sdkUpdateWarned || !value || !/^\d+\.\d+\.\d+$/.test(value))
@@ -9118,6 +9118,17 @@ var HACC_LEADERBOARD_SORTS = ["pnl", "return_pct", "win_rate", "win_rate_lb", "a
 var HACC_TRADE_SIGNAL_STATUSES = ["open", "consumed", "expired"];
 var HACC_TRADE_SIGNAL_SIDES = ["buy", "sell"];
 var HACC_ALPHA_EXPORT_FORMATS = ["ndjson", "parquet"];
+var HACC_SCORECARD_STATUSES = ["proven", "candidate", "failed_confirmation", "unproven", "untested"];
+var HACC_SCORECARD_HORIZONS = ["15m", "1h", "4h", "24h"];
+var HACC_SCORECARD_ENTRIES = ["e60", "e30", "e120"];
+var HACC_SCORECARD_MEASURES = ["lift", "avoided_loss"];
+var HACC_SCORECARD_LIMIT_MAX = 1000;
+var HACC_SLICE_WALLET_CAP = 1000;
+var HACC_SLICE_COVERAGE_MAX_DAYS = 90;
+var HACC_GROUPS_LIMIT_MAX = 1000;
+var HACC_GROUP_SORTS = ["name", "recent"];
+var HACC_REGIME_HISTORY_LIMIT_MAX = 2000;
+var HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX = 5000;
 
 class PaymentRequiredError extends Error {
   status = 402;
@@ -9137,12 +9148,15 @@ class HaccApiError extends Error {
   status;
   code;
   body;
-  constructor(message, status, code, body) {
+  route;
+  constructor(message, status, code, body, route) {
     super(message);
     this.name = "HaccApiError";
     this.status = status;
     this.code = code;
     this.body = body;
+    if (route !== undefined)
+      this.route = route;
   }
 }
 
@@ -9198,6 +9212,21 @@ function isHaccTradeSignalSide(value) {
 }
 function isHaccAlphaExportFormat(value) {
   return typeof value === "string" && HACC_ALPHA_EXPORT_FORMATS.includes(value);
+}
+function isHaccScorecardStatus(value) {
+  return typeof value === "string" && HACC_SCORECARD_STATUSES.includes(value);
+}
+function isHaccScorecardHorizon(value) {
+  return typeof value === "string" && HACC_SCORECARD_HORIZONS.includes(value);
+}
+function isHaccScorecardEntry(value) {
+  return typeof value === "string" && HACC_SCORECARD_ENTRIES.includes(value);
+}
+function isHaccScorecardMeasure(value) {
+  return typeof value === "string" && HACC_SCORECARD_MEASURES.includes(value);
+}
+function isHaccGroupSort(value) {
+  return typeof value === "string" && HACC_GROUP_SORTS.includes(value);
 }
 function resolveHaccApiUrl(env) {
   return env.CANDLE_HACC_URL?.trim() || env.HACC_API_URL?.trim() || undefined;
@@ -9270,6 +9299,17 @@ function assertStreamPatterns(value) {
     }
   }
 }
+function assertId(value, label) {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1) {
+    throw new HaccValidationError("INVALID_ID", `${label} must be a positive integer.`);
+  }
+  return value;
+}
+function assertOneOf(value, allowed, code, label) {
+  if (value !== undefined && !allowed.includes(value)) {
+    throw new HaccValidationError(code, `${label} must be one of: ${allowed.join(", ")}.`);
+  }
+}
 function assertIsoDay(value, label) {
   if (value === undefined)
     return;
@@ -9290,6 +9330,13 @@ function buildSearch(entries) {
     }
   }
   return search.size ? `?${search}` : "";
+}
+function routeOf(method, path) {
+  const q = path.indexOf("?");
+  return `${method} ${q === -1 ? path : path.slice(0, q)}`;
+}
+function formatSeconds(ms) {
+  return `${Number((ms / 1000).toFixed(3))} s`;
 }
 function tryDecodeBase64Json(raw2) {
   if (!raw2 || raw2.trim().length === 0)
@@ -9391,6 +9438,18 @@ function parseSignalStreamPayload(eventName, rawData, eventId) {
       ...typeof rec.to_id === "string" || typeof rec.to_id === "number" ? { to_id: rec.to_id } : {},
       ...typeof rec.dropped === "number" ? { dropped: rec.dropped } : {},
       ...typeof rec.reason === "string" ? { reason: rec.reason } : {},
+      raw: rec
+    };
+  }
+  if (kind === "score") {
+    const rec = isRecord2(parsed) ? parsed : {};
+    const score = (v) => typeof v === "number" && Number.isFinite(v) ? v : null;
+    return {
+      type: "score",
+      ...eventId ? { id: eventId } : {},
+      ...typeof rec.signal_id === "string" || typeof rec.signal_id === "number" ? { signal_id: rec.signal_id } : {},
+      score_1h: score(rec.score_1h),
+      score_24h: score(rec.score_24h),
       raw: rec
     };
   }
@@ -9580,11 +9639,13 @@ function createHaccClient(options) {
           ...opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}
         });
       } catch (err) {
-        if (timedOut)
-          throw new HaccApiError("The hacc request timed out.", 0, "TIMEOUT");
+        const route = routeOf(method, path);
+        if (timedOut) {
+          throw new HaccApiError(`hacc ${route} timed out after ${formatSeconds(opts.timeoutMs ?? 0)}.`, 0, "TIMEOUT", undefined, route);
+        }
         if (opts.signal?.aborted)
-          throw new HaccApiError("The hacc request was aborted.", 0, "ABORTED");
-        throw new HaccApiError(err instanceof Error && err.message ? `Could not reach hacc: ${err.message}` : "Could not reach hacc.", 0, "NETWORK_ERROR");
+          throw new HaccApiError(`hacc ${route} was aborted.`, 0, "ABORTED", undefined, route);
+        throw new HaccApiError(err instanceof Error && err.message ? `Could not reach hacc for ${route}: ${err.message}` : `Could not reach hacc for ${route}.`, 0, "NETWORK_ERROR", undefined, route);
       } finally {
         if (timer !== undefined)
           clearTimeout(timer);
@@ -9611,6 +9672,7 @@ function createHaccClient(options) {
     return response;
   }
   async function callJson(method, path, body) {
+    const route = routeOf(method, path);
     const response = await fetchWithX402(method, path, {
       accept: "application/json",
       body,
@@ -9621,11 +9683,11 @@ function createHaccClient(options) {
     });
     if (!response.ok) {
       const code = isRecord2(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
-      const message = isRecord2(received) && typeof received.error === "string" ? received.error : isRecord2(received) && typeof received.message === "string" ? received.message : `hacc request failed (${response.status}).`;
-      throw new HaccApiError(message, response.status, code, received);
+      const message = isRecord2(received) && typeof received.error === "string" ? received.error : isRecord2(received) && typeof received.message === "string" ? received.message : `hacc ${route} failed (${response.status}).`;
+      throw new HaccApiError(message, response.status, code, received, route);
     }
     if (!isRecord2(received)) {
-      throw new HaccApiError("hacc returned an unreadable JSON response.", response.status, "BAD_RESPONSE", received);
+      throw new HaccApiError(`hacc ${route} returned an unreadable JSON response.`, response.status, "BAD_RESPONSE", received, route);
     }
     return received;
   }
@@ -9762,8 +9824,8 @@ function createHaccClient(options) {
           return;
         });
         const code = isRecord2(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
-        const message = isRecord2(received) && typeof received.error === "string" ? received.error : `Signal stream failed (${response.status}).`;
-        throw new HaccApiError(message, response.status, code, received);
+        const message = isRecord2(received) && typeof received.error === "string" ? received.error : `hacc GET ${path} failed (${response.status}).`;
+        throw new HaccApiError(message, response.status, code, received, `GET ${path}`);
       }
       if (!response.body) {
         throw new HaccApiError("Signal stream response had no body.", response.status, "BAD_RESPONSE");
@@ -9789,6 +9851,16 @@ function createHaccClient(options) {
       }
       return;
     }
+  }
+  function streamFor(opts) {
+    if (opts.chain !== undefined)
+      assertChain(opts.chain);
+    assertStreamPatterns(opts.pattern);
+    const excludeFlags = normalizeExcludeFlags(opts.exclude_flags);
+    assertRangeNumber(opts.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
+    assertRangeNumber(opts.maxEvents, 1, Number.MAX_SAFE_INTEGER, "INVALID_MAX_EVENTS", "maxEvents", true);
+    const normalizedOpts = excludeFlags !== undefined ? { ...opts, exclude_flags: excludeFlags } : opts;
+    return normalizedOpts.transport === "ws" ? streamWs(normalizedOpts) : streamSse(normalizedOpts);
   }
   return {
     signals: {
@@ -9839,6 +9911,7 @@ function createHaccClient(options) {
         if (params.severity !== undefined && !isHaccRiskSeverity(params.severity)) {
           throw new HaccValidationError("INVALID_SEVERITY", `severity must be one of: ${HACC_RISK_SEVERITIES.join(", ")}.`);
         }
+        const excludeFlags = normalizeExcludeFlags(params.exclude_flags);
         assertRangeNumber(params.limit, 1, HACC_SIGNALS_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
         assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
         return callJson("GET", `/v1/signals/risk${buildSearch({
@@ -9846,6 +9919,7 @@ function createHaccClient(options) {
           pattern: params.pattern,
           asset: params.asset,
           severity: params.severity,
+          exclude_flags: excludeFlags,
           since: params.since,
           until: params.until,
           after: params.after,
@@ -9906,14 +9980,129 @@ function createHaccClient(options) {
         return callJson("GET", `/v1/signals/catalog${buildSearch({ pattern: params.pattern })}`);
       },
       stream(opts = {}) {
-        if (opts.chain !== undefined)
-          assertChain(opts.chain);
-        assertStreamPatterns(opts.pattern);
-        const excludeFlags = normalizeExcludeFlags(opts.exclude_flags);
-        assertRangeNumber(opts.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
-        assertRangeNumber(opts.maxEvents, 1, Number.MAX_SAFE_INTEGER, "INVALID_MAX_EVENTS", "maxEvents", true);
-        const normalizedOpts = excludeFlags !== undefined ? { ...opts, exclude_flags: excludeFlags } : opts;
-        return normalizedOpts.transport === "ws" ? streamWs(normalizedOpts) : streamSse(normalizedOpts);
+        return streamFor(opts);
+      },
+      health() {
+        return callJson("GET", "/v1/signals/health");
+      },
+      scorecard(params = {}) {
+        if (params.chain !== undefined)
+          assertChain(params.chain);
+        assertOneOf(params.horizon, HACC_SCORECARD_HORIZONS, "INVALID_HORIZON", "horizon");
+        assertOneOf(params.entry, HACC_SCORECARD_ENTRIES, "INVALID_ENTRY", "entry");
+        assertOneOf(params.status, HACC_SCORECARD_STATUSES, "INVALID_STATUS", "status");
+        assertOneOf(params.measure, HACC_SCORECARD_MEASURES, "INVALID_MEASURE", "measure");
+        assertRangeNumber(params.limit, 1, HACC_SCORECARD_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
+        return callJson("GET", `/v1/signals/scorecard${buildSearch({
+          pattern: params.pattern,
+          wallet_group: params.wallet_group,
+          age_band: params.age_band,
+          mcap_band: params.mcap_band,
+          chain: params.chain,
+          horizon: params.horizon,
+          entry: params.entry,
+          status: params.status,
+          measure: params.measure,
+          limit: params.limit,
+          offset: params.offset
+        })}`);
+      }
+    },
+    slices: {
+      create(input) {
+        const name = assertNonEmptyString(input?.name, "INVALID_NAME", "name");
+        if (name.length > 80)
+          throw new HaccValidationError("INVALID_NAME", "name must be at most 80 characters.");
+        assertChain(input.chain);
+        const hasWallets = input.wallets !== undefined;
+        if (hasWallets === (input.where !== undefined)) {
+          throw new HaccValidationError("INVALID_SLICE", "A slice takes exactly one of wallets or where.");
+        }
+        if (hasWallets) {
+          const wallets = input.wallets ?? [];
+          if (!Array.isArray(wallets) || wallets.length === 0 || wallets.length > HACC_SLICE_WALLET_CAP) {
+            throw new HaccValidationError("INVALID_WALLETS", `wallets must hold 1 to ${HACC_SLICE_WALLET_CAP} addresses.`);
+          }
+          const list = wallets.map((w, i) => assertNonEmptyString(w, "INVALID_WALLETS", `wallets[${i}]`));
+          return callJson("POST", "/v1/slices", { name, chain: input.chain, wallets: list });
+        }
+        return callJson("POST", "/v1/slices", { name, chain: input.chain, where: input.where });
+      },
+      list() {
+        return callJson("GET", "/v1/slices");
+      },
+      get(id, opts = {}) {
+        const sliceId = assertId(id, "id");
+        return callJson("GET", `/v1/slices/${sliceId}${buildSearch({ at: opts.at })}`);
+      },
+      delete(id) {
+        const sliceId = assertId(id, "id");
+        return callJson("DELETE", `/v1/slices/${sliceId}`);
+      },
+      coverage(id, opts = {}) {
+        const sliceId = assertId(id, "id");
+        return callJson("GET", `/v1/slices/${sliceId}/coverage${buildSearch({ from: opts.from, to: opts.to })}`);
+      },
+      backtest(id, input) {
+        const sliceId = assertId(id, "id");
+        const from = assertNonEmptyString(input?.from, "INVALID_WINDOW", "from");
+        const to = assertNonEmptyString(input?.to, "INVALID_WINDOW", "to");
+        if (!isRecord2(input.exit))
+          throw new HaccValidationError("INVALID_EXIT", "exit must be an object.");
+        return callJson("POST", `/v1/slices/${sliceId}/backtest`, {
+          from,
+          to,
+          exit: input.exit,
+          ...input.entry !== undefined ? { entry: input.entry } : {},
+          ...input.sizing !== undefined ? { sizing: input.sizing } : {},
+          ...input.cost !== undefined ? { cost: input.cost } : {}
+        });
+      },
+      scorecard(id) {
+        const sliceId = assertId(id, "id");
+        return callJson("POST", `/v1/slices/${sliceId}/scorecard`, {});
+      },
+      live(id, opts = {}) {
+        const sliceId = assertId(id, "id");
+        const groupName = opts.group_name?.trim();
+        if (opts.group_name !== undefined && (!groupName || groupName.length > 80)) {
+          throw new HaccValidationError("INVALID_NAME", "group_name must be 1 to 80 characters.");
+        }
+        return callJson("POST", `/v1/slices/${sliceId}/live`, groupName ? { group_name: groupName } : {});
+      },
+      stream(id, opts = {}) {
+        const sliceId = assertId(id, "id");
+        return async function* sliceStream() {
+          const got = await callJson("GET", `/v1/slices/${sliceId}`);
+          const slice = isRecord2(got.slice) ? got.slice : {};
+          const groupId = slice.group_id;
+          if (typeof groupId !== "number") {
+            throw new HaccApiError(`Slice ${sliceId} is not live. Take it live first; its signals then arrive on your personal stream.`, 409, "SLICE_NOT_LIVE", got, `GET /v1/slices/${sliceId}`);
+          }
+          const mine = await callJson("GET", "/v1/me/groups");
+          const groups = Array.isArray(mine.groups) ? mine.groups.filter(isRecord2) : [];
+          const group = groups.find((g) => Number(g.id) === groupId);
+          if (!group || typeof group.name !== "string") {
+            throw new HaccApiError(`Slice ${sliceId}'s group ${groupId} is not among your groups.`, 404, "SLICE_GROUP_NOT_FOUND", mine, "GET /v1/me/groups");
+          }
+          yield* streamFor({ ...opts, me: true, group: group.name });
+        }();
+      }
+    },
+    groups: {
+      list(params = {}) {
+        if (params.q !== undefined && (params.q.length < 1 || params.q.length > 80)) {
+          throw new HaccValidationError("INVALID_QUERY", "q must be 1 to 80 characters.");
+        }
+        assertOneOf(params.sort, HACC_GROUP_SORTS, "INVALID_SORT", "sort");
+        assertRangeNumber(params.limit, 1, HACC_GROUPS_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
+        return callJson("GET", `/v1/groups${buildSearch({ q: params.q, sort: params.sort, limit: params.limit, offset: params.offset })}`);
+      },
+      get(id) {
+        const groupId = assertId(id, "id");
+        return callJson("GET", `/v1/groups/${groupId}`);
       }
     },
     preflight: {
@@ -10004,6 +10193,17 @@ function createHaccClient(options) {
         if (params.chain !== undefined)
           assertChain(params.chain);
         return callJson("GET", `/v1/market/regime${buildSearch({ chain: params.chain })}`);
+      },
+      regimeHistory(params = {}) {
+        if (params.chain !== undefined)
+          assertChain(params.chain);
+        assertRangeNumber(params.limit, 1, HACC_REGIME_HISTORY_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
+        return callJson("GET", `/v1/market/regime/history${buildSearch({
+          chain: params.chain,
+          since: params.since,
+          until: params.until,
+          limit: params.limit
+        })}`);
       },
       metaClusters(params = {}) {
         if (params.chain !== undefined)
@@ -10205,8 +10405,8 @@ function createHaccClient(options) {
             return;
           });
           const code = isRecord2(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
-          const message = isRecord2(received) && typeof received.error === "string" ? received.error : `Alpha export failed (${response.status}).`;
-          throw new HaccApiError(message, response.status, code, received);
+          const message = isRecord2(received) && typeof received.error === "string" ? received.error : `hacc GET /v1/strategy-lab/alpha-export failed (${response.status}).`;
+          throw new HaccApiError(message, response.status, code, received, "GET /v1/strategy-lab/alpha-export");
         }
         const contentType = response.headers.get("content-type") ?? (format === "parquet" ? "application/octet-stream" : "application/x-ndjson");
         return {
@@ -10245,6 +10445,56 @@ function createHaccClient(options) {
         for await (const row of res.lines()) {
           yield row;
         }
+      },
+      async launchMarksExport(params = {}) {
+        assertRangeNumber(params.limit, 1, HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
+        if (params.after_at === undefined !== (params.after_mint === undefined)) {
+          throw new HaccValidationError("INVALID_CURSOR", "after_at and after_mint go together.");
+        }
+        const path = `/v1/strategy-lab/launch-marks-export${buildSearch({
+          since: params.since,
+          until: params.until,
+          limit: params.limit,
+          after_at: params.after_at,
+          after_mint: params.after_mint
+        })}`;
+        const route = routeOf("GET", path);
+        const response = await fetchWithX402("GET", path, {
+          accept: "application/x-ndjson, application/json",
+          timeoutMs: callMs
+        });
+        if (!response.ok) {
+          const received = await response.json().catch(() => {
+            return;
+          });
+          const code = isRecord2(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
+          const message = isRecord2(received) && typeof received.error === "string" ? received.error : `hacc ${route} failed (${response.status}).`;
+          throw new HaccApiError(message, response.status, code, received, route);
+        }
+        const rows = [];
+        for (const line of (await response.text()).split(/\r?\n/)) {
+          const trimmed = line.trim();
+          if (!trimmed)
+            continue;
+          let parsed;
+          try {
+            parsed = JSON.parse(trimmed);
+          } catch {
+            throw new HaccApiError(`hacc ${route} sent a malformed NDJSON row.`, 200, "BAD_RESPONSE", trimmed, route);
+          }
+          if (isRecord2(parsed))
+            rows.push(parsed);
+        }
+        const header = (name) => response.headers.get(`x-launch-marks-export-${name}`);
+        const nextAt = header("next-after-at");
+        const nextMint = header("next-after-mint");
+        return {
+          schema_version: header("schema-version"),
+          row_count: rows.length,
+          truncated: header("truncated") === "true",
+          ...nextAt && nextMint ? { next_after_at: nextAt, next_after_mint: nextMint } : {},
+          rows
+        };
       }
     }
   };
@@ -10389,6 +10639,8 @@ function createLabClient(options) {
   const now = options.now ?? Date.now;
   const sleep3 = options.sleep ?? ((ms) => new Promise((resolve2) => setTimeout(resolve2, ms)));
   async function call(method, path, valid = () => true, body, timeoutMs = callMs) {
+    const route = `${method} ${LAB_PATH}${path.split("?")[0]}`;
+    const timedOutMessage = `hacc ${route} timed out after ${Number((timeoutMs / 1000).toFixed(3))} s.`;
     const controller = new AbortController;
     let timedOut = false;
     const timer = setTimeout(() => {
@@ -10411,14 +10663,14 @@ function createLabClient(options) {
         return;
       });
       if (timedOut)
-        return transportRefusal("TIMEOUT", "The lab request timed out.");
+        return transportRefusal("TIMEOUT", timedOutMessage);
       if (!response.ok) {
         return {
           ok: false,
           refusal: {
             status: response.status,
             code: record(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`,
-            message: record(received) && typeof received.error === "string" ? received.error : `Lab request failed (${response.status}).`,
+            message: record(received) && typeof received.error === "string" ? received.error : `hacc ${route} failed (${response.status}).`,
             body: received
           }
         };
@@ -10428,7 +10680,7 @@ function createLabClient(options) {
       }
       return { ok: true, status: response.status, body: received };
     } catch {
-      return transportRefusal(timedOut ? "TIMEOUT" : "NETWORK_ERROR", timedOut ? "The lab request timed out." : "Could not reach the lab.");
+      return transportRefusal(timedOut ? "TIMEOUT" : "NETWORK_ERROR", timedOut ? timedOutMessage : `Could not reach hacc for ${route}.`);
     } finally {
       clearTimeout(timer);
     }
@@ -10902,18 +11154,29 @@ export {
   HACC_CHAINS,
   HACC_DEFAULT_URL,
   HACC_EXPORT_MAX_DAYS,
+  HACC_GROUPS_LIMIT_MAX,
+  HACC_GROUP_SORTS,
   HACC_HOOD_VENUES,
+  HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX,
   HACC_LAUNCH_MARK_OFFSETS,
   HACC_LEADERBOARD_SORTS,
   HACC_LEADERBOARD_WINDOWS,
   HACC_LEDGER_EXPORT_LIMIT_MAX,
   HACC_META_CLUSTER_WINDOWS,
   HACC_PAYER_BURST_STATES,
+  HACC_REGIME_HISTORY_LIMIT_MAX,
   HACC_RISK_PATTERNS,
   HACC_RISK_SEVERITIES,
+  HACC_SCORECARD_ENTRIES,
+  HACC_SCORECARD_HORIZONS,
+  HACC_SCORECARD_LIMIT_MAX,
+  HACC_SCORECARD_MEASURES,
+  HACC_SCORECARD_STATUSES,
   HACC_SIGNALS_LIMIT_MAX,
   HACC_SIGNAL_EVENT_KINDS,
   HACC_SIGNAL_PATTERNS,
+  HACC_SLICE_COVERAGE_MAX_DAYS,
+  HACC_SLICE_WALLET_CAP,
   HACC_SMART_MONEY_PATTERNS,
   HACC_STREAM_EXCLUDE_FLAGS,
   HACC_TRADE_SIGNAL_SIDES,
@@ -10979,6 +11242,7 @@ export {
   isHaccAlphaExportFormat,
   isHaccCatalogPattern,
   isHaccChain,
+  isHaccGroupSort,
   isHaccHoodVenue,
   isHaccLaunchMarkOffset,
   isHaccLeaderboardSort,
@@ -10987,6 +11251,10 @@ export {
   isHaccPayerBurstState,
   isHaccRiskPattern,
   isHaccRiskSeverity,
+  isHaccScorecardEntry,
+  isHaccScorecardHorizon,
+  isHaccScorecardMeasure,
+  isHaccScorecardStatus,
   isHaccSignalPattern,
   isHaccStreamExcludeFlag,
   isHaccTradeSignalSide,

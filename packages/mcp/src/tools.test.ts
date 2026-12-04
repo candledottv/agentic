@@ -112,6 +112,7 @@ test("all registered tools are listed", () => {
     "candle_signal_records",
     "candle_signal_scorecard",
     "candle_signals",
+    "candle_slices",
     "candle_stake",
     "candle_swap",
     "candle_sweep",

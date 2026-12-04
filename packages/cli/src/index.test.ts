@@ -66,9 +66,10 @@ describe("dispatch", () => {
     }
   })
 
-  test("signals routes scorecard, records, record, list, risk, scores, trade-calls, catalog and stream", async () => {
+  test("signals routes health, scorecard, records, record, list, risk, scores, trade-calls, catalog and stream", async () => {
     expect(ROUTED_COMMANDS.has("signals")).toBe(true)
     expect(ROUTED_SUBCOMMANDS.signals).toEqual([
+      "health",
       "scorecard",
       "records",
       "record",
@@ -81,7 +82,9 @@ describe("dispatch", () => {
     ])
     const measure = "Measured record, not a forecast."
     for (const [args, path, body] of [
-      [["scorecard"], "/v1/public/scorecard", { date: "2026-11-12", rows: [], measure }],
+      [["health"], "/v1/signals/health", { ok: true, patterns: [], invariants: [], failures: [] }],
+      [["scorecard"], "/v1/signals/scorecard", { run: null, cells: [], count: 0, measure }],
+      [["scorecard", "--daily"], "/v1/public/scorecard", { date: "2026-11-12", rows: [], measure }],
       [["scorecard", "--date", "2026-11-12"], "/v1/public/scorecard/2026-11-12", { date: "2026-11-12", measure }],
       [["records", "--limit", "5"], "/v1/public/signal-records", { records: [], next_before: null, measure }],
       [["record", "pattern", "42"], "/v1/public/signal-records/pattern/42", { source: "pattern", measure }],
@@ -745,6 +748,44 @@ describe("the account guard at dispatch", () => {
     )
     expect(code).toBe(0)
     expect(calls.some((c) => c.url.includes("/wallets/embedded"))).toBe(false)
+  })
+
+  test("hacc reads send no Candle request; a backtest, a replay and a slice going live keep the check", async () => {
+    const haccStore = () => createFakeStore({ "profile:staging:api_key": "cndl_live_guard_fixture" })
+    const reads: Array<[string[], string, unknown]> = [
+      [["signals", "health"], "/v1/signals/health", { ok: true, patterns: [], invariants: [], failures: [] }],
+      [["signals", "scorecard"], "/v1/signals/scorecard", { run: null, cells: [], count: 0 }],
+      [["slices", "list"], "/v1/slices", { slices: [] }],
+      [["groups", "list"], "/v1/groups", { groups: [] }],
+      [["intel", "regime", "--history"], "/v1/market/regime/history", { snapshots: [] }],
+      [["lab", "status"], "/v1/strategy-lab/status", { plan: "pro", allowed: true, replays: {} }],
+    ]
+    for (const [argv, path, body] of reads) {
+      const { fetch, calls } = createRoutedFetch({ [path]: () => jsonResponse(200, body) })
+      expect(await run([...argv, "--json"], createTestDeps({ fetch, store: haccStore(), ...guarded() }))).toBe(0)
+      expect(calls.map((c) => new URL(c.url).pathname)).toEqual([path])
+    }
+    for (const argv of [
+      [
+        "slices",
+        "backtest",
+        "7",
+        "--from",
+        "2026-12-01T00:00:00Z",
+        "--to",
+        "2026-12-02T00:00:00Z",
+        "--max-hold-hours",
+        "24",
+      ],
+      ["slices", "live", "7"],
+      ["lab", "replay", "get", "41"],
+    ]) {
+      const { fetch, calls } = createRoutedFetch({
+        "/api/v1/agent/wallets/embedded": () => jsonResponse(200, { success: true, account: "OTHER22" }),
+      })
+      expect(await run(argv, createTestDeps({ fetch, store: haccStore(), ...guarded() }))).toBe(1)
+      expect(calls.map((c) => new URL(c.url).pathname)).toEqual(["/api/v1/agent/wallets/embedded"])
+    }
   })
 
   test("an unreachable API warns on stderr and the command still runs", async () => {

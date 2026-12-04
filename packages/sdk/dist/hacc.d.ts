@@ -8,11 +8,20 @@
  *   (`GET /v1/signals/catalog`), and live streaming over SSE (`GET /v1/signals/events` or
  *   `me: true` -> `GET /v1/me/signals/events`) or WebSocket (`GET /v1/signals/stream` or
  *   `me: true` -> `GET /v1/me/signals/stream`), with server-side filters (`pattern`, `group`,
- *   `asset`, `min_score_1h`, `exclude_flags`), `after_id` cursor resume, and `gap` frames.
+ *   `asset`, `min_score_1h`, `exclude_flags`), `after_id` cursor resume, `gap` frames and
+ *   `score` frames (a score landing on a signal already sent).
+ * - Signal truth: per-signal health (`GET /v1/signals/health`) and the scorecard cube with trial
+ *   counts (`GET /v1/signals/scorecard`).
+ * - Slices: wallet slices from a list or a typed predicate (`POST /v1/slices`, `GET /v1/slices`,
+ *   `GET|DELETE /v1/slices/:id`, `GET /v1/slices/:id/coverage`), a one-call backtest with
+ *   coverage (`POST /v1/slices/:id/backtest`), the slice's scorecard
+ *   (`POST /v1/slices/:id/scorecard`), going live (`POST /v1/slices/:id/live`) and the live
+ *   slice's personal stream; wallet groups (`GET /v1/groups`, `GET /v1/groups/:id`).
  * - Preflight: single (`GET /v1/preflight/:chain/:mint`) and batch (`POST /v1/preflight/batch`,
  *   validated <= 50 items client-side).
  * - Market & Wallet Intel: batch prices, batch token summaries, developer trades, risk reports,
- *   trade fees, funding clusters, market regime (`GET /v1/market/regime`), launch meta-clusters
+ *   trade fees, funding clusters, market regime (`GET /v1/market/regime`) and its history
+ *   (`GET /v1/market/regime/history`), launch meta-clusters
  *   (`GET /v1/launches/meta-clusters`), launch marks (`GET /v1/launches/marks` and
  *   `GET /v1/tokens/:mint/launch-marks`), holder quality (`GET /v1/tokens/:mint/holder-quality`),
  *   leaderboard PnL (`GET /v1/leaderboard/pnl`), and per-token wallet PnL (batch <= 50).
@@ -21,7 +30,8 @@
  *   (`GET /v1/hood/venue-mix`), and payer-burst days (`GET /v1/hood/payer-burst-days`).
  * - Strategy Lab Export: filtered ledger export (`GET /v1/strategy-lab/ledger-export`) and
  *   90-day alpha-mining export (`GET /v1/strategy-lab/alpha-export`, NDJSON or Parquet, with
- *   a streaming line iterator helper).
+ *   a streaming line iterator helper), and launch marks with outcomes
+ *   (`GET /v1/strategy-lab/launch-marks-export`, cursor-paged NDJSON).
  * - x402 overflow hook: optional `onPaymentRequired` callback that receives a parsed `X402Offer`
  *   on HTTP 402 and retries the request once with `X-PAYMENT` (zero secrets handled here; fails
  *   cleanly with typed `PaymentRequiredError` when unhandled).
@@ -70,6 +80,22 @@ export declare const HACC_TRADE_SIGNAL_SIDES: readonly ["buy", "sell"];
 export type HaccTradeSignalSide = (typeof HACC_TRADE_SIGNAL_SIDES)[number];
 export declare const HACC_ALPHA_EXPORT_FORMATS: readonly ["ndjson", "parquet"];
 export type HaccAlphaExportFormat = (typeof HACC_ALPHA_EXPORT_FORMATS)[number];
+export declare const HACC_SCORECARD_STATUSES: readonly ["proven", "candidate", "failed_confirmation", "unproven", "untested"];
+export type HaccScorecardStatus = (typeof HACC_SCORECARD_STATUSES)[number];
+export declare const HACC_SCORECARD_HORIZONS: readonly ["15m", "1h", "4h", "24h"];
+export type HaccScorecardHorizon = (typeof HACC_SCORECARD_HORIZONS)[number];
+export declare const HACC_SCORECARD_ENTRIES: readonly ["e60", "e30", "e120"];
+export type HaccScorecardEntry = (typeof HACC_SCORECARD_ENTRIES)[number];
+export declare const HACC_SCORECARD_MEASURES: readonly ["lift", "avoided_loss"];
+export type HaccScorecardMeasure = (typeof HACC_SCORECARD_MEASURES)[number];
+export declare const HACC_SCORECARD_LIMIT_MAX = 1000;
+export declare const HACC_SLICE_WALLET_CAP = 1000;
+export declare const HACC_SLICE_COVERAGE_MAX_DAYS = 90;
+export declare const HACC_GROUPS_LIMIT_MAX = 1000;
+export declare const HACC_GROUP_SORTS: readonly ["name", "recent"];
+export type HaccGroupSort = (typeof HACC_GROUP_SORTS)[number];
+export declare const HACC_REGIME_HISTORY_LIMIT_MAX = 2000;
+export declare const HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX = 5000;
 export type HaccRecord = Record<string, unknown>;
 export interface X402Offer {
     status: 402;
@@ -95,7 +121,9 @@ export declare class HaccApiError extends Error {
     readonly status: number;
     readonly code: string;
     readonly body: unknown;
-    constructor(message: string, status: number, code: string, body?: unknown);
+    /** The request that failed, as `METHOD /path` without the query, when one was sent. */
+    readonly route?: string;
+    constructor(message: string, status: number, code: string, body?: unknown, route?: string);
 }
 export declare class HaccValidationError extends Error {
     readonly code: string;
@@ -157,6 +185,7 @@ export interface HaccSignalsRiskParams {
     pattern?: HaccRiskPattern;
     asset?: string;
     severity?: HaccRiskSeverity;
+    exclude_flags?: HaccStreamExcludeFlag | readonly HaccStreamExcludeFlag[];
     since?: string;
     until?: string;
     after?: string;
@@ -164,6 +193,77 @@ export interface HaccSignalsRiskParams {
     order?: "asc" | "desc";
     limit?: number;
     offset?: number;
+}
+/** Filters on the scorecard cube (`GET /v1/signals/scorecard`). Bands are the ledger's band names or `all`. */
+export interface HaccScorecardParams {
+    pattern?: string;
+    wallet_group?: string;
+    age_band?: string;
+    mcap_band?: string;
+    chain?: HaccChain;
+    horizon?: HaccScorecardHorizon;
+    entry?: HaccScorecardEntry;
+    status?: HaccScorecardStatus;
+    measure?: HaccScorecardMeasure;
+    limit?: number;
+    offset?: number;
+}
+/**
+ * A slice's wallet side: a list of addresses, or `where`, a typed predicate tree over the
+ * point-in-time wallet attributes (`GET /v1/pit/attributes` lists them), for example
+ * `["and", [">=", "win_rate_lb_30d", 0.6], [">=", "round_trips_30d", 20]]`.
+ */
+export type HaccSliceCreateInput = {
+    name: string;
+    chain: HaccChain;
+} & ({
+    wallets: readonly string[];
+    where?: never;
+} | {
+    where: unknown;
+    wallets?: never;
+});
+export interface HaccSliceBacktestInput {
+    from: string;
+    to: string;
+    /** Default `{ source: "slice_pattern", pattern: "confluence" }`; a `pattern` entry is gated to the slice. */
+    entry?: HaccRecord;
+    exit: HaccRecord;
+    sizing?: HaccRecord;
+    cost?: {
+        fee_bps_per_side?: number;
+        slippage_bps_per_side?: number;
+    };
+}
+export interface HaccSliceStreamOptions extends Omit<HaccSignalsStreamOptions, "me" | "group" | "webSocket" | "transport"> {
+    transport?: "sse" | "ws";
+}
+export interface HaccGroupsListParams {
+    q?: string;
+    sort?: HaccGroupSort;
+    limit?: number;
+    offset?: number;
+}
+export interface HaccRegimeHistoryParams {
+    chain?: HaccChain;
+    since?: string;
+    until?: string;
+    limit?: number;
+}
+export interface HaccLaunchMarksExportPage {
+    schema_version: string | null;
+    row_count: number;
+    truncated: boolean;
+    next_after_at?: string;
+    next_after_mint?: string;
+    rows: HaccRecord[];
+}
+export interface HaccLaunchMarksExportParams {
+    since?: string;
+    until?: string;
+    limit?: number;
+    after_at?: string;
+    after_mint?: string;
 }
 export interface HaccSignalsScoresParams {
     since?: string;
@@ -204,6 +304,13 @@ export type HaccSignalStreamEvent = {
     to_id?: string | number;
     dropped?: number;
     reason?: string;
+    raw: HaccRecord;
+} | {
+    type: "score";
+    id?: string;
+    signal_id?: string | number;
+    score_1h: number | null;
+    score_24h: number | null;
     raw: HaccRecord;
 } | {
     type: "ping" | "heartbeat";
@@ -367,6 +474,36 @@ export interface HaccClient {
         tradeSignals(params?: HaccTradeSignalsParams): Promise<HaccRecord>;
         catalog(params?: HaccSignalsCatalogParams): Promise<HaccRecord>;
         stream(opts?: HaccSignalsStreamOptions): AsyncIterable<HaccSignalStreamEvent>;
+        /** Each pattern's last-24h health and every invariant on it; `ok` is false while any is red. */
+        health(): Promise<HaccRecord>;
+        /** The scorecard cube: per cell, the conservative lift against the matched baseline, with trial counts. */
+        scorecard(params?: HaccScorecardParams): Promise<HaccRecord>;
+    };
+    slices: {
+        create(input: HaccSliceCreateInput): Promise<HaccRecord>;
+        list(): Promise<HaccRecord>;
+        get(id: number, opts?: {
+            at?: string;
+        }): Promise<HaccRecord>;
+        delete(id: number): Promise<HaccRecord>;
+        coverage(id: number, opts?: {
+            from?: string;
+            to?: string;
+        }): Promise<HaccRecord>;
+        /** Queues the slice's entry rule as a replay (202 `{ job_id, slice_id, poll }`); poll with the lab client. */
+        backtest(id: number, input: HaccSliceBacktestInput): Promise<HaccRecord>;
+        /** The slice on the scorecard cube; every read is a counted trial of the cube's round. */
+        scorecard(id: number): Promise<HaccRecord>;
+        /** Saves the slice as your user group and follows its members (Candle accounts). */
+        live(id: number, opts?: {
+            group_name?: string;
+        }): Promise<HaccRecord>;
+        /** The live slice's signals: your personal stream filtered to the slice's group. */
+        stream(id: number, opts?: HaccSliceStreamOptions): AsyncIterable<HaccSignalStreamEvent>;
+    };
+    groups: {
+        list(params?: HaccGroupsListParams): Promise<HaccRecord>;
+        get(id: number): Promise<HaccRecord>;
     };
     preflight: {
         get(chain: HaccChain, mint: string, opts?: HaccPreflightOptions): Promise<HaccRecord>;
@@ -388,6 +525,7 @@ export interface HaccClient {
         }): Promise<HaccRecord>;
         clusters(params?: HaccClustersParams): Promise<HaccRecord>;
         regime(params?: HaccMarketRegimeParams): Promise<HaccRecord>;
+        regimeHistory(params?: HaccRegimeHistoryParams): Promise<HaccRecord>;
         metaClusters(params?: HaccMetaClustersParams): Promise<HaccRecord>;
         launchMarks(params?: HaccLaunchMarksParams): Promise<HaccRecord>;
         tokenLaunchMarks(mint: string): Promise<HaccRecord>;
@@ -409,6 +547,12 @@ export interface HaccClient {
         ledgerExport(params?: HaccLedgerExportParams): Promise<HaccRecord>;
         alphaExport(params?: HaccAlphaExportParams): Promise<HaccAlphaExportResponse>;
         alphaExportLines(params?: Omit<HaccAlphaExportParams, "format">): AsyncIterable<HaccRecord>;
+        /**
+         * One page of launch marks with their outcomes, oldest first:
+         * `{ schema_version, rows, row_count, truncated, next_after_at?, next_after_mint? }`.
+         * Pass `next_after_at` and `next_after_mint` back as `after_at` and `after_mint` while `truncated`.
+         */
+        launchMarksExport(params?: HaccLaunchMarksExportParams): Promise<HaccLaunchMarksExportPage>;
     };
 }
 export declare function isHaccChain(value: unknown): value is HaccChain;
@@ -426,6 +570,11 @@ export declare function isHaccLeaderboardSort(value: unknown): value is HaccLead
 export declare function isHaccTradeSignalStatus(value: unknown): value is HaccTradeSignalStatus;
 export declare function isHaccTradeSignalSide(value: unknown): value is HaccTradeSignalSide;
 export declare function isHaccAlphaExportFormat(value: unknown): value is HaccAlphaExportFormat;
+export declare function isHaccScorecardStatus(value: unknown): value is HaccScorecardStatus;
+export declare function isHaccScorecardHorizon(value: unknown): value is HaccScorecardHorizon;
+export declare function isHaccScorecardEntry(value: unknown): value is HaccScorecardEntry;
+export declare function isHaccScorecardMeasure(value: unknown): value is HaccScorecardMeasure;
+export declare function isHaccGroupSort(value: unknown): value is HaccGroupSort;
 /** Resolves the hacc base URL override from environment variables (CANDLE_HACC_URL first, then HACC_API_URL). */
 export declare function resolveHaccApiUrl(env: Record<string, string | undefined>): string | undefined;
 /** Parses one SSE or WS payload into a typed `HaccSignalStreamEvent`. */

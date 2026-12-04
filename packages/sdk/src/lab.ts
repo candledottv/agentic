@@ -100,6 +100,8 @@ export function createLabClient(options: LabClientOptions): LabClient {
     body?: unknown,
     timeoutMs = callMs,
   ): Promise<LabAnswer<T>> {
+    const route = `${method} ${LAB_PATH}${path.split("?")[0]}`
+    const timedOutMessage = `hacc ${route} timed out after ${Number((timeoutMs / 1000).toFixed(3))} s.`
     const controller = new AbortController()
     let timedOut = false
     const timer = setTimeout(() => {
@@ -119,7 +121,7 @@ export function createLabClient(options: LabClientOptions): LabClient {
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       })
       const received: unknown = await response.json().catch(() => undefined)
-      if (timedOut) return transportRefusal("TIMEOUT", "The lab request timed out.")
+      if (timedOut) return transportRefusal("TIMEOUT", timedOutMessage)
       if (!response.ok) {
         return {
           ok: false,
@@ -129,7 +131,7 @@ export function createLabClient(options: LabClientOptions): LabClient {
             message:
               record(received) && typeof received.error === "string"
                 ? received.error
-                : `Lab request failed (${response.status}).`,
+                : `hacc ${route} failed (${response.status}).`,
             body: received,
           },
         }
@@ -141,7 +143,7 @@ export function createLabClient(options: LabClientOptions): LabClient {
     } catch {
       return transportRefusal(
         timedOut ? "TIMEOUT" : "NETWORK_ERROR",
-        timedOut ? "The lab request timed out." : "Could not reach the lab.",
+        timedOut ? timedOutMessage : `Could not reach hacc for ${route}.`,
       )
     } finally {
       clearTimeout(timer)

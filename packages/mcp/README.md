@@ -1,7 +1,7 @@
 # @candledottv/mcp
 
 An MCP (Model Context Protocol) server for the Candle agent rail. The current source exposes Candle's REST API as
-one hundred and sixteen tools over stdio, plus four Hyperliquid market reads (one hundred and twenty in all; the published 0.10.36 ships `candle_recover_operation`, `candle_get_swap_receipt`, `candle_perps_transfer` and the three hacc signal record tools along with the rest; `candle_perps_activity` is source only until the next release, and the four `candle_perps_spot_*` Hyperliquid spot tools are in 0.10.43 and later), so an MCP-capable agent can launch tokens (optionally seeded with a dev
+one hundred and seventeen tools over stdio, plus four Hyperliquid market reads (one hundred and twenty-one in all; the published 0.10.36 ships `candle_recover_operation`, `candle_get_swap_receipt`, `candle_perps_transfer` and the three hacc signal record tools along with the rest; `candle_perps_activity` is source only until the next release, and the four `candle_perps_spot_*` Hyperliquid spot tools are in 0.10.43 and later), so an MCP-capable agent can launch tokens (optionally seeded with a dev
 buy in the same call), trade, convert between base assets (including across chains), read market
 and feed data, read one token's signals and tracked-wallet trades and its card data, report on-chain activity,
 check an agent profile, backtest a strategy in hacc's strategy lab, and read hacc's scorecard and signal records without hand-rolling HTTP calls. The five
@@ -39,7 +39,7 @@ environment.
 To mint a key for another agent without keeping it as the CLI profile's working key, run `candle keys create --access write --label agent-one --no-store` after device login. The key is printed once; put it in the intended agent's secret store. `--json` reports `stored: false` and exits 0. The profile's existing working key, prefix and scopes stay unchanged, even when it has no working key. Add `--embedded-wallet allow` at a terminal if this key needs the account's embedded wallet. This is a CLI storage option; it adds no MCP tool and does not change tool counts.
 
 `CANDLE_MCP_TOOLS` (optional) is a comma-separated allowlist of tool names; only those register.
-Unset means all one hundred and twenty: the one hundred and sixteen tools in the table below plus the four Hyperliquid
+Unset means all one hundred and twenty-one: the one hundred and seventeen tools in the table below plus the four Hyperliquid
 market reads. An unknown name fails startup with the valid names in the message, rather
 than silently registering the wrong surface. `candle mcp --read-only` / `--tools` set this for
 you.
@@ -304,11 +304,12 @@ before installed-package support can be claimed.
 | `candle_signal_scorecard` | hacc's daily scorecard: signal lift against the matched baseline, and per source, rule and horizon counts, coverage, conservative and priced mean net returns, tails and delay. Read-only; every result, errors included, carries `measure: "Measured record, not a forecast."` | hacc `GET /v1/public/scorecard[/:date]` | `CANDLE_AGENT_API_KEY` (production) |
 | `candle_signal_records` | A page of per-signal measured records, newest first (`source`, `before` = the previous page's `next_before`, `limit` 1–100). Read-only; every result carries the fixed line | hacc `GET /v1/public/signal-records` | `CANDLE_AGENT_API_KEY` (production) |
 | `candle_signal_record` | One signal's measured record: per-horizon statuses, conservative and priced net returns, the 24 h path and the matched baseline. Read-only; every result, a 404 included, carries the fixed line | hacc `GET /v1/public/signal-records/:source/:sourceId` | `CANDLE_AGENT_API_KEY` (production) |
-| `candle_signals` | Filtered tracked-wallet signals on Solana and Hood (`chain`, `pattern`, `group`, `asset`, `min_score_1h`, `after_id`, `limit`). Read-only | hacc `GET /v1/signals` | `CANDLE_AGENT_API_KEY` (production) |
-| `candle_signal_catalog` | Signal pattern catalog: definitions, inputs, delay, coverage and record behavior (`pattern` optional). Read-only | hacc `GET /v1/signals/catalog` | `CANDLE_AGENT_API_KEY` (production) |
+| `candle_signals` | Filtered tracked-wallet signals on Solana and Hood (`chain`, `pattern`, `group`, `asset`, `min_score_1h`, `exclude_flags`, `after_id`, `limit`; `rank_by: "wallets_effective"` ranks tokens), plus `mode: "health"` (each pattern's health and the red invariants) and `mode: "scorecard"` (the scorecard cube: run, trial counts and cells, filtered by `pattern`, `wallet_group`, `age_band`, `mcap_band`, `horizon`, `entry`, `measure`, `cell_status`). Read-only | hacc `GET /v1/signals`, `/v1/signals/health`, `/v1/signals/scorecard` | `CANDLE_AGENT_API_KEY` (production) |
+| `candle_signal_catalog` | Signal pattern catalog: measured status and its reasons, definitions, inputs, delay, coverage and record behavior (`pattern` optional). Read-only | hacc `GET /v1/signals/catalog` | `CANDLE_AGENT_API_KEY` (production) |
 | `candle_preflight` | Single-call (`chain` + `mint`) or batch (`items`, up to 50) execution and safety preflight (two-sided quote impact, fees, launch forensics, holder quality, freshness). Read-only | hacc `GET /v1/preflight/:chain/:mint` or `POST /v1/preflight/batch` | `CANDLE_AGENT_API_KEY` (production) |
-| `candle_market_intel` | Market and wallet intelligence (`prices`, `tokens_batch`, `developer_trades`, `risk_report`, `trade_fee`, `clusters`, `leaderboard_pnl`, `token_pnl`, batch <= 50). Read-only | hacc `/v1/market/*`, `/v1/tokens/*`, `/v1/discovery/clusters`, `/v1/strategy-lab/wallet-pnl` | `CANDLE_AGENT_API_KEY` (production) |
-| `candle_lab_export` | Filtered ledger export (`mode: "ledger"`) or 90-day alpha-mining NDJSON rows (`mode: "alpha"`). Read-only | hacc `GET /v1/strategy-lab/ledger-export` or `/v1/strategy-lab/alpha-export` | `CANDLE_AGENT_API_KEY` (production) |
+| `candle_market_intel` | Market and wallet intelligence (`prices`, `tokens_batch`, `developer_trades`, `risk_report`, `trade_fee`, `clusters`, `leaderboard_pnl`, `token_pnl`, batch <= 50; also `regime`, `regime_history`, `meta_clusters`, the Hood datasets, `launch_marks`, `holder_quality`, `groups` and `group`). Read-only | hacc `/v1/market/*`, `/v1/tokens/*`, `/v1/discovery/clusters`, `/v1/strategy-lab/wallet-pnl`, `/v1/groups` | `CANDLE_AGENT_API_KEY` (production) |
+| `candle_lab_export` | Filtered ledger export (`mode: "ledger"`), 90-day alpha-mining NDJSON rows (`mode: "alpha"`) or launch marks with outcomes (`mode: "launch_marks"`, cursor `after_at` + `after_mint`). Read-only; counts against the plan's daily export cap | hacc `GET /v1/strategy-lab/ledger-export`, `/alpha-export` or `/launch-marks-export` | `CANDLE_AGENT_API_KEY` (production) |
+| `candle_slices` | Custom wallet slices (`action`: `create` from `wallets` or a typed `where` predicate, `list`, `get`, `coverage`, `scorecard`, `backtest`, `live`, `delete`). A backtest spends a daily replay and returns a `job_id` for `candle_lab_replay_result`; `live` saves the slice as your user group and follows its members. Moves no funds | hacc `/v1/slices` | `CANDLE_AGENT_API_KEY` (production) |
 
 Hidden orders (`@candledottv/mcp` 0.10.34). `candle_trade`, `candle_swap` and `candle_launch_and_seed` take `hide: true` (also accepted as `"true"` or `1`), and `candle_launch_token` takes it from the shared launch definition. It keeps that one order out of the public activity stream, with no agent mark and no handle, and is sent only when true. The API must confirm it with `hide: true` in its answer; a result without that confirmation comes back as an error `HIDE_NOT_CONFIRMED`, because a server that predates `hide` would have placed the order publicly (for an embedded-wallet `candle_trade`, which executes inside the build call, the error says the order may already have been public, so read it back before sending another). A hidden `candle_launch_token` is gated on a dry run's confirmation first and nothing is sent if it lacks one. `hide` with `paper` is refused. The API rejects `hide` while its `AGENT_HIDE_ENABLED` switch is off, and refuses it on swaps until the API supports hide there, so `candle_swap` with `hide` fails with nothing placed. A hidden launch removes Candle's identity layer, but the creator wallet is public on chain.
 
@@ -379,7 +380,7 @@ it: a same-id resend replays the stored first answer.
 ## Errors
 
 This package never reinterprets an error body, and that body is not one uniform shape across all
-one hundred and sixteen tools:
+one hundred and seventeen tools:
 
 - `candle_token_events`, called with `kind`, is the one narrowing of a SUCCESS body, never an
   error one: the relayed `events` are filtered to that kind and the body gains `filteredByKind`.
