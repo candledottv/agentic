@@ -13,7 +13,7 @@
  */
 
 import { spawn, spawnSync } from "node:child_process"
-import { EncryptedFileSecretStore, type SecretStore } from "./secret-store"
+import { EncryptedFileSecretStore, SECRET_REFS, type SecretStore } from "./secret-store"
 
 /** The keychain service Candle's own credentials live under (the device token and API key). */
 export const CREDENTIAL_SERVICE = "tv.candle.cli"
@@ -24,7 +24,6 @@ export const CREDENTIAL_SERVICE = "tv.candle.cli"
  */
 export const SECRETS_SERVICE = "tv.candle.cli.secrets"
 const SERVICE = CREDENTIAL_SERVICE
-const PROBE_ACCOUNT = "tv.candle.cli.probe"
 
 // `KeychainSecretStore.set` interpolates the secret into a quoted `-w "<value>"` token on a command
 // line handed to `security -i`'s own tokenizer (no shell involved, but `security` parses its own
@@ -142,11 +141,16 @@ export class SecretStoreLockedError extends Error {
 }
 
 export class SecretStoreReadError extends Error {
-  constructor(status: number, stderr: string, ref: string) {
+  constructor(
+    status: number,
+    stderr: string,
+    ref: string,
+    source: { store: string; tool: string } = { store: "macOS Keychain", tool: "security" },
+  ) {
     const firstLine = stderr.split(/\r?\n/, 1)[0] ?? ""
-    // security diagnostics may include the requested account. Never include that ref.
+    // Tool diagnostics may include the requested account. Never include that ref.
     const safeLine = firstLine.split(ref).join("[redacted]")
-    super(`Cannot read the macOS Keychain (security exited ${status})${safeLine ? `: ${safeLine}` : ""}`)
+    super(`Cannot read the ${source.store} (${source.tool} exited ${status})${safeLine ? `: ${safeLine}` : ""}`)
     this.name = "SecretStoreReadError"
   }
 }
@@ -195,93 +199,193 @@ export class KeychainSecretStore implements SecretStore {
 }
 
 /**
+ * How the Linux store reaches `secret-tool`, and how it waits between attempts. Real by default;
+ * keychain.dst.test.ts replaces all four to run many CLI processes against one simulated Secret
+ * Service on a seeded clock.
+ */
+export interface SecretToolIo {
+  run(bin: string, args: string[], stdin?: string): Promise<RunResult>
+  sleep(ms: number): Promise<void>
+  random(): number
+  resolvable(bin: string): boolean
+}
+
+const REAL_IO: SecretToolIo = {
+  run,
+  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  random: Math.random,
+  resolvable: binaryResolvable,
+}
+
+/**
+ * One `secret-tool` answer, read by libsecret's own exit protocol: 0 is an answer, and 1 with
+ * nothing on stderr is "no such item" (lookup) or "nothing to clear" (clear). A message on stderr,
+ * another code or a kill means the Secret Service did not answer. That is `gone` when there is no
+ * Secret Service on this machine at all (no session bus, nothing that provides the name), and
+ * `failed` otherwise: a busy or restarting daemon, a D-Bus timeout, which can pass.
+ */
+export type SecretToolAnswer =
+  | { kind: "value"; value: string }
+  | { kind: "absent" }
+  | { kind: "gone"; status: number; stderr: string }
+  | { kind: "failed"; status: number; stderr: string }
+
+const NO_SECRET_SERVICE = /could not connect|cannot autolaunch|not provided by any \.service files|ServiceUnknown/i
+
+function answerOf(result: RunResult, absentAllowed: boolean): SecretToolAnswer {
+  if (result.status === 0) return { kind: "value", value: result.stdout.replace(/\n$/, "") }
+  if (absentAllowed && result.status === 1 && result.stderr.trim() === "") return { kind: "absent" }
+  const failure = { status: result.status, stderr: result.stderr }
+  return NO_SECRET_SERVICE.test(result.stderr) ? { kind: "gone", ...failure } : { kind: "failed", ...failure }
+}
+
+/**
+ * Attempts per `secret-tool` call, and the first pause between them (doubled each time, with
+ * jitter). A Secret Service that answers again within about a second is read, never taken for
+ * "no keychain" or "no key stored".
+ */
+export const SECRET_TOOL_ATTEMPTS = 5
+const SECRET_TOOL_FIRST_PAUSE_MS = 50
+
+const SECRET_SERVICE_TOOL = { store: "Secret Service", tool: "secret-tool" } as const
+
+/**
  * A `SecretStore` backed by the Linux Secret Service via the `secret-tool` CLI (libsecret).
  * `binary` defaults to `"secret-tool"`, resolved through `PATH`; see `KeychainSecretStore` for why
  * tests prefer the `PATH` seam over this override.
+ *
+ * Any number of CLI processes share one Secret Service, so a call that gets no answer is retried
+ * before it means anything, and a read that still gets none throws rather than reading as "no
+ * key stored".
  */
 export class SecretToolSecretStore implements SecretStore {
   constructor(
     private readonly binary: string = "secret-tool",
     private readonly service: string = SERVICE,
+    private readonly io: SecretToolIo = REAL_IO,
   ) {}
 
+  async lookup(ref: string): Promise<SecretToolAnswer> {
+    return this.call(["lookup", "service", this.service, "account", ref], undefined, true)
+  }
+
   async get(ref: string): Promise<string | null> {
-    const result = await run(this.binary, ["lookup", "service", this.service, "account", ref])
-    if (result.status !== 0) return null
-    const value = result.stdout.replace(/\n$/, "")
-    return value.length > 0 ? value : null
+    const answer = await this.lookup(ref)
+    if (answer.kind === "absent") return null
+    if (answer.kind === "value") return answer.value.length > 0 ? answer.value : null
+    throw new SecretStoreReadError(answer.status, answer.stderr, ref, SECRET_SERVICE_TOOL)
   }
 
   async set(ref: string, value: string): Promise<void> {
-    const result = await run(
-      this.binary,
+    const answer = await this.call(
       ["store", "--label=Candle CLI", "service", this.service, "account", ref],
       value,
+      false,
     )
-    if (result.status !== 0) {
-      throw new Error(`Failed to store credential via secret-tool (exited ${result.status})`)
+    if (answer.kind === "gone" || answer.kind === "failed") {
+      throw new Error(`Failed to store credential via secret-tool (exited ${answer.status})`)
     }
   }
 
   async delete(ref: string): Promise<void> {
     // Best-effort, same rationale as KeychainSecretStore.delete.
-    await run(this.binary, ["clear", "service", this.service, "account", ref])
+    await this.call(["clear", "service", this.service, "account", ref], undefined, true)
+  }
+
+  private async call(args: string[], stdin: string | undefined, absentAllowed: boolean): Promise<SecretToolAnswer> {
+    let answer: SecretToolAnswer = { kind: "failed", status: -1, stderr: "" }
+    for (let attempt = 0; attempt < SECRET_TOOL_ATTEMPTS; attempt++) {
+      if (attempt > 0) {
+        await this.io.sleep(SECRET_TOOL_FIRST_PAUSE_MS * 2 ** (attempt - 1) * (0.5 + this.io.random()))
+      }
+      try {
+        answer = answerOf(await this.io.run(this.binary, args, stdin), absentAllowed)
+      } catch (error) {
+        answer = { kind: "gone", status: -1, stderr: error instanceof Error ? error.message : String(error) }
+      }
+      if (answer.kind !== "failed") return answer
+    }
+    return answer
   }
 }
 
+/** Each probe's own account. A probe never reads, writes or clears another process's entry. */
+export const PROBE_ACCOUNT_PREFIX = "tv.candle.cli.probe."
+
 /**
- * Round-trips a random value through `store` under {@link PROBE_ACCOUNT}: `secret-tool` can be
- * installed but still fail (no Secret Service running -- common on headless boxes) even though the
- * binary itself resolves, so `resolveSecretStore` treats a successful round trip, not just binary
- * presence, as the signal that this backend actually works here.
+ * Whether `secret-tool` works here. `secret-tool` can be installed but still fail (no Secret
+ * Service running, common on headless boxes), so binary presence is not enough.
+ *
+ * A credential already stored is read first: reading it back is the proof, and nothing is written.
+ * Only a machine with no stored credential writes a probe, under an account no other process
+ * uses, reads it back and clears it.
  */
-async function probeSecretTool(store: SecretToolSecretStore): Promise<boolean> {
+async function secretToolWorks(store: SecretToolSecretStore): Promise<boolean> {
+  for (const ref of [SECRET_REFS.apiKey, SECRET_REFS.deviceToken]) {
+    const answer = await store.lookup(ref)
+    if (answer.kind === "value" && answer.value.length > 0) return true
+    if (answer.kind === "gone" || answer.kind === "failed") return false
+  }
+  const account = `${PROBE_ACCOUNT_PREFIX}${crypto.randomUUID()}`
   const probeValue = crypto.randomUUID()
   try {
-    await store.set(PROBE_ACCOUNT, probeValue)
-    const got = await store.get(PROBE_ACCOUNT)
-    return got === probeValue
+    await store.set(account, probeValue)
+    return (await store.get(account)) === probeValue
   } catch {
     return false
   } finally {
-    try {
-      await store.delete(PROBE_ACCOUNT)
-    } catch {
-      // Best-effort cleanup only; the probe's result was already decided above.
-    }
+    await store.delete(account).catch(() => {})
   }
 }
 
+export type SecretBackend = "keychain" | "secret-tool" | "encrypted-file"
+
 /**
- * Picks the best available `SecretStore` for this machine: the OS keychain if usable, otherwise
- * the encrypted file store. `platform` defaults to `process.platform` but is injectable so tests
- * can exercise every branch (darwin / linux / anything else) on a single host.
- *
- * Falling back to `encrypted-file` is silent here by design -- printing a notice about it is a UX
- * concern for the command that calls this, not this resolution logic, and keeping this function
- * silent keeps it safe to call from tests without stray console output.
+ * Picks the best available backend for this machine: the OS keychain if usable, otherwise the
+ * encrypted file store. `platform` defaults to `process.platform` but is injectable so tests can
+ * exercise every branch (darwin / linux / anything else) on a single host.
+ */
+export async function resolveSecretBackend(
+  platform: NodeJS.Platform = process.platform,
+  io: SecretToolIo = REAL_IO,
+): Promise<SecretBackend> {
+  if (platform === "darwin" && io.resolvable("security")) return "keychain"
+  if (
+    platform === "linux" &&
+    io.resolvable("secret-tool") &&
+    (await secretToolWorks(new SecretToolSecretStore("secret-tool", CREDENTIAL_SERVICE, io)))
+  ) {
+    return "secret-tool"
+  }
+  return "encrypted-file"
+}
+
+/**
+ * The store for one namespace (R6) on a backend already resolved: Candle's credentials by default,
+ * or the user's own secrets under `SECRETS_SERVICE` and, on the encrypted-file fallback, a
+ * separate `secrets.enc` file.
+ */
+export function secretStoreFor(
+  backend: SecretBackend,
+  namespace: { service: string; filePath?: string } = { service: CREDENTIAL_SERVICE },
+  io: SecretToolIo = REAL_IO,
+): SecretStore {
+  if (backend === "keychain") return new KeychainSecretStore("security", namespace.service)
+  if (backend === "secret-tool") return new SecretToolSecretStore("secret-tool", namespace.service, io)
+  return new EncryptedFileSecretStore(namespace.filePath ? { path: namespace.filePath } : {})
+}
+
+/**
+ * The backend and one namespace's store on it. Falling back to `encrypted-file` is silent here by
+ * design: printing a notice about it is a UX concern for the command that calls this, not this
+ * resolution logic, and keeping this function silent keeps it safe to call from tests without
+ * stray console output.
  */
 export async function resolveSecretStore(
   platform: NodeJS.Platform = process.platform,
-  /**
-   * Which namespace (R6): Candle's credentials by default, or the user's own secrets under
-   * `SECRETS_SERVICE` and, on the encrypted-file fallback, a separate `secrets.enc` file.
-   */
   namespace: { service: string; filePath?: string } = { service: CREDENTIAL_SERVICE },
-): Promise<{ store: SecretStore; backend: "keychain" | "secret-tool" | "encrypted-file" }> {
-  if (platform === "darwin" && binaryResolvable("security")) {
-    return { store: new KeychainSecretStore("security", namespace.service), backend: "keychain" }
-  }
-
-  if (platform === "linux" && binaryResolvable("secret-tool")) {
-    const candidate = new SecretToolSecretStore("secret-tool", namespace.service)
-    if (await probeSecretTool(candidate)) {
-      return { store: candidate, backend: "secret-tool" }
-    }
-  }
-
-  return {
-    store: new EncryptedFileSecretStore(namespace.filePath ? { path: namespace.filePath } : {}),
-    backend: "encrypted-file",
-  }
+  io: SecretToolIo = REAL_IO,
+): Promise<{ store: SecretStore; backend: SecretBackend }> {
+  const backend = await resolveSecretBackend(platform, io)
+  return { store: secretStoreFor(backend, namespace, io), backend }
 }

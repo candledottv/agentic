@@ -42,6 +42,7 @@ import {
   isHaccTradeSignalSide,
   isHaccTradeSignalStatus,
 } from "../hacc"
+import { haccFlag } from "../hacc-flags"
 import { writeFields, writeTable } from "../human-output"
 import { type TableColumn, terminalText, writeUsageFailure } from "../render"
 import {
@@ -56,15 +57,7 @@ import {
   type SignalRecordsClient,
 } from "../signal-records"
 import { terminalLines } from "../terminal-text"
-import {
-  haccCell,
-  haccObject,
-  handleHaccFailure,
-  parseCsvList,
-  parseStrictFloat,
-  parseStrictInt,
-  resolveHaccClient,
-} from "./hacc-support"
+import { haccCell, haccObject, handleHaccFailure, parseCsvList, resolveHaccClient } from "./hacc-support"
 
 const PRODUCTION_KEY_MESSAGE = "Signal records need a production agent key. Create one with `candle keys create`."
 const SCORECARD_USAGE =
@@ -229,8 +222,8 @@ export function scorecardTable(ctx: CommandContext, cells: Row[], bands: boolean
 
 async function signalsCube(parsed: { values: Record<string, string | undefined> }, ctx: CommandContext) {
   const v = parsed.values
-  const limit = parseStrictInt(v["--limit"], 1, HACC_SCORECARD_LIMIT_MAX)
-  const offset = parseStrictInt(v["--offset"], 0, Number.MAX_SAFE_INTEGER)
+  const limit = haccFlag("signals scorecard --limit", v["--limit"])
+  const offset = haccFlag("signals scorecard --offset", v["--offset"])
   if (
     limit === null ||
     offset === null ||
@@ -382,20 +375,13 @@ export async function signalsScorecard(args: string[], ctx: CommandContext): Pro
   })
 }
 
-function integerFlag(value: string | undefined, min: number, max: number): number | undefined | null {
-  if (value === undefined) return undefined
-  if (!/^\d+$/.test(value)) return null
-  const n = Number(value)
-  return Number.isSafeInteger(n) && n >= min && n <= max ? n : null
-}
-
 export async function signalsRecords(args: string[], ctx: CommandContext): Promise<number> {
   const parsed = parseArgs(args, { valueFlags: ["--source", "--before", "--limit"] })
   if ("error" in parsed) return usage(ctx, `${parsed.error}\n${RECORDS_USAGE}`)
   const v = parsed.values
   const source = v["--source"]
-  const before = integerFlag(v["--before"], 1, Number.MAX_SAFE_INTEGER)
-  const limit = integerFlag(v["--limit"], 1, RECORDS_LIMIT_MAX)
+  const before = haccFlag("signals records --before", v["--before"])
+  const limit = haccFlag("signals records --limit", v["--limit"])
   if (
     parsed.positionals.length ||
     (source !== undefined && !isRecordSource(source)) ||
@@ -587,9 +573,9 @@ export async function signalsList(args: string[], ctx: CommandContext): Promise<
   const v = parsed.values
   const chain = v["--chain"]
   const pattern = v["--pattern"]
-  const minScore = parseStrictFloat(v["--min-score"], 0, 1)
+  const minScore = haccFlag("signals list --min-score", v["--min-score"])
   const excludeFlags = parseExcludeFlagsFlag(v["--exclude-flags"])
-  const limit = parseStrictInt(v["--limit"], 1, HACC_SIGNALS_LIMIT_MAX)
+  const limit = haccFlag("signals list --limit", v["--limit"])
   const rankBy = v["--rank-by"]
   const groupBy = v["--group-by"] ?? (rankBy !== undefined ? "token" : undefined)
   if (
@@ -696,7 +682,7 @@ export async function signalsRisk(args: string[], ctx: CommandContext): Promise<
   const pattern = v["--pattern"]
   const severity = v["--severity"]
   const excludeFlags = parseExcludeFlagsFlag(v["--exclude-flags"])
-  const limit = parseStrictInt(v["--limit"], 1, HACC_SIGNALS_LIMIT_MAX)
+  const limit = haccFlag("signals risk --limit", v["--limit"])
   if (
     parsed.positionals.length > 0 ||
     (chain !== undefined && !isHaccChain(chain)) ||
@@ -769,9 +755,9 @@ export async function signalsScores(args: string[], ctx: CommandContext): Promis
   const v = parsed.values
   const chain = v["--chain"]
   const pattern = v["--pattern"]
-  const minScore = parseStrictFloat(v["--min-score"], 0, 1)
-  const signalId = parseStrictInt(v["--signal-id"], 1, Number.MAX_SAFE_INTEGER)
-  const limit = parseStrictInt(v["--limit"], 1, HACC_SIGNALS_LIMIT_MAX)
+  const minScore = haccFlag("signals scores --min-score", v["--min-score"])
+  const signalId = haccFlag("signals scores --signal-id", v["--signal-id"])
+  const limit = haccFlag("signals scores --limit", v["--limit"])
   if (
     parsed.positionals.length > 0 ||
     (chain !== undefined && !isHaccChain(chain)) ||
@@ -849,7 +835,7 @@ export async function signalsTradeCalls(args: string[], ctx: CommandContext): Pr
   const chain = v["--chain"]
   const status = v["--status"]
   const side = v["--side"]
-  const limit = parseStrictInt(v["--limit"], 1, HACC_SIGNALS_LIMIT_MAX)
+  const limit = haccFlag("signals trade-calls --limit", v["--limit"])
   if (
     parsed.positionals.length > 0 ||
     (chain !== undefined && !isHaccChain(chain)) ||
@@ -967,9 +953,9 @@ export async function signalsStream(args: string[], ctx: CommandContext): Promis
   const v = parsed.values
   const chain = v["--chain"]
   const patterns = parseStreamPatternsFlag(v["--pattern"])
-  const minScore = parseStrictFloat(v["--min-score"], 0, 1)
+  const minScore = haccFlag("signals stream --min-score", v["--min-score"])
   const excludeFlags = parseExcludeFlagsFlag(v["--exclude-flags"])
-  const maxEvents = parseStrictInt(v["--max-events"], 1, Number.MAX_SAFE_INTEGER)
+  const maxEvents = haccFlag("signals stream --max-events", v["--max-events"])
   const transport = v["--transport"]
   if (
     parsed.positionals.length > 0 ||

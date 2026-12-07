@@ -7,6 +7,9 @@ import type { FetchLike } from "./orchestrate"
 import { HACC_TOOL_NAMES, registerToolSubset, resolveToolAllowlist, TOOL_NAMES } from "./tools"
 
 const KEY = "cndl_live_mcp_hacc_fixture"
+const SOL_WALLET = "So11111111111111111111111111111111111111112"
+const HOOD_WALLET = "0x1111111111111111111111111111111111111111"
+const PIT_WALLET_BODY = `{"as_of":"2026-11-01T00:00:00.000Z","wallet_id":7,"chain":"solana","address":"${SOL_WALLET}","snapshot":{"as_of":"2026-10-31T00:00:00.000Z","basis":"live"},"attributes":{"win_rate_lb_30d":0.61,"realized_pnl_usd_30d":1250.5,"groups":["kol"]},"slices":["win_rate_lb_30d:q90"],"history":{"snapshots":{"first_cut":"2026-09-01T00:00:00.000Z","last_cut":"2026-12-06T00:00:00.000Z","rebuilt_cuts":30},"watch_level_history_from":"2026-10-01T00:00:00.000Z","group_history_from":"2026-10-15T00:00:00.000Z"}}`
 
 async function connect(opts: { apiKey?: string; env?: Record<string, string | undefined>; fetch?: FetchLike } = {}) {
   const calls: Array<{ url: string; method: string; auth: string | null; body?: unknown }> = []
@@ -119,6 +122,10 @@ describe("MCP hacc tools: signal truth, slices, groups, regime history and launc
       ["candle_slices", { action: "coverage", id: 7, from: "2026-11-27T00:00:00Z" }],
       ["candle_slices", { action: "live", id: 7, group_name: "lb60" }],
       ["candle_slices", { action: "delete", id: 7 }],
+      ["candle_market_intel", { kind: "my_groups" }],
+      ["candle_market_intel", { kind: "pit_attributes" }],
+      ["candle_market_intel", { kind: "pit_wallet", wallet: HOOD_WALLET, chain: "hood", at: "2026-11-01T12:00:00Z" }],
+      ["candle_market_intel", { kind: "pit_wallet", wallet: SOL_WALLET, at: "2026-11-01" }],
     ]
     for (const [name, args] of calls) expect((await t.call(name, args)).isError).toBe(false)
     expect(t.calls.map((c) => `${c.method} ${new URL(c.url).pathname}${new URL(c.url).search}`)).toEqual([
@@ -135,6 +142,10 @@ describe("MCP hacc tools: signal truth, slices, groups, regime history and launc
       "GET /v1/slices/7/coverage?from=2026-11-27T00%3A00%3A00Z",
       "POST /v1/slices/7/live",
       "DELETE /v1/slices/7",
+      "GET /v1/me/groups",
+      "GET /v1/pit/attributes",
+      `GET /v1/pit/wallets/${HOOD_WALLET}?chain=hood&as_of=2026-11-01T12%3A00%3A00Z`,
+      `GET /v1/pit/wallets/${SOL_WALLET}?as_of=2026-11-01`,
     ])
     expect(t.calls[9]?.body).toEqual({
       from: "2026-11-27T00:00:00Z",
@@ -153,6 +164,35 @@ describe("MCP hacc tools: signal truth, slices, groups, regime history and launc
     ])
       expect((await t.call("candle_slices", args)).body.code).toBe("INVALID_ARGUMENTS")
     expect(t.calls).toHaveLength(0)
+  })
+
+  test("a pit_wallet read without a wallet, with a short address or a moment that is not ISO is refused before any request", async () => {
+    const t = await connect()
+    const cases: Array<[Record<string, unknown>, string]> = [
+      [{ kind: "pit_wallet" }, "INVALID_ARGUMENTS"],
+      [{ kind: "pit_wallet", wallet: "0x1234" }, "INVALID_ADDRESS"],
+      [{ kind: "pit_wallet", wallet: SOL_WALLET, at: "last tuesday" }, "INVALID_AT"],
+      [{ kind: "pit_wallet", wallet: SOL_WALLET, at: "2026-13-01" }, "INVALID_AT"],
+    ]
+    for (const [args, code] of cases)
+      expect([args, (await t.call("candle_market_intel", args)).body.code]).toEqual([args, code])
+    expect(t.calls).toHaveLength(0)
+  })
+
+  test("pit_wallet, pit_attributes and my_groups return the route's body unchanged", async () => {
+    const attributes = '{"attributes":[{"name":"win_rate_lb_30d","type":"number"}],"slices":{"quantiles":[0.9]}}'
+    const mine = '{"groups":[{"id":4,"name":"lb60","wallets":[{"wallet_id":1,"chain":"solana","address":"a"}]}]}'
+    const bodies: Record<string, string> = {
+      [`/v1/pit/wallets/${SOL_WALLET}`]: PIT_WALLET_BODY,
+      "/v1/pit/attributes": attributes,
+      "/v1/me/groups": mine,
+    }
+    const t = await connect({
+      fetch: async (url) => new Response(bodies[new URL(url).pathname] ?? "{}", { status: 200 }),
+    })
+    expect((await t.call("candle_market_intel", { kind: "pit_wallet", wallet: SOL_WALLET })).text).toBe(PIT_WALLET_BODY)
+    expect((await t.call("candle_market_intel", { kind: "pit_attributes" })).text).toBe(attributes)
+    expect((await t.call("candle_market_intel", { kind: "my_groups" })).text).toBe(mine)
   })
 })
 

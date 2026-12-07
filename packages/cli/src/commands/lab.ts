@@ -14,11 +14,12 @@ import {
   isHaccChain,
   isHaccSignalPattern,
 } from "../hacc"
+import { HACC_COST_BPS_MAX, HACC_REPLAY_ASSET_IDS_MAX, type HaccFlagKey, haccFlag } from "../hacc-flags"
 import { writeFields, writeTable } from "../human-output"
 import { createLabClient, type LabAnswer, type LabClient, type LabRecord, type LabReplayInput } from "../lab"
 import { notice } from "../presentation"
 import { terminalText, writeLocalFailure, writeUsageFailure } from "../render"
-import { handleHaccFailure, parseStrictFloat, parseStrictInt, resolveHaccClient } from "./hacc-support"
+import { handleHaccFailure, resolveHaccClient } from "./hacc-support"
 
 const PRODUCTION_KEY_MESSAGE = "The lab needs a production agent key. Create one with `candle keys create`."
 const REPLAY_USAGE =
@@ -164,10 +165,9 @@ export async function labStatus(args: string[], ctx: CommandContext): Promise<nu
   return 0
 }
 
-function numberFlag(value: string | undefined, min: number, max: number, integer = false): number | undefined {
-  if (value === undefined) return undefined
-  const n = value.trim() === "" ? Number.NaN : Number(value)
-  if (!Number.isFinite(n) || n < min || n > max || (integer && !Number.isInteger(n))) throw new Error("Invalid number")
+function numberFlag(key: HaccFlagKey, value: string | undefined): number | undefined {
+  const n = haccFlag(key, value)
+  if (n === null) throw new Error("Invalid number")
   return n
 }
 
@@ -233,17 +233,21 @@ export async function labReplay(args: string[], ctx: CommandContext): Promise<nu
   let slippage: number | undefined
   let assetIds: number[] | undefined
   try {
-    fee = numberFlag(v["--fee-bps"], 0, 1_000, true)
-    slippage = numberFlag(v["--slippage-bps"], 0, 1_000, true)
+    fee = numberFlag("lab replay --fee-bps", v["--fee-bps"])
+    slippage = numberFlag("lab replay --slippage-bps", v["--slippage-bps"])
     if (v["--asset-ids"] !== undefined) {
       const ids = v["--asset-ids"].split(",")
-      if (!ids.length || ids.length > 50) throw new Error("Invalid asset ids")
-      assetIds = ids.map((id) => numberFlag(id, 1, Number.MAX_SAFE_INTEGER, true) as number)
+      if (!ids.length || ids.length > HACC_REPLAY_ASSET_IDS_MAX) throw new Error("Invalid asset ids")
+      assetIds = ids.map((id) => {
+        const n = /^\d+$/.test(id) ? Number(id) : Number.NaN
+        if (!Number.isSafeInteger(n) || n < 1) throw new Error("Invalid asset id")
+        return n
+      })
     }
   } catch {
     return usage(
       ctx,
-      `Costs must be integers from 0 to 1000 bps; asset ids must be 1–50 positive integers.\n${REPLAY_USAGE}`,
+      `Costs must be integers from 0 to ${HACC_COST_BPS_MAX} bps; asset ids must be 1 to ${HACC_REPLAY_ASSET_IDS_MAX} positive integers.\n${REPLAY_USAGE}`,
     )
   }
   let definition: LabRecord
@@ -290,12 +294,12 @@ async function report(args: string[], ctx: CommandContext, kind: "runners" | "ed
     q =
       kind === "runners"
         ? {
-            hours: numberFlag(parsed.values["--hours"], 1, 48, true),
-            min_wallets: numberFlag(parsed.values["--min-wallets"], 1, 50, true),
+            hours: numberFlag("lab runners --hours", parsed.values["--hours"]),
+            min_wallets: numberFlag("lab runners --min-wallets", parsed.values["--min-wallets"]),
           }
         : {
-            days: numberFlag(parsed.values["--days"], 1, 30, true),
-            min_n: numberFlag(parsed.values["--min-n"], 1, 1_000, true),
+            days: numberFlag("lab edges --days", parsed.values["--days"]),
+            min_n: numberFlag("lab edges --min-n", parsed.values["--min-n"]),
           }
   } catch {
     return usage(ctx, help)
@@ -353,7 +357,7 @@ const EXPORT_USAGE =
   "[--after-at <iso> --after-mint <mint>] [--out <path>]"
 
 async function launchMarksExport(ctx: CommandContext, v: Record<string, string | undefined>): Promise<number> {
-  const limit = parseStrictInt(v["--limit"], 1, HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX)
+  const limit = haccFlag("lab export --launch-marks --limit", v["--limit"])
   if (limit === null || (v["--after-at"] === undefined) !== (v["--after-mint"] === undefined))
     return usage(ctx, EXPORT_USAGE)
   const hacc = await resolveHaccClient(ctx)
@@ -439,12 +443,14 @@ export async function labExport(args: string[], ctx: CommandContext): Promise<nu
   }
   if (marksOnly.length) return usage(ctx, `${marksOnly.join(", ")} go with --launch-marks.\n${EXPORT_USAGE}`)
 
-  const days = parseStrictInt(v["--days"], 1, HACC_EXPORT_MAX_DAYS)
+  const format = v["--format"]
+  const useAlpha = alphaFlag || (!ledgerFlag && format !== undefined)
+  const mode = useAlpha ? "--alpha" : "--ledger"
+  const days = haccFlag(`lab export ${mode} --days` as const, v["--days"])
   const chain = v["--chain"]
   const pattern = v["--pattern"]
-  const minScore = parseStrictFloat(v["--min-score"], 0, 1)
-  const format = v["--format"]
-  const limit = parseStrictInt(v["--limit"], 1, HACC_LEDGER_EXPORT_LIMIT_MAX)
+  const minScore = haccFlag(`lab export ${mode} --min-score` as const, v["--min-score"])
+  const limit = haccFlag(`lab export ${mode} --limit` as const, v["--limit"])
   const outPath = v["--out"]
   if (
     parsed.positionals.length > 0 ||
@@ -457,8 +463,6 @@ export async function labExport(args: string[], ctx: CommandContext): Promise<nu
   )
     return usage(ctx, EXPORT_USAGE)
 
-  const useAlpha = alphaFlag || (!ledgerFlag && format !== undefined)
-  if (useAlpha && limit !== undefined && limit > HACC_ALPHA_EXPORT_LIMIT_MAX) return usage(ctx, EXPORT_USAGE)
   if (!useAlpha && format !== undefined) {
     return usage(ctx, `--format is only supported with --alpha exports.\n${EXPORT_USAGE}`)
   }

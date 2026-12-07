@@ -99,6 +99,21 @@ export type HaccGroupSort = (typeof HACC_GROUP_SORTS)[number];
 export declare const HACC_REGIME_HISTORY_LIMIT_MAX = 200;
 export declare const HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX = 200;
 export declare const HACC_ALPHA_EXPORT_LIMIT_MAX = 200;
+/** Rows on the intel reads (developer trades, clusters, launch marks, Hood flows and venues, payer bursts, leaderboard). */
+export declare const HACC_INTEL_LIMIT_MAX = 200;
+/** Rows on the intel reads hacc caps lower: meta-clusters and Hood equity spreads. */
+export declare const HACC_INTEL_SHORT_LIMIT_MAX = 100;
+export declare const HACC_CLUSTER_MIN_SIZE_MAX = 1000;
+export declare const HACC_META_CLUSTER_SIZE_MIN = 2;
+export declare const HACC_META_CLUSTER_SIZE_MAX = 50;
+/** Look-back hours on Hood equity spreads and cross-chain flows, and on the venue mix. */
+export declare const HACC_HOOD_HOURS_MAX = 168;
+export declare const HACC_HOOD_VENUE_HOURS_MAX = 720;
+/** Slice, user group and group search names. */
+export declare const HACC_NAME_MAX = 80;
+/** A point-in-time wallet read's address length, Solana or Hood. */
+export declare const HACC_PIT_ADDRESS_MIN = 20;
+export declare const HACC_PIT_ADDRESS_MAX = 80;
 export type HaccRecord = Record<string, unknown>;
 export interface X402Offer {
     status: 402;
@@ -469,6 +484,11 @@ export interface HaccAlphaExportResponse {
     /** Streams NDJSON rows line-by-line without buffering the entire response. */
     lines(): AsyncIterable<HaccRecord>;
 }
+export interface HaccPitWalletOptions {
+    chain?: HaccChain;
+    /** An ISO date or date-time. A moment after now reads as now. */
+    at?: string;
+}
 export interface HaccClient {
     signals: {
         list(params?: HaccSignalsListParams): Promise<HaccRecord>;
@@ -505,8 +525,18 @@ export interface HaccClient {
         stream(id: number, opts?: HaccSliceStreamOptions): AsyncIterable<HaccSignalStreamEvent>;
     };
     groups: {
+        /** hacc's shared wallet groups: public, pro and max tiers. A user group is never listed here; see `mine`. */
         list(params?: HaccGroupsListParams): Promise<HaccRecord>;
         get(id: number): Promise<HaccRecord>;
+        /** Your own user groups (a live slice's group among them), each with its wallets: `{ groups }`. */
+        mine(): Promise<HaccRecord>;
+    };
+    /** Point-in-time wallet data: what hacc knew about a wallet at a past moment, and what a predicate is written against. */
+    pit: {
+        /** The wallet attribute catalogue, the quantile slice settings, and how far back each history reaches. */
+        attributes(): Promise<HaccRecord>;
+        /** One wallet's attributes and quantile slices as of `at` (default now); `chain` defaults from the address. */
+        wallet(address: string, opts?: HaccPitWalletOptions): Promise<HaccRecord>;
     };
     preflight: {
         get(chain: HaccChain, mint: string, opts?: HaccPreflightOptions): Promise<HaccRecord>;

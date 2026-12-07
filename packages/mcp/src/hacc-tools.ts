@@ -6,7 +6,8 @@
  * - `candle_preflight` (`GET /v1/preflight/:chain/:mint` or `POST /v1/preflight/batch` <= 50)
  * - `candle_market_intel` (prices, tokens_batch, developer_trades, risk_report, trade_fee,
  *   clusters, leaderboard_pnl, token_pnl, regime, meta_clusters, hood_equities, hood_flows,
- *   hood_venues, hood_payer_bursts, launch_marks, holder_quality, regime_history, groups, group)
+ *   hood_venues, hood_payer_bursts, launch_marks, holder_quality, regime_history, groups, group,
+ *   my_groups, pit_attributes, pit_wallet)
  * - `candle_lab_export` (`GET /v1/strategy-lab/ledger-export`, `/alpha-export` or `/launch-marks-export`)
  * - `candle_slices` (`/v1/slices`: create, list, get, coverage, scorecard, backtest, live, delete)
  *
@@ -28,6 +29,8 @@ import {
   HACC_LEDGER_EXPORT_LIMIT_MAX,
   HACC_META_CLUSTER_WINDOWS,
   HACC_PAYER_BURST_STATES,
+  HACC_PIT_ADDRESS_MAX,
+  HACC_PIT_ADDRESS_MIN,
   HACC_RISK_SEVERITIES,
   HACC_SCORECARD_ENTRIES,
   HACC_SCORECARD_HORIZONS,
@@ -127,6 +130,9 @@ export const HACC_MARKET_INTEL_KINDS = [
   "regime_history",
   "groups",
   "group",
+  "my_groups",
+  "pit_attributes",
+  "pit_wallet",
 ] as const
 export type HaccMarketIntelKind = (typeof HACC_MARKET_INTEL_KINDS)[number]
 
@@ -230,7 +236,7 @@ export const haccShapes = {
     kind: z
       .enum(HACC_MARKET_INTEL_KINDS as unknown as [HaccMarketIntelKind, ...HaccMarketIntelKind[]])
       .describe(
-        "Dataset to query: prices, tokens_batch, developer_trades, risk_report, trade_fee, clusters, leaderboard_pnl, token_pnl, regime, meta_clusters, hood_equities, hood_flows, hood_venues, hood_payer_bursts, launch_marks, or holder_quality",
+        "Dataset to query: prices, tokens_batch, developer_trades, risk_report, trade_fee, clusters, leaderboard_pnl, token_pnl, regime, meta_clusters, hood_equities, hood_flows, hood_venues, hood_payer_bursts, launch_marks, holder_quality, regime_history, groups, group, my_groups, pit_attributes or pit_wallet",
       ),
     chain: chainEnum.optional().describe("Chain: solana or hood (required for prices and tokens_batch)"),
     mint: z
@@ -252,7 +258,20 @@ export const haccShapes = {
       .max(HACC_BATCH_MAX)
       .optional()
       .describe("1 to 50 wallet addresses (required for token_pnl)"),
-    wallet: z.string().min(1).optional().describe("Filter funding clusters involving this wallet (clusters)"),
+    wallet: z
+      .string()
+      .min(1)
+      .optional()
+      .describe(
+        `Wallet address: the funding clusters involving it (clusters), or the wallet to read (pit_wallet, ${HACC_PIT_ADDRESS_MIN} to ${HACC_PIT_ADDRESS_MAX} characters; chain defaults to hood for 0x, else solana)`,
+      ),
+    at: z
+      .string()
+      .min(1)
+      .optional()
+      .describe(
+        "The moment to read pit_wallet as of: an ISO date or date-time; default now, and a moment after now reads as now",
+      ),
     days: z
       .number()
       .int()
@@ -401,7 +420,7 @@ export const HACC_TOOL_DESCRIPTIONS: Record<HaccToolName, string> = {
     "Single-call (chain + mint) or batch (items, up to 50) execution and safety preflight on hacc: two-sided executable quote and round-trip impact, trade fees, launch forensics, holder quality and freshness." +
     KEY_NOTE,
   candle_market_intel:
-    "Query hacc market, Hood alpha and wallet intelligence datasets: batch token prices (<= 50), batch token summaries (<= 50), developer trades, cached RugCheck risk reports, multi-DEX trade fees, funding clusters, snapshot leaderboard PnL (/v1/leaderboard/pnl), per-token wallet PnL (<= 50 wallets), rolling market regime, launch meta-clusters, Hood tokenized equity spreads, Solana/Hood cross-chain bridge flows, Hood launchpad venue mix and v4 hook safety, Hood payer-burst days, Solana launch marks, token holder quality, stored market regime history, and wallet groups (list, or one group by id)." +
+    "Query hacc market, Hood alpha and wallet intelligence datasets: batch token prices (<= 50), batch token summaries (<= 50), developer trades, cached RugCheck risk reports, multi-DEX trade fees, funding clusters, snapshot leaderboard PnL (/v1/leaderboard/pnl), per-token wallet PnL (<= 50 wallets), rolling market regime, launch meta-clusters, Hood tokenized equity spreads, Solana/Hood cross-chain bridge flows, Hood launchpad venue mix and v4 hook safety, Hood payer-burst days, Solana launch marks, token holder quality, stored market regime history, wallet groups (groups lists hacc's shared groups, group reads one by id, my_groups lists your own user groups with their wallets, a live slice's among them), and point-in-time wallet data (pit_attributes: the attribute catalogue a slice predicate is written against, the quantile slice settings and how far back each history reaches; pit_wallet: one wallet's attributes and quantile slices as of a moment, from the latest daily cut at or before it). my_groups, pit_attributes and pit_wallet need Pro or Max; each returns the route's body unchanged." +
     KEY_NOTE,
   candle_lab_export:
     "Export filtered strategy lab datasets from hacc: paged forward-return ledger rows (mode: ledger, default), 90-day point-in-time alpha-mining feature rows (mode: alpha, NDJSON bounded by limit), or launch marks with outcomes (mode: launch_marks, paged by after_at + after_mint). Exports count against the plan's daily export cap. Backtests and historical datasets model the past and never trade." +
@@ -714,6 +733,15 @@ export async function executeHaccTool(
           case "group": {
             if (!a.group_id) return refusal("INVALID_ARGUMENTS", "kind=group requires group_id.")
             return { text: JSON.stringify(await hacc.groups.get(a.group_id)), isError: false }
+          }
+          case "my_groups":
+            return { text: JSON.stringify(await hacc.groups.mine()), isError: false }
+          case "pit_attributes":
+            return { text: JSON.stringify(await hacc.pit.attributes()), isError: false }
+          case "pit_wallet": {
+            if (!a.wallet) return refusal("INVALID_ARGUMENTS", "kind=pit_wallet requires wallet.")
+            const body = await hacc.pit.wallet(a.wallet, { chain: a.chain, at: a.at })
+            return { text: JSON.stringify(body), isError: false }
           }
         }
         return refusal("INVALID_ARGUMENTS", `Unknown kind: ${String(a.kind)}`)

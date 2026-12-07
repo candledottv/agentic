@@ -8,9 +8,10 @@
 import { parseArgs, refuseUnexpandedTilde } from "../args"
 import type { CommandContext } from "../deps"
 import { HACC_BATCH_MAX, HACC_CHAINS, type HaccChain, type HaccPreflightBatchItem, isHaccChain } from "../hacc"
+import { haccFlag } from "../hacc-flags"
 import { writeFields, writeTable } from "../human-output"
 import { writeUsageFailure } from "../render"
-import { haccCell, haccObject, handleHaccFailure, parseStrictFloat, resolveHaccClient } from "./hacc-support"
+import { haccCell, haccObject, handleHaccFailure, resolveHaccClient } from "./hacc-support"
 
 const USAGE =
   `Usage: candle preflight <${HACC_CHAINS.join("|")}> <mint> [--usd <n>] [--fresh]\n` +
@@ -133,7 +134,7 @@ export async function preflight(args: string[], ctx: CommandContext): Promise<nu
     writeUsageFailure(ctx.deps, `${parsed.error}\n${USAGE}`, ctx.json)
     return 2
   }
-  const usd = parseStrictFloat(parsed.values["--usd"], Number.MIN_VALUE, 1e12)
+  const usd = haccFlag("preflight --usd", parsed.values["--usd"])
   if (usd === null) {
     writeUsageFailure(ctx.deps, `--usd must be a positive number.\n${USAGE}`, ctx.json)
     return 2

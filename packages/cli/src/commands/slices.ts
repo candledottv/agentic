@@ -10,12 +10,14 @@ import {
   HACC_CHAINS,
   HACC_GROUP_SORTS,
   HACC_GROUPS_LIMIT_MAX,
+  HACC_NAME_MAX,
   HACC_SLICE_COVERAGE_MAX_DAYS,
   HACC_SLICE_WALLET_CAP,
   type HaccRecord,
   isHaccChain,
   isHaccGroupSort,
 } from "../hacc"
+import { haccFlag } from "../hacc-flags"
 import { writeFields, writeTable } from "../human-output"
 import { terminalText, writeUsageFailure } from "../render"
 import {
@@ -24,7 +26,6 @@ import {
   haccObject,
   handleHaccFailure,
   parseCsvList,
-  parseStrictFloat,
   parseStrictInt,
   resolveHaccClient,
 } from "./hacc-support"
@@ -52,6 +53,7 @@ export const SLICES_USAGE = {
 } as const
 const GROUPS_LIST_USAGE = `Usage: candle groups list [--q <text>] [--sort ${HACC_GROUP_SORTS.join("|")}] [--limit 1-${HACC_GROUPS_LIMIT_MAX}] [--offset n]`
 const GROUPS_GET_USAGE = "Usage: candle groups get <id>"
+const GROUPS_MINE_USAGE = "Usage: candle groups mine"
 
 function usage(ctx: CommandContext, message: string): number {
   writeUsageFailure(ctx.deps, message, ctx.json)
@@ -127,7 +129,14 @@ export async function slicesCreate(args: string[], ctx: CommandContext): Promise
   const name = v["--name"]?.trim()
   const chain = v["--chain"]
   const sources = ["--wallets", "--wallets-file", "--where"].filter((f) => v[f] !== undefined)
-  if (parsed.positionals.length || !name || name.length > 80 || !chain || !isHaccChain(chain) || sources.length !== 1)
+  if (
+    parsed.positionals.length ||
+    !name ||
+    name.length > HACC_NAME_MAX ||
+    !chain ||
+    !isHaccChain(chain) ||
+    sources.length !== 1
+  )
     return usage(ctx, SLICES_USAGE.create)
   let wallets: string[] | undefined
   let where: unknown
@@ -332,11 +341,11 @@ export async function slicesBacktest(args: string[], ctx: CommandContext): Promi
   const to = v["--to"]
   if (id === undefined || !from || !to || !ISO.test(from) || !ISO.test(to) || !(Date.parse(to) > Date.parse(from)))
     return usage(ctx, SLICES_USAGE.backtest)
-  const takeProfit = parseStrictFloat(v["--take-profit-pct"], Number.MIN_VALUE, 1_000_000)
-  const stopLoss = parseStrictFloat(v["--stop-loss-pct"], Number.MIN_VALUE, 100)
-  const maxHold = parseStrictFloat(v["--max-hold-hours"], Number.MIN_VALUE, 24 * 365)
-  const fee = parseStrictInt(v["--fee-bps"], 0, 1_000)
-  const slippage = parseStrictInt(v["--slippage-bps"], 0, 1_000)
+  const takeProfit = haccFlag("slices backtest --take-profit-pct", v["--take-profit-pct"])
+  const stopLoss = haccFlag("slices backtest --stop-loss-pct", v["--stop-loss-pct"])
+  const maxHold = haccFlag("slices backtest --max-hold-hours", v["--max-hold-hours"])
+  const fee = haccFlag("slices backtest --fee-bps", v["--fee-bps"])
+  const slippage = haccFlag("slices backtest --slippage-bps", v["--slippage-bps"])
   const exitJson = jsonFlag(v["--exit"])
   const entry = jsonFlag(v["--entry"])
   const exitFlags = [takeProfit, stopLoss, maxHold].some((n) => n !== undefined)
@@ -406,7 +415,10 @@ export async function slicesLive(args: string[], ctx: CommandContext): Promise<n
   if ("error" in parsed) return usage(ctx, `${parsed.error}\n${SLICES_USAGE.live}`)
   const id = sliceId(parsed.positionals)
   const groupName = parsed.values["--group-name"]?.trim()
-  if (id === undefined || (parsed.values["--group-name"] !== undefined && (!groupName || groupName.length > 80)))
+  if (
+    id === undefined ||
+    (parsed.values["--group-name"] !== undefined && (!groupName || groupName.length > HACC_NAME_MAX))
+  )
     return usage(ctx, SLICES_USAGE.live)
   const hacc = await resolveHaccClient(ctx)
   if (!hacc) return 1
@@ -448,8 +460,8 @@ export async function slicesStream(args: string[], ctx: CommandContext): Promise
   const v = parsed.values
   const id = sliceId(parsed.positionals)
   const chain = v["--chain"]
-  const minScore = parseStrictFloat(v["--min-score"], 0, 1)
-  const maxEvents = parseStrictInt(v["--max-events"], 1, Number.MAX_SAFE_INTEGER)
+  const minScore = haccFlag("slices stream --min-score", v["--min-score"])
+  const maxEvents = haccFlag("slices stream --max-events", v["--max-events"])
   if (id === undefined || (chain !== undefined && !isHaccChain(chain)) || minScore === null || maxEvents === null)
     return usage(ctx, SLICES_USAGE.stream)
   const hacc = await resolveHaccClient(ctx)
@@ -492,11 +504,11 @@ export async function groupsList(args: string[], ctx: CommandContext): Promise<n
   const v = parsed.values
   const q = v["--q"]?.trim()
   const sort = v["--sort"]
-  const limit = parseStrictInt(v["--limit"], 1, HACC_GROUPS_LIMIT_MAX)
-  const offset = parseStrictInt(v["--offset"], 0, Number.MAX_SAFE_INTEGER)
+  const limit = haccFlag("groups list --limit", v["--limit"])
+  const offset = haccFlag("groups list --offset", v["--offset"])
   if (
     parsed.positionals.length ||
-    (v["--q"] !== undefined && (!q || q.length > 80)) ||
+    (v["--q"] !== undefined && (!q || q.length > HACC_NAME_MAX)) ||
     (sort !== undefined && !isHaccGroupSort(sort)) ||
     limit === null ||
     offset === null
@@ -540,6 +552,43 @@ export async function groupsList(args: string[], ctx: CommandContext): Promise<n
   )
   if (groups.length === (limit ?? GROUPS_DEFAULT_LIMIT))
     ctx.deps.stdout.write(`\nMore may follow: --offset ${(offset ?? 0) + groups.length}.\n`)
+  return 0
+}
+
+export async function groupsMine(args: string[], ctx: CommandContext): Promise<number> {
+  const parsed = parseArgs(args, {})
+  if ("error" in parsed) return usage(ctx, `${parsed.error}\n${GROUPS_MINE_USAGE}`)
+  if (parsed.positionals.length) return usage(ctx, GROUPS_MINE_USAGE)
+  const hacc = await resolveHaccClient(ctx)
+  if (!hacc) return 1
+  let body: HaccRecord
+  try {
+    body = await hacc.groups.mine()
+  } catch (err) {
+    return handleHaccFailure(ctx, err)
+  }
+  if (ctx.json) {
+    writeJson(ctx, body)
+    return 0
+  }
+  const groups = Array.isArray(body.groups) ? body.groups.map(haccObject) : []
+  if (!groups.length) {
+    ctx.deps.stdout.write("No user groups yet; candle slices live <id> saves a slice as one.\n")
+    return 0
+  }
+  writeTable(
+    ctx.deps,
+    "stdout",
+    ["Id", "Name", "Wallets", "Created", "Description"],
+    groups.map((g) => [
+      haccCell(g.id),
+      haccCell(g.name),
+      haccCell(Array.isArray(g.wallets) ? g.wallets.length : undefined),
+      haccCell(g.created_at),
+      haccCell(g.description),
+    ]),
+    Array.from({ length: 5 }, () => ({})),
+  )
   return 0
 }
 

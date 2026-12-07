@@ -364,9 +364,12 @@ since the whole point of the CLI managing them is that you never have to see or 
 The CLI picks the best available backend for your machine, in this order:
 
 1. **macOS Keychain**, via the `security` CLI, when available.
-2. **Linux Secret Service**, via `secret-tool`, when the binary is present and a real store/lookup
-   round trip succeeds (a headless box can have the binary installed with no Secret Service
-   actually running; the CLI checks for that rather than trusting the binary's presence alone).
+2. **Linux Secret Service**, via `secret-tool`, when the binary is present and the Secret Service
+   answers (a headless box can have the binary installed with no Secret Service actually
+   running; the CLI checks for that rather than trusting the binary's presence alone). A stored
+   credential read back is the check; with none stored yet, the CLI writes, reads back and clears
+   a test value under an account of its own, so any number of `candle` processes can start at
+   once. A `secret-tool` call that gets no answer is retried for about a second before it counts.
 3. **An encrypted file** (`~/.config/candle/credentials.enc`, AES-256-GCM, PBKDF2-derived key),
    everywhere else, Windows included. This is a first-class fallback, not an error: headless Linux
    agents are exactly where this matters most.

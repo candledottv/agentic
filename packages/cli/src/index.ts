@@ -99,6 +99,7 @@ import { perpsAccount, perpsRisk, perpsThresholds, perpsWatch } from "./commands
 import { perpsSpot } from "./commands/perps-spot"
 import { perpsTransfer } from "./commands/perps-transfer"
 import { perpsWithdraw } from "./commands/perps-withdraw"
+import { pitAttributes, pitWallet } from "./commands/pit"
 import { maybeAutoRenew, planAutoRenew, planBuy, planRenew, planStatus } from "./commands/plan"
 import { plans } from "./commands/plans"
 import { plugins, runPlugin } from "./commands/plugins"
@@ -127,6 +128,7 @@ import {
 import {
   groupsGet,
   groupsList,
+  groupsMine,
   slicesBacktest,
   slicesCoverage,
   slicesCreate,
@@ -202,7 +204,13 @@ import { beginCredentialInvocation, type CommandContext, type Deps } from "./dep
 import { ConfigDirUnwritableError } from "./file-lock"
 import { verifyProfileAccount } from "./guard"
 import { renderTopic, renderTopLevel } from "./help"
-import { resolveSecretStore, SECRETS_SERVICE, SecretStoreLockedError, SecretStoreReadError } from "./keychain"
+import {
+  resolveSecretStore,
+  SECRETS_SERVICE,
+  SecretStoreLockedError,
+  SecretStoreReadError,
+  secretStoreFor,
+} from "./keychain"
 import {
   cliOwnerConfirmHooks,
   EXIT_OWNER_CONFIRM_PENDING,
@@ -423,8 +431,10 @@ const COMMANDS: Record<string, CommandRoute> = {
       delete: slicesDelete,
     },
   },
-  // hacc wallet groups. Read-only.
-  groups: { subcommands: { list: groupsList, get: groupsGet } },
+  // hacc wallet groups, and the caller's own user groups. Read-only.
+  groups: { subcommands: { list: groupsList, get: groupsGet, mine: groupsMine } },
+  // hacc's point-in-time wallet data. Read-only.
+  pit: { subcommands: { attributes: pitAttributes, wallet: pitWallet } },
   // Wave 2 PR 4: single-call and batch execution & safety preflight on hacc. Read-only.
   preflight: { bare: preflight },
   // Waves 2 & 3: direct hacc market, Hood alpha and wallet intelligence reads. Read-only.
@@ -769,7 +779,33 @@ export const NEVER_GUARDED = new Set([
  * spend the account's daily replay quota and `slices live` follows wallets on it, so those keep
  * the check.
  */
-const HACC_COMMANDS = new Set(["signals", "intel", "preflight", "groups", "slices", "lab"])
+export const HACC_COMMANDS: ReadonlySet<string> = new Set([
+  "signals",
+  "intel",
+  "preflight",
+  "groups",
+  "slices",
+  "lab",
+  "pit",
+])
+
+/**
+ * The handler dispatch runs for `word sub`, and the tokens it is handed: a subcommand's handler
+ * gets the tokens after the subcommand, a bare form those after the word. For help.drift tests,
+ * which drive a hacc command's own validation without the account guard in front of it.
+ */
+export function routedHandler(
+  tokens: readonly string[],
+): { handler: (args: string[], ctx: CommandContext) => Promise<number>; args: string[] } | undefined {
+  const [word, sub, ...rest] = tokens
+  const route = word !== undefined && Object.hasOwn(COMMANDS, word) ? COMMANDS[word] : undefined
+  const subcommands = route?.subcommands
+  if (sub !== undefined && subcommands && Object.hasOwn(subcommands, sub)) {
+    return { handler: subcommands[sub] as CommandHandler, args: rest }
+  }
+  return route?.bare ? { handler: route.bare, args: tokens.slice(1) } : undefined
+}
+
 export function haccSkipsAccountCheck(word: string, sub: string | undefined): boolean {
   if (!HACC_COMMANDS.has(word)) return false
   if (word === "lab") return sub !== "replay"
@@ -1341,10 +1377,12 @@ function messageOf(error: unknown): string {
  * unset; `writeBytes` is 0755 and refuses an existing path), and a suite built entirely on fakes
  * cannot see them. */
 export async function buildRealDeps(): Promise<Deps> {
+  // One backend decision per process, shared by both namespaces: the backend is a property of the
+  // machine, and a second resolution would only be a second chance to probe.
   const { store, backend } = await resolveSecretStore()
   // R6: the user's own secrets, in a namespace of their own (a separate keychain service, or a
-  // separate encrypted file), resolved on the same backend rule as the credential store.
-  const { store: secretsStore } = await resolveSecretStore(process.platform, {
+  // separate encrypted file), on the same backend as the credential store.
+  const secretsStore = secretStoreFor(backend, {
     service: SECRETS_SERVICE,
     filePath: defaultSecretsPath(process.env),
   })

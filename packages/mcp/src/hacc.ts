@@ -159,6 +159,21 @@ export type HaccGroupSort = (typeof HACC_GROUP_SORTS)[number]
 export const HACC_REGIME_HISTORY_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX
 export const HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX
 export const HACC_ALPHA_EXPORT_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX
+/** Rows on the intel reads (developer trades, clusters, launch marks, Hood flows and venues, payer bursts, leaderboard). */
+export const HACC_INTEL_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX
+/** Rows on the intel reads hacc caps lower: meta-clusters and Hood equity spreads. */
+export const HACC_INTEL_SHORT_LIMIT_MAX = 100
+export const HACC_CLUSTER_MIN_SIZE_MAX = 1_000
+export const HACC_META_CLUSTER_SIZE_MIN = 2
+export const HACC_META_CLUSTER_SIZE_MAX = 50
+/** Look-back hours on Hood equity spreads and cross-chain flows, and on the venue mix. */
+export const HACC_HOOD_HOURS_MAX = 168
+export const HACC_HOOD_VENUE_HOURS_MAX = 720
+/** Slice, user group and group search names. */
+export const HACC_NAME_MAX = 80
+/** A point-in-time wallet read's address length, Solana or Hood. */
+export const HACC_PIT_ADDRESS_MIN = 20
+export const HACC_PIT_ADDRESS_MAX = 80
 
 export type HaccRecord = Record<string, unknown>
 
@@ -566,6 +581,12 @@ export interface HaccAlphaExportResponse {
   lines(): AsyncIterable<HaccRecord>
 }
 
+export interface HaccPitWalletOptions {
+  chain?: HaccChain
+  /** An ISO date or date-time. A moment after now reads as now. */
+  at?: string
+}
+
 export interface HaccClient {
   signals: {
     list(params?: HaccSignalsListParams): Promise<HaccRecord>
@@ -595,8 +616,18 @@ export interface HaccClient {
     stream(id: number, opts?: HaccSliceStreamOptions): AsyncIterable<HaccSignalStreamEvent>
   }
   groups: {
+    /** hacc's shared wallet groups: public, pro and max tiers. A user group is never listed here; see `mine`. */
     list(params?: HaccGroupsListParams): Promise<HaccRecord>
     get(id: number): Promise<HaccRecord>
+    /** Your own user groups (a live slice's group among them), each with its wallets: `{ groups }`. */
+    mine(): Promise<HaccRecord>
+  }
+  /** Point-in-time wallet data: what hacc knew about a wallet at a past moment, and what a predicate is written against. */
+  pit: {
+    /** The wallet attribute catalogue, the quantile slice settings, and how far back each history reaches. */
+    attributes(): Promise<HaccRecord>
+    /** One wallet's attributes and quantile slices as of `at` (default now); `chain` defaults from the address. */
+    wallet(address: string, opts?: HaccPitWalletOptions): Promise<HaccRecord>
   }
   preflight: {
     get(chain: HaccChain, mint: string, opts?: HaccPreflightOptions): Promise<HaccRecord>
@@ -830,6 +861,13 @@ function assertId(value: unknown, label: string): number {
 function assertOneOf<T extends string>(value: T | undefined, allowed: readonly T[], code: string, label: string): void {
   if (value !== undefined && !allowed.includes(value)) {
     throw new HaccValidationError(code, `${label} must be one of: ${allowed.join(", ")}.`)
+  }
+}
+
+function assertMoment(value: string | undefined, label: string): void {
+  if (value === undefined) return
+  if (!/^\d{4}-\d{2}-\d{2}(T[\d:.]+(Z|[+-]\d{2}:\d{2})?)?$/.test(value) || Number.isNaN(Date.parse(value))) {
+    throw new HaccValidationError("INVALID_AT", `${label} must be an ISO date or date-time.`)
   }
 }
 
@@ -1652,7 +1690,9 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
     slices: {
       create(input) {
         const name = assertNonEmptyString(input?.name, "INVALID_NAME", "name")
-        if (name.length > 80) throw new HaccValidationError("INVALID_NAME", "name must be at most 80 characters.")
+        if (name.length > HACC_NAME_MAX) {
+          throw new HaccValidationError("INVALID_NAME", `name must be at most ${HACC_NAME_MAX} characters.`)
+        }
         assertChain(input.chain)
         const hasWallets = input.wallets !== undefined
         if (hasWallets === (input.where !== undefined)) {
@@ -1714,8 +1754,8 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
       live(id, opts = {}) {
         const sliceId = assertId(id, "id")
         const groupName = opts.group_name?.trim()
-        if (opts.group_name !== undefined && (!groupName || groupName.length > 80)) {
-          throw new HaccValidationError("INVALID_NAME", "group_name must be 1 to 80 characters.")
+        if (opts.group_name !== undefined && (!groupName || groupName.length > HACC_NAME_MAX)) {
+          throw new HaccValidationError("INVALID_NAME", `group_name must be 1 to ${HACC_NAME_MAX} characters.`)
         }
         return callJson("POST", `/v1/slices/${sliceId}/live`, groupName ? { group_name: groupName } : {})
       },
@@ -1754,8 +1794,8 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
 
     groups: {
       list(params = {}) {
-        if (params.q !== undefined && (params.q.length < 1 || params.q.length > 80)) {
-          throw new HaccValidationError("INVALID_QUERY", "q must be 1 to 80 characters.")
+        if (params.q !== undefined && (params.q.length < 1 || params.q.length > HACC_NAME_MAX)) {
+          throw new HaccValidationError("INVALID_QUERY", `q must be 1 to ${HACC_NAME_MAX} characters.`)
         }
         assertOneOf(params.sort, HACC_GROUP_SORTS, "INVALID_SORT", "sort")
         assertRangeNumber(params.limit, 1, HACC_GROUPS_LIMIT_MAX, "INVALID_LIMIT", "limit", true)
@@ -1769,6 +1809,32 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
       get(id) {
         const groupId = assertId(id, "id")
         return callJson("GET", `/v1/groups/${groupId}`)
+      },
+
+      mine() {
+        return callJson("GET", "/v1/me/groups")
+      },
+    },
+
+    pit: {
+      attributes() {
+        return callJson("GET", "/v1/pit/attributes")
+      },
+
+      wallet(address, opts = {}) {
+        const clean = assertNonEmptyString(address, "INVALID_ADDRESS", "address")
+        if (clean.length < HACC_PIT_ADDRESS_MIN || clean.length > HACC_PIT_ADDRESS_MAX) {
+          throw new HaccValidationError(
+            "INVALID_ADDRESS",
+            `address must be ${HACC_PIT_ADDRESS_MIN} to ${HACC_PIT_ADDRESS_MAX} characters.`,
+          )
+        }
+        if (opts.chain !== undefined) assertChain(opts.chain)
+        assertMoment(opts.at, "at")
+        return callJson(
+          "GET",
+          `/v1/pit/wallets/${encodeURIComponent(clean)}${buildSearch({ chain: opts.chain, as_of: opts.at })}`,
+        )
       },
     },
 
@@ -1830,7 +1896,7 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
       developerTrades(mint, opts = {}) {
         const cleanMint = assertNonEmptyString(mint, "INVALID_MINT", "mint")
         if (opts.chain !== undefined) assertChain(opts.chain)
-        assertRangeNumber(opts.limit, 1, 200, "INVALID_LIMIT", "limit", true)
+        assertRangeNumber(opts.limit, 1, HACC_INTEL_LIMIT_MAX, "INVALID_LIMIT", "limit", true)
         return callJson(
           "GET",
           `/v1/tokens/${encodeURIComponent(cleanMint)}/developer-trades${buildSearch({
@@ -1863,8 +1929,8 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
 
       clusters(params = {}) {
         if (params.chain !== undefined) assertChain(params.chain)
-        assertRangeNumber(params.min_size, 1, 1_000, "INVALID_MIN_SIZE", "min_size", true)
-        assertRangeNumber(params.limit, 1, 200, "INVALID_LIMIT", "limit", true)
+        assertRangeNumber(params.min_size, 1, HACC_CLUSTER_MIN_SIZE_MAX, "INVALID_MIN_SIZE", "min_size", true)
+        assertRangeNumber(params.limit, 1, HACC_INTEL_LIMIT_MAX, "INVALID_LIMIT", "limit", true)
         assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true)
         return callJson(
           "GET",
@@ -1905,8 +1971,15 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
             `window must be one of: ${HACC_META_CLUSTER_WINDOWS.join(", ")}.`,
           )
         }
-        assertRangeNumber(params.min_cluster_size, 2, 50, "INVALID_MIN_SIZE", "min_cluster_size", true)
-        assertRangeNumber(params.limit, 1, 100, "INVALID_LIMIT", "limit", true)
+        assertRangeNumber(
+          params.min_cluster_size,
+          HACC_META_CLUSTER_SIZE_MIN,
+          HACC_META_CLUSTER_SIZE_MAX,
+          "INVALID_MIN_SIZE",
+          "min_cluster_size",
+          true,
+        )
+        assertRangeNumber(params.limit, 1, HACC_INTEL_SHORT_LIMIT_MAX, "INVALID_LIMIT", "limit", true)
         return callJson(
           "GET",
           `/v1/launches/meta-clusters${buildSearch({
@@ -1928,7 +2001,7 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
         if (params.coverage !== undefined && params.coverage !== "full" && params.coverage !== "partial") {
           throw new HaccValidationError("INVALID_COVERAGE", "coverage must be one of: full, partial.")
         }
-        assertRangeNumber(params.limit, 1, 200, "INVALID_LIMIT", "limit", true)
+        assertRangeNumber(params.limit, 1, HACC_INTEL_LIMIT_MAX, "INVALID_LIMIT", "limit", true)
         assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true)
         return callJson(
           "GET",
@@ -1967,8 +2040,8 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
           "dislocation_threshold_bps",
           true,
         )
-        assertRangeNumber(params.hours, 1, 168, "INVALID_HOURS", "hours", true)
-        assertRangeNumber(params.limit, 1, 100, "INVALID_LIMIT", "limit", true)
+        assertRangeNumber(params.hours, 1, HACC_HOOD_HOURS_MAX, "INVALID_HOURS", "hours", true)
+        assertRangeNumber(params.limit, 1, HACC_INTEL_SHORT_LIMIT_MAX, "INVALID_LIMIT", "limit", true)
         return callJson(
           "GET",
           `/v1/hood/equities/spreads${buildSearch({
@@ -1984,11 +2057,11 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
       },
 
       crossChainFlows(params = {}) {
-        assertRangeNumber(params.hours, 1, 168, "INVALID_HOURS", "hours", true)
+        assertRangeNumber(params.hours, 1, HACC_HOOD_HOURS_MAX, "INVALID_HOURS", "hours", true)
         if (params.min_net_inflow_usd !== undefined && !Number.isFinite(params.min_net_inflow_usd)) {
           throw new HaccValidationError("INVALID_MIN_INFLOW", "min_net_inflow_usd must be a finite number.")
         }
-        assertRangeNumber(params.limit, 1, 200, "INVALID_LIMIT", "limit", true)
+        assertRangeNumber(params.limit, 1, HACC_INTEL_LIMIT_MAX, "INVALID_LIMIT", "limit", true)
         return callJson(
           "GET",
           `/v1/hood/cross-chain-flows${buildSearch({
@@ -2004,11 +2077,11 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
 
       venueMix(params = {}) {
         const effectiveHours = params.hours ?? params.window_hours
-        assertRangeNumber(effectiveHours, 1, 720, "INVALID_HOURS", "hours", true)
+        assertRangeNumber(effectiveHours, 1, HACC_HOOD_VENUE_HOURS_MAX, "INVALID_HOURS", "hours", true)
         if (params.venue !== undefined && !isHaccHoodVenue(params.venue)) {
           throw new HaccValidationError("INVALID_VENUE", `venue must be one of: ${HACC_HOOD_VENUES.join(", ")}.`)
         }
-        assertRangeNumber(params.limit, 1, 200, "INVALID_LIMIT", "limit", true)
+        assertRangeNumber(params.limit, 1, HACC_INTEL_LIMIT_MAX, "INVALID_LIMIT", "limit", true)
         return callJson(
           "GET",
           `/v1/hood/venue-mix${buildSearch({
@@ -2028,7 +2101,7 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
         assertIsoDay(params.from_day, "from_day")
         assertIsoDay(params.to_day, "to_day")
         assertRangeNumber(params.days, 1, HACC_EXPORT_MAX_DAYS, "INVALID_DAYS", "days", true)
-        assertRangeNumber(params.limit, 1, 200, "INVALID_LIMIT", "limit", true)
+        assertRangeNumber(params.limit, 1, HACC_INTEL_LIMIT_MAX, "INVALID_LIMIT", "limit", true)
         assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true)
         return callJson(
           "GET",
@@ -2056,7 +2129,7 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
           throw new HaccValidationError("INVALID_SORT", `sort must be one of: ${HACC_LEADERBOARD_SORTS.join(", ")}.`)
         }
         const addresses = params.addresses !== undefined ? assertBatchList(params.addresses, "addresses") : undefined
-        assertRangeNumber(params.limit, 1, 200, "INVALID_LIMIT", "limit", true)
+        assertRangeNumber(params.limit, 1, HACC_INTEL_LIMIT_MAX, "INVALID_LIMIT", "limit", true)
         assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true)
         return callJson(
           "GET",

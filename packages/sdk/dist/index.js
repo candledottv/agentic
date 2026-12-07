@@ -9042,7 +9042,7 @@ function generateClientLaunchId() {
 function generateClientTradeId() {
   return generateSdkId();
 }
-var SDK_VERSION = "0.6.52";
+var SDK_VERSION = "0.6.53";
 var sdkUpdateWarned = false;
 function noteLatestSdkVersion(value) {
   if (sdkUpdateWarned || !value || !/^\d+\.\d+\.\d+$/.test(value))
@@ -9131,6 +9131,16 @@ var HACC_GROUP_SORTS = ["name", "recent"];
 var HACC_REGIME_HISTORY_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX;
 var HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX;
 var HACC_ALPHA_EXPORT_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX;
+var HACC_INTEL_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX;
+var HACC_INTEL_SHORT_LIMIT_MAX = 100;
+var HACC_CLUSTER_MIN_SIZE_MAX = 1000;
+var HACC_META_CLUSTER_SIZE_MIN = 2;
+var HACC_META_CLUSTER_SIZE_MAX = 50;
+var HACC_HOOD_HOURS_MAX = 168;
+var HACC_HOOD_VENUE_HOURS_MAX = 720;
+var HACC_NAME_MAX = 80;
+var HACC_PIT_ADDRESS_MIN = 20;
+var HACC_PIT_ADDRESS_MAX = 80;
 
 class PaymentRequiredError extends Error {
   status = 402;
@@ -9310,6 +9320,13 @@ function assertId(value, label) {
 function assertOneOf(value, allowed, code, label) {
   if (value !== undefined && !allowed.includes(value)) {
     throw new HaccValidationError(code, `${label} must be one of: ${allowed.join(", ")}.`);
+  }
+}
+function assertMoment(value, label) {
+  if (value === undefined)
+    return;
+  if (!/^\d{4}-\d{2}-\d{2}(T[\d:.]+(Z|[+-]\d{2}:\d{2})?)?$/.test(value) || Number.isNaN(Date.parse(value))) {
+    throw new HaccValidationError("INVALID_AT", `${label} must be an ISO date or date-time.`);
   }
 }
 function assertIsoDay(value, label) {
@@ -10014,8 +10031,9 @@ function createHaccClient(options) {
     slices: {
       create(input) {
         const name = assertNonEmptyString(input?.name, "INVALID_NAME", "name");
-        if (name.length > 80)
-          throw new HaccValidationError("INVALID_NAME", "name must be at most 80 characters.");
+        if (name.length > HACC_NAME_MAX) {
+          throw new HaccValidationError("INVALID_NAME", `name must be at most ${HACC_NAME_MAX} characters.`);
+        }
         assertChain(input.chain);
         const hasWallets = input.wallets !== undefined;
         if (hasWallets === (input.where !== undefined)) {
@@ -10068,8 +10086,8 @@ function createHaccClient(options) {
       live(id, opts = {}) {
         const sliceId = assertId(id, "id");
         const groupName = opts.group_name?.trim();
-        if (opts.group_name !== undefined && (!groupName || groupName.length > 80)) {
-          throw new HaccValidationError("INVALID_NAME", "group_name must be 1 to 80 characters.");
+        if (opts.group_name !== undefined && (!groupName || groupName.length > HACC_NAME_MAX)) {
+          throw new HaccValidationError("INVALID_NAME", `group_name must be 1 to ${HACC_NAME_MAX} characters.`);
         }
         return callJson("POST", `/v1/slices/${sliceId}/live`, groupName ? { group_name: groupName } : {});
       },
@@ -10094,8 +10112,8 @@ function createHaccClient(options) {
     },
     groups: {
       list(params = {}) {
-        if (params.q !== undefined && (params.q.length < 1 || params.q.length > 80)) {
-          throw new HaccValidationError("INVALID_QUERY", "q must be 1 to 80 characters.");
+        if (params.q !== undefined && (params.q.length < 1 || params.q.length > HACC_NAME_MAX)) {
+          throw new HaccValidationError("INVALID_QUERY", `q must be 1 to ${HACC_NAME_MAX} characters.`);
         }
         assertOneOf(params.sort, HACC_GROUP_SORTS, "INVALID_SORT", "sort");
         assertRangeNumber(params.limit, 1, HACC_GROUPS_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
@@ -10105,6 +10123,24 @@ function createHaccClient(options) {
       get(id) {
         const groupId = assertId(id, "id");
         return callJson("GET", `/v1/groups/${groupId}`);
+      },
+      mine() {
+        return callJson("GET", "/v1/me/groups");
+      }
+    },
+    pit: {
+      attributes() {
+        return callJson("GET", "/v1/pit/attributes");
+      },
+      wallet(address2, opts = {}) {
+        const clean = assertNonEmptyString(address2, "INVALID_ADDRESS", "address");
+        if (clean.length < HACC_PIT_ADDRESS_MIN || clean.length > HACC_PIT_ADDRESS_MAX) {
+          throw new HaccValidationError("INVALID_ADDRESS", `address must be ${HACC_PIT_ADDRESS_MIN} to ${HACC_PIT_ADDRESS_MAX} characters.`);
+        }
+        if (opts.chain !== undefined)
+          assertChain(opts.chain);
+        assertMoment(opts.at, "at");
+        return callJson("GET", `/v1/pit/wallets/${encodeURIComponent(clean)}${buildSearch({ chain: opts.chain, as_of: opts.at })}`);
       }
     },
     preflight: {
@@ -10156,7 +10192,7 @@ function createHaccClient(options) {
         const cleanMint = assertNonEmptyString(mint, "INVALID_MINT", "mint");
         if (opts.chain !== undefined)
           assertChain(opts.chain);
-        assertRangeNumber(opts.limit, 1, 200, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(opts.limit, 1, HACC_INTEL_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
         return callJson("GET", `/v1/tokens/${encodeURIComponent(cleanMint)}/developer-trades${buildSearch({
           chain: opts.chain,
           limit: opts.limit
@@ -10180,8 +10216,8 @@ function createHaccClient(options) {
       clusters(params = {}) {
         if (params.chain !== undefined)
           assertChain(params.chain);
-        assertRangeNumber(params.min_size, 1, 1000, "INVALID_MIN_SIZE", "min_size", true);
-        assertRangeNumber(params.limit, 1, 200, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.min_size, 1, HACC_CLUSTER_MIN_SIZE_MAX, "INVALID_MIN_SIZE", "min_size", true);
+        assertRangeNumber(params.limit, 1, HACC_INTEL_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
         assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
         return callJson("GET", `/v1/discovery/clusters${buildSearch({
           chain: params.chain,
@@ -10213,8 +10249,8 @@ function createHaccClient(options) {
         if (params.window !== undefined && !isHaccMetaClusterWindow(params.window)) {
           throw new HaccValidationError("INVALID_WINDOW", `window must be one of: ${HACC_META_CLUSTER_WINDOWS.join(", ")}.`);
         }
-        assertRangeNumber(params.min_cluster_size, 2, 50, "INVALID_MIN_SIZE", "min_cluster_size", true);
-        assertRangeNumber(params.limit, 1, 100, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.min_cluster_size, HACC_META_CLUSTER_SIZE_MIN, HACC_META_CLUSTER_SIZE_MAX, "INVALID_MIN_SIZE", "min_cluster_size", true);
+        assertRangeNumber(params.limit, 1, HACC_INTEL_SHORT_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
         return callJson("GET", `/v1/launches/meta-clusters${buildSearch({
           chain: params.chain,
           window: params.window,
@@ -10229,7 +10265,7 @@ function createHaccClient(options) {
         if (params.coverage !== undefined && params.coverage !== "full" && params.coverage !== "partial") {
           throw new HaccValidationError("INVALID_COVERAGE", "coverage must be one of: full, partial.");
         }
-        assertRangeNumber(params.limit, 1, 200, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.limit, 1, HACC_INTEL_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
         assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
         return callJson("GET", `/v1/launches/marks${buildSearch({
           mint: params.mint,
@@ -10255,8 +10291,8 @@ function createHaccClient(options) {
       equitySpreads(params = {}) {
         assertRangeNumber(params.min_abs_spread_bps, 0, 1e5, "INVALID_SPREAD_BPS", "min_abs_spread_bps", true);
         assertRangeNumber(params.dislocation_threshold_bps, 1, 50000, "INVALID_DISLOCATION_BPS", "dislocation_threshold_bps", true);
-        assertRangeNumber(params.hours, 1, 168, "INVALID_HOURS", "hours", true);
-        assertRangeNumber(params.limit, 1, 100, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.hours, 1, HACC_HOOD_HOURS_MAX, "INVALID_HOURS", "hours", true);
+        assertRangeNumber(params.limit, 1, HACC_INTEL_SHORT_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
         return callJson("GET", `/v1/hood/equities/spreads${buildSearch({
           symbol: params.symbol,
           min_abs_spread_bps: params.min_abs_spread_bps,
@@ -10268,11 +10304,11 @@ function createHaccClient(options) {
         })}`);
       },
       crossChainFlows(params = {}) {
-        assertRangeNumber(params.hours, 1, 168, "INVALID_HOURS", "hours", true);
+        assertRangeNumber(params.hours, 1, HACC_HOOD_HOURS_MAX, "INVALID_HOURS", "hours", true);
         if (params.min_net_inflow_usd !== undefined && !Number.isFinite(params.min_net_inflow_usd)) {
           throw new HaccValidationError("INVALID_MIN_INFLOW", "min_net_inflow_usd must be a finite number.");
         }
-        assertRangeNumber(params.limit, 1, 200, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.limit, 1, HACC_INTEL_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
         return callJson("GET", `/v1/hood/cross-chain-flows${buildSearch({
           hours: params.hours,
           token: params.token,
@@ -10284,11 +10320,11 @@ function createHaccClient(options) {
       },
       venueMix(params = {}) {
         const effectiveHours = params.hours ?? params.window_hours;
-        assertRangeNumber(effectiveHours, 1, 720, "INVALID_HOURS", "hours", true);
+        assertRangeNumber(effectiveHours, 1, HACC_HOOD_VENUE_HOURS_MAX, "INVALID_HOURS", "hours", true);
         if (params.venue !== undefined && !isHaccHoodVenue(params.venue)) {
           throw new HaccValidationError("INVALID_VENUE", `venue must be one of: ${HACC_HOOD_VENUES.join(", ")}.`);
         }
-        assertRangeNumber(params.limit, 1, 200, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.limit, 1, HACC_INTEL_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
         return callJson("GET", `/v1/hood/venue-mix${buildSearch({
           hours: effectiveHours,
           token: params.token,
@@ -10304,7 +10340,7 @@ function createHaccClient(options) {
         assertIsoDay(params.from_day, "from_day");
         assertIsoDay(params.to_day, "to_day");
         assertRangeNumber(params.days, 1, HACC_EXPORT_MAX_DAYS, "INVALID_DAYS", "days", true);
-        assertRangeNumber(params.limit, 1, 200, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.limit, 1, HACC_INTEL_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
         assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
         return callJson("GET", `/v1/hood/payer-burst-days${buildSearch({
           asset: params.asset,
@@ -10329,7 +10365,7 @@ function createHaccClient(options) {
           throw new HaccValidationError("INVALID_SORT", `sort must be one of: ${HACC_LEADERBOARD_SORTS.join(", ")}.`);
         }
         const addresses = params.addresses !== undefined ? assertBatchList(params.addresses, "addresses") : undefined;
-        assertRangeNumber(params.limit, 1, 200, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.limit, 1, HACC_INTEL_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
         assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
         return callJson("GET", `/v1/leaderboard/pnl${buildSearch({
           chain: params.chain,
@@ -11155,19 +11191,29 @@ export {
   HACC_CALL_TIMEOUT_MS,
   HACC_CATALOG_PATTERNS,
   HACC_CHAINS,
+  HACC_CLUSTER_MIN_SIZE_MAX,
   HACC_CUSTOMER_ROWS_MAX,
   HACC_DEFAULT_URL,
   HACC_EXPORT_MAX_DAYS,
   HACC_GROUPS_LIMIT_MAX,
   HACC_GROUP_SORTS,
+  HACC_HOOD_HOURS_MAX,
   HACC_HOOD_VENUES,
+  HACC_HOOD_VENUE_HOURS_MAX,
+  HACC_INTEL_LIMIT_MAX,
+  HACC_INTEL_SHORT_LIMIT_MAX,
   HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX,
   HACC_LAUNCH_MARK_OFFSETS,
   HACC_LEADERBOARD_SORTS,
   HACC_LEADERBOARD_WINDOWS,
   HACC_LEDGER_EXPORT_LIMIT_MAX,
+  HACC_META_CLUSTER_SIZE_MAX,
+  HACC_META_CLUSTER_SIZE_MIN,
   HACC_META_CLUSTER_WINDOWS,
+  HACC_NAME_MAX,
   HACC_PAYER_BURST_STATES,
+  HACC_PIT_ADDRESS_MAX,
+  HACC_PIT_ADDRESS_MIN,
   HACC_REGIME_HISTORY_LIMIT_MAX,
   HACC_RISK_PATTERNS,
   HACC_RISK_SEVERITIES,

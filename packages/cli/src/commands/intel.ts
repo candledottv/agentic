@@ -26,16 +26,10 @@ import {
   isHaccMetaClusterWindow,
   isHaccPayerBurstState,
 } from "../hacc"
+import { haccFlag } from "../hacc-flags"
 import { writeFields, writeTable } from "../human-output"
 import { writeUsageFailure } from "../render"
-import {
-  haccCell,
-  haccObject,
-  handleHaccFailure,
-  parseCsvList,
-  parseStrictInt,
-  resolveHaccClient,
-} from "./hacc-support"
+import { haccCell, haccObject, handleHaccFailure, parseCsvList, resolveHaccClient } from "./hacc-support"
 
 const CHAINS = HACC_CHAINS.join("|")
 const PRICES_USAGE = `Usage: candle intel prices <${CHAINS}> <addr1,addr2,...> (1-${HACC_BATCH_MAX} addresses)`
@@ -149,7 +143,7 @@ export async function intelDevTrades(args: string[], ctx: CommandContext): Promi
   if ("error" in parsed) return usage(ctx, `${parsed.error}\n${DEV_TRADES_USAGE}`)
   const [mint] = parsed.positionals
   const chain = parsed.values["--chain"]
-  const limit = parseStrictInt(parsed.values["--limit"], 1, 200)
+  const limit = haccFlag("intel dev-trades --limit", parsed.values["--limit"])
   if (
     parsed.positionals.length !== 1 ||
     !mint?.trim() ||
@@ -262,8 +256,8 @@ export async function intelClusters(args: string[], ctx: CommandContext): Promis
   const parsed = parseArgs(args, { valueFlags: ["--chain", "--wallet", "--min-size", "--limit"] })
   if ("error" in parsed) return usage(ctx, `${parsed.error}\n${CLUSTERS_USAGE}`)
   const chain = parsed.values["--chain"]
-  const minSize = parseStrictInt(parsed.values["--min-size"], 1, 1_000)
-  const limit = parseStrictInt(parsed.values["--limit"], 1, 200)
+  const minSize = haccFlag("intel clusters --min-size", parsed.values["--min-size"])
+  const limit = haccFlag("intel clusters --limit", parsed.values["--limit"])
   if (
     parsed.positionals.length > 0 ||
     (chain !== undefined && !isHaccChain(chain)) ||
@@ -308,9 +302,9 @@ export async function intelLeaderboard(args: string[], ctx: CommandContext): Pro
   const parsed = parseArgs(args, { valueFlags: ["--chain", "--days", "--sort", "--limit"] })
   if ("error" in parsed) return usage(ctx, `${parsed.error}\n${LEADERBOARD_USAGE}`)
   const chain = parsed.values["--chain"]
-  const days = parseStrictInt(parsed.values["--days"], 1, 90)
+  const days = haccFlag("intel leaderboard --days", parsed.values["--days"])
   const sort = parsed.values["--sort"]
-  const limit = parseStrictInt(parsed.values["--limit"], 1, 200)
+  const limit = haccFlag("intel leaderboard --limit", parsed.values["--limit"])
   if (
     parsed.positionals.length > 0 ||
     (chain !== undefined && !isHaccChain(chain)) ||
@@ -411,7 +405,7 @@ async function regimeHistory(
   chain: HaccChain | undefined,
   values: Record<string, string | undefined>,
 ): Promise<number> {
-  const limit = parseStrictInt(values["--limit"], 1, HACC_REGIME_HISTORY_LIMIT_MAX)
+  const limit = haccFlag("intel regime --history --limit", values["--limit"])
   if (limit === null) return usage(ctx, REGIME_USAGE)
   const hacc = await resolveHaccClient(ctx)
   if (!hacc) return 1
@@ -508,8 +502,8 @@ export async function intelMetaClusters(args: string[], ctx: CommandContext): Pr
   if ("error" in parsed) return usage(ctx, `${parsed.error}\n${META_CLUSTERS_USAGE}`)
   const chain = parsed.values["--chain"]
   const window = parsed.values["--window"]
-  const minSize = parseStrictInt(parsed.values["--min-size"], 2, 50)
-  const limit = parseStrictInt(parsed.values["--limit"], 1, 100)
+  const minSize = haccFlag("intel meta-clusters --min-size", parsed.values["--min-size"])
+  const limit = haccFlag("intel meta-clusters --limit", parsed.values["--limit"])
   if (
     parsed.positionals.length > 0 ||
     (chain !== undefined && !isHaccChain(chain)) ||
@@ -563,8 +557,8 @@ export async function intelHoodEquities(args: string[], ctx: CommandContext): Pr
     booleanFlags: ["--dislocated-only", "--include-history"],
   })
   if ("error" in parsed) return usage(ctx, `${parsed.error}\n${HOOD_EQUITIES_USAGE}`)
-  const hours = parseStrictInt(parsed.values["--hours"], 1, 168)
-  const limit = parseStrictInt(parsed.values["--limit"], 1, 100)
+  const hours = haccFlag("intel hood-equities --hours", parsed.values["--hours"])
+  const limit = haccFlag("intel hood-equities --limit", parsed.values["--limit"])
   if (parsed.positionals.length > 0 || hours === null || limit === null) return usage(ctx, HOOD_EQUITIES_USAGE)
   const hacc = await resolveHaccClient(ctx)
   if (!hacc) return 1
@@ -611,8 +605,8 @@ export async function intelHoodFlows(args: string[], ctx: CommandContext): Promi
   if ("error" in parsed) return usage(ctx, `${parsed.error}\n${HOOD_FLOWS_USAGE}`)
   const excludeFlag = parsed.booleans.has("--exclude-payer-burst")
   const includeFlag = parsed.booleans.has("--include-payer-burst")
-  const hours = parseStrictInt(parsed.values["--hours"], 1, 168)
-  const limit = parseStrictInt(parsed.values["--limit"], 1, 200)
+  const hours = haccFlag("intel hood-flows --hours", parsed.values["--hours"])
+  const limit = haccFlag("intel hood-flows --limit", parsed.values["--limit"])
   if (parsed.positionals.length > 0 || (excludeFlag && includeFlag) || hours === null || limit === null)
     return usage(ctx, HOOD_FLOWS_USAGE)
   const hacc = await resolveHaccClient(ctx)
@@ -654,9 +648,9 @@ export async function intelHoodFlows(args: string[], ctx: CommandContext): Promi
 export async function intelHoodVenues(args: string[], ctx: CommandContext): Promise<number> {
   const parsed = parseArgs(args, { valueFlags: ["--hours", "--token", "--venue", "--limit"] })
   if ("error" in parsed) return usage(ctx, `${parsed.error}\n${HOOD_VENUES_USAGE}`)
-  const hours = parseStrictInt(parsed.values["--hours"], 1, 720)
+  const hours = haccFlag("intel hood-venues --hours", parsed.values["--hours"])
   const venue = parsed.values["--venue"]
-  const limit = parseStrictInt(parsed.values["--limit"], 1, 200)
+  const limit = haccFlag("intel hood-venues --limit", parsed.values["--limit"])
   if (
     parsed.positionals.length > 0 ||
     hours === null ||
@@ -702,10 +696,10 @@ export async function intelHoodPayerBursts(args: string[], ctx: CommandContext):
   const parsed = parseArgs(args, { valueFlags: ["--asset", "--state", "--days", "--from-day", "--to-day", "--limit"] })
   if ("error" in parsed) return usage(ctx, `${parsed.error}\n${HOOD_PAYER_BURSTS_USAGE}`)
   const state = parsed.values["--state"]
-  const days = parseStrictInt(parsed.values["--days"], 1, 90)
+  const days = haccFlag("intel hood-payer-bursts --days", parsed.values["--days"])
   const fromDay = parsed.values["--from-day"]
   const toDay = parsed.values["--to-day"]
-  const limit = parseStrictInt(parsed.values["--limit"], 1, 200)
+  const limit = haccFlag("intel hood-payer-bursts --limit", parsed.values["--limit"])
   const dayRe = /^\d{4}-\d{2}-\d{2}$/
   if (
     parsed.positionals.length > 0 ||
@@ -758,9 +752,9 @@ export async function intelLaunchMarks(args: string[], ctx: CommandContext): Pro
   const parsed = parseArgs(args, { valueFlags: ["--offset-s", "--pool", "--coverage", "--limit"] })
   if ("error" in parsed) return usage(ctx, `${parsed.error}\n${LAUNCH_MARKS_USAGE}`)
   const [mint] = parsed.positionals
-  const offsetS = parseStrictInt(parsed.values["--offset-s"], 1, 3600)
+  const offsetS = haccFlag("intel launch-marks --offset-s", parsed.values["--offset-s"])
   const coverage = parsed.values["--coverage"]
-  const limit = parseStrictInt(parsed.values["--limit"], 1, 200)
+  const limit = haccFlag("intel launch-marks --limit", parsed.values["--limit"])
   if (
     parsed.positionals.length > 1 ||
     (mint !== undefined && !mint.trim()) ||

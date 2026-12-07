@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test"
 import {
   createHaccClient,
   HACC_BATCH_MAX,
+  HACC_PIT_ADDRESS_MAX,
+  HACC_PIT_ADDRESS_MIN,
   HACC_RISK_PATTERNS,
   HACC_SIGNAL_PATTERNS,
   HACC_SMART_MONEY_PATTERNS,
@@ -826,5 +828,69 @@ describe("createHaccClient: signal truth, slices, groups, regime history and lau
       for await (const _ of client.slices.stream(8)) return null
     })().catch((e: unknown) => e)
     expect((refused as HaccApiError).code).toBe("SLICE_NOT_LIVE")
+  })
+})
+
+describe("createHaccClient: your own groups and point-in-time wallet reads", () => {
+  const SOL = "So11111111111111111111111111111111111111112"
+  const HOOD = "0x1111111111111111111111111111111111111111"
+
+  test("groups.mine, pit.attributes and pit.wallet map to their routes and return the body unchanged", async () => {
+    const seen: string[] = []
+    const client = createHaccClient({
+      apiKey: KEY,
+      fetch: asFetch(async (input, init) => {
+        const url = new URL(String(input))
+        seen.push(`${init?.method ?? "GET"} ${url.pathname}${url.search}`)
+        return Response.json({ path: url.pathname, as_of: url.searchParams.get("as_of") })
+      }),
+    })
+    expect(await client.groups.mine()).toEqual({ path: "/v1/me/groups", as_of: null })
+    await client.pit.attributes()
+    await client.pit.wallet(SOL)
+    await client.pit.wallet(` ${HOOD} `, { chain: "hood", at: "2026-11-01T12:00:00Z" })
+    expect(await client.pit.wallet(SOL, { at: "2026-11-01" })).toEqual({
+      path: `/v1/pit/wallets/${SOL}`,
+      as_of: "2026-11-01",
+    })
+    expect(seen).toEqual([
+      "GET /v1/me/groups",
+      "GET /v1/pit/attributes",
+      `GET /v1/pit/wallets/${SOL}`,
+      `GET /v1/pit/wallets/${HOOD}?chain=hood&as_of=2026-11-01T12%3A00%3A00Z`,
+      `GET /v1/pit/wallets/${SOL}?as_of=2026-11-01`,
+    ])
+  })
+
+  test("pit.wallet refuses a short or long address, an unknown chain and a moment that is not ISO, before any request", () => {
+    let calls = 0
+    const client = createHaccClient({
+      apiKey: KEY,
+      fetch: asFetch(async () => {
+        calls++
+        return Response.json({})
+      }),
+    })
+    const refused: Array<[string, Parameters<typeof client.pit.wallet>[1], string]> = [
+      ["", {}, "INVALID_ADDRESS"],
+      ["a".repeat(HACC_PIT_ADDRESS_MIN - 1), {}, "INVALID_ADDRESS"],
+      ["a".repeat(HACC_PIT_ADDRESS_MAX + 1), {}, "INVALID_ADDRESS"],
+      [SOL, { chain: "base" as never }, "INVALID_CHAIN"],
+      [SOL, { at: "last tuesday" }, "INVALID_AT"],
+      [SOL, { at: "2026-13-01" }, "INVALID_AT"],
+      [SOL, { at: "1700000000" }, "INVALID_AT"],
+    ]
+    for (const [address, opts, code] of refused) {
+      let caught: unknown
+      try {
+        void client.pit.wallet(address, opts)
+      } catch (e) {
+        caught = e
+      }
+      expect([address, opts, caught instanceof HaccValidationError && caught.code]).toEqual([address, opts, code])
+    }
+    expect(() => client.pit.wallet("a".repeat(HACC_PIT_ADDRESS_MIN))).not.toThrow()
+    expect(() => client.pit.wallet("a".repeat(HACC_PIT_ADDRESS_MAX))).not.toThrow()
+    expect(calls).toBe(2)
   })
 })

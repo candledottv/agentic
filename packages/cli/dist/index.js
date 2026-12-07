@@ -208,7 +208,7 @@ var init_api_key_file = __esm(() => {
 });
 
 // src/version.ts
-var CLI_VERSION = "0.13.71";
+var CLI_VERSION = "0.13.72";
 
 // src/client.ts
 function withCliClientSurface(doFetch) {
@@ -11040,7 +11040,7 @@ var init_chain_registry = __esm(() => {
 });
 
 // ../mcp/src/version.ts
-var SERVER_VERSION = "0.10.61";
+var SERVER_VERSION = "0.10.62";
 
 // ../mcp/src/client.ts
 function isLoopbackHost2(hostname) {
@@ -11483,6 +11483,13 @@ function assertId(value, label) {
 function assertOneOf(value, allowed, code, label) {
   if (value !== undefined && !allowed.includes(value)) {
     throw new HaccValidationError(code, `${label} must be one of: ${allowed.join(", ")}.`);
+  }
+}
+function assertMoment(value, label) {
+  if (value === undefined)
+    return;
+  if (!/^\d{4}-\d{2}-\d{2}(T[\d:.]+(Z|[+-]\d{2}:\d{2})?)?$/.test(value) || Number.isNaN(Date.parse(value))) {
+    throw new HaccValidationError("INVALID_AT", `${label} must be an ISO date or date-time.`);
   }
 }
 function assertIsoDay(value, label) {
@@ -12187,8 +12194,9 @@ function createHaccClient(options) {
     slices: {
       create(input) {
         const name = assertNonEmptyString(input?.name, "INVALID_NAME", "name");
-        if (name.length > 80)
-          throw new HaccValidationError("INVALID_NAME", "name must be at most 80 characters.");
+        if (name.length > HACC_NAME_MAX) {
+          throw new HaccValidationError("INVALID_NAME", `name must be at most ${HACC_NAME_MAX} characters.`);
+        }
         assertChain(input.chain);
         const hasWallets = input.wallets !== undefined;
         if (hasWallets === (input.where !== undefined)) {
@@ -12241,8 +12249,8 @@ function createHaccClient(options) {
       live(id, opts = {}) {
         const sliceId = assertId(id, "id");
         const groupName = opts.group_name?.trim();
-        if (opts.group_name !== undefined && (!groupName || groupName.length > 80)) {
-          throw new HaccValidationError("INVALID_NAME", "group_name must be 1 to 80 characters.");
+        if (opts.group_name !== undefined && (!groupName || groupName.length > HACC_NAME_MAX)) {
+          throw new HaccValidationError("INVALID_NAME", `group_name must be 1 to ${HACC_NAME_MAX} characters.`);
         }
         return callJson("POST", `/v1/slices/${sliceId}/live`, groupName ? { group_name: groupName } : {});
       },
@@ -12267,8 +12275,8 @@ function createHaccClient(options) {
     },
     groups: {
       list(params = {}) {
-        if (params.q !== undefined && (params.q.length < 1 || params.q.length > 80)) {
-          throw new HaccValidationError("INVALID_QUERY", "q must be 1 to 80 characters.");
+        if (params.q !== undefined && (params.q.length < 1 || params.q.length > HACC_NAME_MAX)) {
+          throw new HaccValidationError("INVALID_QUERY", `q must be 1 to ${HACC_NAME_MAX} characters.`);
         }
         assertOneOf(params.sort, HACC_GROUP_SORTS, "INVALID_SORT", "sort");
         assertRangeNumber(params.limit, 1, HACC_GROUPS_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
@@ -12278,6 +12286,24 @@ function createHaccClient(options) {
       get(id) {
         const groupId = assertId(id, "id");
         return callJson("GET", `/v1/groups/${groupId}`);
+      },
+      mine() {
+        return callJson("GET", "/v1/me/groups");
+      }
+    },
+    pit: {
+      attributes() {
+        return callJson("GET", "/v1/pit/attributes");
+      },
+      wallet(address2, opts = {}) {
+        const clean2 = assertNonEmptyString(address2, "INVALID_ADDRESS", "address");
+        if (clean2.length < HACC_PIT_ADDRESS_MIN || clean2.length > HACC_PIT_ADDRESS_MAX) {
+          throw new HaccValidationError("INVALID_ADDRESS", `address must be ${HACC_PIT_ADDRESS_MIN} to ${HACC_PIT_ADDRESS_MAX} characters.`);
+        }
+        if (opts.chain !== undefined)
+          assertChain(opts.chain);
+        assertMoment(opts.at, "at");
+        return callJson("GET", `/v1/pit/wallets/${encodeURIComponent(clean2)}${buildSearch({ chain: opts.chain, as_of: opts.at })}`);
       }
     },
     preflight: {
@@ -12329,7 +12355,7 @@ function createHaccClient(options) {
         const cleanMint = assertNonEmptyString(mint, "INVALID_MINT", "mint");
         if (opts.chain !== undefined)
           assertChain(opts.chain);
-        assertRangeNumber(opts.limit, 1, 200, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(opts.limit, 1, HACC_INTEL_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
         return callJson("GET", `/v1/tokens/${encodeURIComponent(cleanMint)}/developer-trades${buildSearch({
           chain: opts.chain,
           limit: opts.limit
@@ -12353,8 +12379,8 @@ function createHaccClient(options) {
       clusters(params = {}) {
         if (params.chain !== undefined)
           assertChain(params.chain);
-        assertRangeNumber(params.min_size, 1, 1000, "INVALID_MIN_SIZE", "min_size", true);
-        assertRangeNumber(params.limit, 1, 200, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.min_size, 1, HACC_CLUSTER_MIN_SIZE_MAX, "INVALID_MIN_SIZE", "min_size", true);
+        assertRangeNumber(params.limit, 1, HACC_INTEL_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
         assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
         return callJson("GET", `/v1/discovery/clusters${buildSearch({
           chain: params.chain,
@@ -12386,8 +12412,8 @@ function createHaccClient(options) {
         if (params.window !== undefined && !isHaccMetaClusterWindow(params.window)) {
           throw new HaccValidationError("INVALID_WINDOW", `window must be one of: ${HACC_META_CLUSTER_WINDOWS.join(", ")}.`);
         }
-        assertRangeNumber(params.min_cluster_size, 2, 50, "INVALID_MIN_SIZE", "min_cluster_size", true);
-        assertRangeNumber(params.limit, 1, 100, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.min_cluster_size, HACC_META_CLUSTER_SIZE_MIN, HACC_META_CLUSTER_SIZE_MAX, "INVALID_MIN_SIZE", "min_cluster_size", true);
+        assertRangeNumber(params.limit, 1, HACC_INTEL_SHORT_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
         return callJson("GET", `/v1/launches/meta-clusters${buildSearch({
           chain: params.chain,
           window: params.window,
@@ -12402,7 +12428,7 @@ function createHaccClient(options) {
         if (params.coverage !== undefined && params.coverage !== "full" && params.coverage !== "partial") {
           throw new HaccValidationError("INVALID_COVERAGE", "coverage must be one of: full, partial.");
         }
-        assertRangeNumber(params.limit, 1, 200, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.limit, 1, HACC_INTEL_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
         assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
         return callJson("GET", `/v1/launches/marks${buildSearch({
           mint: params.mint,
@@ -12428,8 +12454,8 @@ function createHaccClient(options) {
       equitySpreads(params = {}) {
         assertRangeNumber(params.min_abs_spread_bps, 0, 1e5, "INVALID_SPREAD_BPS", "min_abs_spread_bps", true);
         assertRangeNumber(params.dislocation_threshold_bps, 1, 50000, "INVALID_DISLOCATION_BPS", "dislocation_threshold_bps", true);
-        assertRangeNumber(params.hours, 1, 168, "INVALID_HOURS", "hours", true);
-        assertRangeNumber(params.limit, 1, 100, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.hours, 1, HACC_HOOD_HOURS_MAX, "INVALID_HOURS", "hours", true);
+        assertRangeNumber(params.limit, 1, HACC_INTEL_SHORT_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
         return callJson("GET", `/v1/hood/equities/spreads${buildSearch({
           symbol: params.symbol,
           min_abs_spread_bps: params.min_abs_spread_bps,
@@ -12441,11 +12467,11 @@ function createHaccClient(options) {
         })}`);
       },
       crossChainFlows(params = {}) {
-        assertRangeNumber(params.hours, 1, 168, "INVALID_HOURS", "hours", true);
+        assertRangeNumber(params.hours, 1, HACC_HOOD_HOURS_MAX, "INVALID_HOURS", "hours", true);
         if (params.min_net_inflow_usd !== undefined && !Number.isFinite(params.min_net_inflow_usd)) {
           throw new HaccValidationError("INVALID_MIN_INFLOW", "min_net_inflow_usd must be a finite number.");
         }
-        assertRangeNumber(params.limit, 1, 200, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.limit, 1, HACC_INTEL_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
         return callJson("GET", `/v1/hood/cross-chain-flows${buildSearch({
           hours: params.hours,
           token: params.token,
@@ -12457,11 +12483,11 @@ function createHaccClient(options) {
       },
       venueMix(params = {}) {
         const effectiveHours = params.hours ?? params.window_hours;
-        assertRangeNumber(effectiveHours, 1, 720, "INVALID_HOURS", "hours", true);
+        assertRangeNumber(effectiveHours, 1, HACC_HOOD_VENUE_HOURS_MAX, "INVALID_HOURS", "hours", true);
         if (params.venue !== undefined && !isHaccHoodVenue(params.venue)) {
           throw new HaccValidationError("INVALID_VENUE", `venue must be one of: ${HACC_HOOD_VENUES.join(", ")}.`);
         }
-        assertRangeNumber(params.limit, 1, 200, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.limit, 1, HACC_INTEL_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
         return callJson("GET", `/v1/hood/venue-mix${buildSearch({
           hours: effectiveHours,
           token: params.token,
@@ -12477,7 +12503,7 @@ function createHaccClient(options) {
         assertIsoDay(params.from_day, "from_day");
         assertIsoDay(params.to_day, "to_day");
         assertRangeNumber(params.days, 1, HACC_EXPORT_MAX_DAYS, "INVALID_DAYS", "days", true);
-        assertRangeNumber(params.limit, 1, 200, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.limit, 1, HACC_INTEL_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
         assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
         return callJson("GET", `/v1/hood/payer-burst-days${buildSearch({
           asset: params.asset,
@@ -12502,7 +12528,7 @@ function createHaccClient(options) {
           throw new HaccValidationError("INVALID_SORT", `sort must be one of: ${HACC_LEADERBOARD_SORTS.join(", ")}.`);
         }
         const addresses = params.addresses !== undefined ? assertBatchList(params.addresses, "addresses") : undefined;
-        assertRangeNumber(params.limit, 1, 200, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.limit, 1, HACC_INTEL_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
         assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
         return callJson("GET", `/v1/leaderboard/pnl${buildSearch({
           chain: params.chain,
@@ -12674,7 +12700,7 @@ function createHaccClient(options) {
     }
   };
 }
-var HACC_DEFAULT_URL = "https://api.hacc.fun", HACC_CALL_TIMEOUT_MS = 15000, HACC_BATCH_MAX = 50, HACC_SIGNALS_LIMIT_MAX = 200, HACC_LEDGER_EXPORT_LIMIT_MAX = 500, HACC_EXPORT_MAX_DAYS = 90, HACC_CHAINS, HACC_RISK_PATTERNS, HACC_SMART_MONEY_PATTERNS, HACC_SIGNAL_PATTERNS, HACC_CATALOG_PATTERNS, HACC_RISK_SEVERITIES, HACC_STREAM_EXCLUDE_FLAGS, HACC_META_CLUSTER_WINDOWS, HACC_LAUNCH_MARK_OFFSETS, HACC_PAYER_BURST_STATES, HACC_HOOD_VENUES, HACC_LEADERBOARD_WINDOWS, HACC_LEADERBOARD_SORTS, HACC_TRADE_SIGNAL_STATUSES, HACC_TRADE_SIGNAL_SIDES, HACC_ALPHA_EXPORT_FORMATS, HACC_SCORECARD_STATUSES, HACC_SCORECARD_HORIZONS, HACC_SCORECARD_ENTRIES, HACC_SCORECARD_MEASURES, HACC_CUSTOMER_ROWS_MAX = 200, HACC_SCORECARD_LIMIT_MAX, HACC_SLICE_WALLET_CAP = 1000, HACC_SLICE_COVERAGE_MAX_DAYS = 90, HACC_GROUPS_LIMIT_MAX, HACC_GROUP_SORTS, HACC_REGIME_HISTORY_LIMIT_MAX, HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX, HACC_ALPHA_EXPORT_LIMIT_MAX, PaymentRequiredError, HaccApiError, HaccValidationError;
+var HACC_DEFAULT_URL = "https://api.hacc.fun", HACC_CALL_TIMEOUT_MS = 15000, HACC_BATCH_MAX = 50, HACC_SIGNALS_LIMIT_MAX = 200, HACC_LEDGER_EXPORT_LIMIT_MAX = 500, HACC_EXPORT_MAX_DAYS = 90, HACC_CHAINS, HACC_RISK_PATTERNS, HACC_SMART_MONEY_PATTERNS, HACC_SIGNAL_PATTERNS, HACC_CATALOG_PATTERNS, HACC_RISK_SEVERITIES, HACC_STREAM_EXCLUDE_FLAGS, HACC_META_CLUSTER_WINDOWS, HACC_LAUNCH_MARK_OFFSETS, HACC_PAYER_BURST_STATES, HACC_HOOD_VENUES, HACC_LEADERBOARD_WINDOWS, HACC_LEADERBOARD_SORTS, HACC_TRADE_SIGNAL_STATUSES, HACC_TRADE_SIGNAL_SIDES, HACC_ALPHA_EXPORT_FORMATS, HACC_SCORECARD_STATUSES, HACC_SCORECARD_HORIZONS, HACC_SCORECARD_ENTRIES, HACC_SCORECARD_MEASURES, HACC_CUSTOMER_ROWS_MAX = 200, HACC_SCORECARD_LIMIT_MAX, HACC_SLICE_WALLET_CAP = 1000, HACC_SLICE_COVERAGE_MAX_DAYS = 90, HACC_GROUPS_LIMIT_MAX, HACC_GROUP_SORTS, HACC_REGIME_HISTORY_LIMIT_MAX, HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX, HACC_ALPHA_EXPORT_LIMIT_MAX, HACC_INTEL_LIMIT_MAX, HACC_INTEL_SHORT_LIMIT_MAX = 100, HACC_CLUSTER_MIN_SIZE_MAX = 1000, HACC_META_CLUSTER_SIZE_MIN = 2, HACC_META_CLUSTER_SIZE_MAX = 50, HACC_HOOD_HOURS_MAX = 168, HACC_HOOD_VENUE_HOURS_MAX = 720, HACC_NAME_MAX = 80, HACC_PIT_ADDRESS_MIN = 20, HACC_PIT_ADDRESS_MAX = 80, PaymentRequiredError, HaccApiError, HaccValidationError;
 var init_hacc = __esm(() => {
   HACC_CHAINS = ["solana", "hood"];
   HACC_RISK_PATTERNS = [
@@ -12739,6 +12765,7 @@ var init_hacc = __esm(() => {
   HACC_REGIME_HISTORY_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX;
   HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX;
   HACC_ALPHA_EXPORT_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX;
+  HACC_INTEL_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX;
   PaymentRequiredError = class PaymentRequiredError extends Error {
     status = 402;
     code;
@@ -13069,6 +13096,16 @@ async function executeHaccTool(name, args, cfg, env, doFetch) {
               return refusal("INVALID_ARGUMENTS", "kind=group requires group_id.");
             return { text: JSON.stringify(await hacc.groups.get(a.group_id)), isError: false };
           }
+          case "my_groups":
+            return { text: JSON.stringify(await hacc.groups.mine()), isError: false };
+          case "pit_attributes":
+            return { text: JSON.stringify(await hacc.pit.attributes()), isError: false };
+          case "pit_wallet": {
+            if (!a.wallet)
+              return refusal("INVALID_ARGUMENTS", "kind=pit_wallet requires wallet.");
+            const body = await hacc.pit.wallet(a.wallet, { chain: a.chain, at: a.at });
+            return { text: JSON.stringify(body), isError: false };
+          }
         }
         return refusal("INVALID_ARGUMENTS", `Unknown kind: ${String(a.kind)}`);
       }
@@ -13207,7 +13244,10 @@ var init_hacc_tools = __esm(() => {
     "holder_quality",
     "regime_history",
     "groups",
-    "group"
+    "group",
+    "my_groups",
+    "pit_attributes",
+    "pit_wallet"
   ];
   HACC_SLICE_ACTIONS = [
     "create",
@@ -13267,12 +13307,13 @@ var init_hacc_tools = __esm(() => {
       })).min(1).max(HACC_BATCH_MAX).optional().describe("Batch preflight list (1 to 50 items); mutually exclusive with chain + mint")
     },
     candle_market_intel: {
-      kind: exports_external.enum(HACC_MARKET_INTEL_KINDS).describe("Dataset to query: prices, tokens_batch, developer_trades, risk_report, trade_fee, clusters, leaderboard_pnl, token_pnl, regime, meta_clusters, hood_equities, hood_flows, hood_venues, hood_payer_bursts, launch_marks, or holder_quality"),
+      kind: exports_external.enum(HACC_MARKET_INTEL_KINDS).describe("Dataset to query: prices, tokens_batch, developer_trades, risk_report, trade_fee, clusters, leaderboard_pnl, token_pnl, regime, meta_clusters, hood_equities, hood_flows, hood_venues, hood_payer_bursts, launch_marks, holder_quality, regime_history, groups, group, my_groups, pit_attributes or pit_wallet"),
       chain: chainEnum.optional().describe("Chain: solana or hood (required for prices and tokens_batch)"),
       mint: exports_external.string().min(1).optional().describe("Token mint/address (required for developer_trades, risk_report, trade_fee, token_pnl, holder_quality; optional for launch_marks, hood_flows, hood_venues, hood_payer_bursts)"),
       addresses: exports_external.array(exports_external.string().min(1)).min(1).max(HACC_BATCH_MAX).optional().describe("1 to 50 token addresses (required for prices and tokens_batch; optional filter for leaderboard_pnl)"),
       wallets: exports_external.array(exports_external.string().min(1)).min(1).max(HACC_BATCH_MAX).optional().describe("1 to 50 wallet addresses (required for token_pnl)"),
-      wallet: exports_external.string().min(1).optional().describe("Filter funding clusters involving this wallet (clusters)"),
+      wallet: exports_external.string().min(1).optional().describe(`Wallet address: the funding clusters involving it (clusters), or the wallet to read (pit_wallet, ${HACC_PIT_ADDRESS_MIN} to ${HACC_PIT_ADDRESS_MAX} characters; chain defaults to hood for 0x, else solana)`),
+      at: exports_external.string().min(1).optional().describe("The moment to read pit_wallet as of: an ISO date or date-time; default now, and a moment after now reads as now"),
       days: exports_external.number().int().min(1).max(HACC_EXPORT_MAX_DAYS).optional().describe("Look-back window in days (7, 14 or 30 for leaderboard_pnl; 1 to 90 for hood_payer_bursts)"),
       sort: leaderboardSortEnum.optional().describe("Sort metric for leaderboard_pnl (pnl, return_pct, win_rate, win_rate_lb, all_in)"),
       min_size: exports_external.number().int().min(1).max(1000).optional().describe("Minimum cluster size (clusters: 1-1000; meta_clusters: 2-50)"),
@@ -13342,7 +13383,7 @@ var init_hacc_tools = __esm(() => {
     candle_signals: "Query hacc signals on Solana and Hood Chain: list (every pattern, with exclude_flags, after_id, and rank_by wallets_effective for tokens ranked by effective wallets), risk (negative/abstain risk signals), scores (calibrated ML scores with 14d percentiles/quintiles), trade_signals (curated analyst calls), health (each pattern's rows, mints, tradeable and scored shares, and the red invariants), and scorecard (the cube: each pattern's lift by wallet group, age and market-cap band, chain, horizon and entry, selected on a discovery week over every counted trial and proven only when the next week confirms it). Facts about what wallets did, not advice." + KEY_NOTE,
     candle_signal_catalog: "What each hacc signal pattern means and how it measures: status (measured from data, with its reasons), definition, inputs, delay, coverage and what its record shows. Read it before choosing a pattern to follow, backtest or explain." + KEY_NOTE,
     candle_preflight: "Single-call (chain + mint) or batch (items, up to 50) execution and safety preflight on hacc: two-sided executable quote and round-trip impact, trade fees, launch forensics, holder quality and freshness." + KEY_NOTE,
-    candle_market_intel: "Query hacc market, Hood alpha and wallet intelligence datasets: batch token prices (<= 50), batch token summaries (<= 50), developer trades, cached RugCheck risk reports, multi-DEX trade fees, funding clusters, snapshot leaderboard PnL (/v1/leaderboard/pnl), per-token wallet PnL (<= 50 wallets), rolling market regime, launch meta-clusters, Hood tokenized equity spreads, Solana/Hood cross-chain bridge flows, Hood launchpad venue mix and v4 hook safety, Hood payer-burst days, Solana launch marks, token holder quality, stored market regime history, and wallet groups (list, or one group by id)." + KEY_NOTE,
+    candle_market_intel: "Query hacc market, Hood alpha and wallet intelligence datasets: batch token prices (<= 50), batch token summaries (<= 50), developer trades, cached RugCheck risk reports, multi-DEX trade fees, funding clusters, snapshot leaderboard PnL (/v1/leaderboard/pnl), per-token wallet PnL (<= 50 wallets), rolling market regime, launch meta-clusters, Hood tokenized equity spreads, Solana/Hood cross-chain bridge flows, Hood launchpad venue mix and v4 hook safety, Hood payer-burst days, Solana launch marks, token holder quality, stored market regime history, wallet groups (groups lists hacc's shared groups, group reads one by id, my_groups lists your own user groups with their wallets, a live slice's among them), and point-in-time wallet data (pit_attributes: the attribute catalogue a slice predicate is written against, the quantile slice settings and how far back each history reaches; pit_wallet: one wallet's attributes and quantile slices as of a moment, from the latest daily cut at or before it). my_groups, pit_attributes and pit_wallet need Pro or Max; each returns the route's body unchanged." + KEY_NOTE,
     candle_lab_export: "Export filtered strategy lab datasets from hacc: paged forward-return ledger rows (mode: ledger, default), 90-day point-in-time alpha-mining feature rows (mode: alpha, NDJSON bounded by limit), or launch marks with outcomes (mode: launch_marks, paged by after_at + after_mint). Exports count against the plan's daily export cap. Backtests and historical datasets model the past and never trade." + KEY_NOTE,
     candle_slices: "Custom wallet slices on hacc: a list of up to 1,000 addresses or a typed predicate over point-in-time wallet attributes. create (returns members now and 14-day coverage), list, get (members, optionally as of a moment), coverage (per-day ingest share, so no signals can be told from no data), scorecard (the slice on the scorecard cube with the trial count it adds), backtest (the slice's entry rule as a lab replay; returns a job_id for candle_lab_replay_result, whose result carries the slice coverage), live (saves the slice as your user group and follows its members; its signals then arrive on candle_signals with group set to that name) and delete. Never trades." + KEY_NOTE.replace("read-only and ", "")
   };
@@ -58240,9 +58281,9 @@ var require_schemes = __commonJS(function(exports, module) {
       wsComponent.secure = undefined;
     }
     if (wsComponent.resourceName) {
-      const [path, query2] = wsComponent.resourceName.split("?");
+      const [path, query3] = wsComponent.resourceName.split("?");
       wsComponent.path = path && path !== "/" ? path : undefined;
-      wsComponent.query = query2;
+      wsComponent.query = query3;
       wsComponent.resourceName = undefined;
     }
     wsComponent.fragment = undefined;
@@ -73639,7 +73680,7 @@ var cuid, cuid2, ulid, xid, ksuid, nanoid, duration2, guid, uuid = (version) => 
 }, email, _emoji = `^(\\p{Extended_Pictographic}|\\p{Emoji_Component})+$`, ipv4, ipv6, cidrv4, cidrv6, base642, base64url2, e164, dateSource = `(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))`, date2, string2 = (params) => {
   const regex = params ? `[\\s\\S]{${params?.minimum ?? 0},${params?.maximum ?? ""}}` : `[\\s\\S]*`;
   return new RegExp(`^${regex}$`);
-}, integer3, number2, boolean2, _null, lowercase, uppercase;
+}, integer3, number3, boolean2, _null, lowercase, uppercase;
 var init_regexes = __esm(() => {
   cuid = /^[cC][^\s-]{8,}$/;
   cuid2 = /^[0-9a-z]+$/;
@@ -73659,7 +73700,7 @@ var init_regexes = __esm(() => {
   e164 = /^\+[1-9]\d{6,14}$/;
   date2 = /* @__PURE__ */ new RegExp(`^${dateSource}$`);
   integer3 = /^-?\d+$/;
-  number2 = /^-?\d+(?:\.\d+)?$/;
+  number3 = /^-?\d+(?:\.\d+)?$/;
   boolean2 = /^(?:true|false)$/i;
   _null = /^null$/i;
   lowercase = /^[^A-Z]*$/;
@@ -74742,7 +74783,7 @@ var init_schemas = __esm(() => {
   });
   $ZodNumber = /* @__PURE__ */ $constructor("$ZodNumber", (inst, def) => {
     $ZodType.init(inst, def);
-    inst._zod.pattern = inst._zod.bag.pattern ?? number2;
+    inst._zod.pattern = inst._zod.bag.pattern ?? number3;
     inst._zod.parse = (payload, _ctx) => {
       if (def.coerce)
         try {
@@ -75203,7 +75244,7 @@ var init_schemas = __esm(() => {
           if (keyResult instanceof Promise) {
             throw new Error("Async schemas not supported in object keys currently");
           }
-          const checkNumericKey = typeof key === "string" && number2.test(key) && keyResult.issues.length;
+          const checkNumericKey = typeof key === "string" && number3.test(key) && keyResult.issues.length;
           if (checkNumericKey) {
             const retryResult = def.keyType._zod.run({ value: Number(key), issues: [] }, ctx);
             if (retryResult instanceof Promise) {
@@ -77363,10 +77404,10 @@ var init_parse3 = __esm(() => {
 function string3(params) {
   return _string(ZodString3, params);
 }
-function number3(params) {
+function number4(params) {
   return _number(ZodNumber3, params);
 }
-function int(params) {
+function int2(params) {
   return _int(ZodNumberFormat, params);
 }
 function boolean3(params) {
@@ -77763,8 +77804,8 @@ var init_schemas3 = __esm(() => {
     inst.lt = (value, params) => inst.check(_lt(value, params));
     inst.lte = (value, params) => inst.check(_lte(value, params));
     inst.max = (value, params) => inst.check(_lte(value, params));
-    inst.int = (params) => inst.check(int(params));
-    inst.safe = (params) => inst.check(int(params));
+    inst.int = (params) => inst.check(int2(params));
+    inst.safe = (params) => inst.check(int2(params));
     inst.positive = (params) => inst.check(_gt(0, params));
     inst.nonnegative = (params) => inst.check(_gte(0, params));
     inst.negative = (params) => inst.check(_lt(0, params));
@@ -78060,14 +78101,14 @@ var init_types4 = __esm(() => {
   init_v4();
   SUPPORTED_PROTOCOL_VERSIONS2 = [LATEST_PROTOCOL_VERSION2, "2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07"];
   AssertObjectSchema2 = custom2((v) => v !== null && (typeof v === "object" || typeof v === "function"));
-  ProgressTokenSchema2 = union2([string3(), number3().int()]);
+  ProgressTokenSchema2 = union2([string3(), number4().int()]);
   CursorSchema2 = string3();
   TaskCreationParamsSchema = looseObject({
-    ttl: union2([number3(), _null3()]).optional(),
-    pollInterval: number3().optional()
+    ttl: union2([number4(), _null3()]).optional(),
+    pollInterval: number4().optional()
   });
   TaskMetadataSchema = object8({
-    ttl: number3().optional()
+    ttl: number4().optional()
   });
   RelatedTaskMetadataSchema = object8({
     taskId: string3()
@@ -78096,7 +78137,7 @@ var init_types4 = __esm(() => {
   ResultSchema2 = looseObject({
     _meta: RequestMetaSchema2.optional()
   });
-  RequestIdSchema2 = union2([string3(), number3().int()]);
+  RequestIdSchema2 = union2([string3(), number4().int()]);
   JSONRPCRequestSchema2 = object8({
     jsonrpc: literal2(JSONRPC_VERSION2),
     id: RequestIdSchema2,
@@ -78125,7 +78166,7 @@ var init_types4 = __esm(() => {
     jsonrpc: literal2(JSONRPC_VERSION2),
     id: RequestIdSchema2.optional(),
     error: object8({
-      code: number3().int(),
+      code: number4().int(),
       message: string3(),
       data: unknown3().optional()
     })
@@ -78253,8 +78294,8 @@ var init_types4 = __esm(() => {
     params: BaseRequestParamsSchema2.optional()
   });
   ProgressSchema2 = object8({
-    progress: number3(),
-    total: optional2(number3()),
+    progress: number4(),
+    total: optional2(number4()),
     message: optional2(string3())
   });
   ProgressNotificationParamsSchema2 = object8({
@@ -78279,10 +78320,10 @@ var init_types4 = __esm(() => {
   TaskSchema = object8({
     taskId: string3(),
     status: TaskStatusSchema,
-    ttl: union2([number3(), _null3()]),
+    ttl: union2([number4(), _null3()]),
     createdAt: string3(),
     lastUpdatedAt: string3(),
-    pollInterval: optional2(number3()),
+    pollInterval: optional2(number4()),
     statusMessage: optional2(string3())
   });
   CreateTaskResultSchema = ResultSchema2.extend({
@@ -78342,7 +78383,7 @@ var init_types4 = __esm(() => {
   RoleSchema = _enum(["user", "assistant"]);
   AnnotationsSchema = object8({
     audience: array2(RoleSchema).optional(),
-    priority: number3().min(0).max(1).optional(),
+    priority: number4().min(0).max(1).optional(),
     lastModified: exports_iso2.datetime({ offset: true }).optional()
   });
   ResourceSchema2 = object8({
@@ -78544,7 +78585,7 @@ var init_types4 = __esm(() => {
   });
   ListChangedOptionsBaseSchema = object8({
     autoRefresh: boolean3().default(true),
-    debounceMs: number3().int().nonnegative().default(300)
+    debounceMs: number4().int().nonnegative().default(300)
   });
   LoggingLevelSchema2 = _enum(["debug", "info", "notice", "warning", "error", "critical", "alert", "emergency"]);
   SetLevelRequestParamsSchema2 = BaseRequestParamsSchema2.extend({
@@ -78568,9 +78609,9 @@ var init_types4 = __esm(() => {
   });
   ModelPreferencesSchema2 = object8({
     hints: array2(ModelHintSchema2).optional(),
-    costPriority: number3().min(0).max(1).optional(),
-    speedPriority: number3().min(0).max(1).optional(),
-    intelligencePriority: number3().min(0).max(1).optional()
+    costPriority: number4().min(0).max(1).optional(),
+    speedPriority: number4().min(0).max(1).optional(),
+    intelligencePriority: number4().min(0).max(1).optional()
   });
   ToolChoiceSchema = object8({
     mode: _enum(["auto", "required", "none"]).optional()
@@ -78601,8 +78642,8 @@ var init_types4 = __esm(() => {
     modelPreferences: ModelPreferencesSchema2.optional(),
     systemPrompt: string3().optional(),
     includeContext: _enum(["none", "thisServer", "allServers"]).optional(),
-    temperature: number3().optional(),
-    maxTokens: number3().int(),
+    temperature: number4().optional(),
+    maxTokens: number4().int(),
     stopSequences: array2(string3()).optional(),
     metadata: AssertObjectSchema2.optional(),
     tools: array2(ToolSchema2).optional(),
@@ -78634,8 +78675,8 @@ var init_types4 = __esm(() => {
     type: literal2("string"),
     title: string3().optional(),
     description: string3().optional(),
-    minLength: number3().optional(),
-    maxLength: number3().optional(),
+    minLength: number4().optional(),
+    maxLength: number4().optional(),
     format: _enum(["email", "uri", "date", "date-time"]).optional(),
     default: string3().optional()
   });
@@ -78643,9 +78684,9 @@ var init_types4 = __esm(() => {
     type: _enum(["number", "integer"]),
     title: string3().optional(),
     description: string3().optional(),
-    minimum: number3().optional(),
-    maximum: number3().optional(),
-    default: number3().optional()
+    minimum: number4().optional(),
+    maximum: number4().optional(),
+    default: number4().optional()
   });
   UntitledSingleSelectEnumSchemaSchema2 = object8({
     type: literal2("string"),
@@ -78677,8 +78718,8 @@ var init_types4 = __esm(() => {
     type: literal2("array"),
     title: string3().optional(),
     description: string3().optional(),
-    minItems: number3().optional(),
-    maxItems: number3().optional(),
+    minItems: number4().optional(),
+    maxItems: number4().optional(),
     items: object8({
       type: literal2("string"),
       enum: array2(string3())
@@ -78689,8 +78730,8 @@ var init_types4 = __esm(() => {
     type: literal2("array"),
     title: string3().optional(),
     description: string3().optional(),
-    minItems: number3().optional(),
-    maxItems: number3().optional(),
+    minItems: number4().optional(),
+    maxItems: number4().optional(),
     items: object8({
       anyOf: array2(object8({
         const: string3(),
@@ -78731,7 +78772,7 @@ var init_types4 = __esm(() => {
   });
   ElicitResultSchema2 = ResultSchema2.extend({
     action: _enum(["accept", "decline", "cancel"]),
-    content: preprocess((val) => val === null ? undefined : val, record6(string3(), union2([string3(), number3(), boolean3(), array2(string3())])).optional())
+    content: preprocess((val) => val === null ? undefined : val, record6(string3(), union2([string3(), number4(), boolean3(), array2(string3())])).optional())
   });
   ResourceTemplateReferenceSchema2 = object8({
     type: literal2("ref/resource"),
@@ -78758,7 +78799,7 @@ var init_types4 = __esm(() => {
   CompleteResultSchema2 = ResultSchema2.extend({
     completion: looseObject({
       values: array2(string3()).max(100),
-      total: optional2(number3().int()),
+      total: optional2(number4().int()),
       hasMore: optional2(boolean3())
     })
   });
@@ -81243,7 +81284,7 @@ STRATEGY LAB (a production key, cndl_live_): candle_lab_status first, then candl
 
 SIGNAL RECORDS (a production key, cndl_live_; read-only): candle_signal_scorecard reads hacc's daily scorecard, candle_signal_records a page of per-signal measured records (page with before = next_before), candle_signal_record one signal's record. Every result carries measure: "Measured record, not a forecast." Quote that line with any figure from it; never say a signal will win.
 
-HACC SIGNALS, PREFLIGHT, INTEL & EXPORT (a production key, cndl_live_; read-only): candle_signals lists filtered tracked-wallet signals (mode health reads each pattern's health, mode scorecard the scorecard cube with its trial counts), candle_signal_catalog explains each pattern's measured status, definition and coverage, candle_preflight runs single-call or batch (<= 50) execution and safety preflight, candle_market_intel queries batch prices/tokens, dev trades, risk reports, trade fees, funding clusters, leaderboard PnL, per-token wallet PnL, regime history and wallet groups, candle_lab_export pulls filtered ledger, 90-day alpha-mining or launch-marks dataset rows, and candle_slices builds custom wallet slices (a list or a typed predicate) and reads their coverage, scorecard, backtest (a replay job for candle_lab_replay_result) and live group.
+HACC SIGNALS, PREFLIGHT, INTEL & EXPORT (a production key, cndl_live_; read-only): candle_signals lists filtered tracked-wallet signals (mode health reads each pattern's health, mode scorecard the scorecard cube with its trial counts), candle_signal_catalog explains each pattern's measured status, definition and coverage, candle_preflight runs single-call or batch (<= 50) execution and safety preflight, candle_market_intel queries batch prices/tokens, dev trades, risk reports, trade fees, funding clusters, leaderboard PnL, per-token wallet PnL, regime history, wallet groups (my_groups: your own user groups) and point-in-time wallet data (pit_attributes, pit_wallet as of a moment), candle_lab_export pulls filtered ledger, 90-day alpha-mining or launch-marks dataset rows, and candle_slices builds custom wallet slices (a list or a typed predicate) and reads their coverage, scorecard, backtest (a replay job for candle_lab_replay_result) and live group.
 
 WRITING (trade, launch, transfer, sweep, swap) needs a key. If a call returns an auth error, the fix is on the human's side: they run \`candle auth login\`, which authorizes a device in the browser and stores the credentials. Do not ask them to paste a key into a config file, and do not retry the call until they confirm.
 
@@ -82808,6 +82849,1814 @@ ${heading("Checks", style)}
   return exitCode;
 }
 
+// src/hacc.ts
+var HACC_DEFAULT_URL2 = "https://api.hacc.fun";
+var HACC_CALL_TIMEOUT_MS2 = 15000;
+var HACC_BATCH_MAX2 = 50;
+var HACC_SIGNALS_LIMIT_MAX2 = 200;
+var HACC_LEDGER_EXPORT_LIMIT_MAX2 = 500;
+var HACC_EXPORT_MAX_DAYS2 = 90;
+var HACC_CHAINS2 = ["solana", "hood"];
+var HACC_RISK_PATTERNS2 = [
+  "dev_dumped",
+  "dev_transferred_supply",
+  "sell_route_refused",
+  "farm_ring_detected",
+  "payer_burst_detected",
+  "pvp_leader_flipped",
+  "bundle_share_high",
+  "lp_draining"
+];
+var HACC_SMART_MONEY_PATTERNS2 = [
+  "exit_confluence",
+  "hidden_distribution",
+  "capital_rotation",
+  "smart_accumulation_silent",
+  "retail_mania_smart_exit"
+];
+var HACC_SIGNAL_PATTERNS2 = [
+  "confluence",
+  "deployer",
+  "large_move",
+  "dormancy",
+  "intra_book",
+  "new_ticker",
+  "distribution",
+  "kol_mention",
+  ...HACC_RISK_PATTERNS2,
+  ...HACC_SMART_MONEY_PATTERNS2
+];
+var HACC_CATALOG_PATTERNS2 = [
+  ...HACC_SIGNAL_PATTERNS2,
+  "discovery_promote",
+  "discovery_dismiss",
+  "winner_promote"
+];
+var HACC_RISK_SEVERITIES2 = ["medium", "high", "critical"];
+var HACC_STREAM_EXCLUDE_FLAGS2 = [
+  "serial_farm",
+  "hood_payer_burst",
+  "dev_dumped",
+  "burst",
+  "sell_refused"
+];
+var HACC_META_CLUSTER_WINDOWS2 = ["15m", "1h", "6h"];
+var HACC_LAUNCH_MARK_OFFSETS2 = [60, 300, 900, 3600];
+var HACC_PAYER_BURST_STATES2 = ["pending", "burst", "clear", "unread"];
+var HACC_HOOD_VENUES2 = ["pons", "candle", "bankr", "pools-trade", "other"];
+var HACC_LEADERBOARD_WINDOWS2 = [7, 14, 30];
+var HACC_LEADERBOARD_SORTS2 = ["pnl", "return_pct", "win_rate", "win_rate_lb", "all_in"];
+var HACC_TRADE_SIGNAL_STATUSES2 = ["open", "consumed", "expired"];
+var HACC_TRADE_SIGNAL_SIDES2 = ["buy", "sell"];
+var HACC_ALPHA_EXPORT_FORMATS2 = ["ndjson", "parquet"];
+var HACC_SCORECARD_STATUSES2 = ["proven", "candidate", "failed_confirmation", "unproven", "untested"];
+var HACC_SCORECARD_HORIZONS2 = ["15m", "1h", "4h", "24h"];
+var HACC_SCORECARD_ENTRIES2 = ["e60", "e30", "e120"];
+var HACC_SCORECARD_MEASURES2 = ["lift", "avoided_loss"];
+var HACC_CUSTOMER_ROWS_MAX2 = 200;
+var HACC_SCORECARD_LIMIT_MAX2 = HACC_CUSTOMER_ROWS_MAX2;
+var HACC_SLICE_WALLET_CAP2 = 1000;
+var HACC_SLICE_COVERAGE_MAX_DAYS2 = 90;
+var HACC_GROUPS_LIMIT_MAX2 = HACC_CUSTOMER_ROWS_MAX2;
+var HACC_GROUP_SORTS2 = ["name", "recent"];
+var HACC_REGIME_HISTORY_LIMIT_MAX2 = HACC_CUSTOMER_ROWS_MAX2;
+var HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX2 = HACC_CUSTOMER_ROWS_MAX2;
+var HACC_ALPHA_EXPORT_LIMIT_MAX2 = HACC_CUSTOMER_ROWS_MAX2;
+var HACC_INTEL_LIMIT_MAX2 = HACC_CUSTOMER_ROWS_MAX2;
+var HACC_INTEL_SHORT_LIMIT_MAX2 = 100;
+var HACC_CLUSTER_MIN_SIZE_MAX2 = 1000;
+var HACC_META_CLUSTER_SIZE_MIN2 = 2;
+var HACC_META_CLUSTER_SIZE_MAX2 = 50;
+var HACC_HOOD_HOURS_MAX2 = 168;
+var HACC_HOOD_VENUE_HOURS_MAX2 = 720;
+var HACC_NAME_MAX2 = 80;
+var HACC_PIT_ADDRESS_MIN2 = 20;
+var HACC_PIT_ADDRESS_MAX2 = 80;
+
+class PaymentRequiredError2 extends Error {
+  status = 402;
+  code;
+  offer;
+  body;
+  constructor(message, offer, code = "PAYMENT_REQUIRED") {
+    super(message);
+    this.name = "PaymentRequiredError";
+    this.code = code;
+    this.offer = offer;
+    this.body = offer.body;
+  }
+}
+
+class HaccApiError2 extends Error {
+  status;
+  code;
+  body;
+  route;
+  constructor(message, status, code, body, route) {
+    super(message);
+    this.name = "HaccApiError";
+    this.status = status;
+    this.code = code;
+    this.body = body;
+    if (route !== undefined)
+      this.route = route;
+  }
+}
+
+class HaccValidationError2 extends Error {
+  code;
+  constructor(code, message) {
+    super(message);
+    this.name = "HaccValidationError";
+    this.code = code;
+  }
+}
+function isHaccChain2(value) {
+  return typeof value === "string" && HACC_CHAINS2.includes(value);
+}
+function isHaccRiskPattern2(value) {
+  return typeof value === "string" && HACC_RISK_PATTERNS2.includes(value);
+}
+function isHaccSignalPattern2(value) {
+  return typeof value === "string" && HACC_SIGNAL_PATTERNS2.includes(value);
+}
+function isHaccCatalogPattern2(value) {
+  return typeof value === "string" && HACC_CATALOG_PATTERNS2.includes(value);
+}
+function isHaccRiskSeverity2(value) {
+  return typeof value === "string" && HACC_RISK_SEVERITIES2.includes(value);
+}
+function isHaccStreamExcludeFlag2(value) {
+  return typeof value === "string" && HACC_STREAM_EXCLUDE_FLAGS2.includes(value);
+}
+function isHaccMetaClusterWindow2(value) {
+  return typeof value === "string" && HACC_META_CLUSTER_WINDOWS2.includes(value);
+}
+function isHaccLaunchMarkOffset2(value) {
+  return typeof value === "number" && HACC_LAUNCH_MARK_OFFSETS2.includes(value);
+}
+function isHaccPayerBurstState2(value) {
+  return typeof value === "string" && HACC_PAYER_BURST_STATES2.includes(value);
+}
+function isHaccHoodVenue2(value) {
+  return typeof value === "string" && HACC_HOOD_VENUES2.includes(value);
+}
+function isHaccLeaderboardWindow2(value) {
+  return typeof value === "number" && HACC_LEADERBOARD_WINDOWS2.includes(value);
+}
+function isHaccLeaderboardSort2(value) {
+  return typeof value === "string" && HACC_LEADERBOARD_SORTS2.includes(value);
+}
+function isHaccTradeSignalStatus2(value) {
+  return typeof value === "string" && HACC_TRADE_SIGNAL_STATUSES2.includes(value);
+}
+function isHaccTradeSignalSide2(value) {
+  return typeof value === "string" && HACC_TRADE_SIGNAL_SIDES2.includes(value);
+}
+function isHaccAlphaExportFormat2(value) {
+  return typeof value === "string" && HACC_ALPHA_EXPORT_FORMATS2.includes(value);
+}
+function isHaccScorecardStatus(value) {
+  return typeof value === "string" && HACC_SCORECARD_STATUSES2.includes(value);
+}
+function isHaccScorecardHorizon(value) {
+  return typeof value === "string" && HACC_SCORECARD_HORIZONS2.includes(value);
+}
+function isHaccScorecardEntry(value) {
+  return typeof value === "string" && HACC_SCORECARD_ENTRIES2.includes(value);
+}
+function isHaccScorecardMeasure(value) {
+  return typeof value === "string" && HACC_SCORECARD_MEASURES2.includes(value);
+}
+function isHaccGroupSort(value) {
+  return typeof value === "string" && HACC_GROUP_SORTS2.includes(value);
+}
+function resolveHaccApiUrl2(env) {
+  return env.CANDLE_HACC_URL?.trim() || env.HACC_API_URL?.trim() || undefined;
+}
+function isRecord5(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function assertChain2(chain2, label = "chain") {
+  if (!isHaccChain2(chain2)) {
+    throw new HaccValidationError2("INVALID_CHAIN", `${label} must be one of: ${HACC_CHAINS2.join(", ")}.`);
+  }
+}
+function assertNonEmptyString2(value, code, label) {
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new HaccValidationError2(code, `${label} must be a non-empty string.`);
+  }
+  return value.trim();
+}
+function assertBatchList2(values, label) {
+  if (!Array.isArray(values) || values.length === 0) {
+    throw new HaccValidationError2("BATCH_EMPTY", `${label} must contain at least 1 item.`);
+  }
+  if (values.length > HACC_BATCH_MAX2) {
+    throw new HaccValidationError2("BATCH_LIMIT_EXCEEDED", `${label} supports at most ${HACC_BATCH_MAX2} items per request (received ${values.length}).`);
+  }
+  return values.map((v, i) => assertNonEmptyString2(v, "INVALID_ITEM", `${label}[${i}]`));
+}
+function assertRangeNumber2(value, min, max, code, label, integer2 = false) {
+  if (value === undefined)
+    return;
+  if (!Number.isFinite(value) || value < min || value > max || integer2 && !Number.isInteger(value)) {
+    throw new HaccValidationError2(code, `${label} must be ${integer2 ? "an integer" : "a number"} between ${min} and ${max}.`);
+  }
+}
+function assertPositiveNumber2(value, code, label) {
+  if (value === undefined)
+    return;
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new HaccValidationError2(code, `${label} must be a positive finite number.`);
+  }
+}
+function normalizeExcludeFlags2(value) {
+  if (value === undefined)
+    return;
+  const rawList = Array.isArray(value) ? value : [value];
+  const out = [];
+  for (const item of rawList) {
+    for (const part of String(item).split(",").map((s) => s.trim()).filter(Boolean)) {
+      if (!isHaccStreamExcludeFlag2(part)) {
+        throw new HaccValidationError2("INVALID_EXCLUDE_FLAGS", `exclude_flags must be one or more of: ${HACC_STREAM_EXCLUDE_FLAGS2.join(", ")}.`);
+      }
+      out.push(part);
+    }
+  }
+  if (out.length === 0) {
+    throw new HaccValidationError2("INVALID_EXCLUDE_FLAGS", `exclude_flags must be one or more of: ${HACC_STREAM_EXCLUDE_FLAGS2.join(", ")}.`);
+  }
+  return out;
+}
+function assertStreamPatterns2(value) {
+  if (value === undefined)
+    return;
+  const list = Array.isArray(value) ? value : [value];
+  if (list.length === 0) {
+    throw new HaccValidationError2("INVALID_PATTERN", `pattern must be one of: ${HACC_SIGNAL_PATTERNS2.join(", ")}.`);
+  }
+  for (const entry2 of list) {
+    if (!isHaccSignalPattern2(entry2)) {
+      throw new HaccValidationError2("INVALID_PATTERN", `pattern must be one of: ${HACC_SIGNAL_PATTERNS2.join(", ")}.`);
+    }
+  }
+}
+function assertId2(value, label) {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1) {
+    throw new HaccValidationError2("INVALID_ID", `${label} must be a positive integer.`);
+  }
+  return value;
+}
+function assertOneOf2(value, allowed, code, label) {
+  if (value !== undefined && !allowed.includes(value)) {
+    throw new HaccValidationError2(code, `${label} must be one of: ${allowed.join(", ")}.`);
+  }
+}
+function assertMoment2(value, label) {
+  if (value === undefined)
+    return;
+  if (!/^\d{4}-\d{2}-\d{2}(T[\d:.]+(Z|[+-]\d{2}:\d{2})?)?$/.test(value) || Number.isNaN(Date.parse(value))) {
+    throw new HaccValidationError2("INVALID_AT", `${label} must be an ISO date or date-time.`);
+  }
+}
+function assertIsoDay2(value, label) {
+  if (value === undefined)
+    return;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    throw new HaccValidationError2("INVALID_DAY", `${label} must be YYYY-MM-DD.`);
+  }
+}
+function buildSearch2(entries3) {
+  const search = new URLSearchParams;
+  for (const [key, value] of Object.entries(entries3)) {
+    if (value === undefined)
+      continue;
+    if (Array.isArray(value)) {
+      if (value.length > 0)
+        search.set(key, value.join(","));
+    } else {
+      search.set(key, String(value));
+    }
+  }
+  return search.size ? `?${search}` : "";
+}
+function routeOf2(method, path) {
+  const q = path.indexOf("?");
+  return `${method} ${q === -1 ? path : path.slice(0, q)}`;
+}
+function formatSeconds2(ms) {
+  return `${Number((ms / 1000).toFixed(3))} s`;
+}
+function tryDecodeBase64Json2(raw2) {
+  if (!raw2 || raw2.trim().length === 0)
+    return null;
+  const trimmed = raw2.trim();
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      return isRecord5(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const decoded = typeof Buffer !== "undefined" ? Buffer.from(trimmed, "base64").toString("utf8") : atob(trimmed.replace(/-/g, "+").replace(/_/g, "/"));
+    const parsed = JSON.parse(decoded);
+    return isRecord5(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+function collectHeaders2(headers2) {
+  const out = {};
+  headers2.forEach((value, key) => {
+    out[key.toLowerCase()] = value;
+  });
+  return out;
+}
+async function parseX402Offer2(response, url, method) {
+  const headers2 = collectHeaders2(response.headers);
+  const paymentRequiredHeader = headers2["payment-required"] ?? headers2["x-payment-required"] ?? headers2["x-402-offer"] ?? null;
+  const rawText = await response.text().catch(() => "");
+  let body;
+  if (rawText.length > 0) {
+    try {
+      body = JSON.parse(rawText);
+    } catch {
+      body = rawText;
+    }
+  }
+  const offer = tryDecodeBase64Json2(paymentRequiredHeader) ?? (isRecord5(body) ? body : null);
+  return {
+    status: 402,
+    url,
+    method,
+    paymentRequiredHeader,
+    offer,
+    body,
+    headers: headers2
+  };
+}
+function paymentErrorFromOffer2(offer) {
+  const body = isRecord5(offer.body) ? offer.body : null;
+  const code = body && typeof body.code === "string" ? body.code : "PAYMENT_REQUIRED";
+  const message = body && typeof body.error === "string" ? body.error : body && typeof body.message === "string" ? body.message : "Payment required (HTTP 402). Supply onPaymentRequired to pay via x402.";
+  return new PaymentRequiredError2(message, offer, code);
+}
+function extractEventId2(event) {
+  if (event.id !== undefined && event.id !== "")
+    return event.id;
+  if (event.type === "signal") {
+    const id = event.signal.id;
+    if (typeof id === "string" || typeof id === "number")
+      return String(id);
+  }
+  if (event.type === "snapshot" && event.signals.length > 0) {
+    const last = event.signals[event.signals.length - 1];
+    const id = last?.id;
+    if (typeof id === "string" || typeof id === "number")
+      return String(id);
+  }
+  if (event.type === "gap" && event.to_id !== undefined) {
+    return String(event.to_id);
+  }
+  return;
+}
+function parseSignalStreamPayload2(eventName, rawData, eventId) {
+  const trimmed = rawData.trim();
+  if (trimmed.length === 0 && (!eventName || eventName === "message"))
+    return null;
+  let parsed;
+  if (trimmed.length > 0) {
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      parsed = trimmed;
+    }
+  }
+  const kind = (eventName && eventName !== "message" ? eventName : isRecord5(parsed) && typeof parsed.type === "string" ? parsed.type : isRecord5(parsed) && typeof parsed.event === "string" ? parsed.event : undefined)?.toLowerCase();
+  if (kind === "ping" || kind === "heartbeat") {
+    return { type: kind, ...eventId ? { id: eventId } : {}, ...parsed !== undefined ? { raw: parsed } : {} };
+  }
+  if (kind === "gap") {
+    const rec = isRecord5(parsed) ? parsed : { detail: parsed };
+    return {
+      type: "gap",
+      ...eventId ? { id: eventId } : {},
+      ...typeof rec.from_id === "string" || typeof rec.from_id === "number" ? { from_id: rec.from_id } : {},
+      ...typeof rec.to_id === "string" || typeof rec.to_id === "number" ? { to_id: rec.to_id } : {},
+      ...typeof rec.dropped === "number" ? { dropped: rec.dropped } : {},
+      ...typeof rec.reason === "string" ? { reason: rec.reason } : {},
+      raw: rec
+    };
+  }
+  if (kind === "score") {
+    const rec = isRecord5(parsed) ? parsed : {};
+    const score = (v) => typeof v === "number" && Number.isFinite(v) ? v : null;
+    return {
+      type: "score",
+      ...eventId ? { id: eventId } : {},
+      ...typeof rec.signal_id === "string" || typeof rec.signal_id === "number" ? { signal_id: rec.signal_id } : {},
+      score_1h: score(rec.score_1h),
+      score_24h: score(rec.score_24h),
+      raw: rec
+    };
+  }
+  if (kind === "error") {
+    const message = isRecord5(parsed) && typeof parsed.error === "string" ? parsed.error : isRecord5(parsed) && typeof parsed.message === "string" ? parsed.message : typeof parsed === "string" && parsed.length > 0 ? parsed : "Signal stream error.";
+    return { type: "error", ...eventId ? { id: eventId } : {}, message, raw: parsed };
+  }
+  if (kind === "snapshot" || isRecord5(parsed) && Array.isArray(parsed.signals)) {
+    const signals = isRecord5(parsed) && Array.isArray(parsed.signals) ? parsed.signals.filter(isRecord5) : [];
+    return { type: "snapshot", ...eventId ? { id: eventId } : {}, signals };
+  }
+  if (isRecord5(parsed)) {
+    const signal = isRecord5(parsed.signal) ? parsed.signal : parsed;
+    const id = eventId ?? (typeof signal.id === "string" || typeof signal.id === "number" ? String(signal.id) : typeof parsed.id === "string" || typeof parsed.id === "number" ? String(parsed.id) : undefined);
+    return { type: "signal", ...id ? { id } : {}, signal };
+  }
+  return {
+    type: "error",
+    ...eventId ? { id: eventId } : {},
+    message: "Unparseable signal stream frame.",
+    raw: parsed
+  };
+}
+async function* parseSseStream2(body, signal) {
+  const reader = body.getReader();
+  const decoder = new TextDecoder;
+  let buffer = "";
+  let eventName;
+  let eventId;
+  let dataLines = [];
+  const flush = () => {
+    if (dataLines.length === 0 && eventName === undefined && eventId === undefined)
+      return null;
+    const data = dataLines.join(`
+`);
+    const name = eventName;
+    const id = eventId;
+    eventName = undefined;
+    eventId = undefined;
+    dataLines = [];
+    return parseSignalStreamPayload2(name, data, id);
+  };
+  try {
+    while (true) {
+      if (signal?.aborted)
+        break;
+      const { value, done } = await reader.read();
+      if (done)
+        break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        if (line === "") {
+          const ev = flush();
+          if (ev)
+            yield ev;
+          continue;
+        }
+        if (line.startsWith(":"))
+          continue;
+        const colon = line.indexOf(":");
+        const field = colon === -1 ? line : line.slice(0, colon);
+        let val = colon === -1 ? "" : line.slice(colon + 1);
+        if (val.startsWith(" "))
+          val = val.slice(1);
+        if (field === "event")
+          eventName = val;
+        else if (field === "id" && !val.includes("\x00"))
+          eventId = val;
+        else if (field === "data")
+          dataLines.push(val);
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.length > 0) {
+      const colon = buffer.indexOf(":");
+      if (!buffer.startsWith(":")) {
+        const field = colon === -1 ? buffer : buffer.slice(0, colon);
+        let val = colon === -1 ? "" : buffer.slice(colon + 1);
+        if (val.startsWith(" "))
+          val = val.slice(1);
+        if (field === "event")
+          eventName = val;
+        else if (field === "id" && !val.includes("\x00"))
+          eventId = val;
+        else if (field === "data")
+          dataLines.push(val);
+      }
+    }
+    const trailing = flush();
+    if (trailing)
+      yield trailing;
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+async function* parseNdjsonStream2(body) {
+  const reader = body.getReader();
+  const decoder = new TextDecoder;
+  let buffer = "";
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done)
+        break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (trimmed.length === 0)
+          continue;
+        let parsed;
+        try {
+          parsed = JSON.parse(trimmed);
+        } catch {
+          throw new HaccApiError2("Malformed NDJSON row in alpha export.", 200, "BAD_RESPONSE", trimmed);
+        }
+        if (!isRecord5(parsed)) {
+          throw new HaccApiError2("Expected JSON object row in alpha export.", 200, "BAD_RESPONSE", parsed);
+        }
+        yield parsed;
+      }
+    }
+    buffer += decoder.decode();
+    const tail = buffer.trim();
+    if (tail.length > 0) {
+      let parsed;
+      try {
+        parsed = JSON.parse(tail);
+      } catch {
+        throw new HaccApiError2("Malformed NDJSON row in alpha export.", 200, "BAD_RESPONSE", tail);
+      }
+      if (!isRecord5(parsed)) {
+        throw new HaccApiError2("Expected JSON object row in alpha export.", 200, "BAD_RESPONSE", parsed);
+      }
+      yield parsed;
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+function createHaccClient2(options) {
+  const base2 = new URL(options.apiUrl ?? HACC_DEFAULT_URL2);
+  if (base2.protocol !== "https:" || base2.username || base2.password || base2.search || base2.hash) {
+    throw new HaccValidationError2("HACC_URL_INVALID", "hacc needs an HTTPS URL without credentials, query or fragment.");
+  }
+  const root = base2.toString().replace(/\/+$/, "");
+  const wsRoot = root.replace(/^https:/, "wss:");
+  const doFetch = options.fetch ?? globalThis.fetch;
+  const callMs = options.callTimeoutMs ?? HACC_CALL_TIMEOUT_MS2;
+  const authMode = options.authHeader ?? "bearer";
+  function authHeaders() {
+    return authMode === "x-api-key" ? { "x-api-key": options.apiKey } : { authorization: `Bearer ${options.apiKey}` };
+  }
+  async function fetchWithX402(method, path, opts) {
+    const url = `${root}${path}`;
+    const executeOnce = async (paymentHeader) => {
+      const controller = new AbortController;
+      let timedOut = false;
+      const onExternalAbort = () => controller.abort();
+      if (opts.signal) {
+        if (opts.signal.aborted)
+          controller.abort();
+        else
+          opts.signal.addEventListener("abort", onExternalAbort, { once: true });
+      }
+      const timer = opts.timeoutMs !== undefined && opts.timeoutMs > 0 ? setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, opts.timeoutMs) : undefined;
+      try {
+        return await doFetch(url, {
+          method,
+          redirect: "error",
+          signal: controller.signal,
+          headers: {
+            ...authHeaders(),
+            accept: opts.accept,
+            ...opts.body !== undefined ? { "content-type": "application/json" } : {},
+            ...opts.extraHeaders ?? {},
+            ...paymentHeader !== undefined ? { "X-PAYMENT": paymentHeader } : {}
+          },
+          ...opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}
+        });
+      } catch (err) {
+        const route = routeOf2(method, path);
+        if (timedOut) {
+          throw new HaccApiError2(`hacc ${route} timed out after ${formatSeconds2(opts.timeoutMs ?? 0)}.`, 0, "TIMEOUT", undefined, route);
+        }
+        if (opts.signal?.aborted)
+          throw new HaccApiError2(`hacc ${route} was aborted.`, 0, "ABORTED", undefined, route);
+        throw new HaccApiError2(err instanceof Error && err.message ? `Could not reach hacc for ${route}: ${err.message}` : `Could not reach hacc for ${route}.`, 0, "NETWORK_ERROR", undefined, route);
+      } finally {
+        if (timer !== undefined)
+          clearTimeout(timer);
+        if (opts.signal)
+          opts.signal.removeEventListener("abort", onExternalAbort);
+      }
+    };
+    let response = await executeOnce();
+    if (response.status === 402) {
+      const offer = await parseX402Offer2(response, url, method);
+      if (!options.onPaymentRequired) {
+        throw paymentErrorFromOffer2(offer);
+      }
+      const payment = await options.onPaymentRequired(offer);
+      if (!payment || payment.trim().length === 0) {
+        throw paymentErrorFromOffer2(offer);
+      }
+      response = await executeOnce(payment.trim());
+      if (response.status === 402) {
+        const secondOffer = await parseX402Offer2(response, url, method);
+        throw paymentErrorFromOffer2(secondOffer);
+      }
+    }
+    return response;
+  }
+  async function callJson(method, path, body) {
+    const route = routeOf2(method, path);
+    const response = await fetchWithX402(method, path, {
+      accept: "application/json",
+      body,
+      timeoutMs: callMs
+    });
+    const received = await response.json().catch(() => {
+      return;
+    });
+    if (!response.ok) {
+      const code = isRecord5(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
+      const message = isRecord5(received) && typeof received.error === "string" ? received.error : isRecord5(received) && typeof received.message === "string" ? received.message : `hacc ${route} failed (${response.status}).`;
+      throw new HaccApiError2(message, response.status, code, received, route);
+    }
+    if (!isRecord5(received)) {
+      throw new HaccApiError2(`hacc ${route} returned an unreadable JSON response.`, response.status, "BAD_RESPONSE", received, route);
+    }
+    return received;
+  }
+  function streamQuery(opts, cursor) {
+    return buildSearch2({
+      chain: opts.chain,
+      pattern: opts.pattern,
+      group: opts.group,
+      asset: opts.asset,
+      min_score_1h: opts.min_score_1h,
+      exclude_flags: opts.exclude_flags,
+      event_kind: opts.event_kind,
+      quality: opts.quality,
+      after_id: cursor
+    });
+  }
+  async function* streamWs(opts) {
+    const factory = opts.webSocket ?? options.webSocket ?? ((url, headers2) => {
+      const WsCtor = globalThis.WebSocket;
+      if (typeof WsCtor !== "function") {
+        throw new HaccApiError2("WebSocket is not available in this runtime.", 0, "WEBSOCKET_UNAVAILABLE");
+      }
+      return new WsCtor(url, { headers: headers2 });
+    });
+    const maxEvents = opts.maxEvents;
+    const maxReconnects = opts.reconnect ? opts.maxReconnects ?? 3 : 0;
+    let emitted = 0;
+    let reconnects = 0;
+    let cursor = opts.after_id;
+    while (true) {
+      if (opts.signal?.aborted)
+        return;
+      if (maxEvents !== undefined && emitted >= maxEvents)
+        return;
+      const path = opts.me ? "/v1/me/signals/stream" : "/v1/signals/stream";
+      const wsUrl = `${wsRoot}${path}${streamQuery(opts, cursor)}`;
+      const ws = factory(wsUrl, authHeaders());
+      const queue = [];
+      let wake = null;
+      const push = (item) => {
+        queue.push(item);
+        const fn = wake;
+        wake = null;
+        fn?.();
+      };
+      const onMessage = (rawEvent) => {
+        const data = isRecord5(rawEvent) && "data" in rawEvent ? rawEvent.data : rawEvent;
+        const text = typeof data === "string" ? data : data instanceof Uint8Array ? new TextDecoder().decode(data) : String(data ?? "");
+        const parsed = parseSignalStreamPayload2(undefined, text);
+        if (parsed)
+          push(parsed);
+      };
+      const onError = (err) => {
+        const message = isRecord5(err) && typeof err.message === "string" ? err.message : "Signal WebSocket connection error.";
+        push({ __done: true, error: new HaccApiError2(message, 0, "WEBSOCKET_ERROR") });
+      };
+      const onClose = () => {
+        push({ __done: true });
+      };
+      const onAbort = () => {
+        ws.close(1000, "aborted");
+        push({ __done: true });
+      };
+      ws.addEventListener("message", onMessage);
+      ws.addEventListener("error", onError);
+      ws.addEventListener("close", onClose);
+      opts.signal?.addEventListener("abort", onAbort, { once: true });
+      let streamErr;
+      try {
+        while (true) {
+          if (queue.length === 0) {
+            await new Promise((resolve3) => {
+              wake = resolve3;
+            });
+          }
+          const next = queue.shift();
+          if (!next)
+            continue;
+          if ("__done" in next) {
+            streamErr = next.error;
+            break;
+          }
+          const nextId = extractEventId2(next);
+          if (nextId !== undefined)
+            cursor = nextId;
+          if (next.type === "gap")
+            opts.onGap?.(next);
+          yield next;
+          emitted++;
+          if (maxEvents !== undefined && emitted >= maxEvents) {
+            ws.close(1000, "max_events");
+            return;
+          }
+        }
+      } finally {
+        opts.signal?.removeEventListener("abort", onAbort);
+        ws.removeEventListener?.("message", onMessage);
+        ws.removeEventListener?.("error", onError);
+        ws.removeEventListener?.("close", onClose);
+        ws.close(1000, "done");
+      }
+      if (opts.signal?.aborted)
+        return;
+      if (maxEvents !== undefined && emitted >= maxEvents)
+        return;
+      if (reconnects < maxReconnects) {
+        reconnects++;
+        continue;
+      }
+      if (streamErr)
+        throw streamErr;
+      return;
+    }
+  }
+  async function* streamSse(opts) {
+    const maxEvents = opts.maxEvents;
+    const maxReconnects = opts.reconnect ? opts.maxReconnects ?? 3 : 0;
+    let emitted = 0;
+    let reconnects = 0;
+    let cursor = opts.after_id;
+    while (true) {
+      if (opts.signal?.aborted)
+        return;
+      if (maxEvents !== undefined && emitted >= maxEvents)
+        return;
+      const path = opts.me ? "/v1/me/signals/events" : "/v1/signals/events";
+      const response = await fetchWithX402("GET", `${path}${streamQuery(opts, cursor)}`, {
+        accept: "text/event-stream",
+        extraHeaders: cursor !== undefined ? { "last-event-id": String(cursor) } : undefined,
+        signal: opts.signal
+      });
+      if (!response.ok) {
+        const received = await response.json().catch(() => {
+          return;
+        });
+        const code = isRecord5(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
+        const message = isRecord5(received) && typeof received.error === "string" ? received.error : `hacc GET ${path} failed (${response.status}).`;
+        throw new HaccApiError2(message, response.status, code, received, `GET ${path}`);
+      }
+      if (!response.body) {
+        throw new HaccApiError2("Signal stream response had no body.", response.status, "BAD_RESPONSE");
+      }
+      for await (const ev of parseSseStream2(response.body, opts.signal)) {
+        const nextId = extractEventId2(ev);
+        if (nextId !== undefined)
+          cursor = nextId;
+        if (ev.type === "gap")
+          opts.onGap?.(ev);
+        yield ev;
+        emitted++;
+        if (maxEvents !== undefined && emitted >= maxEvents)
+          return;
+      }
+      if (opts.signal?.aborted)
+        return;
+      if (maxEvents !== undefined && emitted >= maxEvents)
+        return;
+      if (reconnects < maxReconnects) {
+        reconnects++;
+        continue;
+      }
+      return;
+    }
+  }
+  function streamFor(opts) {
+    if (opts.chain !== undefined)
+      assertChain2(opts.chain);
+    assertStreamPatterns2(opts.pattern);
+    const excludeFlags = normalizeExcludeFlags2(opts.exclude_flags);
+    assertRangeNumber2(opts.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
+    assertRangeNumber2(opts.maxEvents, 1, Number.MAX_SAFE_INTEGER, "INVALID_MAX_EVENTS", "maxEvents", true);
+    const normalizedOpts = excludeFlags !== undefined ? { ...opts, exclude_flags: excludeFlags } : opts;
+    return normalizedOpts.transport === "ws" ? streamWs(normalizedOpts) : streamSse(normalizedOpts);
+  }
+  return {
+    signals: {
+      list(params = {}) {
+        if (params.chain !== undefined)
+          assertChain2(params.chain);
+        if (params.pattern !== undefined && !isHaccSignalPattern2(params.pattern)) {
+          throw new HaccValidationError2("INVALID_PATTERN", `pattern must be one of: ${HACC_SIGNAL_PATTERNS2.join(", ")}.`);
+        }
+        const excludeFlags = normalizeExcludeFlags2(params.exclude_flags);
+        assertRangeNumber2(params.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
+        assertRangeNumber2(params.limit, 1, HACC_SIGNALS_LIMIT_MAX2, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber2(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
+        return callJson("GET", `/v1/signals${buildSearch2({
+          chain: params.chain,
+          pattern: params.pattern,
+          group: params.group,
+          asset: params.asset,
+          min_score_1h: params.min_score_1h,
+          exclude_flags: excludeFlags,
+          event_kind: params.event_kind,
+          after_id: params.after_id,
+          since: params.since,
+          until: params.until,
+          after: params.after,
+          order: params.order,
+          group_by: params.group_by,
+          rank_by: params.rank_by,
+          quality: params.quality,
+          limit: params.limit,
+          offset: params.offset,
+          min_mcap_usd: params.min_mcap_usd,
+          max_mcap_usd: params.max_mcap_usd,
+          min_age_minutes: params.min_age_minutes,
+          max_age_minutes: params.max_age_minutes,
+          age: params.age,
+          venues: params.venues,
+          exclude_venues: params.exclude_venues,
+          with_scores: params.with_scores
+        })}`);
+      },
+      risk(params = {}) {
+        if (params.chain !== undefined)
+          assertChain2(params.chain);
+        if (params.pattern !== undefined && !isHaccRiskPattern2(params.pattern)) {
+          throw new HaccValidationError2("INVALID_PATTERN", `pattern must be one of: ${HACC_RISK_PATTERNS2.join(", ")}.`);
+        }
+        if (params.severity !== undefined && !isHaccRiskSeverity2(params.severity)) {
+          throw new HaccValidationError2("INVALID_SEVERITY", `severity must be one of: ${HACC_RISK_SEVERITIES2.join(", ")}.`);
+        }
+        const excludeFlags = normalizeExcludeFlags2(params.exclude_flags);
+        assertRangeNumber2(params.limit, 1, HACC_SIGNALS_LIMIT_MAX2, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber2(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
+        return callJson("GET", `/v1/signals/risk${buildSearch2({
+          chain: params.chain,
+          pattern: params.pattern,
+          asset: params.asset,
+          severity: params.severity,
+          exclude_flags: excludeFlags,
+          since: params.since,
+          until: params.until,
+          after: params.after,
+          after_id: params.after_id,
+          order: params.order,
+          limit: params.limit,
+          offset: params.offset
+        })}`);
+      },
+      scores(params = {}) {
+        if (params.chain !== undefined)
+          assertChain2(params.chain);
+        if (params.pattern !== undefined && !isHaccSignalPattern2(params.pattern)) {
+          throw new HaccValidationError2("INVALID_PATTERN", `pattern must be one of: ${HACC_SIGNAL_PATTERNS2.join(", ")}.`);
+        }
+        assertRangeNumber2(params.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
+        assertRangeNumber2(params.signal_id, 1, Number.MAX_SAFE_INTEGER, "INVALID_SIGNAL_ID", "signal_id", true);
+        assertRangeNumber2(params.limit, 1, HACC_SIGNALS_LIMIT_MAX2, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber2(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
+        return callJson("GET", `/v1/signals/scores${buildSearch2({
+          since: params.since,
+          until: params.until,
+          chain: params.chain,
+          pattern: params.pattern,
+          min_score_1h: params.min_score_1h,
+          model_version: params.model_version,
+          signal_id: params.signal_id,
+          limit: params.limit,
+          offset: params.offset
+        })}`);
+      },
+      tradeSignals(params = {}) {
+        if (params.chain !== undefined)
+          assertChain2(params.chain);
+        if (params.status !== undefined && !isHaccTradeSignalStatus2(params.status)) {
+          throw new HaccValidationError2("INVALID_STATUS", `status must be one of: ${HACC_TRADE_SIGNAL_STATUSES2.join(", ")}.`);
+        }
+        if (params.side !== undefined && !isHaccTradeSignalSide2(params.side)) {
+          throw new HaccValidationError2("INVALID_SIDE", `side must be one of: ${HACC_TRADE_SIGNAL_SIDES2.join(", ")}.`);
+        }
+        assertRangeNumber2(params.limit, 1, HACC_SIGNALS_LIMIT_MAX2, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber2(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
+        return callJson("GET", `/v1/trade-signals${buildSearch2({
+          status: params.status,
+          side: params.side,
+          source_agent: params.source_agent,
+          chain: params.chain,
+          asset_address: params.asset_address,
+          since: params.since,
+          limit: params.limit,
+          offset: params.offset
+        })}`);
+      },
+      catalog(params = {}) {
+        if (params.pattern !== undefined && !isHaccCatalogPattern2(params.pattern)) {
+          throw new HaccValidationError2("INVALID_PATTERN", `pattern must be one of: ${HACC_CATALOG_PATTERNS2.join(", ")}.`);
+        }
+        return callJson("GET", `/v1/signals/catalog${buildSearch2({ pattern: params.pattern })}`);
+      },
+      stream(opts = {}) {
+        return streamFor(opts);
+      },
+      health() {
+        return callJson("GET", "/v1/signals/health");
+      },
+      scorecard(params = {}) {
+        if (params.chain !== undefined)
+          assertChain2(params.chain);
+        assertOneOf2(params.horizon, HACC_SCORECARD_HORIZONS2, "INVALID_HORIZON", "horizon");
+        assertOneOf2(params.entry, HACC_SCORECARD_ENTRIES2, "INVALID_ENTRY", "entry");
+        assertOneOf2(params.status, HACC_SCORECARD_STATUSES2, "INVALID_STATUS", "status");
+        assertOneOf2(params.measure, HACC_SCORECARD_MEASURES2, "INVALID_MEASURE", "measure");
+        assertRangeNumber2(params.limit, 1, HACC_SCORECARD_LIMIT_MAX2, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber2(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
+        return callJson("GET", `/v1/signals/scorecard${buildSearch2({
+          pattern: params.pattern,
+          wallet_group: params.wallet_group,
+          age_band: params.age_band,
+          mcap_band: params.mcap_band,
+          chain: params.chain,
+          horizon: params.horizon,
+          entry: params.entry,
+          status: params.status,
+          measure: params.measure,
+          limit: params.limit,
+          offset: params.offset
+        })}`);
+      }
+    },
+    slices: {
+      create(input) {
+        const name = assertNonEmptyString2(input?.name, "INVALID_NAME", "name");
+        if (name.length > HACC_NAME_MAX2) {
+          throw new HaccValidationError2("INVALID_NAME", `name must be at most ${HACC_NAME_MAX2} characters.`);
+        }
+        assertChain2(input.chain);
+        const hasWallets = input.wallets !== undefined;
+        if (hasWallets === (input.where !== undefined)) {
+          throw new HaccValidationError2("INVALID_SLICE", "A slice takes exactly one of wallets or where.");
+        }
+        if (hasWallets) {
+          const wallets2 = input.wallets ?? [];
+          if (!Array.isArray(wallets2) || wallets2.length === 0 || wallets2.length > HACC_SLICE_WALLET_CAP2) {
+            throw new HaccValidationError2("INVALID_WALLETS", `wallets must hold 1 to ${HACC_SLICE_WALLET_CAP2} addresses.`);
+          }
+          const list = wallets2.map((w, i) => assertNonEmptyString2(w, "INVALID_WALLETS", `wallets[${i}]`));
+          return callJson("POST", "/v1/slices", { name, chain: input.chain, wallets: list });
+        }
+        return callJson("POST", "/v1/slices", { name, chain: input.chain, where: input.where });
+      },
+      list() {
+        return callJson("GET", "/v1/slices");
+      },
+      get(id, opts = {}) {
+        const sliceId = assertId2(id, "id");
+        return callJson("GET", `/v1/slices/${sliceId}${buildSearch2({ at: opts.at })}`);
+      },
+      delete(id) {
+        const sliceId = assertId2(id, "id");
+        return callJson("DELETE", `/v1/slices/${sliceId}`);
+      },
+      coverage(id, opts = {}) {
+        const sliceId = assertId2(id, "id");
+        return callJson("GET", `/v1/slices/${sliceId}/coverage${buildSearch2({ from: opts.from, to: opts.to })}`);
+      },
+      backtest(id, input) {
+        const sliceId = assertId2(id, "id");
+        const from = assertNonEmptyString2(input?.from, "INVALID_WINDOW", "from");
+        const to = assertNonEmptyString2(input?.to, "INVALID_WINDOW", "to");
+        if (!isRecord5(input.exit))
+          throw new HaccValidationError2("INVALID_EXIT", "exit must be an object.");
+        return callJson("POST", `/v1/slices/${sliceId}/backtest`, {
+          from,
+          to,
+          exit: input.exit,
+          ...input.entry !== undefined ? { entry: input.entry } : {},
+          ...input.sizing !== undefined ? { sizing: input.sizing } : {},
+          ...input.cost !== undefined ? { cost: input.cost } : {}
+        });
+      },
+      scorecard(id) {
+        const sliceId = assertId2(id, "id");
+        return callJson("POST", `/v1/slices/${sliceId}/scorecard`, {});
+      },
+      live(id, opts = {}) {
+        const sliceId = assertId2(id, "id");
+        const groupName = opts.group_name?.trim();
+        if (opts.group_name !== undefined && (!groupName || groupName.length > HACC_NAME_MAX2)) {
+          throw new HaccValidationError2("INVALID_NAME", `group_name must be 1 to ${HACC_NAME_MAX2} characters.`);
+        }
+        return callJson("POST", `/v1/slices/${sliceId}/live`, groupName ? { group_name: groupName } : {});
+      },
+      stream(id, opts = {}) {
+        const sliceId = assertId2(id, "id");
+        return async function* sliceStream() {
+          const got = await callJson("GET", `/v1/slices/${sliceId}`);
+          const slice = isRecord5(got.slice) ? got.slice : {};
+          const groupId = slice.group_id;
+          if (typeof groupId !== "number") {
+            throw new HaccApiError2(`Slice ${sliceId} is not live. Take it live first; its signals then arrive on your personal stream.`, 409, "SLICE_NOT_LIVE", got, `GET /v1/slices/${sliceId}`);
+          }
+          const mine = await callJson("GET", "/v1/me/groups");
+          const groups = Array.isArray(mine.groups) ? mine.groups.filter(isRecord5) : [];
+          const group = groups.find((g) => Number(g.id) === groupId);
+          if (!group || typeof group.name !== "string") {
+            throw new HaccApiError2(`Slice ${sliceId}'s group ${groupId} is not among your groups.`, 404, "SLICE_GROUP_NOT_FOUND", mine, "GET /v1/me/groups");
+          }
+          yield* streamFor({ ...opts, me: true, group: group.name });
+        }();
+      }
+    },
+    groups: {
+      list(params = {}) {
+        if (params.q !== undefined && (params.q.length < 1 || params.q.length > HACC_NAME_MAX2)) {
+          throw new HaccValidationError2("INVALID_QUERY", `q must be 1 to ${HACC_NAME_MAX2} characters.`);
+        }
+        assertOneOf2(params.sort, HACC_GROUP_SORTS2, "INVALID_SORT", "sort");
+        assertRangeNumber2(params.limit, 1, HACC_GROUPS_LIMIT_MAX2, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber2(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
+        return callJson("GET", `/v1/groups${buildSearch2({ q: params.q, sort: params.sort, limit: params.limit, offset: params.offset })}`);
+      },
+      get(id) {
+        const groupId = assertId2(id, "id");
+        return callJson("GET", `/v1/groups/${groupId}`);
+      },
+      mine() {
+        return callJson("GET", "/v1/me/groups");
+      }
+    },
+    pit: {
+      attributes() {
+        return callJson("GET", "/v1/pit/attributes");
+      },
+      wallet(address2, opts = {}) {
+        const clean3 = assertNonEmptyString2(address2, "INVALID_ADDRESS", "address");
+        if (clean3.length < HACC_PIT_ADDRESS_MIN2 || clean3.length > HACC_PIT_ADDRESS_MAX2) {
+          throw new HaccValidationError2("INVALID_ADDRESS", `address must be ${HACC_PIT_ADDRESS_MIN2} to ${HACC_PIT_ADDRESS_MAX2} characters.`);
+        }
+        if (opts.chain !== undefined)
+          assertChain2(opts.chain);
+        assertMoment2(opts.at, "at");
+        return callJson("GET", `/v1/pit/wallets/${encodeURIComponent(clean3)}${buildSearch2({ chain: opts.chain, as_of: opts.at })}`);
+      }
+    },
+    preflight: {
+      get(chain2, mint, opts = {}) {
+        assertChain2(chain2);
+        const cleanMint = assertNonEmptyString2(mint, "INVALID_MINT", "mint");
+        assertPositiveNumber2(opts.usd, "INVALID_USD", "usd");
+        return callJson("GET", `/v1/preflight/${encodeURIComponent(chain2)}/${encodeURIComponent(cleanMint)}${buildSearch2({
+          usd: opts.usd,
+          fresh: opts.fresh ? "true" : undefined
+        })}`);
+      },
+      batch(items, opts = {}) {
+        if (!Array.isArray(items) || items.length === 0) {
+          throw new HaccValidationError2("BATCH_EMPTY", "preflight batch requires at least 1 item.");
+        }
+        if (items.length > HACC_BATCH_MAX2) {
+          throw new HaccValidationError2("BATCH_LIMIT_EXCEEDED", `preflight batch supports at most ${HACC_BATCH_MAX2} items per request (received ${items.length}).`);
+        }
+        assertPositiveNumber2(opts.usd, "INVALID_USD", "usd");
+        const normalized = items.map((item, i) => {
+          assertChain2(item.chain, `items[${i}].chain`);
+          const cleanMint = assertNonEmptyString2(item.mint, "INVALID_MINT", `items[${i}].mint`);
+          assertPositiveNumber2(item.usd, "INVALID_USD", `items[${i}].usd`);
+          return {
+            chain: item.chain,
+            mint: cleanMint,
+            ...item.usd !== undefined ? { usd: item.usd } : opts.usd !== undefined ? { usd: opts.usd } : {}
+          };
+        });
+        return callJson("POST", "/v1/preflight/batch", {
+          items: normalized,
+          ...opts.fresh ? { fresh: true } : {}
+        });
+      }
+    },
+    market: {
+      prices(chain2, addresses) {
+        assertChain2(chain2);
+        const list = assertBatchList2(addresses, "addresses");
+        return callJson("GET", `/v1/market/prices${buildSearch2({ chain: chain2, addresses: list })}`);
+      },
+      tokensBatch(chain2, addresses) {
+        assertChain2(chain2);
+        const list = assertBatchList2(addresses, "addresses");
+        return callJson("POST", "/v1/tokens/batch", { chain: chain2, addresses: list });
+      },
+      developerTrades(mint, opts = {}) {
+        const cleanMint = assertNonEmptyString2(mint, "INVALID_MINT", "mint");
+        if (opts.chain !== undefined)
+          assertChain2(opts.chain);
+        assertRangeNumber2(opts.limit, 1, HACC_INTEL_LIMIT_MAX2, "INVALID_LIMIT", "limit", true);
+        return callJson("GET", `/v1/tokens/${encodeURIComponent(cleanMint)}/developer-trades${buildSearch2({
+          chain: opts.chain,
+          limit: opts.limit
+        })}`);
+      },
+      riskReport(mint, opts = {}) {
+        const cleanMint = assertNonEmptyString2(mint, "INVALID_MINT", "mint");
+        if (opts.chain !== undefined)
+          assertChain2(opts.chain);
+        return callJson("GET", `/v1/tokens/${encodeURIComponent(cleanMint)}/risk-report${buildSearch2({
+          chain: opts.chain,
+          fresh: opts.fresh ? "true" : undefined
+        })}`);
+      },
+      tradeFee(mint, opts = {}) {
+        const cleanMint = assertNonEmptyString2(mint, "INVALID_MINT", "mint");
+        if (opts.chain !== undefined)
+          assertChain2(opts.chain);
+        return callJson("GET", `/v1/tokens/${encodeURIComponent(cleanMint)}/trade-fee${buildSearch2({ chain: opts.chain })}`);
+      },
+      clusters(params = {}) {
+        if (params.chain !== undefined)
+          assertChain2(params.chain);
+        assertRangeNumber2(params.min_size, 1, HACC_CLUSTER_MIN_SIZE_MAX2, "INVALID_MIN_SIZE", "min_size", true);
+        assertRangeNumber2(params.limit, 1, HACC_INTEL_LIMIT_MAX2, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber2(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
+        return callJson("GET", `/v1/discovery/clusters${buildSearch2({
+          chain: params.chain,
+          wallet: params.wallet,
+          min_size: params.min_size,
+          limit: params.limit,
+          offset: params.offset
+        })}`);
+      },
+      regime(params = {}) {
+        if (params.chain !== undefined)
+          assertChain2(params.chain);
+        return callJson("GET", `/v1/market/regime${buildSearch2({ chain: params.chain })}`);
+      },
+      regimeHistory(params = {}) {
+        if (params.chain !== undefined)
+          assertChain2(params.chain);
+        assertRangeNumber2(params.limit, 1, HACC_REGIME_HISTORY_LIMIT_MAX2, "INVALID_LIMIT", "limit", true);
+        return callJson("GET", `/v1/market/regime/history${buildSearch2({
+          chain: params.chain,
+          since: params.since,
+          until: params.until,
+          limit: params.limit
+        })}`);
+      },
+      metaClusters(params = {}) {
+        if (params.chain !== undefined)
+          assertChain2(params.chain);
+        if (params.window !== undefined && !isHaccMetaClusterWindow2(params.window)) {
+          throw new HaccValidationError2("INVALID_WINDOW", `window must be one of: ${HACC_META_CLUSTER_WINDOWS2.join(", ")}.`);
+        }
+        assertRangeNumber2(params.min_cluster_size, HACC_META_CLUSTER_SIZE_MIN2, HACC_META_CLUSTER_SIZE_MAX2, "INVALID_MIN_SIZE", "min_cluster_size", true);
+        assertRangeNumber2(params.limit, 1, HACC_INTEL_SHORT_LIMIT_MAX2, "INVALID_LIMIT", "limit", true);
+        return callJson("GET", `/v1/launches/meta-clusters${buildSearch2({
+          chain: params.chain,
+          window: params.window,
+          min_cluster_size: params.min_cluster_size,
+          limit: params.limit
+        })}`);
+      },
+      launchMarks(params = {}) {
+        if (params.offset_s !== undefined && !isHaccLaunchMarkOffset2(params.offset_s)) {
+          throw new HaccValidationError2("INVALID_OFFSET_S", `offset_s must be one of: ${HACC_LAUNCH_MARK_OFFSETS2.join(", ")}.`);
+        }
+        if (params.coverage !== undefined && params.coverage !== "full" && params.coverage !== "partial") {
+          throw new HaccValidationError2("INVALID_COVERAGE", "coverage must be one of: full, partial.");
+        }
+        assertRangeNumber2(params.limit, 1, HACC_INTEL_LIMIT_MAX2, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber2(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
+        return callJson("GET", `/v1/launches/marks${buildSearch2({
+          mint: params.mint,
+          offset_s: params.offset_s,
+          pool: params.pool,
+          coverage: params.coverage,
+          since: params.since,
+          until: params.until,
+          limit: params.limit,
+          offset: params.offset
+        })}`);
+      },
+      tokenLaunchMarks(mint) {
+        const cleanMint = assertNonEmptyString2(mint, "INVALID_MINT", "mint");
+        return callJson("GET", `/v1/tokens/${encodeURIComponent(cleanMint)}/launch-marks`);
+      },
+      holderQuality(mint) {
+        const cleanMint = assertNonEmptyString2(mint, "INVALID_MINT", "mint");
+        return callJson("GET", `/v1/tokens/${encodeURIComponent(cleanMint)}/holder-quality`);
+      }
+    },
+    hood: {
+      equitySpreads(params = {}) {
+        assertRangeNumber2(params.min_abs_spread_bps, 0, 1e5, "INVALID_SPREAD_BPS", "min_abs_spread_bps", true);
+        assertRangeNumber2(params.dislocation_threshold_bps, 1, 50000, "INVALID_DISLOCATION_BPS", "dislocation_threshold_bps", true);
+        assertRangeNumber2(params.hours, 1, HACC_HOOD_HOURS_MAX2, "INVALID_HOURS", "hours", true);
+        assertRangeNumber2(params.limit, 1, HACC_INTEL_SHORT_LIMIT_MAX2, "INVALID_LIMIT", "limit", true);
+        return callJson("GET", `/v1/hood/equities/spreads${buildSearch2({
+          symbol: params.symbol,
+          min_abs_spread_bps: params.min_abs_spread_bps,
+          dislocated_only: params.dislocated_only,
+          dislocation_threshold_bps: params.dislocation_threshold_bps,
+          hours: params.hours,
+          include_history: params.include_history,
+          limit: params.limit
+        })}`);
+      },
+      crossChainFlows(params = {}) {
+        assertRangeNumber2(params.hours, 1, HACC_HOOD_HOURS_MAX2, "INVALID_HOURS", "hours", true);
+        if (params.min_net_inflow_usd !== undefined && !Number.isFinite(params.min_net_inflow_usd)) {
+          throw new HaccValidationError2("INVALID_MIN_INFLOW", "min_net_inflow_usd must be a finite number.");
+        }
+        assertRangeNumber2(params.limit, 1, HACC_INTEL_LIMIT_MAX2, "INVALID_LIMIT", "limit", true);
+        return callJson("GET", `/v1/hood/cross-chain-flows${buildSearch2({
+          hours: params.hours,
+          token: params.token,
+          exclude_payer_burst: params.exclude_payer_burst,
+          min_net_inflow_usd: params.min_net_inflow_usd,
+          include_mirrors: params.include_mirrors,
+          limit: params.limit
+        })}`);
+      },
+      venueMix(params = {}) {
+        const effectiveHours = params.hours ?? params.window_hours;
+        assertRangeNumber2(effectiveHours, 1, HACC_HOOD_VENUE_HOURS_MAX2, "INVALID_HOURS", "hours", true);
+        if (params.venue !== undefined && !isHaccHoodVenue2(params.venue)) {
+          throw new HaccValidationError2("INVALID_VENUE", `venue must be one of: ${HACC_HOOD_VENUES2.join(", ")}.`);
+        }
+        assertRangeNumber2(params.limit, 1, HACC_INTEL_LIMIT_MAX2, "INVALID_LIMIT", "limit", true);
+        return callJson("GET", `/v1/hood/venue-mix${buildSearch2({
+          hours: effectiveHours,
+          token: params.token,
+          venue: params.venue,
+          include_hooks: params.include_hooks,
+          limit: params.limit
+        })}`);
+      },
+      payerBurstDays(params = {}) {
+        if (params.state !== undefined && !isHaccPayerBurstState2(params.state)) {
+          throw new HaccValidationError2("INVALID_STATE", `state must be one of: ${HACC_PAYER_BURST_STATES2.join(", ")}.`);
+        }
+        assertIsoDay2(params.from_day, "from_day");
+        assertIsoDay2(params.to_day, "to_day");
+        assertRangeNumber2(params.days, 1, HACC_EXPORT_MAX_DAYS2, "INVALID_DAYS", "days", true);
+        assertRangeNumber2(params.limit, 1, HACC_INTEL_LIMIT_MAX2, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber2(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
+        return callJson("GET", `/v1/hood/payer-burst-days${buildSearch2({
+          asset: params.asset,
+          state: params.state,
+          from_day: params.from_day,
+          to_day: params.to_day,
+          days: params.days,
+          limit: params.limit,
+          offset: params.offset
+        })}`);
+      }
+    },
+    wallet: {
+      leaderboardPnl(params = {}) {
+        if (params.chain !== undefined)
+          assertChain2(params.chain);
+        const effectiveDays = params.days ?? params.window_days;
+        if (effectiveDays !== undefined && !isHaccLeaderboardWindow2(effectiveDays)) {
+          throw new HaccValidationError2("INVALID_DAYS", `days must be one of: ${HACC_LEADERBOARD_WINDOWS2.join(", ")}.`);
+        }
+        if (params.sort !== undefined && !isHaccLeaderboardSort2(params.sort)) {
+          throw new HaccValidationError2("INVALID_SORT", `sort must be one of: ${HACC_LEADERBOARD_SORTS2.join(", ")}.`);
+        }
+        const addresses = params.addresses !== undefined ? assertBatchList2(params.addresses, "addresses") : undefined;
+        assertRangeNumber2(params.limit, 1, HACC_INTEL_LIMIT_MAX2, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber2(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
+        return callJson("GET", `/v1/leaderboard/pnl${buildSearch2({
+          chain: params.chain,
+          days: effectiveDays,
+          watch_level: params.watch_level,
+          sort: params.sort,
+          addresses,
+          limit: params.limit,
+          offset: params.offset
+        })}`);
+      },
+      tokenPnl(address2, wallets2, opts = {}) {
+        const cleanAddress = assertNonEmptyString2(address2, "INVALID_ADDRESS", "address");
+        if (opts.chain !== undefined)
+          assertChain2(opts.chain);
+        const list = assertBatchList2(wallets2, "wallets");
+        return callJson("GET", `/v1/market/token/${encodeURIComponent(cleanAddress)}/wallet-pnl${buildSearch2({
+          chain: opts.chain,
+          wallets: list
+        })}`);
+      }
+    },
+    lab: {
+      ledgerExport(params = {}) {
+        if (params.chain !== undefined)
+          assertChain2(params.chain);
+        if (params.pattern !== undefined && !isHaccSignalPattern2(params.pattern)) {
+          throw new HaccValidationError2("INVALID_PATTERN", `pattern must be one of: ${HACC_SIGNAL_PATTERNS2.join(", ")}.`);
+        }
+        assertRangeNumber2(params.days, 1, HACC_EXPORT_MAX_DAYS2, "INVALID_DAYS", "days", true);
+        assertRangeNumber2(params.limit, 1, HACC_LEDGER_EXPORT_LIMIT_MAX2, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber2(params.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
+        return callJson("GET", `/v1/strategy-lab/ledger-export${buildSearch2({
+          days: params.days,
+          limit: params.limit,
+          after_at: params.after_at,
+          after_key: params.after_key,
+          chain: params.chain,
+          source_kind: params.source_kind,
+          pattern: params.pattern,
+          min_score_1h: params.min_score_1h
+        })}`);
+      },
+      async alphaExport(params = {}) {
+        const format = params.format ?? "ndjson";
+        if (!isHaccAlphaExportFormat2(format)) {
+          throw new HaccValidationError2("INVALID_FORMAT", `format must be one of: ${HACC_ALPHA_EXPORT_FORMATS2.join(", ")}.`);
+        }
+        if (params.chain !== undefined)
+          assertChain2(params.chain);
+        if (params.pattern !== undefined && !isHaccSignalPattern2(params.pattern)) {
+          throw new HaccValidationError2("INVALID_PATTERN", `pattern must be one of: ${HACC_SIGNAL_PATTERNS2.join(", ")}.`);
+        }
+        assertRangeNumber2(params.days, 1, HACC_EXPORT_MAX_DAYS2, "INVALID_DAYS", "days", true);
+        assertRangeNumber2(params.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
+        assertRangeNumber2(params.after_id, 1, Number.MAX_SAFE_INTEGER, "INVALID_AFTER_ID", "after_id", true);
+        assertRangeNumber2(params.limit, 1, HACC_ALPHA_EXPORT_LIMIT_MAX2, "INVALID_LIMIT", "limit", true);
+        const response = await fetchWithX402("GET", `/v1/strategy-lab/alpha-export${buildSearch2({
+          days: params.days,
+          from: params.from,
+          to: params.to,
+          format,
+          chain: params.chain,
+          source_kind: params.source_kind,
+          pattern: params.pattern,
+          min_score_1h: params.min_score_1h,
+          after_id: params.after_id,
+          limit: params.limit
+        })}`, {
+          accept: format === "parquet" ? "application/vnd.apache.parquet, application/octet-stream" : "application/x-ndjson, application/json",
+          timeoutMs: callMs
+        });
+        if (!response.ok) {
+          const received = await response.json().catch(() => {
+            return;
+          });
+          const code = isRecord5(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
+          const message = isRecord5(received) && typeof received.error === "string" ? received.error : `hacc GET /v1/strategy-lab/alpha-export failed (${response.status}).`;
+          throw new HaccApiError2(message, response.status, code, received, "GET /v1/strategy-lab/alpha-export");
+        }
+        const contentType = response.headers.get("content-type") ?? (format === "parquet" ? "application/octet-stream" : "application/x-ndjson");
+        return {
+          status: response.status,
+          format,
+          contentType,
+          async bytes() {
+            return new Uint8Array(await response.arrayBuffer());
+          },
+          async text() {
+            return await response.text();
+          },
+          lines() {
+            if (format !== "ndjson") {
+              throw new HaccValidationError2("NOT_NDJSON", "alphaExport().lines() is only available when format is ndjson.");
+            }
+            if (!response.body) {
+              return async function* empty() {
+                const raw2 = await response.text();
+                for (const line of raw2.split(/\r?\n/)) {
+                  const trimmed = line.trim();
+                  if (!trimmed)
+                    continue;
+                  const parsed = JSON.parse(trimmed);
+                  if (isRecord5(parsed))
+                    yield parsed;
+                }
+              }();
+            }
+            return parseNdjsonStream2(response.body);
+          }
+        };
+      },
+      async* alphaExportLines(params = {}) {
+        const res = await this.alphaExport({ ...params, format: "ndjson" });
+        for await (const row of res.lines()) {
+          yield row;
+        }
+      },
+      async launchMarksExport(params = {}) {
+        assertRangeNumber2(params.limit, 1, HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX2, "INVALID_LIMIT", "limit", true);
+        if (params.after_at === undefined !== (params.after_mint === undefined)) {
+          throw new HaccValidationError2("INVALID_CURSOR", "after_at and after_mint go together.");
+        }
+        const path = `/v1/strategy-lab/launch-marks-export${buildSearch2({
+          since: params.since,
+          until: params.until,
+          limit: params.limit,
+          after_at: params.after_at,
+          after_mint: params.after_mint
+        })}`;
+        const route = routeOf2("GET", path);
+        const response = await fetchWithX402("GET", path, {
+          accept: "application/x-ndjson, application/json",
+          timeoutMs: callMs
+        });
+        if (!response.ok) {
+          const received = await response.json().catch(() => {
+            return;
+          });
+          const code = isRecord5(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
+          const message = isRecord5(received) && typeof received.error === "string" ? received.error : `hacc ${route} failed (${response.status}).`;
+          throw new HaccApiError2(message, response.status, code, received, route);
+        }
+        const rows = [];
+        for (const line of (await response.text()).split(/\r?\n/)) {
+          const trimmed = line.trim();
+          if (!trimmed)
+            continue;
+          let parsed;
+          try {
+            parsed = JSON.parse(trimmed);
+          } catch {
+            throw new HaccApiError2(`hacc ${route} sent a malformed NDJSON row.`, 200, "BAD_RESPONSE", trimmed, route);
+          }
+          if (isRecord5(parsed))
+            rows.push(parsed);
+        }
+        const header = (name) => response.headers.get(`x-launch-marks-export-${name}`);
+        const nextAt = header("next-after-at");
+        const nextMint = header("next-after-mint");
+        return {
+          schema_version: header("schema-version"),
+          row_count: rows.length,
+          truncated: header("truncated") === "true",
+          ...nextAt && nextMint ? { next_after_at: nextAt, next_after_mint: nextMint } : {},
+          rows
+        };
+      }
+    }
+  };
+}
+
+// src/signal-records.ts
+var SIGNAL_RECORDS_DEFAULT_URL2 = "https://api.hacc.fun";
+var SIGNAL_RECORDS_TIMEOUT_MS2 = 1e4;
+var MEASURE2 = "Measured record, not a forecast.";
+var RECORD_SOURCES2 = ["pattern", "quant_call", "holder_band", "launch_read"];
+var RECORDS_LIMIT_MAX2 = 100;
+var SOURCE_ID_MAX2 = 128;
+function isObject4(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function withMeasure2(body) {
+  return { ...isObject4(body) ? body : {}, measure: MEASURE2 };
+}
+function isScorecardDate2(value) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value))
+    return false;
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+function isRecordSource2(value) {
+  return typeof value === "string" && RECORD_SOURCES2.includes(value);
+}
+function localRefusal2(code, message) {
+  return { ok: false, refusal: { status: 0, code, message, body: withMeasure2({ error: message, code }) } };
+}
+function createSignalRecordsClient2(options) {
+  const base2 = new URL(options.apiUrl ?? SIGNAL_RECORDS_DEFAULT_URL2);
+  if (base2.protocol !== "https:" || base2.username || base2.password || base2.search || base2.hash) {
+    throw new Error("Signal records need an HTTPS CANDLE_HACC_URL without credentials, query or fragment.");
+  }
+  const root = base2.toString().replace(/\/+$/, "");
+  const doFetch = options.fetch ?? globalThis.fetch;
+  const timeoutMs = options.timeoutMs ?? SIGNAL_RECORDS_TIMEOUT_MS2;
+  async function get(path) {
+    const controller = new AbortController;
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+    try {
+      const response = await doFetch(`${root}${path}`, {
+        method: "GET",
+        redirect: "error",
+        signal: controller.signal,
+        headers: { authorization: `Bearer ${options.apiKey}`, accept: "application/json" }
+      });
+      const received = await response.json().catch(() => {
+        return;
+      });
+      if (timedOut)
+        return localRefusal2("TIMEOUT", "The signal records request timed out.");
+      if (!response.ok) {
+        const message = isObject4(received) && typeof received.error === "string" ? received.error : `Signal records request failed (${response.status}).`;
+        const code = isObject4(received) && typeof received.code === "string" ? received.code : response.status === 404 ? "NOT_FOUND" : `HTTP_${response.status}`;
+        return {
+          ok: false,
+          refusal: {
+            status: response.status,
+            code,
+            message,
+            body: withMeasure2(isObject4(received) ? received : { error: message })
+          }
+        };
+      }
+      if (!isObject4(received))
+        return localRefusal2("BAD_RESPONSE", "hacc returned an unreadable response.");
+      return { ok: true, status: response.status, body: withMeasure2(received) };
+    } catch {
+      return timedOut ? localRefusal2("TIMEOUT", "The signal records request timed out.") : localRefusal2("NETWORK_ERROR", "Could not reach hacc.");
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return {
+    scorecard(date) {
+      if (date !== undefined && !isScorecardDate2(date)) {
+        return Promise.resolve(localRefusal2("INVALID_DATE", "date must be YYYY-MM-DD."));
+      }
+      return get(date === undefined ? "/v1/public/scorecard" : `/v1/public/scorecard/${date}`);
+    },
+    records(query2 = {}) {
+      const search = new URLSearchParams;
+      if (query2.source !== undefined) {
+        if (!isRecordSource2(query2.source)) {
+          return Promise.resolve(localRefusal2("INVALID_SOURCE", `source must be one of ${RECORD_SOURCES2.join(", ")}.`));
+        }
+        search.set("source", query2.source);
+      }
+      if (query2.before !== undefined) {
+        if (!Number.isSafeInteger(query2.before) || query2.before < 1) {
+          return Promise.resolve(localRefusal2("INVALID_BEFORE", "before must be a positive integer."));
+        }
+        search.set("before", String(query2.before));
+      }
+      if (query2.limit !== undefined) {
+        if (!Number.isInteger(query2.limit) || query2.limit < 1 || query2.limit > RECORDS_LIMIT_MAX2) {
+          return Promise.resolve(localRefusal2("INVALID_LIMIT", `limit must be an integer from 1 to ${RECORDS_LIMIT_MAX2}.`));
+        }
+        search.set("limit", String(query2.limit));
+      }
+      return get(`/v1/public/signal-records${search.size ? `?${search}` : ""}`);
+    },
+    record(source2, sourceId) {
+      if (!isRecordSource2(source2)) {
+        return Promise.resolve(localRefusal2("INVALID_SOURCE", `source must be one of ${RECORD_SOURCES2.join(", ")}.`));
+      }
+      if (typeof sourceId !== "string" || sourceId.length < 1 || sourceId.length > SOURCE_ID_MAX2) {
+        return Promise.resolve(localRefusal2("INVALID_SOURCE_ID", `source_id must be 1 to ${SOURCE_ID_MAX2} characters.`));
+      }
+      return get(`/v1/public/signal-records/${source2}/${encodeURIComponent(sourceId)}`);
+    }
+  };
+}
+
+// src/hacc-flags.ts
+var int = (min, max) => ({ kind: "int", min, max });
+var real = (min, max) => ({ kind: "real", min, max });
+var above = (min, max) => ({ kind: "real", min, max, above: true });
+var choice = (values) => ({ kind: "choice", values });
+var ANY = Number.MAX_SAFE_INTEGER;
+var HACC_COST_BPS_MAX = 1000;
+var HACC_REPLAY_ASSET_IDS_MAX = 50;
+var HACC_FLAGS = {
+  "lab replay --fee-bps": int(0, HACC_COST_BPS_MAX),
+  "lab replay --slippage-bps": int(0, HACC_COST_BPS_MAX),
+  "lab runners --hours": int(1, 48),
+  "lab runners --min-wallets": int(1, 50),
+  "lab edges --days": int(1, 30),
+  "lab edges --min-n": int(1, 1000),
+  "lab export --ledger --days": int(1, HACC_EXPORT_MAX_DAYS2),
+  "lab export --alpha --days": int(1, HACC_EXPORT_MAX_DAYS2),
+  "lab export --ledger --min-score": real(0, 1),
+  "lab export --alpha --min-score": real(0, 1),
+  "lab export --ledger --limit": int(1, HACC_LEDGER_EXPORT_LIMIT_MAX2),
+  "lab export --alpha --limit": int(1, HACC_ALPHA_EXPORT_LIMIT_MAX2),
+  "lab export --launch-marks --limit": int(1, HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX2),
+  "signals scorecard --limit": int(1, HACC_SCORECARD_LIMIT_MAX2),
+  "signals scorecard --offset": int(0, ANY),
+  "signals records --limit": int(1, RECORDS_LIMIT_MAX2),
+  "signals records --before": int(1, ANY),
+  "signals list --min-score": real(0, 1),
+  "signals list --limit": int(1, HACC_SIGNALS_LIMIT_MAX2),
+  "signals risk --limit": int(1, HACC_SIGNALS_LIMIT_MAX2),
+  "signals scores --min-score": real(0, 1),
+  "signals scores --signal-id": int(1, ANY),
+  "signals scores --limit": int(1, HACC_SIGNALS_LIMIT_MAX2),
+  "signals trade-calls --limit": int(1, HACC_SIGNALS_LIMIT_MAX2),
+  "signals stream --min-score": real(0, 1),
+  "signals stream --max-events": int(1, ANY),
+  "slices backtest --take-profit-pct": above(0, 1e6),
+  "slices backtest --stop-loss-pct": above(0, 100),
+  "slices backtest --max-hold-hours": above(0, 24 * 365),
+  "slices backtest --fee-bps": int(0, HACC_COST_BPS_MAX),
+  "slices backtest --slippage-bps": int(0, HACC_COST_BPS_MAX),
+  "slices stream --min-score": real(0, 1),
+  "slices stream --max-events": int(1, ANY),
+  "groups list --limit": int(1, HACC_GROUPS_LIMIT_MAX2),
+  "groups list --offset": int(0, ANY),
+  "preflight --usd": above(0, 1000000000000),
+  "intel dev-trades --limit": int(1, HACC_INTEL_LIMIT_MAX2),
+  "intel clusters --min-size": int(1, HACC_CLUSTER_MIN_SIZE_MAX2),
+  "intel clusters --limit": int(1, HACC_INTEL_LIMIT_MAX2),
+  "intel leaderboard --days": choice(HACC_LEADERBOARD_WINDOWS2),
+  "intel leaderboard --limit": int(1, HACC_INTEL_LIMIT_MAX2),
+  "intel regime --history --limit": int(1, HACC_REGIME_HISTORY_LIMIT_MAX2),
+  "intel meta-clusters --min-size": int(HACC_META_CLUSTER_SIZE_MIN2, HACC_META_CLUSTER_SIZE_MAX2),
+  "intel meta-clusters --limit": int(1, HACC_INTEL_SHORT_LIMIT_MAX2),
+  "intel hood-equities --hours": int(1, HACC_HOOD_HOURS_MAX2),
+  "intel hood-equities --limit": int(1, HACC_INTEL_SHORT_LIMIT_MAX2),
+  "intel hood-flows --hours": int(1, HACC_HOOD_HOURS_MAX2),
+  "intel hood-flows --limit": int(1, HACC_INTEL_LIMIT_MAX2),
+  "intel hood-venues --hours": int(1, HACC_HOOD_VENUE_HOURS_MAX2),
+  "intel hood-venues --limit": int(1, HACC_INTEL_LIMIT_MAX2),
+  "intel hood-payer-bursts --days": int(1, HACC_EXPORT_MAX_DAYS2),
+  "intel hood-payer-bursts --limit": int(1, HACC_INTEL_LIMIT_MAX2),
+  "intel launch-marks --offset-s": choice(HACC_LAUNCH_MARK_OFFSETS2),
+  "intel launch-marks --limit": int(1, HACC_INTEL_LIMIT_MAX2)
+};
+function haccFlag(key, value) {
+  if (value === undefined)
+    return;
+  const rule = HACC_FLAGS[key];
+  if (rule.kind === "real") {
+    const n2 = value.trim() === "" ? Number.NaN : Number(value);
+    if (!Number.isFinite(n2) || n2 > rule.max)
+      return null;
+    return (rule.above ? n2 > rule.min : n2 >= rule.min) ? n2 : null;
+  }
+  if (!/^\d+$/.test(value))
+    return null;
+  const n = Number(value);
+  if (!Number.isSafeInteger(n))
+    return null;
+  if (rule.kind === "choice")
+    return rule.values.includes(n) ? n : null;
+  return n >= rule.min && n <= rule.max ? n : null;
+}
+var number = (n) => n.toLocaleString("en-US");
+function haccRuleText(rule) {
+  if (rule.kind === "choice")
+    return rule.values.join("|");
+  if (rule.kind === "real" && rule.above)
+    return `above ${number(rule.min)}, up to ${number(rule.max)}`;
+  if (rule.max === ANY)
+    return `${number(rule.min)} or more`;
+  return `${number(rule.min)} to ${number(rule.max)}`;
+}
+function haccFlagRanges(word3, flag) {
+  const groups = new Map;
+  for (const [key, rule] of Object.entries(HACC_FLAGS)) {
+    const parts = key.split(" ");
+    if (parts[0] !== word3 || parts[parts.length - 1] !== flag)
+      continue;
+    const text = haccRuleText(rule);
+    groups.set(text, [...groups.get(text) ?? [], parts.slice(1, -1).join(" ")]);
+  }
+  if (groups.size === 0)
+    throw new Error(`No hacc flag range for ${word3} ${flag}`);
+  if (groups.size === 1)
+    return [...groups.keys()][0];
+  return [...groups.entries()].map(([text, subs]) => `${text} for ${subs.join(", ")}`).join("; ");
+}
+
+// src/lab.ts
+var LAB_DEFAULT_URL2 = "https://api.hacc.fun";
+var LAB_PATH2 = "/v1/strategy-lab";
+var LAB_CALL_TIMEOUT_MS2 = 1e4;
+var LAB_REPLAY_INTERVAL_MS2 = 5000;
+var LAB_REPLAY_TIMEOUT_MS2 = 660000;
+function record2(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function transportRefusal2(code, message) {
+  return { ok: false, refusal: { status: 0, code, message } };
+}
+function query2(values) {
+  const search = new URLSearchParams;
+  for (const [key, value] of Object.entries(values))
+    if (value !== undefined)
+      search.set(key, String(value));
+  return search.size ? `?${search}` : "";
+}
+function createLabClient2(options) {
+  const base2 = new URL(options.apiUrl ?? LAB_DEFAULT_URL2);
+  if (base2.protocol !== "https:" || base2.username || base2.password || base2.search || base2.hash) {
+    throw new Error("The lab needs an HTTPS CANDLE_HACC_URL without credentials, query or fragment.");
+  }
+  const root = base2.toString().replace(/\/+$/, "");
+  const doFetch = options.fetch ?? globalThis.fetch;
+  const callMs = options.callTimeoutMs ?? LAB_CALL_TIMEOUT_MS2;
+  const now = options.now ?? Date.now;
+  const sleep = options.sleep ?? ((ms) => new Promise((resolve3) => setTimeout(resolve3, ms)));
+  async function call2(method, path, valid = () => true, body, timeoutMs = callMs) {
+    const route = `${method} ${LAB_PATH2}${path.split("?")[0]}`;
+    const timedOutMessage = `hacc ${route} timed out after ${Number((timeoutMs / 1000).toFixed(3))} s.`;
+    const controller = new AbortController;
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+    try {
+      const response = await doFetch(`${root}${LAB_PATH2}${path}`, {
+        method,
+        redirect: "error",
+        signal: controller.signal,
+        headers: {
+          authorization: `Bearer ${options.apiKey}`,
+          accept: "application/json",
+          ...body !== undefined ? { "content-type": "application/json" } : {}
+        },
+        ...body !== undefined ? { body: JSON.stringify(body) } : {}
+      });
+      const received = await response.json().catch(() => {
+        return;
+      });
+      if (timedOut)
+        return transportRefusal2("TIMEOUT", timedOutMessage);
+      if (!response.ok) {
+        return {
+          ok: false,
+          refusal: {
+            status: response.status,
+            code: record2(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`,
+            message: record2(received) && typeof received.error === "string" ? received.error : `hacc ${route} failed (${response.status}).`,
+            body: received
+          }
+        };
+      }
+      if (!record2(received) || !valid(received)) {
+        return transportRefusal2("BAD_RESPONSE", "The lab returned an unreadable response.");
+      }
+      return { ok: true, status: response.status, body: received };
+    } catch {
+      return transportRefusal2(timedOut ? "TIMEOUT" : "NETWORK_ERROR", timedOut ? timedOutMessage : `Could not reach hacc for ${route}.`);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  const jobPath2 = (id) => `/replay/${encodeURIComponent(String(id))}`;
+  const validId = (id) => typeof id === "string" && id.length > 0 || typeof id === "number" && Number.isSafeInteger(id) && id > 0;
+  const validJob = (body) => validId(body.job_id) && typeof body.status === "string";
+  return {
+    status: () => call2("GET", "/status", (b) => typeof b.plan === "string" && typeof b.allowed === "boolean" && record2(b.replays)),
+    replay: (body) => call2("POST", "/replay", (b) => validId(b.job_id), body),
+    replayGet: (id) => call2("GET", jobPath2(id), validJob),
+    replayCancel: (id) => call2("POST", `${jobPath2(id)}/cancel`),
+    runners: (q = {}) => call2("GET", `/runners${query2(q)}`),
+    edges: (q = {}) => call2("GET", `/edges${query2(q)}`),
+    async waitForReplay(id, wait = {}) {
+      const intervalMs = wait.intervalMs ?? LAB_REPLAY_INTERVAL_MS2;
+      const timeoutMs = wait.timeoutMs ?? LAB_REPLAY_TIMEOUT_MS2;
+      if (!Number.isFinite(intervalMs) || intervalMs <= 0 || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+        throw new Error("Replay polling interval and timeout must be positive finite numbers.");
+      }
+      const deadline = now() + timeoutMs;
+      while (now() < deadline) {
+        const answer = await call2("GET", jobPath2(id), validJob, undefined, Math.min(callMs, deadline - now()));
+        if (!answer.ok || !["pending", "running"].includes(answer.body.status))
+          return answer;
+        await sleep(Math.min(intervalMs, Math.max(0, deadline - now())));
+      }
+      return transportRefusal2("REPLAY_TIMEOUT", `Replay ${id} is still pending or running. Read it with candle lab replay get ${id}.`);
+    }
+  };
+}
+
 // src/launch-definition.ts
 var LAUNCH_DEFINITION2 = {
   version: 1,
@@ -84304,8 +86153,8 @@ function launchFieldProblem(flags) {
       const quote = flags["--quote-asset"] ?? "sol";
       const bounds = byQuote ? byQuote[quote] : range;
       if (field.type === "integer" || field.type === "decimal") {
-        const number = Number(value);
-        if (!Number.isFinite(number) || bounds && (("min" in bounds) && number < Number(bounds.min) || ("max" in bounds) && number > Number(bounds.max)))
+        const number2 = Number(value);
+        if (!Number.isFinite(number2) || bounds && (("min" in bounds) && number2 < Number(bounds.min) || ("max" in bounds) && number2 > Number(bounds.max)))
           return `${field.cli.flag} is outside the allowed range. ${field.help}`;
       } else if (range.unit === "UTF-8 bytes" && "max" in range && new TextEncoder().encode(value.trim()).length > Number(range.max))
         return `${field.cli.flag} is too long. ${field.help}`;
@@ -85326,7 +87175,7 @@ var HELP = {
     group: "Account",
     intro: "Strategy replays, runners, edges and exports",
     summary: "Strategy lab: replay a definition, export datasets, and read measured runners and edges",
-    description: "The hacc strategy lab, using this profile's production agent key. Access and daily caps come from the server; Pro access depends on admission. Replays wait by default, polling every 5 seconds for up to 11 minutes. The lead card compares random controls within the definition's priceable candidates, break-even cost and regime context. Its tick-mark limitations are printed with the card. Backtests are a model of the past. The lab never trades. export pulls filtered ledger rows (--ledger), 90-day alpha-mining datasets (--alpha, ndjson or parquet) or launch marks with their outcomes (--launch-marks, NDJSON pages with an --after-at and --after-mint cursor) to stdout or --out. Exports count against the plan's daily export cap. --json preserves the server's body. A device token or test key cannot use the lab.",
+    description: `The hacc strategy lab, using this profile's production agent key. Access and daily caps come from the server; Pro access depends on admission. Replays wait by default, polling every ${LAB_REPLAY_INTERVAL_MS2 / 1000} seconds for up to ${LAB_REPLAY_TIMEOUT_MS2 / 60000} minutes. The lead card compares random controls within the definition's priceable candidates, break-even cost and regime context. Its tick-mark limitations are printed with the card. Backtests are a model of the past. The lab never trades. export pulls filtered ledger rows (--ledger), ${HACC_EXPORT_MAX_DAYS2}-day alpha-mining datasets (--alpha, ndjson or parquet) or launch marks with their outcomes (--launch-marks, NDJSON pages with an --after-at and --after-mint cursor) to stdout or --out. Exports count against the plan's daily export cap. --json preserves the server's body. A device token or test key cannot use the lab.`,
     usage: ["candle lab <status|replay|runners|edges|export> [flags]"],
     rows: [
       { invocation: "status", description: "Plan, admission, replay cap and usage, reset time and active job" },
@@ -85348,27 +87197,40 @@ var HELP = {
       { invocation: "--definition <file|->", description: "Strategy definition as a JSON object; - reads stdin" },
       { invocation: "--from <iso>", description: "Replay window start as an ISO timestamp" },
       { invocation: "--to <iso>", description: "Replay window end as an ISO timestamp" },
-      { invocation: "--asset-ids <a,b>", description: "Up to 50 positive asset ids" },
+      { invocation: "--asset-ids <a,b>", description: `Up to ${HACC_REPLAY_ASSET_IDS_MAX} positive asset ids` },
       {
         invocation: "--fee-bps <n>",
-        description: "Fee per side, 0-1000 bps; otherwise read your fee from Candle's tier endpoint, or use hacc's default if that read fails"
+        description: `Fee per side, ${haccFlagRanges("lab", "--fee-bps")} bps; otherwise read your fee from Candle's tier endpoint, or use hacc's default if that read fails`
       },
-      { invocation: "--slippage-bps <n>", description: "Slippage per side, 0-1000 bps; used when a fee is available" },
+      {
+        invocation: "--slippage-bps <n>",
+        description: `Slippage per side, ${haccFlagRanges("lab", "--slippage-bps")} bps; used when a fee is available`
+      },
       { invocation: "--no-wait", description: "Print the submitted job id immediately" },
+      { invocation: "--hours <n>", description: `runners window in hours, ${haccFlagRanges("lab", "--hours")}` },
+      {
+        invocation: "--min-wallets <n>",
+        description: `runners: fewest distinct wallets, ${haccFlagRanges("lab", "--min-wallets")}`
+      },
+      { invocation: "--days <n>", description: `Window in days: ${haccFlagRanges("lab", "--days")}` },
+      { invocation: "--min-n <n>", description: `edges: fewest signals per edge, ${haccFlagRanges("lab", "--min-n")}` },
       { invocation: "--chain <solana|hood>", description: "Chain filter for lab export" },
       { invocation: "--pattern <pattern>", description: "Signal pattern filter for lab export" },
       { invocation: "--source-kind <kind>", description: "Source kind filter for lab export" },
-      { invocation: "--min-score <0-1>", description: "Minimum 1h scorer threshold for lab export" },
+      {
+        invocation: "--min-score <n>",
+        description: `Minimum 1h scorer threshold for lab export, ${haccFlagRanges("lab", "--min-score")}`
+      },
       { invocation: "--format <ndjson|parquet>", description: "Output format for --alpha export" },
       { invocation: "--alpha", description: "Use the 90-day point-in-time alpha-mining export endpoint" },
       { invocation: "--ledger", description: "Use the paged forward-returns ledger export endpoint (default)" },
       {
         invocation: "--launch-marks",
-        description: "Export launch marks with outcomes as NDJSON (window up to 90 days, default the last 24 h)"
+        description: `Export launch marks with outcomes as NDJSON (window up to ${HACC_EXPORT_MAX_DAYS2} days, default the last 24 h)`
       },
       { invocation: "--since <iso>", description: "Launch-marks window start" },
       { invocation: "--until <iso>", description: "Launch-marks window end" },
-      { invocation: "--limit <n>", description: "Rows per page (ledger 1 to 500, launch marks 1 to 5000)" },
+      { invocation: "--limit <n>", description: `Rows per page: ${haccFlagRanges("lab", "--limit")}` },
       {
         invocation: "--after-at <iso>",
         description: "Cursor timestamp from the previous ledger or launch-marks page"
@@ -85386,7 +87248,7 @@ var HELP = {
       "candle lab edges --days 7 --min-n 15",
       "candle lab export --ledger --days 14 --chain solana --pattern confluence --json",
       "candle lab export --alpha --days 90 --format parquet --out ./alpha.parquet",
-      "candle lab export --launch-marks --since 2026-12-01T00:00:00Z --limit 1000 --out ./marks.ndjson"
+      `candle lab export --launch-marks --since 2026-12-01T00:00:00Z --limit ${HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX2} --out ./marks.ndjson`
     ],
     env: [...ENV_API, "CANDLE_HACC_URL"]
   },
@@ -85455,11 +87317,12 @@ var HELP = {
         invocation: "--source <source>",
         description: "pattern, quant_call, holder_band or launch_read; absent lists every published source"
       },
-      { invocation: "--before <id>", description: "Ledger id cursor: the previous page's next_before" },
       {
-        invocation: "--limit <n>",
-        description: "Page size (1 to 100 for records; 1 to 200 for list/risk/scores/trade-calls; 1 to 1000 for scorecard)"
+        invocation: "--before <id>",
+        description: `Ledger id cursor: the previous page's next_before (${haccFlagRanges("signals", "--before")})`
       },
+      { invocation: "--limit <n>", description: `Page size: ${haccFlagRanges("signals", "--limit")}` },
+      { invocation: "--offset <n>", description: `scorecard: cells to skip, ${haccFlagRanges("signals", "--offset")}` },
       {
         invocation: "--chain <solana|hood>",
         description: "Chain filter for list, risk, scores, trade-calls or stream"
@@ -85467,13 +87330,19 @@ var HELP = {
       { invocation: "--pattern <pattern>", description: "Signal pattern filter (comma-separated allowed on stream)" },
       { invocation: "--group <name>", description: "Wallet group filter for list or stream" },
       { invocation: "--asset <mint|id>", description: "Asset mint or id filter for list, risk, trade-calls or stream" },
-      { invocation: "--min-score <0-1>", description: "Minimum 1h scorer threshold for list, scores or stream" },
+      {
+        invocation: "--min-score <n>",
+        description: `Minimum 1h scorer threshold for list, scores or stream, ${haccFlagRanges("signals", "--min-score")}`
+      },
       {
         invocation: "--exclude-flags <f1,f2>",
         description: "Exclude flags on list, risk or stream: serial_farm, hood_payer_burst, dev_dumped, burst, sell_refused"
       },
       { invocation: "--severity <medium|high|critical>", description: "Severity filter for signals risk" },
-      { invocation: "--signal-id <id>", description: "Specific signal id for signals scores" },
+      {
+        invocation: "--signal-id <id>",
+        description: `Specific signal id for signals scores, ${haccFlagRanges("signals", "--signal-id")}`
+      },
       { invocation: "--model-version <v>", description: "ML model version filter for signals scores" },
       { invocation: "--side <buy|sell>", description: "Call side filter for signals trade-calls" },
       { invocation: "--source-agent <name>", description: "Source analyst agent filter for signals trade-calls" },
@@ -85484,7 +87353,10 @@ var HELP = {
         invocation: "--me",
         description: "Stream your own personal alert-rule signals (/v1/me/signals/events or /stream)"
       },
-      { invocation: "--max-events <n>", description: "Stop streaming cleanly after receiving n events" },
+      {
+        invocation: "--max-events <n>",
+        description: `Stop streaming cleanly after receiving n events, ${haccFlagRanges("signals", "--max-events")}`
+      },
       { invocation: "--transport <sse|ws>", description: "Stream transport: sse (default) or ws" }
     ],
     examples: [
@@ -85508,7 +87380,7 @@ var HELP = {
     group: "Account",
     intro: "Custom wallet slices on hacc",
     summary: "Custom wallet slices: create, coverage, scorecard, backtest, live group and stream",
-    description: `A slice is a set of wallets on one chain: a list of up to 1,000 addresses, or a typed predicate over hacc's point-in-time wallet attributes (GET /v1/pit/attributes), for example '["and",[">=","win_rate_lb_30d",0.6],[">=","round_trips_30d",20]]'. A predicate slice's members move with the attributes; get --at reads them as of a moment. coverage reports how much of the slice hacc ingested each day, so no signals can be told from no data. score reads the slice on the scorecard cube; every read is a counted trial of the round, at most 20 a day. backtest runs the slice's entry rule (default its confluence) over a window as a lab replay, which spends one of the plan's daily replays, waits for the result and prints its coverage. live saves the slice as your user group and follows its members on your Candle account; stream then reads that group's signals from your personal stream. Uses this profile's production agent key. Backtests are a model of the past; nothing here trades.`,
+    description: `A slice is a set of wallets on one chain: a list of up to ${HACC_SLICE_WALLET_CAP2.toLocaleString("en-US")} addresses, or a typed predicate over hacc's point-in-time wallet attributes (GET /v1/pit/attributes), for example '["and",[">=","win_rate_lb_30d",0.6],[">=","round_trips_30d",20]]'. A predicate slice's members move with the attributes; get --at reads them as of a moment. coverage reports how much of the slice hacc ingested each day, so no signals can be told from no data. score reads the slice on the scorecard cube; every read is a counted trial of the round, at most 20 a day. backtest runs the slice's entry rule (default its confluence) over a window as a lab replay, which spends one of the plan's daily replays, waits for the result and prints its coverage. live saves the slice as your user group (candle groups mine lists it) and follows its members on your Candle account; stream then reads that group's signals from your personal stream. Uses this profile's production agent key. Backtests are a model of the past; nothing here trades.`,
     usage: ["candle slices <create|list|get|coverage|score|backtest|live|stream|delete> [flags]"],
     rows: [
       {
@@ -85519,14 +87391,14 @@ var HELP = {
       { invocation: "get <id> [--at <iso>]", description: "One slice and its members, as of now or --at" },
       {
         invocation: "coverage <id> [--from <iso>] [--to <iso>]",
-        description: "Per-day ingest coverage, up to 90 days"
+        description: `Per-day ingest coverage, up to ${HACC_SLICE_COVERAGE_MAX_DAYS2} days`
       },
       { invocation: "score <id>", description: "The slice on the scorecard cube, with the trial count it adds" },
       {
         invocation: "backtest <id> --from <iso> --to <iso> --take-profit-pct n --stop-loss-pct n --max-hold-hours n",
         description: "Replay the slice's entry rule and print the result with coverage"
       },
-      { invocation: "live <id> [--group-name <n>]", description: "Save as your group and follow its members" },
+      { invocation: "live <id> [--group-name <name>]", description: "Save as your group and follow its members" },
       {
         invocation: "stream <id> [--chain <c>] [--min-score n] [--max-events n]",
         description: "A live slice's signals"
@@ -85534,7 +87406,7 @@ var HELP = {
       { invocation: "delete <id>", description: "Delete a slice" }
     ],
     flags: [
-      { invocation: "--name <name>", description: "Slice name, 1 to 80 characters" },
+      { invocation: "--name <name>", description: `Slice name, 1 to ${HACC_NAME_MAX2} characters` },
       { invocation: "--chain <solana|hood>", description: "The slice's chain; on stream, a chain filter" },
       { invocation: "--wallets <a,b,c>", description: "Member addresses, comma or space separated" },
       { invocation: "--wallets-file <path>", description: "A file of member addresses" },
@@ -85542,21 +87414,42 @@ var HELP = {
       { invocation: "--at <iso>", description: "get: members as of this moment" },
       { invocation: "--from <iso>", description: "Window start (coverage default: 14 days ago)" },
       { invocation: "--to <iso>", description: "Window end (coverage default: now)" },
-      { invocation: "--take-profit-pct <n>", description: "backtest exit: take profit percent" },
-      { invocation: "--stop-loss-pct <n>", description: "backtest exit: stop loss percent, up to 100" },
-      { invocation: "--max-hold-hours <n>", description: "backtest exit: longest hold in hours" },
+      {
+        invocation: "--take-profit-pct <n>",
+        description: `backtest exit: take profit percent, ${haccFlagRanges("slices", "--take-profit-pct")}`
+      },
+      {
+        invocation: "--stop-loss-pct <n>",
+        description: `backtest exit: stop loss percent, ${haccFlagRanges("slices", "--stop-loss-pct")}`
+      },
+      {
+        invocation: "--max-hold-hours <n>",
+        description: `backtest exit: longest hold in hours, ${haccFlagRanges("slices", "--max-hold-hours")}`
+      },
       { invocation: "--exit <json>", description: "backtest exit as one JSON object, instead of the exit flags" },
       { invocation: "--entry <json>", description: "backtest entry; default the slice's confluence" },
       {
         invocation: "--fee-bps <n>",
-        description: "Fee per side, 0-1000 bps; otherwise your fee from Candle's tier endpoint"
+        description: `Fee per side, ${haccFlagRanges("slices", "--fee-bps")} bps; otherwise your fee from Candle's tier endpoint`
       },
-      { invocation: "--slippage-bps <n>", description: "Slippage per side, 0-1000 bps" },
+      {
+        invocation: "--slippage-bps <n>",
+        description: `Slippage per side, ${haccFlagRanges("slices", "--slippage-bps")} bps`
+      },
       { invocation: "--no-wait", description: "backtest: print the job id; read it with candle lab replay get" },
-      { invocation: "--group-name <name>", description: "live: the user group's name; default the slice's" },
-      { invocation: "--min-score <0-1>", description: "stream: minimum 1h score" },
+      {
+        invocation: "--group-name <name>",
+        description: `live: the user group's name, 1 to ${HACC_NAME_MAX2} characters; default the slice's`
+      },
+      {
+        invocation: "--min-score <n>",
+        description: `stream: minimum 1h score, ${haccFlagRanges("slices", "--min-score")}`
+      },
       { invocation: "--after-id <id>", description: "stream: resume after this signal id" },
-      { invocation: "--max-events <n>", description: "stream: stop after n events" }
+      {
+        invocation: "--max-events <n>",
+        description: `stream: stop after n events, ${haccFlagRanges("slices", "--max-events")}`
+      }
     ],
     examples: [
       `candle slices create --name lb60 --chain solana --where '[">=","win_rate_lb_30d",0.6]'`,
@@ -85570,39 +87463,80 @@ var HELP = {
   },
   groups: {
     group: "Account",
-    intro: "hacc's wallet groups",
-    summary: "List and read hacc's wallet groups, the names signals and slices filter by",
-    description: "Reads hacc's wallet groups with this profile's production agent key: their names (what signals list --group and a pattern's filters name), kind, wallet count and visibility. list defaults to 50 rows; page with --offset. Read-only.",
-    usage: ["candle groups <list|get> [flags]"],
+    intro: "hacc's wallet groups, and your own",
+    summary: "List and read hacc's wallet groups and your own user groups, the names signals and slices filter by",
+    description: "Reads hacc's wallet groups with this profile's production agent key: their names (what signals list --group and a pattern's filters name), kind, wallet count and visibility. list defaults to 50 rows; page with --offset. list and get cover hacc's shared groups only; your own user groups, a live slice's among them, are listed by groups mine (Pro or Max). Read-only.",
+    usage: ["candle groups <list|get|mine> [flags]"],
     rows: [
-      { invocation: "list [--q <text>] [--sort name|recent] [--limit n] [--offset n]", description: "Wallet groups" },
-      { invocation: "get <id>", description: "One group with its stats" }
+      {
+        invocation: "list [--q <text>] [--sort name|recent] [--limit n] [--offset n]",
+        description: "hacc's shared wallet groups (your user groups are under mine)"
+      },
+      { invocation: "get <id>", description: "One group with its stats" },
+      { invocation: "mine", description: "Your own user groups, each with its wallets (Pro or Max)" }
     ],
     flags: [
-      { invocation: "--q <text>", description: "Name search, 1 to 80 characters" },
+      { invocation: "--q <text>", description: `Name search, 1 to ${HACC_NAME_MAX2} characters` },
       { invocation: "--sort <name|recent>", description: "Order by name or by most recent addition" },
-      { invocation: "--limit <n>", description: "Rows, 1 to 1000 (default 50)" },
-      { invocation: "--offset <n>", description: "Rows to skip" }
+      { invocation: "--limit <n>", description: `Rows, ${haccFlagRanges("groups", "--limit")} (default 50)` },
+      { invocation: "--offset <n>", description: `Rows to skip, ${haccFlagRanges("groups", "--offset")}` }
     ],
-    examples: ["candle groups list --q kol --sort recent", "candle groups get 57107 --json"],
+    examples: [
+      "candle groups list --q kol --sort recent",
+      "candle groups get 57107 --json",
+      "candle groups mine --json"
+    ],
+    env: [...ENV_API, "CANDLE_HACC_URL"]
+  },
+  pit: {
+    group: "Account",
+    intro: "hacc's point-in-time wallet data",
+    summary: "Read a wallet's attributes and quantile slices as hacc knew them at a past moment",
+    description: `Reads hacc's point-in-time wallet data with this profile's production agent key (Pro or Max). attributes is the catalogue a slices create --where predicate is written against: each attribute's type, unit, window and resolution, the quantile slice settings, and how far back each history reaches. wallet is one wallet's attributes and quantile slices as of --at, read from the latest daily cut at or before it, so a backtest sees only what was known then. The chain defaults from the address (0x is hood). --json prints the route's body unchanged. Read-only.`,
+    usage: ["candle pit <attributes|wallet> [flags]"],
+    rows: [
+      { invocation: "attributes", description: "The attribute catalogue, slice settings and history reach" },
+      {
+        invocation: `wallet <address> [--chain ${HACC_CHAINS2.join("|")}] [--at <iso>]`,
+        description: `One wallet as of a moment (an address of ${HACC_PIT_ADDRESS_MIN2} to ${HACC_PIT_ADDRESS_MAX2} characters)`
+      }
+    ],
+    flags: [
+      {
+        invocation: `--chain <${HACC_CHAINS2.join("|")}>`,
+        description: "wallet: the address's chain (default hood for 0x, else solana)"
+      },
+      {
+        invocation: "--at <iso>",
+        description: "wallet: an ISO date or date-time (default now; a later moment reads as now)"
+      }
+    ],
+    examples: [
+      "candle pit attributes",
+      "candle pit wallet <address> --at 2026-11-01",
+      "candle pit wallet 0x1111111111111111111111111111111111111111 --at 2026-11-01T12:00:00Z --json"
+    ],
     env: [...ENV_API, "CANDLE_HACC_URL"]
   },
   preflight: {
     group: "Account",
     intro: "Single-call and batch execution & safety preflight on hacc",
     summary: "Run hacc's single-call or batch execution and safety preflight, read-only",
-    description: "Calls hacc's single-call preflight endpoint (GET /v1/preflight/:chain/:mint) or batch endpoint (POST /v1/preflight/batch, up to 50 items) with this profile's production agent key. Combines executable two-sided quote impact, trade fees, launch forensics, holder quality and freshness in one request. Read-only; never signs or trades.",
+    description: `Calls hacc's single-call preflight endpoint (GET /v1/preflight/:chain/:mint) or batch endpoint (POST /v1/preflight/batch, up to ${HACC_BATCH_MAX2} items) with this profile's production agent key. Combines executable two-sided quote impact, trade fees, launch forensics, holder quality and freshness in one request. Read-only; never signs or trades.`,
     usage: [
       "candle preflight <solana|hood> <mint> [--usd <n>] [--fresh]",
       "candle preflight --batch <file-or-csv> [--usd <n>] [--fresh]"
     ],
     rows: [],
     flags: [
-      { invocation: "--usd <n>", description: "Trade clip size in USD to quote round-trip impact for" },
+      {
+        invocation: "--usd <n>",
+        description: `Trade clip size in USD to quote round-trip impact for, ${haccFlagRanges("preflight", "--usd")}`
+      },
       { invocation: "--fresh", description: "Bypass cached preflight snapshot when permitted by plan or x402" },
       {
         invocation: "--batch <file-or-csv>",
-        description: "Inline chain:mint CSV or path to a JSON/CSV file of 1 to 50 items"
+        description: `Inline chain:mint CSV or path to a JSON/CSV file of 1 to ${HACC_BATCH_MAX2} items`
       }
     ],
     examples: [
@@ -85616,16 +87550,19 @@ var HELP = {
     group: "Account",
     intro: "hacc market, Hood alpha and wallet intelligence reads",
     summary: "Direct hacc market, regime, meta-clusters, Hood alpha, launch marks, holder quality and wallet PnL",
-    description: "Reads hacc's market, Hood alpha, and wallet intelligence endpoints with this profile's production agent key: batch prices and token summaries (up to 50 addresses), developer trades, cached RugCheck risk reports, multi-DEX trade fees, funding clusters, leaderboard PnL, per-token wallet PnL (up to 50 wallets), rolling market regime, launch meta-clusters, Hood tokenized equity spreads, Solana/Hood cross-chain bridge flows, Hood launchpad venue mix and Uniswap v4 hook safety, Hood payer-burst days, Solana launch marks, and token holder quality. Read-only; never signs or moves funds.",
+    description: `Reads hacc's market, Hood alpha, and wallet intelligence endpoints with this profile's production agent key: batch prices and token summaries (up to ${HACC_BATCH_MAX2} addresses), developer trades, cached RugCheck risk reports, multi-DEX trade fees, funding clusters, leaderboard PnL, per-token wallet PnL (up to ${HACC_BATCH_MAX2} wallets), rolling market regime, launch meta-clusters, Hood tokenized equity spreads, Solana/Hood cross-chain bridge flows, Hood launchpad venue mix and Uniswap v4 hook safety, Hood payer-burst days, Solana launch marks, and token holder quality. Read-only; never signs or moves funds.`,
     usage: [
       "candle intel <prices|tokens|dev-trades|risk|trade-fee|clusters|leaderboard|token-pnl> [args] [flags]",
       "candle intel <regime|meta-clusters|hood-equities|hood-flows|hood-venues|hood-payer-bursts|launch-marks|holder-quality> [args] [flags]"
     ],
     rows: [
-      { invocation: "prices <solana|hood> <addr1,addr2,...>", description: "Batch token prices (up to 50 addresses)" },
+      {
+        invocation: "prices <solana|hood> <addr1,addr2,...>",
+        description: `Batch token prices (up to ${HACC_BATCH_MAX2} addresses)`
+      },
       {
         invocation: "tokens <solana|hood> <addr1,addr2,...>",
-        description: "Batch token summaries (up to 50 addresses)"
+        description: `Batch token summaries (up to ${HACC_BATCH_MAX2} addresses)`
       },
       {
         invocation: "dev-trades <mint> [--chain solana|hood] [--limit n]",
@@ -85641,12 +87578,12 @@ var HELP = {
         description: "Wallet funding-link clusters"
       },
       {
-        invocation: "leaderboard [--chain solana|hood] [--days 7|14|30] [--sort <key>] [--limit n]",
+        invocation: `leaderboard [--chain solana|hood] [--days ${HACC_LEADERBOARD_WINDOWS2.join("|")}] [--sort <key>] [--limit n]`,
         description: "Snapshot realized and all-in wallet PnL leaderboard (/v1/leaderboard/pnl)"
       },
       {
         invocation: "token-pnl <address> <wallet1,wallet2,...> [--chain solana|hood]",
-        description: "Per-token wallet PnL for up to 50 wallets"
+        description: `Per-token wallet PnL for up to ${HACC_BATCH_MAX2} wallets`
       },
       {
         invocation: "regime [--chain solana|hood] [--history [--since <iso>] [--until <iso>] [--limit n]]",
@@ -85669,12 +87606,12 @@ var HELP = {
         description: "Hood launchpad venue mix and Uniswap v4 hook safety inspection"
       },
       {
-        invocation: "hood-payer-bursts [--asset <addr>] [--state <s>] [--days n] [--from-day <d>] [--to-day <d>]",
+        invocation: "hood-payer-bursts [--asset <addr>] [--state <s>] [--days n] [--from-day <d>] [--to-day <d>] [--limit n]",
         description: "Hood Chain token-day sybil fee-payer burst records"
       },
       {
-        invocation: "launch-marks [<mint>] [--offset-s 60|300|900|3600] [--pool <p>] [--coverage full|partial]",
-        description: "Solana launch marks (+60s/+300s/+900s/+3600s), list or single mint"
+        invocation: `launch-marks [<mint>] [--offset-s ${HACC_LAUNCH_MARK_OFFSETS2.join("|")}] [--pool <p>] [--coverage full|partial] [--limit n]`,
+        description: `Solana launch marks (${HACC_LAUNCH_MARK_OFFSETS2.map((s) => `+${s}s`).join("/")}), list or single mint`
       },
       {
         invocation: "holder-quality <mint>",
@@ -85684,20 +87621,14 @@ var HELP = {
     flags: [
       { invocation: "--chain <solana|hood>", description: "Chain selector (solana or hood)" },
       { invocation: "--wallet <addr>", description: "Filter funding clusters involving a wallet" },
-      { invocation: "--min-size <n>", description: "Minimum cluster size (clusters or meta-clusters)" },
-      {
-        invocation: "--days <n>",
-        description: "Look-back window in days (7|14|30 for leaderboard; 1-90 for hood-payer-bursts)"
-      },
+      { invocation: "--min-size <n>", description: `Minimum cluster size: ${haccFlagRanges("intel", "--min-size")}` },
+      { invocation: "--days <n>", description: `Look-back window in days: ${haccFlagRanges("intel", "--days")}` },
       { invocation: "--sort <key>", description: "Leaderboard sort: pnl, return_pct, win_rate, win_rate_lb, all_in" },
       { invocation: "--window <15m|1h|6h>", description: "Rolling window for meta-clusters" },
       { invocation: "--symbol <ticker>", description: "Equity ticker filter for hood-equities" },
       { invocation: "--dislocated-only", description: "Return only dislocated equities (hood-equities)" },
       { invocation: "--include-history", description: "Include historical spread samples (hood-equities)" },
-      {
-        invocation: "--hours <n>",
-        description: "Look-back window in hours (1-168 for equities/flows; 1-720 for venues)"
-      },
+      { invocation: "--hours <n>", description: `Look-back window in hours: ${haccFlagRanges("intel", "--hours")}` },
       { invocation: "--token <addr>", description: "Hood token address filter (hood-flows or hood-venues)" },
       { invocation: "--exclude-payer-burst", description: "Exclude sybil payer-burst fills (hood-flows, default)" },
       { invocation: "--include-payer-burst", description: "Include sybil payer-burst fills (hood-flows)" },
@@ -85706,13 +87637,16 @@ var HELP = {
       { invocation: "--state <state>", description: "Payer-burst state (pending, burst, clear, unread)" },
       { invocation: "--from-day <YYYY-MM-DD>", description: "Start UTC day (hood-payer-bursts)" },
       { invocation: "--to-day <YYYY-MM-DD>", description: "End UTC day (hood-payer-bursts)" },
-      { invocation: "--offset-s <60|300|900|3600>", description: "Launch mark offset in seconds (launch-marks)" },
+      {
+        invocation: "--offset-s <n>",
+        description: `Launch mark offset in seconds (launch-marks): ${haccFlagRanges("intel", "--offset-s")}`
+      },
       { invocation: "--pool <name>", description: "Launch pool filter (launch-marks)" },
       { invocation: "--coverage <full|partial>", description: "Launch mark coverage filter (launch-marks)" },
       { invocation: "--history", description: "regime: stored snapshots, newest first" },
       { invocation: "--since <iso>", description: "regime --history window start" },
       { invocation: "--until <iso>", description: "regime --history window end" },
-      { invocation: "--limit <n>", description: "Maximum rows to return" },
+      { invocation: "--limit <n>", description: `Maximum rows to return: ${haccFlagRanges("intel", "--limit")}` },
       { invocation: "--fresh", description: "Request a fresh risk report refresh when permitted" }
     ],
     examples: [
@@ -87930,8 +89864,8 @@ class CardBook {
     if (card2.state !== "proposed")
       return;
     const at2 = new Date(this.deps.now()).toISOString();
-    const body = outcome.state === "succeeded" ? record2(outcome.result) : undefined;
-    const answer = body && record2(body.api) ? record2(body.api) : body;
+    const body = outcome.state === "succeeded" ? record3(outcome.result) : undefined;
+    const answer = body && record3(body.api) ? record3(body.api) : body;
     if (answer?.success === true && answer.dryRun === true) {
       const digest = createHash3("sha256").update(sortedJson(answer), "utf8").digest("hex");
       card2.display.checks = {
@@ -87967,9 +89901,9 @@ class CardBook {
       });
       return;
     }
-    const failedBody = record2("result" in outcome ? outcome.result : undefined);
-    const failedAnswer = failedBody && record2(failedBody.api) ? record2(failedBody.api) : failedBody;
-    const apiError = record2(failedAnswer?.error);
+    const failedBody = record3("result" in outcome ? outcome.result : undefined);
+    const failedAnswer = failedBody && record3(failedBody.api) ? record3(failedBody.api) : failedBody;
+    const apiError = record3(failedAnswer?.error);
     const field = typeof apiError?.field === "string" ? terminalText(apiError.field) : undefined;
     card2.display.checks = {
       dryRun: "failed",
@@ -88045,7 +89979,7 @@ class CardBook {
       });
       throw refused("CARD_HASH_MISMATCH", "The card changed after it was drawn. Nothing was approved; review it again.");
     }
-    if (card2.kind === "launch" && record2(card2.display.checks)?.dryRun !== "passed") {
+    if (card2.kind === "launch" && record3(card2.display.checks)?.dryRun !== "passed") {
       throw refused("DRY_RUN_REQUIRED", "This launch has no passing dry run of its own.");
     }
     if (!this.deps.trading.tradingOn())
@@ -88107,7 +90041,7 @@ class CardBook {
       throw await refuse3("CARD_HASH_MISMATCH", "The card changed after it was drawn. Nothing was approved; review it again.");
     }
     const params = card2.params;
-    const confirm = record2(input.confirm);
+    const confirm = record3(input.confirm);
     if (!confirmTyped(confirm?.typed)) {
       throw await refuse3("DESTINATION_NOT_CONFIRMED", "Type confirm to send. Nothing was sent; the card is still open.", {
         step: "confirm"
@@ -88755,7 +90689,7 @@ function withoutKey(params, key) {
   const { [key]: _dropped, ...rest } = params;
   return rest;
 }
-function record2(value) {
+function record3(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value : undefined;
 }
 function sortedJson(value) {
@@ -88882,28 +90816,28 @@ function parseSignalQuery(args) {
   const unknown2 = Object.keys(args).filter((key) => !allowed.has(key));
   if (unknown2.length > 0)
     return { error: `candle_get_signals takes chain, mint, pattern and limit only, not ${unknown2.join(", ")}.` };
-  const query2 = { limit: SIGNAL_QUERY_DEFAULT_LIMIT };
+  const query3 = { limit: SIGNAL_QUERY_DEFAULT_LIMIT };
   if (args.chain !== undefined) {
     if (args.chain !== "solana" && args.chain !== "hood")
       return { error: "chain is solana or hood." };
-    query2.chain = args.chain;
+    query3.chain = args.chain;
   }
   if (args.mint !== undefined) {
     if (typeof args.mint !== "string" || args.mint.length === 0 || args.mint.length > 64)
       return { error: "mint is a token address." };
-    query2.mint = args.mint;
+    query3.mint = args.mint;
   }
   if (args.pattern !== undefined) {
     if (typeof args.pattern !== "string" || args.pattern.length === 0 || args.pattern.length > 64)
       return { error: "pattern is a signal pattern name." };
-    query2.pattern = args.pattern;
+    query3.pattern = args.pattern;
   }
   if (args.limit !== undefined) {
     if (typeof args.limit !== "number" || !Number.isInteger(args.limit) || args.limit < 1 || args.limit > 100)
       return { error: "limit is 1 to 100." };
-    query2.limit = args.limit;
+    query3.limit = args.limit;
   }
-  return query2;
+  return query3;
 }
 function sameWallet(chain2, a, b) {
   return chain2 === "hood" ? a.toLowerCase() === b.toLowerCase() : a === b;
@@ -88967,7 +90901,7 @@ class SignalService {
       this.watchCancel = undefined;
     }
   }
-  async query(query2) {
+  async query(query3) {
     if (this.state === "closed") {
       this.ensureOpen();
       if (this.counts.all + this.counts.mine === 0)
@@ -88978,7 +90912,7 @@ class SignalService {
       const wait = this.deps.waitForSnapshot ?? ((ms, until) => Promise.race([until, new Promise((resolve3) => this.schedule(resolve3, ms))]));
       await wait(SIGNAL_QUERY_WAIT_MS, ready);
     }
-    const rows = this.rowsCache.filter((row2) => query2.chain === undefined || row2.chain === query2.chain).filter((row2) => query2.mint === undefined || sameWallet(row2.chain, row2.mint, query2.mint)).filter((row2) => query2.pattern === undefined || row2.pattern === query2.pattern).slice(0, query2.limit);
+    const rows = this.rowsCache.filter((row2) => query3.chain === undefined || row2.chain === query3.chain).filter((row2) => query3.mint === undefined || sameWallet(row2.chain, row2.mint, query3.mint)).filter((row2) => query3.pattern === undefined || row2.pattern === query3.pattern).slice(0, query3.limit);
     return { rows, stale: !this.snapshotSeen || this.state !== "live" };
   }
   stop() {
@@ -89152,10 +91086,10 @@ function coreLocalTools(signals) {
   return async (name, args) => {
     if (name !== "candle_get_signals")
       return answer({ success: false, error: { code: "TOOL_NOT_CLASSIFIED", message: `${name} is not a core tool.` } }, true);
-    const query2 = parseSignalQuery(args);
-    if ("error" in query2)
-      return answer({ success: false, error: { code: "VALIDATION_FAILED", message: query2.error } }, true);
-    const { rows, stale } = await signals.query(query2);
+    const query3 = parseSignalQuery(args);
+    if ("error" in query3)
+      return answer({ success: false, error: { code: "VALIDATION_FAILED", message: query3.error } }, true);
+    const { rows, stale } = await signals.query(query3);
     return answer({
       success: true,
       source: "hacc public tape, relayed by Candle",
@@ -89268,9 +91202,9 @@ function outcomeOf(result2, serverErrorStatus, tool) {
   let body;
   try {
     const parsed = JSON.parse(text2);
-    body = record3(parsed);
+    body = record4(parsed);
   } catch {}
-  const payload = body && Object.hasOwn(body, "api") ? record3(body.api) : body && Object.hasOwn(body, "launch") ? record3(body.launch) : body;
+  const payload = body && Object.hasOwn(body, "api") ? record4(body.api) : body && Object.hasOwn(body, "launch") ? record4(body.launch) : body;
   if (result2.isError !== true) {
     if (payload === undefined)
       return {
@@ -89278,10 +91212,10 @@ function outcomeOf(result2, serverErrorStatus, tool) {
         error: { code: "UNREADABLE_RESULT", message: "The tool answered with something that is not JSON." },
         transient: true
       };
-    const job = record3(payload.job);
+    const job = record4(payload.job);
     const status = String(payload.status ?? job?.status ?? "").toLowerCase();
     if (status === "failed" && tool !== "candle_get_operation") {
-      const error2 = record3(payload.error) ?? record3(job?.error);
+      const error2 = record4(payload.error) ?? record4(job?.error);
       return {
         state: "failed",
         error: {
@@ -89304,7 +91238,7 @@ function outcomeOf(result2, serverErrorStatus, tool) {
   }
   return isRefusal(code, tool) ? { state: "refused", error: { code, message }, result: body } : { state: "unknown", error: { code, message }, result: body };
 }
-function record3(value) {
+function record4(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value : undefined;
 }
 
@@ -89634,28 +91568,28 @@ function newClientTurnId() {
   return crypto.randomUUID();
 }
 function quantRefusalCode(body) {
-  const record4 = asRecord(body);
-  if (typeof record4?.code === "string")
-    return record4.code;
-  const inner = asRecord(record4?.error);
+  const record5 = asRecord(body);
+  if (typeof record5?.code === "string")
+    return record5.code;
+  const inner = asRecord(record5?.error);
   return typeof inner?.code === "string" ? inner.code : undefined;
 }
 function asRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value : undefined;
 }
 function refusalOf(status, body) {
-  const record4 = asRecord(body) ?? {};
-  const relayCode = typeof record4.code === "string" ? record4.code : undefined;
+  const record5 = asRecord(body) ?? {};
+  const relayCode = typeof record5.code === "string" ? record5.code : undefined;
   const code = quantRefusalCode(body) ?? `HTTP_${status}`;
   const refusal4 = { code, status, shape: relayCode !== undefined ? "relay" : "envelope" };
-  if (typeof record4.retryable === "boolean")
-    refusal4.retryable = record4.retryable;
-  if (typeof record4.resetsAt === "string" || typeof record4.resetsAt === "number")
-    refusal4.resetsAt = record4.resetsAt;
-  if (typeof record4.turnId === "string")
-    refusal4.turnId = record4.turnId;
-  if (typeof record4.limit === "number")
-    refusal4.limit = record4.limit;
+  if (typeof record5.retryable === "boolean")
+    refusal4.retryable = record5.retryable;
+  if (typeof record5.resetsAt === "string" || typeof record5.resetsAt === "number")
+    refusal4.resetsAt = record5.resetsAt;
+  if (typeof record5.turnId === "string")
+    refusal4.turnId = record5.turnId;
+  if (typeof record5.limit === "number")
+    refusal4.limit = record5.limit;
   return refusal4;
 }
 function parseStatus(body) {
@@ -89790,12 +91724,12 @@ function createQuantKeyClient(options) {
     }),
     cancel: (turnId) => call2("POST", `${turnPath(turnId)}/cancel`, (body) => asRecord(body) ?? {}, { timeoutMs: callMs }),
     history: (input = {}) => {
-      const query2 = new URLSearchParams;
+      const query3 = new URLSearchParams;
       if (input.before !== undefined)
-        query2.set("before", input.before);
+        query3.set("before", input.before);
       if (input.limit !== undefined)
-        query2.set("limit", String(input.limit));
-      const encoded = query2.toString();
+        query3.set("limit", String(input.limit));
+      const encoded = query3.toString();
       const suffix = encoded ? `?${encoded}` : "";
       return call2("GET", `/history${suffix}`, parseHistory, { timeoutMs: callMs });
     }
@@ -90371,22 +92305,22 @@ class TokenBook {
     if (!token2.startsWith(HARNESS_PREFIX))
       return;
     const tokenId = token2.slice(HARNESS_PREFIX.length, HARNESS_PREFIX.length + 12);
-    const record4 = this.records.find((r) => r.tokenId === tokenId && r.revokedAt === undefined);
-    if (record4 === undefined || !sameHex(sha256Hex(token2), record4.hash))
+    const record5 = this.records.find((r) => r.tokenId === tokenId && r.revokedAt === undefined);
+    if (record5 === undefined || !sameHex(sha256Hex(token2), record5.hash))
       return;
-    return { role: "harness", tokenId: record4.tokenId, name: record4.name };
+    return { role: "harness", tokenId: record5.tokenId, name: record5.name };
   }
   async mintHarness(name) {
     const tokenId = freshTokenId();
     const token2 = `${HARNESS_PREFIX}${tokenId}_${b64u2(randomBytes7(32))}`;
-    const record4 = {
+    const record5 = {
       tokenId,
       name,
       hash: sha256Hex(token2),
       createdAt: new Date(this.now()).toISOString()
     };
-    await this.persist([...this.records, record4]);
-    return { token: token2, info: infoOf(record4) };
+    await this.persist([...this.records, record5]);
+    return { token: token2, info: infoOf(record5) };
   }
   async revoke(tokenId) {
     const index = this.records.findIndex((r) => r.tokenId === tokenId && r.revokedAt === undefined);
@@ -90409,8 +92343,8 @@ class TokenBook {
     this.records = records;
   }
 }
-function infoOf(record4) {
-  const { hash: _hash, ...info2 } = record4;
+function infoOf(record5) {
+  const { hash: _hash, ...info2 } = record5;
   return info2;
 }
 
@@ -93290,7 +95224,6 @@ import { spawn, spawnSync } from "node:child_process";
 var CREDENTIAL_SERVICE = "tv.candle.cli";
 var SECRETS_SERVICE = "tv.candle.cli.secrets";
 var SERVICE = CREDENTIAL_SERVICE;
-var PROBE_ACCOUNT = "tv.candle.cli.probe";
 var UNSAFE_FOR_SECURITY_COMMAND_LINE = /["\\\n\r]/;
 function assertSafeRef(ref) {
   if (UNSAFE_FOR_SECURITY_COMMAND_LINE.test(ref)) {
@@ -93347,10 +95280,10 @@ class SecretStoreLockedError extends Error {
 }
 
 class SecretStoreReadError extends Error {
-  constructor(status, stderr, ref) {
+  constructor(status, stderr, ref, source2 = { store: "macOS Keychain", tool: "security" }) {
     const firstLine = stderr.split(/\r?\n/, 1)[0] ?? "";
     const safeLine = firstLine.split(ref).join("[redacted]");
-    super(`Cannot read the macOS Keychain (security exited ${status})${safeLine ? `: ${safeLine}` : ""}`);
+    super(`Cannot read the ${source2.store} (${source2.tool} exited ${status})${safeLine ? `: ${safeLine}` : ""}`);
     this.name = "SecretStoreReadError";
   }
 }
@@ -93391,59 +95324,109 @@ class KeychainSecretStore {
     await run(this.binary, ["-i"], command);
   }
 }
+var REAL_IO = {
+  run,
+  sleep: (ms) => new Promise((resolve3) => setTimeout(resolve3, ms)),
+  random: Math.random,
+  resolvable: binaryResolvable
+};
+var NO_SECRET_SERVICE = /could not connect|cannot autolaunch|not provided by any \.service files|ServiceUnknown/i;
+function answerOf(result2, absentAllowed) {
+  if (result2.status === 0)
+    return { kind: "value", value: result2.stdout.replace(/\n$/, "") };
+  if (absentAllowed && result2.status === 1 && result2.stderr.trim() === "")
+    return { kind: "absent" };
+  const failure3 = { status: result2.status, stderr: result2.stderr };
+  return NO_SECRET_SERVICE.test(result2.stderr) ? { kind: "gone", ...failure3 } : { kind: "failed", ...failure3 };
+}
+var SECRET_TOOL_ATTEMPTS = 5;
+var SECRET_TOOL_FIRST_PAUSE_MS = 50;
+var SECRET_SERVICE_TOOL = { store: "Secret Service", tool: "secret-tool" };
 
 class SecretToolSecretStore {
   binary;
   service;
-  constructor(binary = "secret-tool", service = SERVICE) {
+  io;
+  constructor(binary = "secret-tool", service = SERVICE, io = REAL_IO) {
     this.binary = binary;
     this.service = service;
+    this.io = io;
+  }
+  async lookup(ref) {
+    return this.call(["lookup", "service", this.service, "account", ref], undefined, true);
   }
   async get(ref) {
-    const result2 = await run(this.binary, ["lookup", "service", this.service, "account", ref]);
-    if (result2.status !== 0)
+    const answer2 = await this.lookup(ref);
+    if (answer2.kind === "absent")
       return null;
-    const value = result2.stdout.replace(/\n$/, "");
-    return value.length > 0 ? value : null;
+    if (answer2.kind === "value")
+      return answer2.value.length > 0 ? answer2.value : null;
+    throw new SecretStoreReadError(answer2.status, answer2.stderr, ref, SECRET_SERVICE_TOOL);
   }
   async set(ref, value) {
-    const result2 = await run(this.binary, ["store", "--label=Candle CLI", "service", this.service, "account", ref], value);
-    if (result2.status !== 0) {
-      throw new Error(`Failed to store credential via secret-tool (exited ${result2.status})`);
+    const answer2 = await this.call(["store", "--label=Candle CLI", "service", this.service, "account", ref], value, false);
+    if (answer2.kind === "gone" || answer2.kind === "failed") {
+      throw new Error(`Failed to store credential via secret-tool (exited ${answer2.status})`);
     }
   }
   async delete(ref) {
-    await run(this.binary, ["clear", "service", this.service, "account", ref]);
+    await this.call(["clear", "service", this.service, "account", ref], undefined, true);
+  }
+  async call(args, stdin, absentAllowed) {
+    let answer2 = { kind: "failed", status: -1, stderr: "" };
+    for (let attempt = 0;attempt < SECRET_TOOL_ATTEMPTS; attempt++) {
+      if (attempt > 0) {
+        await this.io.sleep(SECRET_TOOL_FIRST_PAUSE_MS * 2 ** (attempt - 1) * (0.5 + this.io.random()));
+      }
+      try {
+        answer2 = answerOf(await this.io.run(this.binary, args, stdin), absentAllowed);
+      } catch (error) {
+        answer2 = { kind: "gone", status: -1, stderr: error instanceof Error ? error.message : String(error) };
+      }
+      if (answer2.kind !== "failed")
+        return answer2;
+    }
+    return answer2;
   }
 }
-async function probeSecretTool(store) {
+var PROBE_ACCOUNT_PREFIX = "tv.candle.cli.probe.";
+async function secretToolWorks(store) {
+  for (const ref of [SECRET_REFS.apiKey, SECRET_REFS.deviceToken]) {
+    const answer2 = await store.lookup(ref);
+    if (answer2.kind === "value" && answer2.value.length > 0)
+      return true;
+    if (answer2.kind === "gone" || answer2.kind === "failed")
+      return false;
+  }
+  const account = `${PROBE_ACCOUNT_PREFIX}${crypto.randomUUID()}`;
   const probeValue = crypto.randomUUID();
   try {
-    await store.set(PROBE_ACCOUNT, probeValue);
-    const got = await store.get(PROBE_ACCOUNT);
-    return got === probeValue;
+    await store.set(account, probeValue);
+    return await store.get(account) === probeValue;
   } catch {
     return false;
   } finally {
-    try {
-      await store.delete(PROBE_ACCOUNT);
-    } catch {}
+    await store.delete(account).catch(() => {});
   }
 }
-async function resolveSecretStore(platform = process.platform, namespace = { service: CREDENTIAL_SERVICE }) {
-  if (platform === "darwin" && binaryResolvable("security")) {
-    return { store: new KeychainSecretStore("security", namespace.service), backend: "keychain" };
+async function resolveSecretBackend(platform = process.platform, io = REAL_IO) {
+  if (platform === "darwin" && io.resolvable("security"))
+    return "keychain";
+  if (platform === "linux" && io.resolvable("secret-tool") && await secretToolWorks(new SecretToolSecretStore("secret-tool", CREDENTIAL_SERVICE, io))) {
+    return "secret-tool";
   }
-  if (platform === "linux" && binaryResolvable("secret-tool")) {
-    const candidate = new SecretToolSecretStore("secret-tool", namespace.service);
-    if (await probeSecretTool(candidate)) {
-      return { store: candidate, backend: "secret-tool" };
-    }
-  }
-  return {
-    store: new EncryptedFileSecretStore(namespace.filePath ? { path: namespace.filePath } : {}),
-    backend: "encrypted-file"
-  };
+  return "encrypted-file";
+}
+function secretStoreFor(backend, namespace = { service: CREDENTIAL_SERVICE }, io = REAL_IO) {
+  if (backend === "keychain")
+    return new KeychainSecretStore("security", namespace.service);
+  if (backend === "secret-tool")
+    return new SecretToolSecretStore("secret-tool", namespace.service, io);
+  return new EncryptedFileSecretStore(namespace.filePath ? { path: namespace.filePath } : {});
+}
+async function resolveSecretStore(platform = process.platform, namespace = { service: CREDENTIAL_SERVICE }, io = REAL_IO) {
+  const backend = await resolveSecretBackend(platform, io);
+  return { store: secretStoreFor(backend, namespace, io), backend };
 }
 
 // src/commands/doctor.ts
@@ -99122,1452 +101105,6 @@ async function help(args, ctx) {
 
 // src/commands/intel.ts
 init_args();
-
-// src/hacc.ts
-var HACC_DEFAULT_URL2 = "https://api.hacc.fun";
-var HACC_CALL_TIMEOUT_MS2 = 15000;
-var HACC_BATCH_MAX2 = 50;
-var HACC_SIGNALS_LIMIT_MAX2 = 200;
-var HACC_LEDGER_EXPORT_LIMIT_MAX2 = 500;
-var HACC_EXPORT_MAX_DAYS2 = 90;
-var HACC_CHAINS2 = ["solana", "hood"];
-var HACC_RISK_PATTERNS2 = [
-  "dev_dumped",
-  "dev_transferred_supply",
-  "sell_route_refused",
-  "farm_ring_detected",
-  "payer_burst_detected",
-  "pvp_leader_flipped",
-  "bundle_share_high",
-  "lp_draining"
-];
-var HACC_SMART_MONEY_PATTERNS2 = [
-  "exit_confluence",
-  "hidden_distribution",
-  "capital_rotation",
-  "smart_accumulation_silent",
-  "retail_mania_smart_exit"
-];
-var HACC_SIGNAL_PATTERNS2 = [
-  "confluence",
-  "deployer",
-  "large_move",
-  "dormancy",
-  "intra_book",
-  "new_ticker",
-  "distribution",
-  "kol_mention",
-  ...HACC_RISK_PATTERNS2,
-  ...HACC_SMART_MONEY_PATTERNS2
-];
-var HACC_CATALOG_PATTERNS2 = [
-  ...HACC_SIGNAL_PATTERNS2,
-  "discovery_promote",
-  "discovery_dismiss",
-  "winner_promote"
-];
-var HACC_RISK_SEVERITIES2 = ["medium", "high", "critical"];
-var HACC_STREAM_EXCLUDE_FLAGS2 = [
-  "serial_farm",
-  "hood_payer_burst",
-  "dev_dumped",
-  "burst",
-  "sell_refused"
-];
-var HACC_META_CLUSTER_WINDOWS2 = ["15m", "1h", "6h"];
-var HACC_LAUNCH_MARK_OFFSETS2 = [60, 300, 900, 3600];
-var HACC_PAYER_BURST_STATES2 = ["pending", "burst", "clear", "unread"];
-var HACC_HOOD_VENUES2 = ["pons", "candle", "bankr", "pools-trade", "other"];
-var HACC_LEADERBOARD_WINDOWS2 = [7, 14, 30];
-var HACC_LEADERBOARD_SORTS2 = ["pnl", "return_pct", "win_rate", "win_rate_lb", "all_in"];
-var HACC_TRADE_SIGNAL_STATUSES2 = ["open", "consumed", "expired"];
-var HACC_TRADE_SIGNAL_SIDES2 = ["buy", "sell"];
-var HACC_ALPHA_EXPORT_FORMATS2 = ["ndjson", "parquet"];
-var HACC_SCORECARD_STATUSES2 = ["proven", "candidate", "failed_confirmation", "unproven", "untested"];
-var HACC_SCORECARD_HORIZONS2 = ["15m", "1h", "4h", "24h"];
-var HACC_SCORECARD_ENTRIES2 = ["e60", "e30", "e120"];
-var HACC_SCORECARD_MEASURES2 = ["lift", "avoided_loss"];
-var HACC_CUSTOMER_ROWS_MAX2 = 200;
-var HACC_SCORECARD_LIMIT_MAX2 = HACC_CUSTOMER_ROWS_MAX2;
-var HACC_SLICE_WALLET_CAP2 = 1000;
-var HACC_SLICE_COVERAGE_MAX_DAYS2 = 90;
-var HACC_GROUPS_LIMIT_MAX2 = HACC_CUSTOMER_ROWS_MAX2;
-var HACC_GROUP_SORTS2 = ["name", "recent"];
-var HACC_REGIME_HISTORY_LIMIT_MAX2 = HACC_CUSTOMER_ROWS_MAX2;
-var HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX2 = HACC_CUSTOMER_ROWS_MAX2;
-var HACC_ALPHA_EXPORT_LIMIT_MAX2 = HACC_CUSTOMER_ROWS_MAX2;
-
-class PaymentRequiredError2 extends Error {
-  status = 402;
-  code;
-  offer;
-  body;
-  constructor(message, offer, code = "PAYMENT_REQUIRED") {
-    super(message);
-    this.name = "PaymentRequiredError";
-    this.code = code;
-    this.offer = offer;
-    this.body = offer.body;
-  }
-}
-
-class HaccApiError2 extends Error {
-  status;
-  code;
-  body;
-  route;
-  constructor(message, status, code, body, route) {
-    super(message);
-    this.name = "HaccApiError";
-    this.status = status;
-    this.code = code;
-    this.body = body;
-    if (route !== undefined)
-      this.route = route;
-  }
-}
-
-class HaccValidationError2 extends Error {
-  code;
-  constructor(code, message) {
-    super(message);
-    this.name = "HaccValidationError";
-    this.code = code;
-  }
-}
-function isHaccChain2(value) {
-  return typeof value === "string" && HACC_CHAINS2.includes(value);
-}
-function isHaccRiskPattern2(value) {
-  return typeof value === "string" && HACC_RISK_PATTERNS2.includes(value);
-}
-function isHaccSignalPattern2(value) {
-  return typeof value === "string" && HACC_SIGNAL_PATTERNS2.includes(value);
-}
-function isHaccCatalogPattern2(value) {
-  return typeof value === "string" && HACC_CATALOG_PATTERNS2.includes(value);
-}
-function isHaccRiskSeverity2(value) {
-  return typeof value === "string" && HACC_RISK_SEVERITIES2.includes(value);
-}
-function isHaccStreamExcludeFlag2(value) {
-  return typeof value === "string" && HACC_STREAM_EXCLUDE_FLAGS2.includes(value);
-}
-function isHaccMetaClusterWindow2(value) {
-  return typeof value === "string" && HACC_META_CLUSTER_WINDOWS2.includes(value);
-}
-function isHaccLaunchMarkOffset2(value) {
-  return typeof value === "number" && HACC_LAUNCH_MARK_OFFSETS2.includes(value);
-}
-function isHaccPayerBurstState2(value) {
-  return typeof value === "string" && HACC_PAYER_BURST_STATES2.includes(value);
-}
-function isHaccHoodVenue2(value) {
-  return typeof value === "string" && HACC_HOOD_VENUES2.includes(value);
-}
-function isHaccLeaderboardWindow2(value) {
-  return typeof value === "number" && HACC_LEADERBOARD_WINDOWS2.includes(value);
-}
-function isHaccLeaderboardSort2(value) {
-  return typeof value === "string" && HACC_LEADERBOARD_SORTS2.includes(value);
-}
-function isHaccTradeSignalStatus2(value) {
-  return typeof value === "string" && HACC_TRADE_SIGNAL_STATUSES2.includes(value);
-}
-function isHaccTradeSignalSide2(value) {
-  return typeof value === "string" && HACC_TRADE_SIGNAL_SIDES2.includes(value);
-}
-function isHaccAlphaExportFormat2(value) {
-  return typeof value === "string" && HACC_ALPHA_EXPORT_FORMATS2.includes(value);
-}
-function isHaccScorecardStatus(value) {
-  return typeof value === "string" && HACC_SCORECARD_STATUSES2.includes(value);
-}
-function isHaccScorecardHorizon(value) {
-  return typeof value === "string" && HACC_SCORECARD_HORIZONS2.includes(value);
-}
-function isHaccScorecardEntry(value) {
-  return typeof value === "string" && HACC_SCORECARD_ENTRIES2.includes(value);
-}
-function isHaccScorecardMeasure(value) {
-  return typeof value === "string" && HACC_SCORECARD_MEASURES2.includes(value);
-}
-function isHaccGroupSort(value) {
-  return typeof value === "string" && HACC_GROUP_SORTS2.includes(value);
-}
-function resolveHaccApiUrl2(env) {
-  return env.CANDLE_HACC_URL?.trim() || env.HACC_API_URL?.trim() || undefined;
-}
-function isRecord5(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-function assertChain2(chain2, label = "chain") {
-  if (!isHaccChain2(chain2)) {
-    throw new HaccValidationError2("INVALID_CHAIN", `${label} must be one of: ${HACC_CHAINS2.join(", ")}.`);
-  }
-}
-function assertNonEmptyString2(value, code, label) {
-  if (typeof value !== "string" || value.trim().length === 0) {
-    throw new HaccValidationError2(code, `${label} must be a non-empty string.`);
-  }
-  return value.trim();
-}
-function assertBatchList2(values, label) {
-  if (!Array.isArray(values) || values.length === 0) {
-    throw new HaccValidationError2("BATCH_EMPTY", `${label} must contain at least 1 item.`);
-  }
-  if (values.length > HACC_BATCH_MAX2) {
-    throw new HaccValidationError2("BATCH_LIMIT_EXCEEDED", `${label} supports at most ${HACC_BATCH_MAX2} items per request (received ${values.length}).`);
-  }
-  return values.map((v, i) => assertNonEmptyString2(v, "INVALID_ITEM", `${label}[${i}]`));
-}
-function assertRangeNumber2(value, min, max, code, label, integer2 = false) {
-  if (value === undefined)
-    return;
-  if (!Number.isFinite(value) || value < min || value > max || integer2 && !Number.isInteger(value)) {
-    throw new HaccValidationError2(code, `${label} must be ${integer2 ? "an integer" : "a number"} between ${min} and ${max}.`);
-  }
-}
-function assertPositiveNumber2(value, code, label) {
-  if (value === undefined)
-    return;
-  if (!Number.isFinite(value) || value <= 0) {
-    throw new HaccValidationError2(code, `${label} must be a positive finite number.`);
-  }
-}
-function normalizeExcludeFlags2(value) {
-  if (value === undefined)
-    return;
-  const rawList = Array.isArray(value) ? value : [value];
-  const out = [];
-  for (const item of rawList) {
-    for (const part of String(item).split(",").map((s) => s.trim()).filter(Boolean)) {
-      if (!isHaccStreamExcludeFlag2(part)) {
-        throw new HaccValidationError2("INVALID_EXCLUDE_FLAGS", `exclude_flags must be one or more of: ${HACC_STREAM_EXCLUDE_FLAGS2.join(", ")}.`);
-      }
-      out.push(part);
-    }
-  }
-  if (out.length === 0) {
-    throw new HaccValidationError2("INVALID_EXCLUDE_FLAGS", `exclude_flags must be one or more of: ${HACC_STREAM_EXCLUDE_FLAGS2.join(", ")}.`);
-  }
-  return out;
-}
-function assertStreamPatterns2(value) {
-  if (value === undefined)
-    return;
-  const list = Array.isArray(value) ? value : [value];
-  if (list.length === 0) {
-    throw new HaccValidationError2("INVALID_PATTERN", `pattern must be one of: ${HACC_SIGNAL_PATTERNS2.join(", ")}.`);
-  }
-  for (const entry2 of list) {
-    if (!isHaccSignalPattern2(entry2)) {
-      throw new HaccValidationError2("INVALID_PATTERN", `pattern must be one of: ${HACC_SIGNAL_PATTERNS2.join(", ")}.`);
-    }
-  }
-}
-function assertId2(value, label) {
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1) {
-    throw new HaccValidationError2("INVALID_ID", `${label} must be a positive integer.`);
-  }
-  return value;
-}
-function assertOneOf2(value, allowed, code, label) {
-  if (value !== undefined && !allowed.includes(value)) {
-    throw new HaccValidationError2(code, `${label} must be one of: ${allowed.join(", ")}.`);
-  }
-}
-function assertIsoDay2(value, label) {
-  if (value === undefined)
-    return;
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-    throw new HaccValidationError2("INVALID_DAY", `${label} must be YYYY-MM-DD.`);
-  }
-}
-function buildSearch2(entries3) {
-  const search = new URLSearchParams;
-  for (const [key, value] of Object.entries(entries3)) {
-    if (value === undefined)
-      continue;
-    if (Array.isArray(value)) {
-      if (value.length > 0)
-        search.set(key, value.join(","));
-    } else {
-      search.set(key, String(value));
-    }
-  }
-  return search.size ? `?${search}` : "";
-}
-function routeOf2(method, path) {
-  const q = path.indexOf("?");
-  return `${method} ${q === -1 ? path : path.slice(0, q)}`;
-}
-function formatSeconds2(ms) {
-  return `${Number((ms / 1000).toFixed(3))} s`;
-}
-function tryDecodeBase64Json2(raw2) {
-  if (!raw2 || raw2.trim().length === 0)
-    return null;
-  const trimmed = raw2.trim();
-  if (trimmed.startsWith("{")) {
-    try {
-      const parsed = JSON.parse(trimmed);
-      return isRecord5(parsed) ? parsed : null;
-    } catch {
-      return null;
-    }
-  }
-  try {
-    const decoded = typeof Buffer !== "undefined" ? Buffer.from(trimmed, "base64").toString("utf8") : atob(trimmed.replace(/-/g, "+").replace(/_/g, "/"));
-    const parsed = JSON.parse(decoded);
-    return isRecord5(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-function collectHeaders2(headers2) {
-  const out = {};
-  headers2.forEach((value, key) => {
-    out[key.toLowerCase()] = value;
-  });
-  return out;
-}
-async function parseX402Offer2(response, url, method) {
-  const headers2 = collectHeaders2(response.headers);
-  const paymentRequiredHeader = headers2["payment-required"] ?? headers2["x-payment-required"] ?? headers2["x-402-offer"] ?? null;
-  const rawText = await response.text().catch(() => "");
-  let body;
-  if (rawText.length > 0) {
-    try {
-      body = JSON.parse(rawText);
-    } catch {
-      body = rawText;
-    }
-  }
-  const offer = tryDecodeBase64Json2(paymentRequiredHeader) ?? (isRecord5(body) ? body : null);
-  return {
-    status: 402,
-    url,
-    method,
-    paymentRequiredHeader,
-    offer,
-    body,
-    headers: headers2
-  };
-}
-function paymentErrorFromOffer2(offer) {
-  const body = isRecord5(offer.body) ? offer.body : null;
-  const code = body && typeof body.code === "string" ? body.code : "PAYMENT_REQUIRED";
-  const message = body && typeof body.error === "string" ? body.error : body && typeof body.message === "string" ? body.message : "Payment required (HTTP 402). Supply onPaymentRequired to pay via x402.";
-  return new PaymentRequiredError2(message, offer, code);
-}
-function extractEventId2(event) {
-  if (event.id !== undefined && event.id !== "")
-    return event.id;
-  if (event.type === "signal") {
-    const id = event.signal.id;
-    if (typeof id === "string" || typeof id === "number")
-      return String(id);
-  }
-  if (event.type === "snapshot" && event.signals.length > 0) {
-    const last = event.signals[event.signals.length - 1];
-    const id = last?.id;
-    if (typeof id === "string" || typeof id === "number")
-      return String(id);
-  }
-  if (event.type === "gap" && event.to_id !== undefined) {
-    return String(event.to_id);
-  }
-  return;
-}
-function parseSignalStreamPayload2(eventName, rawData, eventId) {
-  const trimmed = rawData.trim();
-  if (trimmed.length === 0 && (!eventName || eventName === "message"))
-    return null;
-  let parsed;
-  if (trimmed.length > 0) {
-    try {
-      parsed = JSON.parse(trimmed);
-    } catch {
-      parsed = trimmed;
-    }
-  }
-  const kind = (eventName && eventName !== "message" ? eventName : isRecord5(parsed) && typeof parsed.type === "string" ? parsed.type : isRecord5(parsed) && typeof parsed.event === "string" ? parsed.event : undefined)?.toLowerCase();
-  if (kind === "ping" || kind === "heartbeat") {
-    return { type: kind, ...eventId ? { id: eventId } : {}, ...parsed !== undefined ? { raw: parsed } : {} };
-  }
-  if (kind === "gap") {
-    const rec = isRecord5(parsed) ? parsed : { detail: parsed };
-    return {
-      type: "gap",
-      ...eventId ? { id: eventId } : {},
-      ...typeof rec.from_id === "string" || typeof rec.from_id === "number" ? { from_id: rec.from_id } : {},
-      ...typeof rec.to_id === "string" || typeof rec.to_id === "number" ? { to_id: rec.to_id } : {},
-      ...typeof rec.dropped === "number" ? { dropped: rec.dropped } : {},
-      ...typeof rec.reason === "string" ? { reason: rec.reason } : {},
-      raw: rec
-    };
-  }
-  if (kind === "score") {
-    const rec = isRecord5(parsed) ? parsed : {};
-    const score = (v) => typeof v === "number" && Number.isFinite(v) ? v : null;
-    return {
-      type: "score",
-      ...eventId ? { id: eventId } : {},
-      ...typeof rec.signal_id === "string" || typeof rec.signal_id === "number" ? { signal_id: rec.signal_id } : {},
-      score_1h: score(rec.score_1h),
-      score_24h: score(rec.score_24h),
-      raw: rec
-    };
-  }
-  if (kind === "error") {
-    const message = isRecord5(parsed) && typeof parsed.error === "string" ? parsed.error : isRecord5(parsed) && typeof parsed.message === "string" ? parsed.message : typeof parsed === "string" && parsed.length > 0 ? parsed : "Signal stream error.";
-    return { type: "error", ...eventId ? { id: eventId } : {}, message, raw: parsed };
-  }
-  if (kind === "snapshot" || isRecord5(parsed) && Array.isArray(parsed.signals)) {
-    const signals = isRecord5(parsed) && Array.isArray(parsed.signals) ? parsed.signals.filter(isRecord5) : [];
-    return { type: "snapshot", ...eventId ? { id: eventId } : {}, signals };
-  }
-  if (isRecord5(parsed)) {
-    const signal = isRecord5(parsed.signal) ? parsed.signal : parsed;
-    const id = eventId ?? (typeof signal.id === "string" || typeof signal.id === "number" ? String(signal.id) : typeof parsed.id === "string" || typeof parsed.id === "number" ? String(parsed.id) : undefined);
-    return { type: "signal", ...id ? { id } : {}, signal };
-  }
-  return {
-    type: "error",
-    ...eventId ? { id: eventId } : {},
-    message: "Unparseable signal stream frame.",
-    raw: parsed
-  };
-}
-async function* parseSseStream2(body, signal) {
-  const reader = body.getReader();
-  const decoder = new TextDecoder;
-  let buffer = "";
-  let eventName;
-  let eventId;
-  let dataLines = [];
-  const flush = () => {
-    if (dataLines.length === 0 && eventName === undefined && eventId === undefined)
-      return null;
-    const data = dataLines.join(`
-`);
-    const name2 = eventName;
-    const id = eventId;
-    eventName = undefined;
-    eventId = undefined;
-    dataLines = [];
-    return parseSignalStreamPayload2(name2, data, id);
-  };
-  try {
-    while (true) {
-      if (signal?.aborted)
-        break;
-      const { value, done } = await reader.read();
-      if (done)
-        break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split(/\r?\n/);
-      buffer = lines.pop() ?? "";
-      for (const line of lines) {
-        if (line === "") {
-          const ev = flush();
-          if (ev)
-            yield ev;
-          continue;
-        }
-        if (line.startsWith(":"))
-          continue;
-        const colon = line.indexOf(":");
-        const field = colon === -1 ? line : line.slice(0, colon);
-        let val = colon === -1 ? "" : line.slice(colon + 1);
-        if (val.startsWith(" "))
-          val = val.slice(1);
-        if (field === "event")
-          eventName = val;
-        else if (field === "id" && !val.includes("\x00"))
-          eventId = val;
-        else if (field === "data")
-          dataLines.push(val);
-      }
-    }
-    buffer += decoder.decode();
-    if (buffer.length > 0) {
-      const colon = buffer.indexOf(":");
-      if (!buffer.startsWith(":")) {
-        const field = colon === -1 ? buffer : buffer.slice(0, colon);
-        let val = colon === -1 ? "" : buffer.slice(colon + 1);
-        if (val.startsWith(" "))
-          val = val.slice(1);
-        if (field === "event")
-          eventName = val;
-        else if (field === "id" && !val.includes("\x00"))
-          eventId = val;
-        else if (field === "data")
-          dataLines.push(val);
-      }
-    }
-    const trailing = flush();
-    if (trailing)
-      yield trailing;
-  } finally {
-    await reader.cancel().catch(() => {});
-    reader.releaseLock();
-  }
-}
-async function* parseNdjsonStream2(body) {
-  const reader = body.getReader();
-  const decoder = new TextDecoder;
-  let buffer = "";
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done)
-        break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split(/\r?\n/);
-      buffer = lines.pop() ?? "";
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (trimmed.length === 0)
-          continue;
-        let parsed;
-        try {
-          parsed = JSON.parse(trimmed);
-        } catch {
-          throw new HaccApiError2("Malformed NDJSON row in alpha export.", 200, "BAD_RESPONSE", trimmed);
-        }
-        if (!isRecord5(parsed)) {
-          throw new HaccApiError2("Expected JSON object row in alpha export.", 200, "BAD_RESPONSE", parsed);
-        }
-        yield parsed;
-      }
-    }
-    buffer += decoder.decode();
-    const tail = buffer.trim();
-    if (tail.length > 0) {
-      let parsed;
-      try {
-        parsed = JSON.parse(tail);
-      } catch {
-        throw new HaccApiError2("Malformed NDJSON row in alpha export.", 200, "BAD_RESPONSE", tail);
-      }
-      if (!isRecord5(parsed)) {
-        throw new HaccApiError2("Expected JSON object row in alpha export.", 200, "BAD_RESPONSE", parsed);
-      }
-      yield parsed;
-    }
-  } finally {
-    await reader.cancel().catch(() => {});
-    reader.releaseLock();
-  }
-}
-function createHaccClient2(options) {
-  const base2 = new URL(options.apiUrl ?? HACC_DEFAULT_URL2);
-  if (base2.protocol !== "https:" || base2.username || base2.password || base2.search || base2.hash) {
-    throw new HaccValidationError2("HACC_URL_INVALID", "hacc needs an HTTPS URL without credentials, query or fragment.");
-  }
-  const root = base2.toString().replace(/\/+$/, "");
-  const wsRoot = root.replace(/^https:/, "wss:");
-  const doFetch = options.fetch ?? globalThis.fetch;
-  const callMs = options.callTimeoutMs ?? HACC_CALL_TIMEOUT_MS2;
-  const authMode = options.authHeader ?? "bearer";
-  function authHeaders() {
-    return authMode === "x-api-key" ? { "x-api-key": options.apiKey } : { authorization: `Bearer ${options.apiKey}` };
-  }
-  async function fetchWithX402(method, path, opts) {
-    const url = `${root}${path}`;
-    const executeOnce = async (paymentHeader) => {
-      const controller = new AbortController;
-      let timedOut = false;
-      const onExternalAbort = () => controller.abort();
-      if (opts.signal) {
-        if (opts.signal.aborted)
-          controller.abort();
-        else
-          opts.signal.addEventListener("abort", onExternalAbort, { once: true });
-      }
-      const timer = opts.timeoutMs !== undefined && opts.timeoutMs > 0 ? setTimeout(() => {
-        timedOut = true;
-        controller.abort();
-      }, opts.timeoutMs) : undefined;
-      try {
-        return await doFetch(url, {
-          method,
-          redirect: "error",
-          signal: controller.signal,
-          headers: {
-            ...authHeaders(),
-            accept: opts.accept,
-            ...opts.body !== undefined ? { "content-type": "application/json" } : {},
-            ...opts.extraHeaders ?? {},
-            ...paymentHeader !== undefined ? { "X-PAYMENT": paymentHeader } : {}
-          },
-          ...opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}
-        });
-      } catch (err) {
-        const route = routeOf2(method, path);
-        if (timedOut) {
-          throw new HaccApiError2(`hacc ${route} timed out after ${formatSeconds2(opts.timeoutMs ?? 0)}.`, 0, "TIMEOUT", undefined, route);
-        }
-        if (opts.signal?.aborted)
-          throw new HaccApiError2(`hacc ${route} was aborted.`, 0, "ABORTED", undefined, route);
-        throw new HaccApiError2(err instanceof Error && err.message ? `Could not reach hacc for ${route}: ${err.message}` : `Could not reach hacc for ${route}.`, 0, "NETWORK_ERROR", undefined, route);
-      } finally {
-        if (timer !== undefined)
-          clearTimeout(timer);
-        if (opts.signal)
-          opts.signal.removeEventListener("abort", onExternalAbort);
-      }
-    };
-    let response = await executeOnce();
-    if (response.status === 402) {
-      const offer = await parseX402Offer2(response, url, method);
-      if (!options.onPaymentRequired) {
-        throw paymentErrorFromOffer2(offer);
-      }
-      const payment = await options.onPaymentRequired(offer);
-      if (!payment || payment.trim().length === 0) {
-        throw paymentErrorFromOffer2(offer);
-      }
-      response = await executeOnce(payment.trim());
-      if (response.status === 402) {
-        const secondOffer = await parseX402Offer2(response, url, method);
-        throw paymentErrorFromOffer2(secondOffer);
-      }
-    }
-    return response;
-  }
-  async function callJson(method, path, body) {
-    const route = routeOf2(method, path);
-    const response = await fetchWithX402(method, path, {
-      accept: "application/json",
-      body,
-      timeoutMs: callMs
-    });
-    const received = await response.json().catch(() => {
-      return;
-    });
-    if (!response.ok) {
-      const code = isRecord5(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
-      const message = isRecord5(received) && typeof received.error === "string" ? received.error : isRecord5(received) && typeof received.message === "string" ? received.message : `hacc ${route} failed (${response.status}).`;
-      throw new HaccApiError2(message, response.status, code, received, route);
-    }
-    if (!isRecord5(received)) {
-      throw new HaccApiError2(`hacc ${route} returned an unreadable JSON response.`, response.status, "BAD_RESPONSE", received, route);
-    }
-    return received;
-  }
-  function streamQuery(opts, cursor) {
-    return buildSearch2({
-      chain: opts.chain,
-      pattern: opts.pattern,
-      group: opts.group,
-      asset: opts.asset,
-      min_score_1h: opts.min_score_1h,
-      exclude_flags: opts.exclude_flags,
-      event_kind: opts.event_kind,
-      quality: opts.quality,
-      after_id: cursor
-    });
-  }
-  async function* streamWs(opts) {
-    const factory = opts.webSocket ?? options.webSocket ?? ((url, headers2) => {
-      const WsCtor = globalThis.WebSocket;
-      if (typeof WsCtor !== "function") {
-        throw new HaccApiError2("WebSocket is not available in this runtime.", 0, "WEBSOCKET_UNAVAILABLE");
-      }
-      return new WsCtor(url, { headers: headers2 });
-    });
-    const maxEvents = opts.maxEvents;
-    const maxReconnects = opts.reconnect ? opts.maxReconnects ?? 3 : 0;
-    let emitted = 0;
-    let reconnects = 0;
-    let cursor = opts.after_id;
-    while (true) {
-      if (opts.signal?.aborted)
-        return;
-      if (maxEvents !== undefined && emitted >= maxEvents)
-        return;
-      const path = opts.me ? "/v1/me/signals/stream" : "/v1/signals/stream";
-      const wsUrl = `${wsRoot}${path}${streamQuery(opts, cursor)}`;
-      const ws = factory(wsUrl, authHeaders());
-      const queue = [];
-      let wake = null;
-      const push = (item) => {
-        queue.push(item);
-        const fn = wake;
-        wake = null;
-        fn?.();
-      };
-      const onMessage = (rawEvent) => {
-        const data = isRecord5(rawEvent) && "data" in rawEvent ? rawEvent.data : rawEvent;
-        const text3 = typeof data === "string" ? data : data instanceof Uint8Array ? new TextDecoder().decode(data) : String(data ?? "");
-        const parsed = parseSignalStreamPayload2(undefined, text3);
-        if (parsed)
-          push(parsed);
-      };
-      const onError = (err) => {
-        const message = isRecord5(err) && typeof err.message === "string" ? err.message : "Signal WebSocket connection error.";
-        push({ __done: true, error: new HaccApiError2(message, 0, "WEBSOCKET_ERROR") });
-      };
-      const onClose = () => {
-        push({ __done: true });
-      };
-      const onAbort = () => {
-        ws.close(1000, "aborted");
-        push({ __done: true });
-      };
-      ws.addEventListener("message", onMessage);
-      ws.addEventListener("error", onError);
-      ws.addEventListener("close", onClose);
-      opts.signal?.addEventListener("abort", onAbort, { once: true });
-      let streamErr;
-      try {
-        while (true) {
-          if (queue.length === 0) {
-            await new Promise((resolve4) => {
-              wake = resolve4;
-            });
-          }
-          const next = queue.shift();
-          if (!next)
-            continue;
-          if ("__done" in next) {
-            streamErr = next.error;
-            break;
-          }
-          const nextId = extractEventId2(next);
-          if (nextId !== undefined)
-            cursor = nextId;
-          if (next.type === "gap")
-            opts.onGap?.(next);
-          yield next;
-          emitted++;
-          if (maxEvents !== undefined && emitted >= maxEvents) {
-            ws.close(1000, "max_events");
-            return;
-          }
-        }
-      } finally {
-        opts.signal?.removeEventListener("abort", onAbort);
-        ws.removeEventListener?.("message", onMessage);
-        ws.removeEventListener?.("error", onError);
-        ws.removeEventListener?.("close", onClose);
-        ws.close(1000, "done");
-      }
-      if (opts.signal?.aborted)
-        return;
-      if (maxEvents !== undefined && emitted >= maxEvents)
-        return;
-      if (reconnects < maxReconnects) {
-        reconnects++;
-        continue;
-      }
-      if (streamErr)
-        throw streamErr;
-      return;
-    }
-  }
-  async function* streamSse(opts) {
-    const maxEvents = opts.maxEvents;
-    const maxReconnects = opts.reconnect ? opts.maxReconnects ?? 3 : 0;
-    let emitted = 0;
-    let reconnects = 0;
-    let cursor = opts.after_id;
-    while (true) {
-      if (opts.signal?.aborted)
-        return;
-      if (maxEvents !== undefined && emitted >= maxEvents)
-        return;
-      const path = opts.me ? "/v1/me/signals/events" : "/v1/signals/events";
-      const response = await fetchWithX402("GET", `${path}${streamQuery(opts, cursor)}`, {
-        accept: "text/event-stream",
-        extraHeaders: cursor !== undefined ? { "last-event-id": String(cursor) } : undefined,
-        signal: opts.signal
-      });
-      if (!response.ok) {
-        const received = await response.json().catch(() => {
-          return;
-        });
-        const code = isRecord5(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
-        const message = isRecord5(received) && typeof received.error === "string" ? received.error : `hacc GET ${path} failed (${response.status}).`;
-        throw new HaccApiError2(message, response.status, code, received, `GET ${path}`);
-      }
-      if (!response.body) {
-        throw new HaccApiError2("Signal stream response had no body.", response.status, "BAD_RESPONSE");
-      }
-      for await (const ev of parseSseStream2(response.body, opts.signal)) {
-        const nextId = extractEventId2(ev);
-        if (nextId !== undefined)
-          cursor = nextId;
-        if (ev.type === "gap")
-          opts.onGap?.(ev);
-        yield ev;
-        emitted++;
-        if (maxEvents !== undefined && emitted >= maxEvents)
-          return;
-      }
-      if (opts.signal?.aborted)
-        return;
-      if (maxEvents !== undefined && emitted >= maxEvents)
-        return;
-      if (reconnects < maxReconnects) {
-        reconnects++;
-        continue;
-      }
-      return;
-    }
-  }
-  function streamFor(opts) {
-    if (opts.chain !== undefined)
-      assertChain2(opts.chain);
-    assertStreamPatterns2(opts.pattern);
-    const excludeFlags = normalizeExcludeFlags2(opts.exclude_flags);
-    assertRangeNumber2(opts.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
-    assertRangeNumber2(opts.maxEvents, 1, Number.MAX_SAFE_INTEGER, "INVALID_MAX_EVENTS", "maxEvents", true);
-    const normalizedOpts = excludeFlags !== undefined ? { ...opts, exclude_flags: excludeFlags } : opts;
-    return normalizedOpts.transport === "ws" ? streamWs(normalizedOpts) : streamSse(normalizedOpts);
-  }
-  return {
-    signals: {
-      list(params = {}) {
-        if (params.chain !== undefined)
-          assertChain2(params.chain);
-        if (params.pattern !== undefined && !isHaccSignalPattern2(params.pattern)) {
-          throw new HaccValidationError2("INVALID_PATTERN", `pattern must be one of: ${HACC_SIGNAL_PATTERNS2.join(", ")}.`);
-        }
-        const excludeFlags = normalizeExcludeFlags2(params.exclude_flags);
-        assertRangeNumber2(params.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
-        assertRangeNumber2(params.limit, 1, HACC_SIGNALS_LIMIT_MAX2, "INVALID_LIMIT", "limit", true);
-        assertRangeNumber2(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
-        return callJson("GET", `/v1/signals${buildSearch2({
-          chain: params.chain,
-          pattern: params.pattern,
-          group: params.group,
-          asset: params.asset,
-          min_score_1h: params.min_score_1h,
-          exclude_flags: excludeFlags,
-          event_kind: params.event_kind,
-          after_id: params.after_id,
-          since: params.since,
-          until: params.until,
-          after: params.after,
-          order: params.order,
-          group_by: params.group_by,
-          rank_by: params.rank_by,
-          quality: params.quality,
-          limit: params.limit,
-          offset: params.offset,
-          min_mcap_usd: params.min_mcap_usd,
-          max_mcap_usd: params.max_mcap_usd,
-          min_age_minutes: params.min_age_minutes,
-          max_age_minutes: params.max_age_minutes,
-          age: params.age,
-          venues: params.venues,
-          exclude_venues: params.exclude_venues,
-          with_scores: params.with_scores
-        })}`);
-      },
-      risk(params = {}) {
-        if (params.chain !== undefined)
-          assertChain2(params.chain);
-        if (params.pattern !== undefined && !isHaccRiskPattern2(params.pattern)) {
-          throw new HaccValidationError2("INVALID_PATTERN", `pattern must be one of: ${HACC_RISK_PATTERNS2.join(", ")}.`);
-        }
-        if (params.severity !== undefined && !isHaccRiskSeverity2(params.severity)) {
-          throw new HaccValidationError2("INVALID_SEVERITY", `severity must be one of: ${HACC_RISK_SEVERITIES2.join(", ")}.`);
-        }
-        const excludeFlags = normalizeExcludeFlags2(params.exclude_flags);
-        assertRangeNumber2(params.limit, 1, HACC_SIGNALS_LIMIT_MAX2, "INVALID_LIMIT", "limit", true);
-        assertRangeNumber2(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
-        return callJson("GET", `/v1/signals/risk${buildSearch2({
-          chain: params.chain,
-          pattern: params.pattern,
-          asset: params.asset,
-          severity: params.severity,
-          exclude_flags: excludeFlags,
-          since: params.since,
-          until: params.until,
-          after: params.after,
-          after_id: params.after_id,
-          order: params.order,
-          limit: params.limit,
-          offset: params.offset
-        })}`);
-      },
-      scores(params = {}) {
-        if (params.chain !== undefined)
-          assertChain2(params.chain);
-        if (params.pattern !== undefined && !isHaccSignalPattern2(params.pattern)) {
-          throw new HaccValidationError2("INVALID_PATTERN", `pattern must be one of: ${HACC_SIGNAL_PATTERNS2.join(", ")}.`);
-        }
-        assertRangeNumber2(params.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
-        assertRangeNumber2(params.signal_id, 1, Number.MAX_SAFE_INTEGER, "INVALID_SIGNAL_ID", "signal_id", true);
-        assertRangeNumber2(params.limit, 1, HACC_SIGNALS_LIMIT_MAX2, "INVALID_LIMIT", "limit", true);
-        assertRangeNumber2(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
-        return callJson("GET", `/v1/signals/scores${buildSearch2({
-          since: params.since,
-          until: params.until,
-          chain: params.chain,
-          pattern: params.pattern,
-          min_score_1h: params.min_score_1h,
-          model_version: params.model_version,
-          signal_id: params.signal_id,
-          limit: params.limit,
-          offset: params.offset
-        })}`);
-      },
-      tradeSignals(params = {}) {
-        if (params.chain !== undefined)
-          assertChain2(params.chain);
-        if (params.status !== undefined && !isHaccTradeSignalStatus2(params.status)) {
-          throw new HaccValidationError2("INVALID_STATUS", `status must be one of: ${HACC_TRADE_SIGNAL_STATUSES2.join(", ")}.`);
-        }
-        if (params.side !== undefined && !isHaccTradeSignalSide2(params.side)) {
-          throw new HaccValidationError2("INVALID_SIDE", `side must be one of: ${HACC_TRADE_SIGNAL_SIDES2.join(", ")}.`);
-        }
-        assertRangeNumber2(params.limit, 1, HACC_SIGNALS_LIMIT_MAX2, "INVALID_LIMIT", "limit", true);
-        assertRangeNumber2(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
-        return callJson("GET", `/v1/trade-signals${buildSearch2({
-          status: params.status,
-          side: params.side,
-          source_agent: params.source_agent,
-          chain: params.chain,
-          asset_address: params.asset_address,
-          since: params.since,
-          limit: params.limit,
-          offset: params.offset
-        })}`);
-      },
-      catalog(params = {}) {
-        if (params.pattern !== undefined && !isHaccCatalogPattern2(params.pattern)) {
-          throw new HaccValidationError2("INVALID_PATTERN", `pattern must be one of: ${HACC_CATALOG_PATTERNS2.join(", ")}.`);
-        }
-        return callJson("GET", `/v1/signals/catalog${buildSearch2({ pattern: params.pattern })}`);
-      },
-      stream(opts = {}) {
-        return streamFor(opts);
-      },
-      health() {
-        return callJson("GET", "/v1/signals/health");
-      },
-      scorecard(params = {}) {
-        if (params.chain !== undefined)
-          assertChain2(params.chain);
-        assertOneOf2(params.horizon, HACC_SCORECARD_HORIZONS2, "INVALID_HORIZON", "horizon");
-        assertOneOf2(params.entry, HACC_SCORECARD_ENTRIES2, "INVALID_ENTRY", "entry");
-        assertOneOf2(params.status, HACC_SCORECARD_STATUSES2, "INVALID_STATUS", "status");
-        assertOneOf2(params.measure, HACC_SCORECARD_MEASURES2, "INVALID_MEASURE", "measure");
-        assertRangeNumber2(params.limit, 1, HACC_SCORECARD_LIMIT_MAX2, "INVALID_LIMIT", "limit", true);
-        assertRangeNumber2(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
-        return callJson("GET", `/v1/signals/scorecard${buildSearch2({
-          pattern: params.pattern,
-          wallet_group: params.wallet_group,
-          age_band: params.age_band,
-          mcap_band: params.mcap_band,
-          chain: params.chain,
-          horizon: params.horizon,
-          entry: params.entry,
-          status: params.status,
-          measure: params.measure,
-          limit: params.limit,
-          offset: params.offset
-        })}`);
-      }
-    },
-    slices: {
-      create(input) {
-        const name2 = assertNonEmptyString2(input?.name, "INVALID_NAME", "name");
-        if (name2.length > 80)
-          throw new HaccValidationError2("INVALID_NAME", "name must be at most 80 characters.");
-        assertChain2(input.chain);
-        const hasWallets = input.wallets !== undefined;
-        if (hasWallets === (input.where !== undefined)) {
-          throw new HaccValidationError2("INVALID_SLICE", "A slice takes exactly one of wallets or where.");
-        }
-        if (hasWallets) {
-          const wallets2 = input.wallets ?? [];
-          if (!Array.isArray(wallets2) || wallets2.length === 0 || wallets2.length > HACC_SLICE_WALLET_CAP2) {
-            throw new HaccValidationError2("INVALID_WALLETS", `wallets must hold 1 to ${HACC_SLICE_WALLET_CAP2} addresses.`);
-          }
-          const list = wallets2.map((w, i) => assertNonEmptyString2(w, "INVALID_WALLETS", `wallets[${i}]`));
-          return callJson("POST", "/v1/slices", { name: name2, chain: input.chain, wallets: list });
-        }
-        return callJson("POST", "/v1/slices", { name: name2, chain: input.chain, where: input.where });
-      },
-      list() {
-        return callJson("GET", "/v1/slices");
-      },
-      get(id, opts = {}) {
-        const sliceId = assertId2(id, "id");
-        return callJson("GET", `/v1/slices/${sliceId}${buildSearch2({ at: opts.at })}`);
-      },
-      delete(id) {
-        const sliceId = assertId2(id, "id");
-        return callJson("DELETE", `/v1/slices/${sliceId}`);
-      },
-      coverage(id, opts = {}) {
-        const sliceId = assertId2(id, "id");
-        return callJson("GET", `/v1/slices/${sliceId}/coverage${buildSearch2({ from: opts.from, to: opts.to })}`);
-      },
-      backtest(id, input) {
-        const sliceId = assertId2(id, "id");
-        const from = assertNonEmptyString2(input?.from, "INVALID_WINDOW", "from");
-        const to = assertNonEmptyString2(input?.to, "INVALID_WINDOW", "to");
-        if (!isRecord5(input.exit))
-          throw new HaccValidationError2("INVALID_EXIT", "exit must be an object.");
-        return callJson("POST", `/v1/slices/${sliceId}/backtest`, {
-          from,
-          to,
-          exit: input.exit,
-          ...input.entry !== undefined ? { entry: input.entry } : {},
-          ...input.sizing !== undefined ? { sizing: input.sizing } : {},
-          ...input.cost !== undefined ? { cost: input.cost } : {}
-        });
-      },
-      scorecard(id) {
-        const sliceId = assertId2(id, "id");
-        return callJson("POST", `/v1/slices/${sliceId}/scorecard`, {});
-      },
-      live(id, opts = {}) {
-        const sliceId = assertId2(id, "id");
-        const groupName = opts.group_name?.trim();
-        if (opts.group_name !== undefined && (!groupName || groupName.length > 80)) {
-          throw new HaccValidationError2("INVALID_NAME", "group_name must be 1 to 80 characters.");
-        }
-        return callJson("POST", `/v1/slices/${sliceId}/live`, groupName ? { group_name: groupName } : {});
-      },
-      stream(id, opts = {}) {
-        const sliceId = assertId2(id, "id");
-        return async function* sliceStream() {
-          const got = await callJson("GET", `/v1/slices/${sliceId}`);
-          const slice = isRecord5(got.slice) ? got.slice : {};
-          const groupId = slice.group_id;
-          if (typeof groupId !== "number") {
-            throw new HaccApiError2(`Slice ${sliceId} is not live. Take it live first; its signals then arrive on your personal stream.`, 409, "SLICE_NOT_LIVE", got, `GET /v1/slices/${sliceId}`);
-          }
-          const mine = await callJson("GET", "/v1/me/groups");
-          const groups = Array.isArray(mine.groups) ? mine.groups.filter(isRecord5) : [];
-          const group = groups.find((g) => Number(g.id) === groupId);
-          if (!group || typeof group.name !== "string") {
-            throw new HaccApiError2(`Slice ${sliceId}'s group ${groupId} is not among your groups.`, 404, "SLICE_GROUP_NOT_FOUND", mine, "GET /v1/me/groups");
-          }
-          yield* streamFor({ ...opts, me: true, group: group.name });
-        }();
-      }
-    },
-    groups: {
-      list(params = {}) {
-        if (params.q !== undefined && (params.q.length < 1 || params.q.length > 80)) {
-          throw new HaccValidationError2("INVALID_QUERY", "q must be 1 to 80 characters.");
-        }
-        assertOneOf2(params.sort, HACC_GROUP_SORTS2, "INVALID_SORT", "sort");
-        assertRangeNumber2(params.limit, 1, HACC_GROUPS_LIMIT_MAX2, "INVALID_LIMIT", "limit", true);
-        assertRangeNumber2(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
-        return callJson("GET", `/v1/groups${buildSearch2({ q: params.q, sort: params.sort, limit: params.limit, offset: params.offset })}`);
-      },
-      get(id) {
-        const groupId = assertId2(id, "id");
-        return callJson("GET", `/v1/groups/${groupId}`);
-      }
-    },
-    preflight: {
-      get(chain2, mint, opts = {}) {
-        assertChain2(chain2);
-        const cleanMint = assertNonEmptyString2(mint, "INVALID_MINT", "mint");
-        assertPositiveNumber2(opts.usd, "INVALID_USD", "usd");
-        return callJson("GET", `/v1/preflight/${encodeURIComponent(chain2)}/${encodeURIComponent(cleanMint)}${buildSearch2({
-          usd: opts.usd,
-          fresh: opts.fresh ? "true" : undefined
-        })}`);
-      },
-      batch(items, opts = {}) {
-        if (!Array.isArray(items) || items.length === 0) {
-          throw new HaccValidationError2("BATCH_EMPTY", "preflight batch requires at least 1 item.");
-        }
-        if (items.length > HACC_BATCH_MAX2) {
-          throw new HaccValidationError2("BATCH_LIMIT_EXCEEDED", `preflight batch supports at most ${HACC_BATCH_MAX2} items per request (received ${items.length}).`);
-        }
-        assertPositiveNumber2(opts.usd, "INVALID_USD", "usd");
-        const normalized = items.map((item, i) => {
-          assertChain2(item.chain, `items[${i}].chain`);
-          const cleanMint = assertNonEmptyString2(item.mint, "INVALID_MINT", `items[${i}].mint`);
-          assertPositiveNumber2(item.usd, "INVALID_USD", `items[${i}].usd`);
-          return {
-            chain: item.chain,
-            mint: cleanMint,
-            ...item.usd !== undefined ? { usd: item.usd } : opts.usd !== undefined ? { usd: opts.usd } : {}
-          };
-        });
-        return callJson("POST", "/v1/preflight/batch", {
-          items: normalized,
-          ...opts.fresh ? { fresh: true } : {}
-        });
-      }
-    },
-    market: {
-      prices(chain2, addresses) {
-        assertChain2(chain2);
-        const list = assertBatchList2(addresses, "addresses");
-        return callJson("GET", `/v1/market/prices${buildSearch2({ chain: chain2, addresses: list })}`);
-      },
-      tokensBatch(chain2, addresses) {
-        assertChain2(chain2);
-        const list = assertBatchList2(addresses, "addresses");
-        return callJson("POST", "/v1/tokens/batch", { chain: chain2, addresses: list });
-      },
-      developerTrades(mint, opts = {}) {
-        const cleanMint = assertNonEmptyString2(mint, "INVALID_MINT", "mint");
-        if (opts.chain !== undefined)
-          assertChain2(opts.chain);
-        assertRangeNumber2(opts.limit, 1, 200, "INVALID_LIMIT", "limit", true);
-        return callJson("GET", `/v1/tokens/${encodeURIComponent(cleanMint)}/developer-trades${buildSearch2({
-          chain: opts.chain,
-          limit: opts.limit
-        })}`);
-      },
-      riskReport(mint, opts = {}) {
-        const cleanMint = assertNonEmptyString2(mint, "INVALID_MINT", "mint");
-        if (opts.chain !== undefined)
-          assertChain2(opts.chain);
-        return callJson("GET", `/v1/tokens/${encodeURIComponent(cleanMint)}/risk-report${buildSearch2({
-          chain: opts.chain,
-          fresh: opts.fresh ? "true" : undefined
-        })}`);
-      },
-      tradeFee(mint, opts = {}) {
-        const cleanMint = assertNonEmptyString2(mint, "INVALID_MINT", "mint");
-        if (opts.chain !== undefined)
-          assertChain2(opts.chain);
-        return callJson("GET", `/v1/tokens/${encodeURIComponent(cleanMint)}/trade-fee${buildSearch2({ chain: opts.chain })}`);
-      },
-      clusters(params = {}) {
-        if (params.chain !== undefined)
-          assertChain2(params.chain);
-        assertRangeNumber2(params.min_size, 1, 1000, "INVALID_MIN_SIZE", "min_size", true);
-        assertRangeNumber2(params.limit, 1, 200, "INVALID_LIMIT", "limit", true);
-        assertRangeNumber2(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
-        return callJson("GET", `/v1/discovery/clusters${buildSearch2({
-          chain: params.chain,
-          wallet: params.wallet,
-          min_size: params.min_size,
-          limit: params.limit,
-          offset: params.offset
-        })}`);
-      },
-      regime(params = {}) {
-        if (params.chain !== undefined)
-          assertChain2(params.chain);
-        return callJson("GET", `/v1/market/regime${buildSearch2({ chain: params.chain })}`);
-      },
-      regimeHistory(params = {}) {
-        if (params.chain !== undefined)
-          assertChain2(params.chain);
-        assertRangeNumber2(params.limit, 1, HACC_REGIME_HISTORY_LIMIT_MAX2, "INVALID_LIMIT", "limit", true);
-        return callJson("GET", `/v1/market/regime/history${buildSearch2({
-          chain: params.chain,
-          since: params.since,
-          until: params.until,
-          limit: params.limit
-        })}`);
-      },
-      metaClusters(params = {}) {
-        if (params.chain !== undefined)
-          assertChain2(params.chain);
-        if (params.window !== undefined && !isHaccMetaClusterWindow2(params.window)) {
-          throw new HaccValidationError2("INVALID_WINDOW", `window must be one of: ${HACC_META_CLUSTER_WINDOWS2.join(", ")}.`);
-        }
-        assertRangeNumber2(params.min_cluster_size, 2, 50, "INVALID_MIN_SIZE", "min_cluster_size", true);
-        assertRangeNumber2(params.limit, 1, 100, "INVALID_LIMIT", "limit", true);
-        return callJson("GET", `/v1/launches/meta-clusters${buildSearch2({
-          chain: params.chain,
-          window: params.window,
-          min_cluster_size: params.min_cluster_size,
-          limit: params.limit
-        })}`);
-      },
-      launchMarks(params = {}) {
-        if (params.offset_s !== undefined && !isHaccLaunchMarkOffset2(params.offset_s)) {
-          throw new HaccValidationError2("INVALID_OFFSET_S", `offset_s must be one of: ${HACC_LAUNCH_MARK_OFFSETS2.join(", ")}.`);
-        }
-        if (params.coverage !== undefined && params.coverage !== "full" && params.coverage !== "partial") {
-          throw new HaccValidationError2("INVALID_COVERAGE", "coverage must be one of: full, partial.");
-        }
-        assertRangeNumber2(params.limit, 1, 200, "INVALID_LIMIT", "limit", true);
-        assertRangeNumber2(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
-        return callJson("GET", `/v1/launches/marks${buildSearch2({
-          mint: params.mint,
-          offset_s: params.offset_s,
-          pool: params.pool,
-          coverage: params.coverage,
-          since: params.since,
-          until: params.until,
-          limit: params.limit,
-          offset: params.offset
-        })}`);
-      },
-      tokenLaunchMarks(mint) {
-        const cleanMint = assertNonEmptyString2(mint, "INVALID_MINT", "mint");
-        return callJson("GET", `/v1/tokens/${encodeURIComponent(cleanMint)}/launch-marks`);
-      },
-      holderQuality(mint) {
-        const cleanMint = assertNonEmptyString2(mint, "INVALID_MINT", "mint");
-        return callJson("GET", `/v1/tokens/${encodeURIComponent(cleanMint)}/holder-quality`);
-      }
-    },
-    hood: {
-      equitySpreads(params = {}) {
-        assertRangeNumber2(params.min_abs_spread_bps, 0, 1e5, "INVALID_SPREAD_BPS", "min_abs_spread_bps", true);
-        assertRangeNumber2(params.dislocation_threshold_bps, 1, 50000, "INVALID_DISLOCATION_BPS", "dislocation_threshold_bps", true);
-        assertRangeNumber2(params.hours, 1, 168, "INVALID_HOURS", "hours", true);
-        assertRangeNumber2(params.limit, 1, 100, "INVALID_LIMIT", "limit", true);
-        return callJson("GET", `/v1/hood/equities/spreads${buildSearch2({
-          symbol: params.symbol,
-          min_abs_spread_bps: params.min_abs_spread_bps,
-          dislocated_only: params.dislocated_only,
-          dislocation_threshold_bps: params.dislocation_threshold_bps,
-          hours: params.hours,
-          include_history: params.include_history,
-          limit: params.limit
-        })}`);
-      },
-      crossChainFlows(params = {}) {
-        assertRangeNumber2(params.hours, 1, 168, "INVALID_HOURS", "hours", true);
-        if (params.min_net_inflow_usd !== undefined && !Number.isFinite(params.min_net_inflow_usd)) {
-          throw new HaccValidationError2("INVALID_MIN_INFLOW", "min_net_inflow_usd must be a finite number.");
-        }
-        assertRangeNumber2(params.limit, 1, 200, "INVALID_LIMIT", "limit", true);
-        return callJson("GET", `/v1/hood/cross-chain-flows${buildSearch2({
-          hours: params.hours,
-          token: params.token,
-          exclude_payer_burst: params.exclude_payer_burst,
-          min_net_inflow_usd: params.min_net_inflow_usd,
-          include_mirrors: params.include_mirrors,
-          limit: params.limit
-        })}`);
-      },
-      venueMix(params = {}) {
-        const effectiveHours = params.hours ?? params.window_hours;
-        assertRangeNumber2(effectiveHours, 1, 720, "INVALID_HOURS", "hours", true);
-        if (params.venue !== undefined && !isHaccHoodVenue2(params.venue)) {
-          throw new HaccValidationError2("INVALID_VENUE", `venue must be one of: ${HACC_HOOD_VENUES2.join(", ")}.`);
-        }
-        assertRangeNumber2(params.limit, 1, 200, "INVALID_LIMIT", "limit", true);
-        return callJson("GET", `/v1/hood/venue-mix${buildSearch2({
-          hours: effectiveHours,
-          token: params.token,
-          venue: params.venue,
-          include_hooks: params.include_hooks,
-          limit: params.limit
-        })}`);
-      },
-      payerBurstDays(params = {}) {
-        if (params.state !== undefined && !isHaccPayerBurstState2(params.state)) {
-          throw new HaccValidationError2("INVALID_STATE", `state must be one of: ${HACC_PAYER_BURST_STATES2.join(", ")}.`);
-        }
-        assertIsoDay2(params.from_day, "from_day");
-        assertIsoDay2(params.to_day, "to_day");
-        assertRangeNumber2(params.days, 1, HACC_EXPORT_MAX_DAYS2, "INVALID_DAYS", "days", true);
-        assertRangeNumber2(params.limit, 1, 200, "INVALID_LIMIT", "limit", true);
-        assertRangeNumber2(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
-        return callJson("GET", `/v1/hood/payer-burst-days${buildSearch2({
-          asset: params.asset,
-          state: params.state,
-          from_day: params.from_day,
-          to_day: params.to_day,
-          days: params.days,
-          limit: params.limit,
-          offset: params.offset
-        })}`);
-      }
-    },
-    wallet: {
-      leaderboardPnl(params = {}) {
-        if (params.chain !== undefined)
-          assertChain2(params.chain);
-        const effectiveDays = params.days ?? params.window_days;
-        if (effectiveDays !== undefined && !isHaccLeaderboardWindow2(effectiveDays)) {
-          throw new HaccValidationError2("INVALID_DAYS", `days must be one of: ${HACC_LEADERBOARD_WINDOWS2.join(", ")}.`);
-        }
-        if (params.sort !== undefined && !isHaccLeaderboardSort2(params.sort)) {
-          throw new HaccValidationError2("INVALID_SORT", `sort must be one of: ${HACC_LEADERBOARD_SORTS2.join(", ")}.`);
-        }
-        const addresses = params.addresses !== undefined ? assertBatchList2(params.addresses, "addresses") : undefined;
-        assertRangeNumber2(params.limit, 1, 200, "INVALID_LIMIT", "limit", true);
-        assertRangeNumber2(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
-        return callJson("GET", `/v1/leaderboard/pnl${buildSearch2({
-          chain: params.chain,
-          days: effectiveDays,
-          watch_level: params.watch_level,
-          sort: params.sort,
-          addresses,
-          limit: params.limit,
-          offset: params.offset
-        })}`);
-      },
-      tokenPnl(address2, wallets2, opts = {}) {
-        const cleanAddress = assertNonEmptyString2(address2, "INVALID_ADDRESS", "address");
-        if (opts.chain !== undefined)
-          assertChain2(opts.chain);
-        const list = assertBatchList2(wallets2, "wallets");
-        return callJson("GET", `/v1/market/token/${encodeURIComponent(cleanAddress)}/wallet-pnl${buildSearch2({
-          chain: opts.chain,
-          wallets: list
-        })}`);
-      }
-    },
-    lab: {
-      ledgerExport(params = {}) {
-        if (params.chain !== undefined)
-          assertChain2(params.chain);
-        if (params.pattern !== undefined && !isHaccSignalPattern2(params.pattern)) {
-          throw new HaccValidationError2("INVALID_PATTERN", `pattern must be one of: ${HACC_SIGNAL_PATTERNS2.join(", ")}.`);
-        }
-        assertRangeNumber2(params.days, 1, HACC_EXPORT_MAX_DAYS2, "INVALID_DAYS", "days", true);
-        assertRangeNumber2(params.limit, 1, HACC_LEDGER_EXPORT_LIMIT_MAX2, "INVALID_LIMIT", "limit", true);
-        assertRangeNumber2(params.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
-        return callJson("GET", `/v1/strategy-lab/ledger-export${buildSearch2({
-          days: params.days,
-          limit: params.limit,
-          after_at: params.after_at,
-          after_key: params.after_key,
-          chain: params.chain,
-          source_kind: params.source_kind,
-          pattern: params.pattern,
-          min_score_1h: params.min_score_1h
-        })}`);
-      },
-      async alphaExport(params = {}) {
-        const format = params.format ?? "ndjson";
-        if (!isHaccAlphaExportFormat2(format)) {
-          throw new HaccValidationError2("INVALID_FORMAT", `format must be one of: ${HACC_ALPHA_EXPORT_FORMATS2.join(", ")}.`);
-        }
-        if (params.chain !== undefined)
-          assertChain2(params.chain);
-        if (params.pattern !== undefined && !isHaccSignalPattern2(params.pattern)) {
-          throw new HaccValidationError2("INVALID_PATTERN", `pattern must be one of: ${HACC_SIGNAL_PATTERNS2.join(", ")}.`);
-        }
-        assertRangeNumber2(params.days, 1, HACC_EXPORT_MAX_DAYS2, "INVALID_DAYS", "days", true);
-        assertRangeNumber2(params.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
-        assertRangeNumber2(params.after_id, 1, Number.MAX_SAFE_INTEGER, "INVALID_AFTER_ID", "after_id", true);
-        assertRangeNumber2(params.limit, 1, HACC_ALPHA_EXPORT_LIMIT_MAX2, "INVALID_LIMIT", "limit", true);
-        const response = await fetchWithX402("GET", `/v1/strategy-lab/alpha-export${buildSearch2({
-          days: params.days,
-          from: params.from,
-          to: params.to,
-          format,
-          chain: params.chain,
-          source_kind: params.source_kind,
-          pattern: params.pattern,
-          min_score_1h: params.min_score_1h,
-          after_id: params.after_id,
-          limit: params.limit
-        })}`, {
-          accept: format === "parquet" ? "application/vnd.apache.parquet, application/octet-stream" : "application/x-ndjson, application/json",
-          timeoutMs: callMs
-        });
-        if (!response.ok) {
-          const received = await response.json().catch(() => {
-            return;
-          });
-          const code = isRecord5(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
-          const message = isRecord5(received) && typeof received.error === "string" ? received.error : `hacc GET /v1/strategy-lab/alpha-export failed (${response.status}).`;
-          throw new HaccApiError2(message, response.status, code, received, "GET /v1/strategy-lab/alpha-export");
-        }
-        const contentType = response.headers.get("content-type") ?? (format === "parquet" ? "application/octet-stream" : "application/x-ndjson");
-        return {
-          status: response.status,
-          format,
-          contentType,
-          async bytes() {
-            return new Uint8Array(await response.arrayBuffer());
-          },
-          async text() {
-            return await response.text();
-          },
-          lines() {
-            if (format !== "ndjson") {
-              throw new HaccValidationError2("NOT_NDJSON", "alphaExport().lines() is only available when format is ndjson.");
-            }
-            if (!response.body) {
-              return async function* empty() {
-                const raw2 = await response.text();
-                for (const line of raw2.split(/\r?\n/)) {
-                  const trimmed = line.trim();
-                  if (!trimmed)
-                    continue;
-                  const parsed = JSON.parse(trimmed);
-                  if (isRecord5(parsed))
-                    yield parsed;
-                }
-              }();
-            }
-            return parseNdjsonStream2(response.body);
-          }
-        };
-      },
-      async* alphaExportLines(params = {}) {
-        const res = await this.alphaExport({ ...params, format: "ndjson" });
-        for await (const row2 of res.lines()) {
-          yield row2;
-        }
-      },
-      async launchMarksExport(params = {}) {
-        assertRangeNumber2(params.limit, 1, HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX2, "INVALID_LIMIT", "limit", true);
-        if (params.after_at === undefined !== (params.after_mint === undefined)) {
-          throw new HaccValidationError2("INVALID_CURSOR", "after_at and after_mint go together.");
-        }
-        const path = `/v1/strategy-lab/launch-marks-export${buildSearch2({
-          since: params.since,
-          until: params.until,
-          limit: params.limit,
-          after_at: params.after_at,
-          after_mint: params.after_mint
-        })}`;
-        const route = routeOf2("GET", path);
-        const response = await fetchWithX402("GET", path, {
-          accept: "application/x-ndjson, application/json",
-          timeoutMs: callMs
-        });
-        if (!response.ok) {
-          const received = await response.json().catch(() => {
-            return;
-          });
-          const code = isRecord5(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
-          const message = isRecord5(received) && typeof received.error === "string" ? received.error : `hacc ${route} failed (${response.status}).`;
-          throw new HaccApiError2(message, response.status, code, received, route);
-        }
-        const rows = [];
-        for (const line of (await response.text()).split(/\r?\n/)) {
-          const trimmed = line.trim();
-          if (!trimmed)
-            continue;
-          let parsed;
-          try {
-            parsed = JSON.parse(trimmed);
-          } catch {
-            throw new HaccApiError2(`hacc ${route} sent a malformed NDJSON row.`, 200, "BAD_RESPONSE", trimmed, route);
-          }
-          if (isRecord5(parsed))
-            rows.push(parsed);
-        }
-        const header = (name2) => response.headers.get(`x-launch-marks-export-${name2}`);
-        const nextAt = header("next-after-at");
-        const nextMint = header("next-after-mint");
-        return {
-          schema_version: header("schema-version"),
-          row_count: rows.length,
-          truncated: header("truncated") === "true",
-          ...nextAt && nextMint ? { next_after_at: nextAt, next_after_mint: nextMint } : {},
-          rows
-        };
-      }
-    }
-  };
-}
-
-// src/commands/intel.ts
 init_human_output();
 init_render();
 
@@ -100655,14 +101192,6 @@ function parseStrictInt(value, min, max) {
     return null;
   const n = Number(value);
   return Number.isSafeInteger(n) && n >= min && n <= max ? n : null;
-}
-function parseStrictFloat(value, min, max) {
-  if (value === undefined)
-    return;
-  if (value.trim() === "")
-    return null;
-  const n = Number(value);
-  return Number.isFinite(n) && n >= min && n <= max ? n : null;
 }
 
 // src/commands/intel.ts
@@ -100769,7 +101298,7 @@ async function intelDevTrades(args, ctx) {
 ${DEV_TRADES_USAGE}`);
   const [mint] = parsed.positionals;
   const chain2 = parsed.values["--chain"];
-  const limit = parseStrictInt(parsed.values["--limit"], 1, 200);
+  const limit = haccFlag("intel dev-trades --limit", parsed.values["--limit"]);
   if (parsed.positionals.length !== 1 || !mint?.trim() || chain2 !== undefined && !isHaccChain2(chain2) || limit === null)
     return usage4(ctx, DEV_TRADES_USAGE);
   const hacc = await resolveHaccClient(ctx);
@@ -100875,8 +101404,8 @@ async function intelClusters(args, ctx) {
     return usage4(ctx, `${parsed.error}
 ${CLUSTERS_USAGE}`);
   const chain2 = parsed.values["--chain"];
-  const minSize = parseStrictInt(parsed.values["--min-size"], 1, 1000);
-  const limit = parseStrictInt(parsed.values["--limit"], 1, 200);
+  const minSize = haccFlag("intel clusters --min-size", parsed.values["--min-size"]);
+  const limit = haccFlag("intel clusters --limit", parsed.values["--limit"]);
   if (parsed.positionals.length > 0 || chain2 !== undefined && !isHaccChain2(chain2) || minSize === null || limit === null)
     return usage4(ctx, CLUSTERS_USAGE);
   const hacc = await resolveHaccClient(ctx);
@@ -100916,9 +101445,9 @@ async function intelLeaderboard(args, ctx) {
     return usage4(ctx, `${parsed.error}
 ${LEADERBOARD_USAGE}`);
   const chain2 = parsed.values["--chain"];
-  const days = parseStrictInt(parsed.values["--days"], 1, 90);
+  const days = haccFlag("intel leaderboard --days", parsed.values["--days"]);
   const sort = parsed.values["--sort"];
-  const limit = parseStrictInt(parsed.values["--limit"], 1, 200);
+  const limit = haccFlag("intel leaderboard --limit", parsed.values["--limit"]);
   if (parsed.positionals.length > 0 || chain2 !== undefined && !isHaccChain2(chain2) || days === null || days !== undefined && !isHaccLeaderboardWindow2(days) || sort !== undefined && !isHaccLeaderboardSort2(sort) || limit === null)
     return usage4(ctx, LEADERBOARD_USAGE);
   const hacc = await resolveHaccClient(ctx);
@@ -100994,7 +101523,7 @@ ${TOKEN_PNL_USAGE}`);
   }
 }
 async function regimeHistory(ctx, chain2, values) {
-  const limit = parseStrictInt(values["--limit"], 1, HACC_REGIME_HISTORY_LIMIT_MAX2);
+  const limit = haccFlag("intel regime --history --limit", values["--limit"]);
   if (limit === null)
     return usage4(ctx, REGIME_USAGE);
   const hacc = await resolveHaccClient(ctx);
@@ -101090,8 +101619,8 @@ async function intelMetaClusters(args, ctx) {
 ${META_CLUSTERS_USAGE}`);
   const chain2 = parsed.values["--chain"];
   const window = parsed.values["--window"];
-  const minSize = parseStrictInt(parsed.values["--min-size"], 2, 50);
-  const limit = parseStrictInt(parsed.values["--limit"], 1, 100);
+  const minSize = haccFlag("intel meta-clusters --min-size", parsed.values["--min-size"]);
+  const limit = haccFlag("intel meta-clusters --limit", parsed.values["--limit"]);
   if (parsed.positionals.length > 0 || chain2 !== undefined && !isHaccChain2(chain2) || window !== undefined && !isHaccMetaClusterWindow2(window) || minSize === null || limit === null)
     return usage4(ctx, META_CLUSTERS_USAGE);
   const hacc = await resolveHaccClient(ctx);
@@ -101139,8 +101668,8 @@ async function intelHoodEquities(args, ctx) {
   if ("error" in parsed)
     return usage4(ctx, `${parsed.error}
 ${HOOD_EQUITIES_USAGE}`);
-  const hours = parseStrictInt(parsed.values["--hours"], 1, 168);
-  const limit = parseStrictInt(parsed.values["--limit"], 1, 100);
+  const hours = haccFlag("intel hood-equities --hours", parsed.values["--hours"]);
+  const limit = haccFlag("intel hood-equities --limit", parsed.values["--limit"]);
   if (parsed.positionals.length > 0 || hours === null || limit === null)
     return usage4(ctx, HOOD_EQUITIES_USAGE);
   const hacc = await resolveHaccClient(ctx);
@@ -101188,8 +101717,8 @@ async function intelHoodFlows(args, ctx) {
 ${HOOD_FLOWS_USAGE}`);
   const excludeFlag = parsed.booleans.has("--exclude-payer-burst");
   const includeFlag = parsed.booleans.has("--include-payer-burst");
-  const hours = parseStrictInt(parsed.values["--hours"], 1, 168);
-  const limit = parseStrictInt(parsed.values["--limit"], 1, 200);
+  const hours = haccFlag("intel hood-flows --hours", parsed.values["--hours"]);
+  const limit = haccFlag("intel hood-flows --limit", parsed.values["--limit"]);
   if (parsed.positionals.length > 0 || excludeFlag && includeFlag || hours === null || limit === null)
     return usage4(ctx, HOOD_FLOWS_USAGE);
   const hacc = await resolveHaccClient(ctx);
@@ -101231,9 +101760,9 @@ async function intelHoodVenues(args, ctx) {
   if ("error" in parsed)
     return usage4(ctx, `${parsed.error}
 ${HOOD_VENUES_USAGE}`);
-  const hours = parseStrictInt(parsed.values["--hours"], 1, 720);
+  const hours = haccFlag("intel hood-venues --hours", parsed.values["--hours"]);
   const venue = parsed.values["--venue"];
-  const limit = parseStrictInt(parsed.values["--limit"], 1, 200);
+  const limit = haccFlag("intel hood-venues --limit", parsed.values["--limit"]);
   if (parsed.positionals.length > 0 || hours === null || venue !== undefined && !isHaccHoodVenue2(venue) || limit === null)
     return usage4(ctx, HOOD_VENUES_USAGE);
   const hacc = await resolveHaccClient(ctx);
@@ -101274,10 +101803,10 @@ async function intelHoodPayerBursts(args, ctx) {
     return usage4(ctx, `${parsed.error}
 ${HOOD_PAYER_BURSTS_USAGE}`);
   const state = parsed.values["--state"];
-  const days = parseStrictInt(parsed.values["--days"], 1, 90);
+  const days = haccFlag("intel hood-payer-bursts --days", parsed.values["--days"]);
   const fromDay = parsed.values["--from-day"];
   const toDay = parsed.values["--to-day"];
-  const limit = parseStrictInt(parsed.values["--limit"], 1, 200);
+  const limit = haccFlag("intel hood-payer-bursts --limit", parsed.values["--limit"]);
   const dayRe = /^\d{4}-\d{2}-\d{2}$/;
   if (parsed.positionals.length > 0 || state !== undefined && !isHaccPayerBurstState2(state) || days === null || fromDay !== undefined && !dayRe.test(fromDay) || toDay !== undefined && !dayRe.test(toDay) || limit === null)
     return usage4(ctx, HOOD_PAYER_BURSTS_USAGE);
@@ -101323,9 +101852,9 @@ async function intelLaunchMarks(args, ctx) {
     return usage4(ctx, `${parsed.error}
 ${LAUNCH_MARKS_USAGE}`);
   const [mint] = parsed.positionals;
-  const offsetS = parseStrictInt(parsed.values["--offset-s"], 1, 3600);
+  const offsetS = haccFlag("intel launch-marks --offset-s", parsed.values["--offset-s"]);
   const coverage = parsed.values["--coverage"];
-  const limit = parseStrictInt(parsed.values["--limit"], 1, 200);
+  const limit = haccFlag("intel launch-marks --limit", parsed.values["--limit"]);
   if (parsed.positionals.length > 1 || mint !== undefined && !mint.trim() || offsetS === null || offsetS !== undefined && !isHaccLaunchMarkOffset2(offsetS) || coverage !== undefined && coverage !== "full" && coverage !== "partial" || limit === null)
     return usage4(ctx, LAUNCH_MARKS_USAGE);
   const hacc = await resolveHaccClient(ctx);
@@ -102507,11 +103036,11 @@ async function tokenHistory(args, ctx) {
   const limit = values["--limit"];
   if (limit !== undefined && (!/^[1-9]\d?$/.test(limit) || Number(limit) > 50))
     return usage5("--limit is a whole number from 1 to 50.");
-  const query2 = new URLSearchParams({
+  const query3 = new URLSearchParams({
     ...limit !== undefined ? { limit } : {},
     ...values["--cursor"] !== undefined ? { cursor: values["--cursor"] } : {}
   });
-  const result2 = await read(ctx, pagePath(chain2, address2, `/sections/${section2}/history${query2.size ? `?${query2}` : ""}`));
+  const result2 = await read(ctx, pagePath(chain2, address2, `/sections/${section2}/history${query3.size ? `?${query3}` : ""}`));
   if (!result2.ok)
     return writeApiFailure(ctx, result2, "none");
   const data = dataOf(result2);
@@ -102699,11 +103228,11 @@ async function tokenComments(args, ctx) {
   const limit = values["--limit"];
   if (limit !== undefined && (!/^[1-9]\d?$/.test(limit) || Number(limit) > 50))
     return usage5("--limit is a whole number from 1 to 50.");
-  const query2 = new URLSearchParams({
+  const query3 = new URLSearchParams({
     ...limit !== undefined ? { limit } : {},
     ...values["--cursor"] !== undefined ? { cursor: values["--cursor"] } : {}
   });
-  const result2 = await read(ctx, pagePath(chain2, address2, `/comments${query2.size ? `?${query2}` : ""}`));
+  const result2 = await read(ctx, pagePath(chain2, address2, `/comments${query3.size ? `?${query3}` : ""}`));
   if (!result2.ok)
     return writeApiFailure(ctx, result2, "none");
   const data = dataOf(result2);
@@ -103266,112 +103795,6 @@ init_client();
 init_deps();
 import { writeFile as writeFileBytes } from "node:fs/promises";
 init_human_output();
-
-// src/lab.ts
-var LAB_DEFAULT_URL2 = "https://api.hacc.fun";
-var LAB_PATH2 = "/v1/strategy-lab";
-var LAB_CALL_TIMEOUT_MS2 = 1e4;
-var LAB_REPLAY_INTERVAL_MS2 = 5000;
-var LAB_REPLAY_TIMEOUT_MS2 = 660000;
-function record5(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-function transportRefusal2(code, message) {
-  return { ok: false, refusal: { status: 0, code, message } };
-}
-function query2(values) {
-  const search = new URLSearchParams;
-  for (const [key, value] of Object.entries(values))
-    if (value !== undefined)
-      search.set(key, String(value));
-  return search.size ? `?${search}` : "";
-}
-function createLabClient2(options) {
-  const base2 = new URL(options.apiUrl ?? LAB_DEFAULT_URL2);
-  if (base2.protocol !== "https:" || base2.username || base2.password || base2.search || base2.hash) {
-    throw new Error("The lab needs an HTTPS CANDLE_HACC_URL without credentials, query or fragment.");
-  }
-  const root = base2.toString().replace(/\/+$/, "");
-  const doFetch = options.fetch ?? globalThis.fetch;
-  const callMs = options.callTimeoutMs ?? LAB_CALL_TIMEOUT_MS2;
-  const now = options.now ?? Date.now;
-  const sleep = options.sleep ?? ((ms) => new Promise((resolve4) => setTimeout(resolve4, ms)));
-  async function call2(method, path, valid = () => true, body, timeoutMs = callMs) {
-    const route = `${method} ${LAB_PATH2}${path.split("?")[0]}`;
-    const timedOutMessage = `hacc ${route} timed out after ${Number((timeoutMs / 1000).toFixed(3))} s.`;
-    const controller = new AbortController;
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, timeoutMs);
-    try {
-      const response = await doFetch(`${root}${LAB_PATH2}${path}`, {
-        method,
-        redirect: "error",
-        signal: controller.signal,
-        headers: {
-          authorization: `Bearer ${options.apiKey}`,
-          accept: "application/json",
-          ...body !== undefined ? { "content-type": "application/json" } : {}
-        },
-        ...body !== undefined ? { body: JSON.stringify(body) } : {}
-      });
-      const received = await response.json().catch(() => {
-        return;
-      });
-      if (timedOut)
-        return transportRefusal2("TIMEOUT", timedOutMessage);
-      if (!response.ok) {
-        return {
-          ok: false,
-          refusal: {
-            status: response.status,
-            code: record5(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`,
-            message: record5(received) && typeof received.error === "string" ? received.error : `hacc ${route} failed (${response.status}).`,
-            body: received
-          }
-        };
-      }
-      if (!record5(received) || !valid(received)) {
-        return transportRefusal2("BAD_RESPONSE", "The lab returned an unreadable response.");
-      }
-      return { ok: true, status: response.status, body: received };
-    } catch {
-      return transportRefusal2(timedOut ? "TIMEOUT" : "NETWORK_ERROR", timedOut ? timedOutMessage : `Could not reach hacc for ${route}.`);
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-  const jobPath2 = (id) => `/replay/${encodeURIComponent(String(id))}`;
-  const validId = (id) => typeof id === "string" && id.length > 0 || typeof id === "number" && Number.isSafeInteger(id) && id > 0;
-  const validJob = (body) => validId(body.job_id) && typeof body.status === "string";
-  return {
-    status: () => call2("GET", "/status", (b) => typeof b.plan === "string" && typeof b.allowed === "boolean" && record5(b.replays)),
-    replay: (body) => call2("POST", "/replay", (b) => validId(b.job_id), body),
-    replayGet: (id) => call2("GET", jobPath2(id), validJob),
-    replayCancel: (id) => call2("POST", `${jobPath2(id)}/cancel`),
-    runners: (q = {}) => call2("GET", `/runners${query2(q)}`),
-    edges: (q = {}) => call2("GET", `/edges${query2(q)}`),
-    async waitForReplay(id, wait = {}) {
-      const intervalMs = wait.intervalMs ?? LAB_REPLAY_INTERVAL_MS2;
-      const timeoutMs = wait.timeoutMs ?? LAB_REPLAY_TIMEOUT_MS2;
-      if (!Number.isFinite(intervalMs) || intervalMs <= 0 || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-        throw new Error("Replay polling interval and timeout must be positive finite numbers.");
-      }
-      const deadline = now() + timeoutMs;
-      while (now() < deadline) {
-        const answer2 = await call2("GET", jobPath2(id), validJob, undefined, Math.min(callMs, deadline - now()));
-        if (!answer2.ok || !["pending", "running"].includes(answer2.body.status))
-          return answer2;
-        await sleep(Math.min(intervalMs, Math.max(0, deadline - now())));
-      }
-      return transportRefusal2("REPLAY_TIMEOUT", `Replay ${id} is still pending or running. Read it with candle lab replay get ${id}.`);
-    }
-  };
-}
-
-// src/commands/lab.ts
 init_presentation();
 init_render();
 var PRODUCTION_KEY_MESSAGE = "The lab needs a production agent key. Create one with `candle keys create`.";
@@ -103492,11 +103915,9 @@ async function labStatus(args, ctx) {
     ], "Lab status");
   return 0;
 }
-function numberFlag(value, min, max, integer2 = false) {
-  if (value === undefined)
-    return;
-  const n = value.trim() === "" ? Number.NaN : Number(value);
-  if (!Number.isFinite(n) || n < min || n > max || integer2 && !Number.isInteger(n))
+function numberFlag(key, value) {
+  const n = haccFlag(key, value);
+  if (n === null)
     throw new Error("Invalid number");
   return n;
 }
@@ -103553,16 +103974,21 @@ ${REPLAY_USAGE}`);
   let slippage;
   let assetIds;
   try {
-    fee = numberFlag(v["--fee-bps"], 0, 1000, true);
-    slippage = numberFlag(v["--slippage-bps"], 0, 1000, true);
+    fee = numberFlag("lab replay --fee-bps", v["--fee-bps"]);
+    slippage = numberFlag("lab replay --slippage-bps", v["--slippage-bps"]);
     if (v["--asset-ids"] !== undefined) {
       const ids = v["--asset-ids"].split(",");
-      if (!ids.length || ids.length > 50)
+      if (!ids.length || ids.length > HACC_REPLAY_ASSET_IDS_MAX)
         throw new Error("Invalid asset ids");
-      assetIds = ids.map((id) => numberFlag(id, 1, Number.MAX_SAFE_INTEGER, true));
+      assetIds = ids.map((id) => {
+        const n = /^\d+$/.test(id) ? Number(id) : Number.NaN;
+        if (!Number.isSafeInteger(n) || n < 1)
+          throw new Error("Invalid asset id");
+        return n;
+      });
     }
   } catch {
-    return usage5(ctx, `Costs must be integers from 0 to 1000 bps; asset ids must be 1–50 positive integers.
+    return usage5(ctx, `Costs must be integers from 0 to ${HACC_COST_BPS_MAX} bps; asset ids must be 1 to ${HACC_REPLAY_ASSET_IDS_MAX} positive integers.
 ${REPLAY_USAGE}`);
   }
   let definition;
@@ -103610,11 +104036,11 @@ async function report(args, ctx, kind) {
   let q;
   try {
     q = kind === "runners" ? {
-      hours: numberFlag(parsed.values["--hours"], 1, 48, true),
-      min_wallets: numberFlag(parsed.values["--min-wallets"], 1, 50, true)
+      hours: numberFlag("lab runners --hours", parsed.values["--hours"]),
+      min_wallets: numberFlag("lab runners --min-wallets", parsed.values["--min-wallets"])
     } : {
-      days: numberFlag(parsed.values["--days"], 1, 30, true),
-      min_n: numberFlag(parsed.values["--min-n"], 1, 1000, true)
+      days: numberFlag("lab edges --days", parsed.values["--days"]),
+      min_n: numberFlag("lab edges --min-n", parsed.values["--min-n"])
     };
   } catch {
     return usage5(ctx, help2);
@@ -103659,7 +104085,7 @@ var labEdges = (args, ctx) => report(args, ctx, "edges");
 var EXPORT_USAGE = `Usage: candle lab export [--days 1-${HACC_EXPORT_MAX_DAYS2}] [--chain ${HACC_CHAINS2.join("|")}] ` + `[--pattern ${HACC_SIGNAL_PATTERNS2.join("|")}] [--source-kind <kind>] [--min-score <0-1>] ` + `[--format ${HACC_ALPHA_EXPORT_FORMATS2.join("|")}] [--alpha|--ledger] [--limit 1-${HACC_LEDGER_EXPORT_LIMIT_MAX2}, alpha 1-${HACC_ALPHA_EXPORT_LIMIT_MAX2}] ` + `[--after-at <iso>] [--after-key <key>] [--out <path>]
 ` + `       candle lab export --launch-marks [--since <iso>] [--until <iso>] [--limit 1-${HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX2}] ` + "[--after-at <iso> --after-mint <mint>] [--out <path>]";
 async function launchMarksExport(ctx, v) {
-  const limit = parseStrictInt(v["--limit"], 1, HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX2);
+  const limit = haccFlag("lab export --launch-marks --limit", v["--limit"]);
   if (limit === null || v["--after-at"] === undefined !== (v["--after-mint"] === undefined))
     return usage5(ctx, EXPORT_USAGE);
   const hacc = await resolveHaccClient(ctx);
@@ -103747,17 +104173,16 @@ ${EXPORT_USAGE}`);
   if (marksOnly.length)
     return usage5(ctx, `${marksOnly.join(", ")} go with --launch-marks.
 ${EXPORT_USAGE}`);
-  const days = parseStrictInt(v["--days"], 1, HACC_EXPORT_MAX_DAYS2);
+  const format = v["--format"];
+  const useAlpha = alphaFlag || !ledgerFlag && format !== undefined;
+  const mode = useAlpha ? "--alpha" : "--ledger";
+  const days = haccFlag(`lab export ${mode} --days`, v["--days"]);
   const chain2 = v["--chain"];
   const pattern = v["--pattern"];
-  const minScore = parseStrictFloat(v["--min-score"], 0, 1);
-  const format = v["--format"];
-  const limit = parseStrictInt(v["--limit"], 1, HACC_LEDGER_EXPORT_LIMIT_MAX2);
+  const minScore = haccFlag(`lab export ${mode} --min-score`, v["--min-score"]);
+  const limit = haccFlag(`lab export ${mode} --limit`, v["--limit"]);
   const outPath = v["--out"];
   if (parsed.positionals.length > 0 || days === null || chain2 !== undefined && !isHaccChain2(chain2) || pattern !== undefined && !isHaccSignalPattern2(pattern) || minScore === null || format !== undefined && !isHaccAlphaExportFormat2(format) || limit === null)
-    return usage5(ctx, EXPORT_USAGE);
-  const useAlpha = alphaFlag || !ledgerFlag && format !== undefined;
-  if (useAlpha && limit !== undefined && limit > HACC_ALPHA_EXPORT_LIMIT_MAX2)
     return usage5(ctx, EXPORT_USAGE);
   if (!useAlpha && format !== undefined) {
     return usage5(ctx, `--format is only supported with --alpha exports.
@@ -106565,15 +106990,15 @@ function mcpActsAsIdentity(args) {
   return !args.includes("--read-only");
 }
 async function mcpCommandForHost(deps) {
-  const real = await deps.realpath(deps.execPath).catch(() => deps.execPath);
-  const method = detectInstall(deps.execPath, real);
+  const real2 = await deps.realpath(deps.execPath).catch(() => deps.execPath);
+  const method = detectInstall(deps.execPath, real2);
   if (method === "script")
     return { command: deps.execPath, prefixArgs: [deps.argv1] };
   if (method === "homebrew") {
-    const opt = real.replace(/\/Cellar\/candle\/[^/]+\/bin\/candle$/, "/opt/candle/bin/candle");
+    const opt = real2.replace(/\/Cellar\/candle\/[^/]+\/bin\/candle$/, "/opt/candle/bin/candle");
     return { command: opt, prefixArgs: [] };
   }
-  return { command: real, prefixArgs: [] };
+  return { command: real2, prefixArgs: [] };
 }
 async function mcpClientConfig(args, deps) {
   const { command, prefixArgs } = await mcpCommandForHost(deps);
@@ -107900,8 +108325,8 @@ function checkActionIntent2(action, opts) {
       if (leg.a !== target.asset || leg.b !== target.isBuy || decimal5(leg.s) !== decimal5(target.size))
         return "trigger side, asset or size does not match the position Hyperliquid shows";
       const mark = decimal5(target.markPx) ?? 0n;
-      const above = triggerPx > mark;
-      const ok = p.leg === "tp" === !target.isBuy ? above : triggerPx < mark;
+      const above2 = triggerPx > mark;
+      const ok = p.leg === "tp" === !target.isBuy ? above2 : triggerPx < mark;
       if (mark <= 0n || !ok)
         return "the trigger is already crossed or on the wrong side of the mark";
     }
@@ -112812,7 +113237,7 @@ async function read2(ctx, argv, command) {
   if (command === "market" && parsed.booleans.has("--agents"))
     return marketAgents(ctx, parsed.positionals[0] ?? "");
   const values = parsed.values;
-  const number2 = (flag) => values[flag] === undefined ? undefined : Number(values[flag]);
+  const number3 = (flag) => values[flag] === undefined ? undefined : Number(values[flag]);
   try {
     const key = await resolveApiKey(ctx.deps, ctx.profile);
     const reader = new PerpsMarketReader2({
@@ -112826,12 +113251,12 @@ async function read2(ctx, argv, command) {
     const coin = parsed.positionals[0] ?? "";
     const result2 = command === "markets" ? await reader.markets({
       sort: values["--sort"],
-      limit: number2("--limit"),
+      limit: number3("--limit"),
       all: parsed.booleans.has("--all"),
       dex: values["--dex"]
-    }) : command === "market" ? await reader.market(coin) : command === "book" ? await reader.book(coin, { depth: number2("--depth"), sigFigs: number2("--sig-figs") }) : await reader.candles(coin, {
+    }) : command === "market" ? await reader.market(coin) : command === "book" ? await reader.book(coin, { depth: number3("--depth"), sigFigs: number3("--sig-figs") }) : await reader.candles(coin, {
       interval: values["--interval"],
-      count: number2("--count"),
+      count: number3("--count"),
       end: values["--end"]
     });
     if (ctx.json) {
@@ -113372,7 +113797,7 @@ function parseSendAssetAmount(value, form) {
     return null;
   return BigInt(whole) * 1000000n + BigInt(frac.padEnd(6, "0"));
 }
-function isObject4(value) {
+function isObject5(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function exactKeys3(value, keys) {
@@ -113383,15 +113808,15 @@ function sameEvm(a, b) {
   return typeof a === "string" && EVM_ADDRESS_RE5.test(a) && a.toLowerCase() === b.toLowerCase();
 }
 function typesMatch(types4, expected) {
-  if (!isObject4(types4) || !exactKeys3(types4, Object.keys(expected)))
+  if (!isObject5(types4) || !exactKeys3(types4, Object.keys(expected)))
     return false;
   return Object.entries(expected).every(([key, want]) => {
     const fields2 = types4[key];
-    return Array.isArray(fields2) && fields2.length === want.length && fields2.every((field, i) => isObject4(field) && exactKeys3(field, ["name", "type"]) && field.name === want[i]?.name && field.type === want[i]?.type);
+    return Array.isArray(fields2) && fields2.length === want.length && fields2.every((field, i) => isObject5(field) && exactKeys3(field, ["name", "type"]) && field.name === want[i]?.name && field.type === want[i]?.type);
   });
 }
 function domainMatches(domain, expected) {
-  return isObject4(domain) && exactKeys3(domain, ["name", "version", "chainId", "verifyingContract"]) && domain.name === expected.name && domain.version === expected.version && domain.chainId === expected.chainId && typeof domain.verifyingContract === "string" && domain.verifyingContract.toLowerCase() === ZERO;
+  return isObject5(domain) && exactKeys3(domain, ["name", "version", "chainId", "verifyingContract"]) && domain.name === expected.name && domain.version === expected.version && domain.chainId === expected.chainId && typeof domain.verifyingContract === "string" && domain.verifyingContract.toLowerCase() === ZERO;
 }
 function verifyWithdrawMapping(build, expect) {
   const refuse3 = (reason) => ({ ok: false, reason });
@@ -113410,14 +113835,14 @@ function verifyWithdrawMapping(build, expect) {
   if (parseWithdrawAmount(build.amountUsdc) !== expect.amountMicros)
     return refuse3("the build is for another amount");
   const typed = build.typedData;
-  if (!isObject4(typed) || typed.primary_type !== "NonceMapping")
+  if (!isObject5(typed) || typed.primary_type !== "NonceMapping")
     return refuse3("the typed data is not a NonceMapping");
   if (!domainMatches(typed.domain, { name: "RelayNonceMapping", version: "2", chainId: 1 }))
     return refuse3("the NonceMapping domain is not Relay's");
   if (!typesMatch(typed.types, RELAY_NONCE_MAPPING_TYPES))
     return refuse3("the NonceMapping type list differs");
   const message = typed.message;
-  if (!isObject4(message) || !exactKeys3(message, ["chainId", "wallet", "depositor", "id", "nonce"]))
+  if (!isObject5(message) || !exactKeys3(message, ["chainId", "wallet", "depositor", "id", "nonce"]))
     return refuse3("the NonceMapping message has other fields");
   if (message.chainId !== "hyperliquid")
     return refuse3("the NonceMapping names another chain");
@@ -113439,14 +113864,14 @@ function verifyWithdrawSendAsset(authorization, expect) {
   if (pins === null)
     return refuse3("no withdrawal pins are set");
   const typed = authorization.typedData;
-  if (!isObject4(typed) || typed.primary_type !== "HyperliquidTransaction:SendAsset")
+  if (!isObject5(typed) || typed.primary_type !== "HyperliquidTransaction:SendAsset")
     return refuse3("the typed data is not a SendAsset");
   if (!domainMatches(typed.domain, { name: "HyperliquidSignTransaction", version: "1", chainId: 42161 }))
     return refuse3("the SendAsset domain is not Hyperliquid's user-signed domain");
   if (!typesMatch(typed.types, HYPERLIQUID_SEND_ASSET_TYPES))
     return refuse3("the SendAsset type list differs");
   const m = typed.message;
-  if (!isObject4(m) || !exactKeys3(m, SEND_ASSET_KEYS))
+  if (!isObject5(m) || !exactKeys3(m, SEND_ASSET_KEYS))
     return refuse3("the SendAsset message has other fields");
   if (m.hyperliquidChain !== "Mainnet")
     return refuse3("the SendAsset is not on Mainnet");
@@ -113465,7 +113890,7 @@ function verifyWithdrawSendAsset(authorization, expect) {
   if (typeof m.destination !== "string" || !pins.depositories.includes(m.destination.toLowerCase()))
     return refuse3("the SendAsset destination is not a Relay depository on the allow-list");
   const action = authorization.action;
-  if (!isObject4(action) || !exactKeys3(action, ["type", "signatureChainId", ...SEND_ASSET_KEYS]))
+  if (!isObject5(action) || !exactKeys3(action, ["type", "signatureChainId", ...SEND_ASSET_KEYS]))
     return refuse3("the action has other fields");
   if (action.type !== "sendAsset" || action.signatureChainId !== "0xa4b1")
     return refuse3("the action is not a sendAsset");
@@ -113798,6 +114223,115 @@ async function relaySignature(ctx, key, wallet3, typedData) {
   return relay2.signature;
 }
 
+// src/commands/pit.ts
+init_args();
+init_human_output();
+init_render();
+var PIT_USAGE = {
+  attributes: "Usage: candle pit attributes",
+  wallet: `Usage: candle pit wallet <address> [--chain ${HACC_CHAINS2.join("|")}] [--at <iso date or date-time>]`
+};
+function usage14(ctx, message) {
+  writeUsageFailure(ctx.deps, message, ctx.json);
+  return 2;
+}
+function historyFields(history2) {
+  const snapshots = haccObject(history2.snapshots);
+  return [
+    ["Daily cuts", `${haccCell(snapshots.first_cut)} to ${haccCell(snapshots.last_cut)}`],
+    ["Rebuilt cuts", haccCell(snapshots.rebuilt_cuts)],
+    ["Watch level from", haccCell(history2.watch_level_history_from)],
+    ["Group history from", haccCell(history2.group_history_from)]
+  ];
+}
+async function pitAttributes(args, ctx) {
+  const parsed = parseArgs(args, {});
+  if ("error" in parsed)
+    return usage14(ctx, `${parsed.error}
+${PIT_USAGE.attributes}`);
+  if (parsed.positionals.length)
+    return usage14(ctx, PIT_USAGE.attributes);
+  const hacc = await resolveHaccClient(ctx);
+  if (!hacc)
+    return 1;
+  let body;
+  try {
+    body = await hacc.pit.attributes();
+  } catch (err) {
+    return handleHaccFailure(ctx, err);
+  }
+  if (ctx.json) {
+    ctx.deps.stdout.write(`${JSON.stringify(body)}
+`);
+    return 0;
+  }
+  const attributes = Array.isArray(body.attributes) ? body.attributes.map(haccObject) : [];
+  writeTable(ctx.deps, "stdout", ["Name", "Type", "Unit", "Window", "Resolution", "Quantile", "Description"], attributes.map((a) => [
+    haccCell(a.name),
+    haccCell(a.type),
+    haccCell(a.unit),
+    a.window_days == null ? "-" : `${haccCell(a.window_days)}d`,
+    haccCell(a.resolution),
+    haccCell(a.quantile),
+    haccCell(a.description)
+  ]), Array.from({ length: 7 }, () => ({})));
+  const slices = haccObject(body.slices);
+  writeHeading(ctx.deps, "stdout", "Quantile slices");
+  writeFields(ctx.deps, "stdout", [
+    ["Attributes", Array.isArray(slices.attributes) ? slices.attributes.map(haccCell).join(", ") : "-"],
+    ["Quantiles", Array.isArray(slices.quantiles) ? slices.quantiles.map(haccCell).join(", ") : "-"],
+    ["Min population", haccCell(slices.min_population)]
+  ]);
+  writeHeading(ctx.deps, "stdout", "History");
+  writeFields(ctx.deps, "stdout", historyFields(haccObject(body.history)));
+  return 0;
+}
+async function pitWallet(args, ctx) {
+  const parsed = parseArgs(args, { valueFlags: ["--chain", "--at"] });
+  if ("error" in parsed)
+    return usage14(ctx, `${parsed.error}
+${PIT_USAGE.wallet}`);
+  const [address3] = parsed.positionals;
+  const chain2 = parsed.values["--chain"];
+  const at3 = parsed.values["--at"];
+  if (parsed.positionals.length !== 1 || !address3?.trim() || chain2 !== undefined && !isHaccChain2(chain2))
+    return usage14(ctx, PIT_USAGE.wallet);
+  const hacc = await resolveHaccClient(ctx);
+  if (!hacc)
+    return 1;
+  let body;
+  try {
+    body = await hacc.pit.wallet(address3, {
+      ...chain2 !== undefined ? { chain: chain2 } : {},
+      ...at3 !== undefined ? { at: at3 } : {}
+    });
+  } catch (err) {
+    return handleHaccFailure(ctx, err);
+  }
+  if (ctx.json) {
+    ctx.deps.stdout.write(`${JSON.stringify(body)}
+`);
+    return 0;
+  }
+  const snapshot = haccObject(body.snapshot);
+  const slices = Array.isArray(body.slices) ? body.slices.map(haccCell) : [];
+  writeFields(ctx.deps, "stdout", [
+    ["Address", haccCell(body.address)],
+    ["Chain", haccCell(body.chain)],
+    ["Wallet id", haccCell(body.wallet_id)],
+    ["As of", haccCell(body.as_of)],
+    [
+      "Daily cut",
+      body.snapshot == null ? "none at or before this moment" : `${haccCell(snapshot.as_of)} (${haccCell(snapshot.basis)})`
+    ],
+    ["Slices", slices.length ? slices.join(", ") : "none"]
+  ], "Wallet as of a moment");
+  const attributes = haccObject(body.attributes);
+  writeHeading(ctx.deps, "stdout", "Attributes");
+  writeFields(ctx.deps, "stdout", Object.entries(attributes).map(([name2, value]) => [name2, haccCell(value)]));
+  return 0;
+}
+
 // src/commands/plan.ts
 init_args();
 init_client();
@@ -113827,7 +114361,7 @@ class X402DecodeError extends Error {
   }
 }
 var BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
-var isObject5 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+var isObject6 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 var isString = (value) => typeof value === "string";
 function encodeHeader(value) {
   return Buffer.from(JSON.stringify(value), "utf8").toString("base64");
@@ -113842,12 +114376,12 @@ function decodeHeader(value) {
   } catch {
     throw new X402DecodeError("not JSON");
   }
-  if (!isObject5(parsed))
+  if (!isObject6(parsed))
     throw new X402DecodeError("not a JSON object");
   return parsed;
 }
 function parseRequirements(value) {
-  if (!isObject5(value))
+  if (!isObject6(value))
     throw new X402DecodeError("requirements are not an object");
   const { scheme, network: network2, amount, asset, payTo, maxTimeoutSeconds, extra } = value;
   if (!isString(scheme) || !isString(network2) || !isString(amount) || !isString(asset) || !isString(payTo)) {
@@ -113856,7 +114390,7 @@ function parseRequirements(value) {
   if (typeof maxTimeoutSeconds !== "number" || !Number.isInteger(maxTimeoutSeconds)) {
     throw new X402DecodeError("maxTimeoutSeconds is not an integer");
   }
-  if (extra !== undefined && !isObject5(extra))
+  if (extra !== undefined && !isObject6(extra))
     throw new X402DecodeError("extra is not an object");
   return { scheme, network: network2, amount, asset, payTo, maxTimeoutSeconds, ...extra ? { extra } : {} };
 }
@@ -113865,7 +114399,7 @@ function decodePaymentRequired(header) {
   if (object6.x402Version !== X402_VERSION)
     throw new X402DecodeError("x402Version is not 2");
   const resource = object6.resource;
-  if (!isObject5(resource) || !isString(resource.url))
+  if (!isObject6(resource) || !isString(resource.url))
     throw new X402DecodeError("resource is missing");
   if (!Array.isArray(object6.accepts))
     throw new X402DecodeError("accepts is not an array");
@@ -113880,7 +114414,7 @@ function decodePaymentRequired(header) {
       ...isString(resource.mimeType) ? { mimeType: resource.mimeType } : {}
     },
     accepts: object6.accepts.map(parseRequirements),
-    ...isObject5(object6.extensions) ? { extensions: object6.extensions } : {}
+    ...isObject6(object6.extensions) ? { extensions: object6.extensions } : {}
   };
 }
 function paymentRequiredOf(headers2) {
@@ -113932,11 +114466,11 @@ function signupSignerRef(spkiSha256) {
 function planStatePath(paths) {
   return paths.log.replace(/\.jsonl$/, ".plan.json");
 }
-var isObject6 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+var isObject7 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 var str = (value) => typeof value === "string" ? value : undefined;
 var plan = (value) => value === "pro" || value === "max" ? value : undefined;
 function parsePending(value) {
-  if (!isObject6(value) || !isObject6(value.body))
+  if (!isObject7(value) || !isObject7(value.body))
     return;
   const p = plan(value.plan);
   const { id, path, paymentHeader, amountRaw, payer, startedAt } = value;
@@ -113965,7 +114499,7 @@ function parsePending(value) {
   };
 }
 function parseSigner(value) {
-  if (!isObject6(value))
+  if (!isObject7(value))
     return;
   const { spkiSha256, publicKeyDer, fingerprint, payer, createdAt } = value;
   if (typeof spkiSha256 !== "string" || !/^[0-9a-f]{64}$/.test(spkiSha256) || typeof publicKeyDer !== "string" || typeof fingerprint !== "string" || typeof payer !== "string" || typeof createdAt !== "string") {
@@ -113982,7 +114516,7 @@ function parsePlanState(text4) {
   } catch {
     return { autoRenew: false };
   }
-  if (!isObject6(raw2))
+  if (!isObject7(raw2))
     return { autoRenew: false };
   const ceiling = str(raw2.renewCeilingRaw);
   const pending = parsePending(raw2.pending);
@@ -114429,14 +114963,14 @@ init_client();
 // src/x402/siwx.ts
 init_esm();
 var SIWX_EXTENSION = "sign-in-with-x";
-var isObject7 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+var isObject8 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 function spendChallengeOf(extensions, apiHost, network2) {
   const extension = extensions?.[SIWX_EXTENSION];
-  if (!isObject7(extension) || !isObject7(extension.info))
+  if (!isObject8(extension) || !isObject8(extension.info))
     return null;
   const info3 = extension.info;
   const chains = Array.isArray(extension.supportedChains) ? extension.supportedChains : [];
-  const chain2 = chains.find((c) => isObject7(c) && c.chainId === network2 && c.type === "ed25519");
+  const chain2 = chains.find((c) => isObject8(c) && c.chainId === network2 && c.type === "ed25519");
   if (!chain2)
     return null;
   const { domain, uri, version, nonce, issuedAt, expirationTime } = info3;
@@ -114896,9 +115430,9 @@ function isSolanaAddress2(value) {
     return false;
   }
 }
-var isObject8 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+var isObject9 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 function quotedPlanOf(raw2) {
-  const plan2 = isObject8(raw2) && isObject8(raw2.plan) ? raw2.plan : null;
+  const plan2 = isObject9(raw2) && isObject9(raw2.plan) ? raw2.plan : null;
   if (!plan2)
     return null;
   const n = (v) => typeof v === "string" && /^[0-9]{1,20}$/.test(v) ? BigInt(v) : null;
@@ -114910,14 +115444,14 @@ function quotedPlanOf(raw2) {
   return { listRaw, creditRaw, dueRaw, signup: plan2.signup === true };
 }
 function receiptOf(body) {
-  if (!isObject8(body) || body.status !== "fulfilled" || typeof body.account !== "string")
+  if (!isObject9(body) || body.status !== "fulfilled" || typeof body.account !== "string")
     return null;
   if (body.plan !== "pro" && body.plan !== "max")
     return null;
   const paid = typeof body.amountPaidUsdMicros === "string" && /^[0-9]{1,20}$/.test(body.amountPaidUsdMicros);
-  const s = isObject8(body.signup) ? body.signup : null;
-  const signer = s && isObject8(s.signer) ? s.signer : null;
-  const wallets2 = s && isObject8(s.wallets) ? s.wallets : null;
+  const s = isObject9(body.signup) ? body.signup : null;
+  const signer = s && isObject9(s.signer) ? s.signer : null;
+  const wallets2 = s && isObject9(s.wallets) ? s.wallets : null;
   const signup = s && typeof s.keyPrefix === "string" && signer && typeof signer.fingerprint === "string" && typeof signer.signerQuorumId === "string" && wallets2 && typeof wallets2.solana === "string" && typeof wallets2.evm === "string" ? {
     keyPrefix: s.keyPrefix,
     fingerprint: signer.fingerprint,
@@ -115335,7 +115869,7 @@ async function runPlanPayment(ctx, run2) {
         return 1;
       }
     }
-    const termsUrl = isObject8(quote.raw) && isObject8(quote.raw.terms) && typeof quote.raw.terms.url === "string" ? quote.raw.terms.url : CANDLE_TERMS_URL;
+    const termsUrl = isObject9(quote.raw) && isObject9(quote.raw.terms) && typeof quote.raw.terms.url === "string" ? quote.raw.terms.url : CANDLE_TERMS_URL;
     writeFields(deps, json || run2.mode === "auto" ? "stderr" : "stdout", [
       ["Plan", `Candle ${planName(run2.plan)}, 30 days${renew ? " (renewal)" : ""}${isSignup ? ", new account" : ""}`],
       ...quoted && quoted.creditRaw > 0n ? [
@@ -115470,7 +116004,7 @@ async function serverPlan(ctx, apiKey) {
     env: ctx.deps.env,
     fetch: ctx.deps.fetch
   });
-  if (!result2.ok || !isObject8(result2.body))
+  if (!result2.ok || !isObject9(result2.body))
     return null;
   const tier = typeof result2.body.tier === "string" ? result2.body.tier : null;
   const expires = result2.body.maxTierExpiresAt;
@@ -115570,9 +116104,9 @@ async function planStatus(args, ctx) {
     if (!payments.ok && payments.status === 404) {
       paymentNote = "x402 payment history is not available yet on this Candle server; any payment shown is this machine's record.";
     }
-    if (payments.ok && isObject8(payments.body) && Array.isArray(payments.body.payments)) {
-      const found = payments.body.payments.find((p) => isObject8(p) && p.kind === PLAN_SPEND_KIND);
-      lastServer = isObject8(found) ? found : null;
+    if (payments.ok && isObject9(payments.body) && Array.isArray(payments.body.payments)) {
+      const found = payments.body.payments.find((p) => isObject9(p) && p.kind === PLAN_SPEND_KIND);
+      lastServer = isObject9(found) ? found : null;
     }
   }
   const local = foldSpendLog(await readSpendLog(paths)).filter((e) => e.kind === PLAN_SPEND_KIND).sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt))[0];
@@ -116000,20 +116534,20 @@ async function writeSecretNames(deps, profile, names) {
   else
     await deps.updateProfile(profile, { secretNames: sorted });
 }
-function usage14(ctx, line) {
+function usage15(ctx, line) {
   writeScreenUsageFailure(ctx.deps, line, ctx.json);
   return 2;
 }
 async function secretsSet(args, ctx) {
   const parsed = parseArgs(args, {});
   if ("error" in parsed)
-    return usage14(ctx, parsed.error);
+    return usage15(ctx, parsed.error);
   const [raw2, extra] = parsed.positionals;
   if (!raw2 || extra !== undefined)
-    return usage14(ctx, "Usage: candle secrets set <name>");
+    return usage15(ctx, "Usage: candle secrets set <name>");
   const name2 = canonicalSecretName(raw2);
   if (name2 === undefined) {
-    return usage14(ctx, `A secret name is letters, digits and underscores, starting with a letter: ${raw2}`);
+    return usage15(ctx, `A secret name is letters, digits and underscores, starting with a letter: ${raw2}`);
   }
   if (!ctx.deps.isTTY.stdin || !ctx.deps.isTTY.stdout) {
     writeScreenLocalFailure(ctx.deps, {
@@ -116025,7 +116559,7 @@ async function secretsSet(args, ctx) {
   }
   const value = await ctx.deps.promptSecret(`Value for ${name2} (input hidden): `);
   if (value.length === 0)
-    return usage14(ctx, "An empty value was typed; nothing was stored.");
+    return usage15(ctx, "An empty value was typed; nothing was stored.");
   try {
     await ctx.deps.secretsStore.set(secretRef(ctx.profile, name2), value);
   } catch (error) {
@@ -116049,9 +116583,9 @@ async function secretsSet(args, ctx) {
 async function secretsList(args, ctx) {
   const parsed = parseArgs(args, {});
   if ("error" in parsed)
-    return usage14(ctx, parsed.error);
+    return usage15(ctx, parsed.error);
   if (parsed.positionals.length > 0)
-    return usage14(ctx, `Unexpected argument: ${parsed.positionals[0]}`);
+    return usage15(ctx, `Unexpected argument: ${parsed.positionals[0]}`);
   const names = await storedSecretNames(ctx.deps, ctx.profile);
   if (ctx.json) {
     ctx.deps.stdout.write(`${JSON.stringify({ ok: true, names, backend: ctx.deps.backend })}
@@ -116069,13 +116603,13 @@ candle secrets set <name>`);
 async function secretsRemove(args, ctx) {
   const parsed = parseArgs(args, {});
   if ("error" in parsed)
-    return usage14(ctx, parsed.error);
+    return usage15(ctx, parsed.error);
   const [raw2, extra] = parsed.positionals;
   if (!raw2 || extra !== undefined)
-    return usage14(ctx, "Usage: candle secrets remove <name>");
+    return usage15(ctx, "Usage: candle secrets remove <name>");
   const name2 = canonicalSecretName(raw2);
   if (name2 === undefined) {
-    return usage14(ctx, `A secret name is letters, digits and underscores, starting with a letter: ${raw2}`);
+    return usage15(ctx, `A secret name is letters, digits and underscores, starting with a letter: ${raw2}`);
   }
   await ctx.deps.secretsStore.delete(secretRef(ctx.profile, name2));
   const names = await storedSecretNames(ctx.deps, ctx.profile);
@@ -117872,7 +118406,7 @@ async function preflight(args, ctx) {
 ${USAGE18}`, ctx.json);
     return 2;
   }
-  const usd2 = parseStrictFloat(parsed.values["--usd"], Number.MIN_VALUE, 1000000000000);
+  const usd2 = haccFlag("preflight --usd", parsed.values["--usd"]);
   if (usd2 === null) {
     writeUsageFailure(ctx.deps, `--usd must be a positive number.
 ${USAGE18}`, ctx.json);
@@ -118648,20 +119182,20 @@ function requestAddressChain2(address3, chain2) {
 
 // src/commands/scan.ts
 init_usd();
-var usage15 = () => `Usage: candle scan <contract address> [--chain ${listChains2({ enabledOnly: true }).map((c) => c.slug).join("|")}] [--json]`;
+var usage16 = () => `Usage: candle scan <contract address> [--chain ${listChains2({ enabledOnly: true }).map((c) => c.slug).join("|")}] [--json]`;
 var OTHER_CHAIN = "Candle trades Solana and Hood today; that is not a Solana or Hood contract address.";
 function chainOfAddress(address3, chain2) {
   return requestAddressChain2(address3, chain2);
 }
-var isObject9 = (value) => value !== null && typeof value === "object";
+var isObject10 = (value) => value !== null && typeof value === "object";
 function readCard(body) {
-  if (!isObject9(body) || body.success !== true || !isObject9(body.card))
+  if (!isObject10(body) || body.success !== true || !isObject10(body.card))
     return null;
   const card2 = body.card;
   const blocks = ["identity", "market", "forensics", "events", "hacc", "sameName", "sources", "links"];
   if (typeof card2.mint !== "string" || typeof card2.chain !== "string" || !getChain2(card2.chain))
     return null;
-  if (!blocks.every((block2) => isObject9(card2[block2])))
+  if (!blocks.every((block2) => isObject10(card2[block2])))
     return null;
   return card2;
 }
@@ -118742,7 +119276,7 @@ async function scan(args, ctx) {
   }
   const named = parsed.values["--chain"];
   if (parsed.positionals.length !== 1) {
-    writeUsageFailure(ctx.deps, usage15(), ctx.json);
+    writeUsageFailure(ctx.deps, usage16(), ctx.json);
     return 2;
   }
   const address3 = parsed.positionals[0].trim();
@@ -118751,12 +119285,12 @@ async function scan(args, ctx) {
     chain2 = chainOfAddress(address3, named);
   } catch (error) {
     writeUsageFailure(ctx.deps, `${error instanceof Error ? error.message : String(error)}
-${usage15()}`, ctx.json);
+${usage16()}`, ctx.json);
     return 2;
   }
   if (chain2 === null) {
     writeUsageFailure(ctx.deps, `${OTHER_CHAIN}
-${usage15()}`, ctx.json);
+${usage16()}`, ctx.json);
     return 2;
   }
   const result2 = await apiRequest(`/api/v1/tokens/${chain2}/${encodeURIComponent(address3)}/card`, {
@@ -119367,122 +119901,6 @@ init_args();
 init_deps();
 init_human_output();
 init_render();
-
-// src/signal-records.ts
-var SIGNAL_RECORDS_DEFAULT_URL2 = "https://api.hacc.fun";
-var SIGNAL_RECORDS_TIMEOUT_MS2 = 1e4;
-var MEASURE2 = "Measured record, not a forecast.";
-var RECORD_SOURCES2 = ["pattern", "quant_call", "holder_band", "launch_read"];
-var RECORDS_LIMIT_MAX2 = 100;
-var SOURCE_ID_MAX2 = 128;
-function isObject10(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-function withMeasure2(body) {
-  return { ...isObject10(body) ? body : {}, measure: MEASURE2 };
-}
-function isScorecardDate2(value) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value))
-    return false;
-  const parsed = new Date(`${value}T00:00:00Z`);
-  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
-}
-function isRecordSource2(value) {
-  return typeof value === "string" && RECORD_SOURCES2.includes(value);
-}
-function localRefusal2(code, message) {
-  return { ok: false, refusal: { status: 0, code, message, body: withMeasure2({ error: message, code }) } };
-}
-function createSignalRecordsClient2(options) {
-  const base2 = new URL(options.apiUrl ?? SIGNAL_RECORDS_DEFAULT_URL2);
-  if (base2.protocol !== "https:" || base2.username || base2.password || base2.search || base2.hash) {
-    throw new Error("Signal records need an HTTPS CANDLE_HACC_URL without credentials, query or fragment.");
-  }
-  const root = base2.toString().replace(/\/+$/, "");
-  const doFetch = options.fetch ?? globalThis.fetch;
-  const timeoutMs = options.timeoutMs ?? SIGNAL_RECORDS_TIMEOUT_MS2;
-  async function get(path) {
-    const controller = new AbortController;
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, timeoutMs);
-    try {
-      const response = await doFetch(`${root}${path}`, {
-        method: "GET",
-        redirect: "error",
-        signal: controller.signal,
-        headers: { authorization: `Bearer ${options.apiKey}`, accept: "application/json" }
-      });
-      const received = await response.json().catch(() => {
-        return;
-      });
-      if (timedOut)
-        return localRefusal2("TIMEOUT", "The signal records request timed out.");
-      if (!response.ok) {
-        const message = isObject10(received) && typeof received.error === "string" ? received.error : `Signal records request failed (${response.status}).`;
-        const code = isObject10(received) && typeof received.code === "string" ? received.code : response.status === 404 ? "NOT_FOUND" : `HTTP_${response.status}`;
-        return {
-          ok: false,
-          refusal: {
-            status: response.status,
-            code,
-            message,
-            body: withMeasure2(isObject10(received) ? received : { error: message })
-          }
-        };
-      }
-      if (!isObject10(received))
-        return localRefusal2("BAD_RESPONSE", "hacc returned an unreadable response.");
-      return { ok: true, status: response.status, body: withMeasure2(received) };
-    } catch {
-      return timedOut ? localRefusal2("TIMEOUT", "The signal records request timed out.") : localRefusal2("NETWORK_ERROR", "Could not reach hacc.");
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-  return {
-    scorecard(date2) {
-      if (date2 !== undefined && !isScorecardDate2(date2)) {
-        return Promise.resolve(localRefusal2("INVALID_DATE", "date must be YYYY-MM-DD."));
-      }
-      return get(date2 === undefined ? "/v1/public/scorecard" : `/v1/public/scorecard/${date2}`);
-    },
-    records(query3 = {}) {
-      const search = new URLSearchParams;
-      if (query3.source !== undefined) {
-        if (!isRecordSource2(query3.source)) {
-          return Promise.resolve(localRefusal2("INVALID_SOURCE", `source must be one of ${RECORD_SOURCES2.join(", ")}.`));
-        }
-        search.set("source", query3.source);
-      }
-      if (query3.before !== undefined) {
-        if (!Number.isSafeInteger(query3.before) || query3.before < 1) {
-          return Promise.resolve(localRefusal2("INVALID_BEFORE", "before must be a positive integer."));
-        }
-        search.set("before", String(query3.before));
-      }
-      if (query3.limit !== undefined) {
-        if (!Number.isInteger(query3.limit) || query3.limit < 1 || query3.limit > RECORDS_LIMIT_MAX2) {
-          return Promise.resolve(localRefusal2("INVALID_LIMIT", `limit must be an integer from 1 to ${RECORDS_LIMIT_MAX2}.`));
-        }
-        search.set("limit", String(query3.limit));
-      }
-      return get(`/v1/public/signal-records${search.size ? `?${search}` : ""}`);
-    },
-    record(source2, sourceId) {
-      if (!isRecordSource2(source2)) {
-        return Promise.resolve(localRefusal2("INVALID_SOURCE", `source must be one of ${RECORD_SOURCES2.join(", ")}.`));
-      }
-      if (typeof sourceId !== "string" || sourceId.length < 1 || sourceId.length > SOURCE_ID_MAX2) {
-        return Promise.resolve(localRefusal2("INVALID_SOURCE_ID", `source_id must be 1 to ${SOURCE_ID_MAX2} characters.`));
-      }
-      return get(`/v1/public/signal-records/${source2}/${encodeURIComponent(sourceId)}`);
-    }
-  };
-}
-// src/commands/signals.ts
 var PRODUCTION_KEY_MESSAGE2 = "Signal records need a production agent key. Create one with `candle keys create`.";
 var SCORECARD_USAGE = "Usage: candle signals scorecard [--pattern <p>] [--wallet-group <g>] [--age-band <b>] [--mcap-band <b>] " + `[--chain ${HACC_CHAINS2.join("|")}] [--horizon ${HACC_SCORECARD_HORIZONS2.join("|")}] [--entry ${HACC_SCORECARD_ENTRIES2.join("|")}] ` + `[--status ${HACC_SCORECARD_STATUSES2.join("|")}] [--measure ${HACC_SCORECARD_MEASURES2.join("|")}] ` + `[--limit 1-${HACC_SCORECARD_LIMIT_MAX2}] [--offset n]
        candle signals scorecard --daily [--date YYYY-MM-DD]`;
@@ -119509,7 +119927,7 @@ function measureLine(ctx, stream) {
 ${MEASURE2}
 `);
 }
-function usage16(ctx, message) {
+function usage17(ctx, message) {
   if (ctx.json)
     ctx.deps.stdout.write(`${JSON.stringify({ ok: false, code: "USAGE", message, measure: MEASURE2 })}
 `);
@@ -119622,10 +120040,10 @@ function scorecardTable(ctx, cells, bands) {
 }
 async function signalsCube(parsed, ctx) {
   const v = parsed.values;
-  const limit = parseStrictInt(v["--limit"], 1, HACC_SCORECARD_LIMIT_MAX2);
-  const offset = parseStrictInt(v["--offset"], 0, Number.MAX_SAFE_INTEGER);
+  const limit = haccFlag("signals scorecard --limit", v["--limit"]);
+  const offset = haccFlag("signals scorecard --offset", v["--offset"]);
   if (limit === null || offset === null || v["--chain"] !== undefined && !isHaccChain2(v["--chain"]) || v["--horizon"] !== undefined && !isHaccScorecardHorizon(v["--horizon"]) || v["--entry"] !== undefined && !isHaccScorecardEntry(v["--entry"]) || v["--status"] !== undefined && !isHaccScorecardStatus(v["--status"]) || v["--measure"] !== undefined && !isHaccScorecardMeasure(v["--measure"]))
-    return usage16(ctx, SCORECARD_USAGE);
+    return usage17(ctx, SCORECARD_USAGE);
   const params = {};
   for (const [flag, key] of Object.entries(CUBE_FLAGS))
     if (v[flag] !== undefined)
@@ -119687,20 +120105,20 @@ async function signalsScorecard(args, ctx) {
     booleanFlags: ["--daily"]
   });
   if ("error" in parsed)
-    return usage16(ctx, `${parsed.error}
+    return usage17(ctx, `${parsed.error}
 ${SCORECARD_USAGE}`);
   if (parsed.positionals.length)
-    return usage16(ctx, SCORECARD_USAGE);
+    return usage17(ctx, SCORECARD_USAGE);
   const date2 = parsed.values["--date"];
   const daily = parsed.booleans.has("--daily") || date2 !== undefined;
   const cubeFlags = ["--limit", "--offset", ...Object.keys(CUBE_FLAGS)].filter((f) => parsed.values[f] !== undefined);
   if (daily && cubeFlags.length)
-    return usage16(ctx, `--daily takes only --date.
+    return usage17(ctx, `--daily takes only --date.
 ${SCORECARD_USAGE}`);
   if (!daily)
     return signalsCube(parsed, ctx);
   if (date2 !== undefined && !isScorecardDate2(date2))
-    return usage16(ctx, SCORECARD_USAGE);
+    return usage17(ctx, SCORECARD_USAGE);
   const hacc = await client(ctx);
   if (!hacc)
     return 1;
@@ -119769,25 +120187,17 @@ ${SCORECARD_USAGE}`);
     ]);
   });
 }
-function integerFlag(value, min, max) {
-  if (value === undefined)
-    return;
-  if (!/^\d+$/.test(value))
-    return null;
-  const n = Number(value);
-  return Number.isSafeInteger(n) && n >= min && n <= max ? n : null;
-}
 async function signalsRecords(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--source", "--before", "--limit"] });
   if ("error" in parsed)
-    return usage16(ctx, `${parsed.error}
+    return usage17(ctx, `${parsed.error}
 ${RECORDS_USAGE}`);
   const v = parsed.values;
   const source2 = v["--source"];
-  const before = integerFlag(v["--before"], 1, Number.MAX_SAFE_INTEGER);
-  const limit = integerFlag(v["--limit"], 1, RECORDS_LIMIT_MAX2);
+  const before = haccFlag("signals records --before", v["--before"]);
+  const limit = haccFlag("signals records --limit", v["--limit"]);
   if (parsed.positionals.length || source2 !== undefined && !isRecordSource2(source2) || before === null || limit === null)
-    return usage16(ctx, RECORDS_USAGE);
+    return usage17(ctx, RECORDS_USAGE);
   const hacc = await client(ctx);
   if (!hacc)
     return 1;
@@ -119852,11 +120262,11 @@ Next page: candle signals records --before ${body.next_before}${source2 ? ` --so
 async function signalsRecord(args, ctx) {
   const parsed = parseArgs(args, {});
   if ("error" in parsed)
-    return usage16(ctx, `${parsed.error}
+    return usage17(ctx, `${parsed.error}
 ${RECORD_USAGE}`);
   const [source2, sourceId] = parsed.positionals;
   if (parsed.positionals.length !== 2 || !isRecordSource2(source2) || !sourceId || sourceId.length > 128)
-    return usage16(ctx, RECORD_USAGE);
+    return usage17(ctx, RECORD_USAGE);
   const hacc = await client(ctx);
   if (!hacc)
     return 1;
@@ -119949,9 +120359,9 @@ ${LIST_USAGE2}`);
   const v = parsed.values;
   const chain2 = v["--chain"];
   const pattern = v["--pattern"];
-  const minScore = parseStrictFloat(v["--min-score"], 0, 1);
+  const minScore = haccFlag("signals list --min-score", v["--min-score"]);
   const excludeFlags = parseExcludeFlagsFlag(v["--exclude-flags"]);
-  const limit = parseStrictInt(v["--limit"], 1, HACC_SIGNALS_LIMIT_MAX2);
+  const limit = haccFlag("signals list --limit", v["--limit"]);
   const rankBy = v["--rank-by"];
   const groupBy = v["--group-by"] ?? (rankBy !== undefined ? "token" : undefined);
   if (parsed.positionals.length > 0 || chain2 !== undefined && !isHaccChain2(chain2) || pattern !== undefined && !isHaccSignalPattern2(pattern) || minScore === null || excludeFlags === null || limit === null || groupBy !== undefined && groupBy !== "token" || rankBy !== undefined && rankBy !== "wallets_effective")
@@ -120038,7 +120448,7 @@ ${RISK_USAGE2}`);
   const pattern = v["--pattern"];
   const severity = v["--severity"];
   const excludeFlags = parseExcludeFlagsFlag(v["--exclude-flags"]);
-  const limit = parseStrictInt(v["--limit"], 1, HACC_SIGNALS_LIMIT_MAX2);
+  const limit = haccFlag("signals risk --limit", v["--limit"]);
   if (parsed.positionals.length > 0 || chain2 !== undefined && !isHaccChain2(chain2) || pattern !== undefined && !isHaccRiskPattern2(pattern) || severity !== undefined && !isHaccRiskSeverity2(severity) || excludeFlags === null || limit === null)
     return streamUsage(ctx, RISK_USAGE2);
   const hacc = await resolveHaccClient(ctx);
@@ -120101,9 +120511,9 @@ ${SCORES_USAGE}`);
   const v = parsed.values;
   const chain2 = v["--chain"];
   const pattern = v["--pattern"];
-  const minScore = parseStrictFloat(v["--min-score"], 0, 1);
-  const signalId = parseStrictInt(v["--signal-id"], 1, Number.MAX_SAFE_INTEGER);
-  const limit = parseStrictInt(v["--limit"], 1, HACC_SIGNALS_LIMIT_MAX2);
+  const minScore = haccFlag("signals scores --min-score", v["--min-score"]);
+  const signalId = haccFlag("signals scores --signal-id", v["--signal-id"]);
+  const limit = haccFlag("signals scores --limit", v["--limit"]);
   if (parsed.positionals.length > 0 || chain2 !== undefined && !isHaccChain2(chain2) || pattern !== undefined && !isHaccSignalPattern2(pattern) || minScore === null || signalId === null || limit === null)
     return streamUsage(ctx, SCORES_USAGE);
   const hacc = await resolveHaccClient(ctx);
@@ -120167,7 +120577,7 @@ ${TRADE_CALLS_USAGE}`);
   const chain2 = v["--chain"];
   const status = v["--status"];
   const side = v["--side"];
-  const limit = parseStrictInt(v["--limit"], 1, HACC_SIGNALS_LIMIT_MAX2);
+  const limit = haccFlag("signals trade-calls --limit", v["--limit"]);
   if (parsed.positionals.length > 0 || chain2 !== undefined && !isHaccChain2(chain2) || status !== undefined && !isHaccTradeSignalStatus2(status) || side !== undefined && !isHaccTradeSignalSide2(side) || limit === null)
     return streamUsage(ctx, TRADE_CALLS_USAGE);
   const hacc = await resolveHaccClient(ctx);
@@ -120268,9 +120678,9 @@ ${STREAM_USAGE}`);
   const v = parsed.values;
   const chain2 = v["--chain"];
   const patterns = parseStreamPatternsFlag(v["--pattern"]);
-  const minScore = parseStrictFloat(v["--min-score"], 0, 1);
+  const minScore = haccFlag("signals stream --min-score", v["--min-score"]);
   const excludeFlags = parseExcludeFlagsFlag(v["--exclude-flags"]);
-  const maxEvents = parseStrictInt(v["--max-events"], 1, Number.MAX_SAFE_INTEGER);
+  const maxEvents = haccFlag("signals stream --max-events", v["--max-events"]);
   const transport = v["--transport"];
   if (parsed.positionals.length > 0 || chain2 !== undefined && !isHaccChain2(chain2) || patterns === null || minScore === null || excludeFlags === null || maxEvents === null || transport !== undefined && transport !== "sse" && transport !== "ws")
     return streamUsage(ctx, STREAM_USAGE);
@@ -120394,7 +120804,8 @@ var SLICES_USAGE = {
 };
 var GROUPS_LIST_USAGE = `Usage: candle groups list [--q <text>] [--sort ${HACC_GROUP_SORTS2.join("|")}] [--limit 1-${HACC_GROUPS_LIMIT_MAX2}] [--offset n]`;
 var GROUPS_GET_USAGE = "Usage: candle groups get <id>";
-function usage17(ctx, message) {
+var GROUPS_MINE_USAGE = "Usage: candle groups mine";
+function usage18(ctx, message) {
   writeUsageFailure(ctx.deps, message, ctx.json);
   return 2;
 }
@@ -120450,32 +120861,32 @@ async function slicesCreate(args, ctx) {
     pathFlags: ["--wallets-file"]
   });
   if ("error" in parsed)
-    return usage17(ctx, `${parsed.error}
+    return usage18(ctx, `${parsed.error}
 ${SLICES_USAGE.create}`);
   const v = parsed.values;
   const name2 = v["--name"]?.trim();
   const chain2 = v["--chain"];
   const sources2 = ["--wallets", "--wallets-file", "--where"].filter((f) => v[f] !== undefined);
-  if (parsed.positionals.length || !name2 || name2.length > 80 || !chain2 || !isHaccChain2(chain2) || sources2.length !== 1)
-    return usage17(ctx, SLICES_USAGE.create);
+  if (parsed.positionals.length || !name2 || name2.length > HACC_NAME_MAX2 || !chain2 || !isHaccChain2(chain2) || sources2.length !== 1)
+    return usage18(ctx, SLICES_USAGE.create);
   let wallets2;
   let where;
   if (v["--where"] !== undefined) {
     where = jsonFlag(v["--where"]);
     if (!Array.isArray(where))
-      return usage17(ctx, `--where takes a JSON predicate such as '[">=","win_rate_lb_30d",0.6]'.`);
+      return usage18(ctx, `--where takes a JSON predicate such as '[">=","win_rate_lb_30d",0.6]'.`);
   } else {
     let raw2 = v["--wallets"] ?? "";
     if (v["--wallets-file"] !== undefined) {
       try {
         raw2 = await ctx.deps.readFile(v["--wallets-file"]);
       } catch {
-        return usage17(ctx, "--wallets-file must name a readable file of addresses, one per line or comma separated.");
+        return usage18(ctx, "--wallets-file must name a readable file of addresses, one per line or comma separated.");
       }
     }
     wallets2 = [...new Set(parseCsvList(raw2.replace(/\s+/g, ",")))];
     if (!wallets2.length || wallets2.length > HACC_SLICE_WALLET_CAP2)
-      return usage17(ctx, `A wallet slice holds 1 to ${HACC_SLICE_WALLET_CAP2} addresses.
+      return usage18(ctx, `A wallet slice holds 1 to ${HACC_SLICE_WALLET_CAP2} addresses.
 ${SLICES_USAGE.create}`);
   }
   const hacc = await resolveHaccClient(ctx);
@@ -120503,7 +120914,7 @@ ${SLICES_USAGE.create}`);
 async function slicesList(args, ctx) {
   const parsed = parseArgs(args, {});
   if ("error" in parsed || parsed.positionals.length)
-    return usage17(ctx, SLICES_USAGE.list);
+    return usage18(ctx, SLICES_USAGE.list);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
     return 1;
@@ -120537,12 +120948,12 @@ async function slicesList(args, ctx) {
 async function slicesGet(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--at"] });
   if ("error" in parsed)
-    return usage17(ctx, `${parsed.error}
+    return usage18(ctx, `${parsed.error}
 ${SLICES_USAGE.get}`);
   const id = sliceId(parsed.positionals);
   const at3 = parsed.values["--at"];
   if (id === undefined || at3 !== undefined && !ISO.test(at3))
-    return usage17(ctx, SLICES_USAGE.get);
+    return usage18(ctx, SLICES_USAGE.get);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
     return 1;
@@ -120570,12 +120981,12 @@ ${SLICES_USAGE.get}`);
 async function slicesCoverage(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--from", "--to"] });
   if ("error" in parsed)
-    return usage17(ctx, `${parsed.error}
+    return usage18(ctx, `${parsed.error}
 ${SLICES_USAGE.coverage}`);
   const id = sliceId(parsed.positionals);
   const { "--from": from, "--to": to } = parsed.values;
   if (id === undefined || from !== undefined && !ISO.test(from) || to !== undefined && !ISO.test(to))
-    return usage17(ctx, SLICES_USAGE.coverage);
+    return usage18(ctx, SLICES_USAGE.coverage);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
     return 1;
@@ -120594,11 +121005,11 @@ ${SLICES_USAGE.coverage}`);
 async function slicesScore(args, ctx) {
   const parsed = parseArgs(args, {});
   if ("error" in parsed)
-    return usage17(ctx, `${parsed.error}
+    return usage18(ctx, `${parsed.error}
 ${SLICES_USAGE.score}`);
   const id = sliceId(parsed.positionals);
   if (id === undefined)
-    return usage17(ctx, SLICES_USAGE.score);
+    return usage18(ctx, SLICES_USAGE.score);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
     return 1;
@@ -120654,30 +121065,30 @@ async function slicesBacktest(args, ctx) {
     booleanFlags: ["--no-wait"]
   });
   if ("error" in parsed)
-    return usage17(ctx, `${parsed.error}
+    return usage18(ctx, `${parsed.error}
 ${SLICES_USAGE.backtest}`);
   const v = parsed.values;
   const id = sliceId(parsed.positionals);
   const from = v["--from"];
   const to = v["--to"];
   if (id === undefined || !from || !to || !ISO.test(from) || !ISO.test(to) || !(Date.parse(to) > Date.parse(from)))
-    return usage17(ctx, SLICES_USAGE.backtest);
-  const takeProfit = parseStrictFloat(v["--take-profit-pct"], Number.MIN_VALUE, 1e6);
-  const stopLoss = parseStrictFloat(v["--stop-loss-pct"], Number.MIN_VALUE, 100);
-  const maxHold = parseStrictFloat(v["--max-hold-hours"], Number.MIN_VALUE, 24 * 365);
-  const fee = parseStrictInt(v["--fee-bps"], 0, 1000);
-  const slippage2 = parseStrictInt(v["--slippage-bps"], 0, 1000);
+    return usage18(ctx, SLICES_USAGE.backtest);
+  const takeProfit = haccFlag("slices backtest --take-profit-pct", v["--take-profit-pct"]);
+  const stopLoss = haccFlag("slices backtest --stop-loss-pct", v["--stop-loss-pct"]);
+  const maxHold = haccFlag("slices backtest --max-hold-hours", v["--max-hold-hours"]);
+  const fee = haccFlag("slices backtest --fee-bps", v["--fee-bps"]);
+  const slippage2 = haccFlag("slices backtest --slippage-bps", v["--slippage-bps"]);
   const exitJson = jsonFlag(v["--exit"]);
   const entry2 = jsonFlag(v["--entry"]);
   const exitFlags = [takeProfit, stopLoss, maxHold].some((n) => n !== undefined);
   if (takeProfit === null || stopLoss === null || maxHold === null || fee === null || slippage2 === null)
-    return usage17(ctx, SLICES_USAGE.backtest);
+    return usage18(ctx, SLICES_USAGE.backtest);
   if (exitFlags === (v["--exit"] !== undefined))
-    return usage17(ctx, `Give the exit as flags or as --exit '<json>', one of the two.
+    return usage18(ctx, `Give the exit as flags or as --exit '<json>', one of the two.
 ${SLICES_USAGE.backtest}`);
   const record6 = (x) => x !== null && typeof x === "object" && !Array.isArray(x);
   if (v["--exit"] !== undefined && !record6(exitJson) || v["--entry"] !== undefined && !record6(entry2))
-    return usage17(ctx, `--exit and --entry take JSON objects.
+    return usage18(ctx, `--exit and --entry take JSON objects.
 ${SLICES_USAGE.backtest}`);
   const exit = exitFlags ? {
     ...takeProfit !== undefined ? { take_profit_pct: takeProfit } : {},
@@ -120733,12 +121144,12 @@ ${SLICES_USAGE.backtest}`);
 async function slicesLive(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--group-name"] });
   if ("error" in parsed)
-    return usage17(ctx, `${parsed.error}
+    return usage18(ctx, `${parsed.error}
 ${SLICES_USAGE.live}`);
   const id = sliceId(parsed.positionals);
   const groupName = parsed.values["--group-name"]?.trim();
-  if (id === undefined || parsed.values["--group-name"] !== undefined && (!groupName || groupName.length > 80))
-    return usage17(ctx, SLICES_USAGE.live);
+  if (id === undefined || parsed.values["--group-name"] !== undefined && (!groupName || groupName.length > HACC_NAME_MAX2))
+    return usage18(ctx, SLICES_USAGE.live);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
     return 1;
@@ -120773,15 +121184,15 @@ Its signals arrive on candle slices stream ${id}.
 async function slicesStream(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--chain", "--min-score", "--after-id", "--max-events"] });
   if ("error" in parsed)
-    return usage17(ctx, `${parsed.error}
+    return usage18(ctx, `${parsed.error}
 ${SLICES_USAGE.stream}`);
   const v = parsed.values;
   const id = sliceId(parsed.positionals);
   const chain2 = v["--chain"];
-  const minScore = parseStrictFloat(v["--min-score"], 0, 1);
-  const maxEvents = parseStrictInt(v["--max-events"], 1, Number.MAX_SAFE_INTEGER);
+  const minScore = haccFlag("slices stream --min-score", v["--min-score"]);
+  const maxEvents = haccFlag("slices stream --max-events", v["--max-events"]);
   if (id === undefined || chain2 !== undefined && !isHaccChain2(chain2) || minScore === null || maxEvents === null)
-    return usage17(ctx, SLICES_USAGE.stream);
+    return usage18(ctx, SLICES_USAGE.stream);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
     return 1;
@@ -120801,11 +121212,11 @@ ${SLICES_USAGE.stream}`);
 async function slicesDelete(args, ctx) {
   const parsed = parseArgs(args, {});
   if ("error" in parsed)
-    return usage17(ctx, `${parsed.error}
+    return usage18(ctx, `${parsed.error}
 ${SLICES_USAGE.delete}`);
   const id = sliceId(parsed.positionals);
   if (id === undefined)
-    return usage17(ctx, SLICES_USAGE.delete);
+    return usage18(ctx, SLICES_USAGE.delete);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
     return 1;
@@ -120825,15 +121236,15 @@ ${SLICES_USAGE.delete}`);
 async function groupsList(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--q", "--sort", "--limit", "--offset"] });
   if ("error" in parsed)
-    return usage17(ctx, `${parsed.error}
+    return usage18(ctx, `${parsed.error}
 ${GROUPS_LIST_USAGE}`);
   const v = parsed.values;
   const q = v["--q"]?.trim();
   const sort = v["--sort"];
-  const limit = parseStrictInt(v["--limit"], 1, HACC_GROUPS_LIMIT_MAX2);
-  const offset = parseStrictInt(v["--offset"], 0, Number.MAX_SAFE_INTEGER);
-  if (parsed.positionals.length || v["--q"] !== undefined && (!q || q.length > 80) || sort !== undefined && !isHaccGroupSort(sort) || limit === null || offset === null)
-    return usage17(ctx, GROUPS_LIST_USAGE);
+  const limit = haccFlag("groups list --limit", v["--limit"]);
+  const offset = haccFlag("groups list --offset", v["--offset"]);
+  if (parsed.positionals.length || v["--q"] !== undefined && (!q || q.length > HACC_NAME_MAX2) || sort !== undefined && !isHaccGroupSort(sort) || limit === null || offset === null)
+    return usage18(ctx, GROUPS_LIST_USAGE);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
     return 1;
@@ -120872,14 +121283,49 @@ More may follow: --offset ${(offset ?? 0) + groups.length}.
 `);
   return 0;
 }
+async function groupsMine(args, ctx) {
+  const parsed = parseArgs(args, {});
+  if ("error" in parsed)
+    return usage18(ctx, `${parsed.error}
+${GROUPS_MINE_USAGE}`);
+  if (parsed.positionals.length)
+    return usage18(ctx, GROUPS_MINE_USAGE);
+  const hacc = await resolveHaccClient(ctx);
+  if (!hacc)
+    return 1;
+  let body;
+  try {
+    body = await hacc.groups.mine();
+  } catch (err) {
+    return handleHaccFailure(ctx, err);
+  }
+  if (ctx.json) {
+    writeJson2(ctx, body);
+    return 0;
+  }
+  const groups = Array.isArray(body.groups) ? body.groups.map(haccObject) : [];
+  if (!groups.length) {
+    ctx.deps.stdout.write(`No user groups yet; candle slices live <id> saves a slice as one.
+`);
+    return 0;
+  }
+  writeTable(ctx.deps, "stdout", ["Id", "Name", "Wallets", "Created", "Description"], groups.map((g) => [
+    haccCell(g.id),
+    haccCell(g.name),
+    haccCell(Array.isArray(g.wallets) ? g.wallets.length : undefined),
+    haccCell(g.created_at),
+    haccCell(g.description)
+  ]), Array.from({ length: 5 }, () => ({})));
+  return 0;
+}
 async function groupsGet(args, ctx) {
   const parsed = parseArgs(args, {});
   if ("error" in parsed)
-    return usage17(ctx, `${parsed.error}
+    return usage18(ctx, `${parsed.error}
 ${GROUPS_GET_USAGE}`);
   const id = sliceId(parsed.positionals);
   if (id === undefined)
-    return usage17(ctx, GROUPS_GET_USAGE);
+    return usage18(ctx, GROUPS_GET_USAGE);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
     return 1;
@@ -121226,7 +121672,7 @@ async function runStake(action, args, ctx) {
     valueFlags: ["--wallet", "--client-stake-id"],
     booleanFlags: ["--yes", ...action === "claim" ? ["--all"] : []]
   });
-  const usage18 = "Usage: candle stake [add <amount> | remove <amount> | finish [<withdrawal>] | claim <rewardId> | claim --all] [--wallet <main|id|address|label>] [--client-stake-id <id>] [--yes] [--json]";
+  const usage19 = "Usage: candle stake [add <amount> | remove <amount> | finish [<withdrawal>] | claim <rewardId> | claim --all] [--wallet <main|id|address|label>] [--client-stake-id <id>] [--yes] [--json]";
   if ("error" in parsed) {
     writeUsageFailure(ctx.deps, parsed.error, ctx.json);
     return 2;
@@ -121235,7 +121681,7 @@ async function runStake(action, args, ctx) {
   const id = values["--client-stake-id"] ?? `stake-${randomUUID16()}`;
   const all = booleans.has("--all");
   if (!validClientId(id) || id.length > 128 || (action === "positions" ? positionals.length !== 0 : action === "finish" ? positionals.length > 1 : action === "claim" ? all ? positionals.length !== 0 : positionals.length !== 1 : positionals.length !== 1)) {
-    writeUsageFailure(ctx.deps, usage18, ctx.json);
+    writeUsageFailure(ctx.deps, usage19, ctx.json);
     return 2;
   }
   try {
@@ -122703,27 +123149,27 @@ function mayHaveCommitted(result2) {
   return result2.retryable === true || result2.status >= 500 && result2.retryable !== false;
 }
 async function tokenEdit(args, ctx) {
-  const usage18 = usageFor2(ctx, EDIT_USAGE);
+  const usage19 = usageFor2(ctx, EDIT_USAGE);
   const split2 = splitClears(args);
   if ("error" in split2)
-    return usage18(split2.error);
+    return usage19(split2.error);
   const parsed = parseArgs(split2.rest, {
     valueFlags: ["--chain", "--idempotency-key", ...EDIT_FIELDS.map((field) => field.cli.flag)]
   });
   if ("error" in parsed)
-    return usage18(parsed.error);
+    return usage19(parsed.error);
   const [mint] = parsed.positionals;
   if (parsed.positionals.length !== 1 || !mint)
-    return usage18();
+    return usage19();
   const chain2 = chainFor(mint, parsed.values["--chain"]);
   if (!chain2)
-    return usage18("--chain must be solana or hood.");
+    return usage19("--chain must be solana or hood.");
   const body = editBodyOf(parsed.values, split2.clears);
   if ("error" in body)
-    return usage18(body.error);
+    return usage19(body.error);
   const given2 = parsed.values["--idempotency-key"];
   if (given2 !== undefined && (given2.length < 1 || given2.length > 128)) {
-    return usage18("--idempotency-key must be 1 to 128 characters.");
+    return usage19("--idempotency-key must be 1 to 128 characters.");
   }
   const idempotencyKey = given2 ?? randomUUID17();
   const apiKey = await resolveApiKey(ctx.deps, ctx.profile);
@@ -122794,14 +123240,14 @@ async function tokenHistory2(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--chain", "--limit", "--cursor"] });
   if ("error" in parsed || parsed.positionals.length !== 1)
     return tokenHistory(args, ctx);
-  const usage18 = usageFor2(ctx, HISTORY_USAGE);
+  const usage19 = usageFor2(ctx, HISTORY_USAGE);
   const mint = parsed.positionals[0];
   const chain2 = chainFor(mint, parsed.values["--chain"]);
   if (!chain2)
-    return usage18("--chain must be solana or hood.");
+    return usage19("--chain must be solana or hood.");
   const limit = parsed.values["--limit"];
   if (limit !== undefined && (!/^[1-9]\d?$/.test(limit) || Number(limit) > 50)) {
-    return usage18("--limit is a whole number from 1 to 50.");
+    return usage19("--limit is a whole number from 1 to 50.");
   }
   const query3 = new URLSearchParams({
     ...limit !== undefined ? { limit } : {},
@@ -131712,7 +132158,7 @@ function writeFailure2(ctx, result2) {
 }
 async function setAllowLaunch(args, ctx, enabled) {
   const { deps, apiUrl, json } = ctx;
-  const usage18 = enabled ? USAGE_ALLOW : USAGE_DISALLOW;
+  const usage19 = enabled ? USAGE_ALLOW : USAGE_DISALLOW;
   const command = enabled ? "wallets allow-launch" : "wallets disallow-launch";
   const parsed = parseArgs(args, enabled ? {} : { booleanFlags: ["--yes"] });
   if ("error" in parsed) {
@@ -131720,7 +132166,7 @@ async function setAllowLaunch(args, ctx, enabled) {
     return 2;
   }
   if (parsed.positionals.length === 0) {
-    writeScreenUsageFailure(deps, `Name at least one wallet. ${usage18}`, json);
+    writeScreenUsageFailure(deps, `Name at least one wallet. ${usage19}`, json);
     return 2;
   }
   const skipConfirm = !enabled && parsed.booleans.has("--yes");
@@ -132477,7 +132923,7 @@ function trustTable(rows, style) {
 }
 async function setTrust(args, ctx, trusted) {
   const { deps, apiUrl, json } = ctx;
-  const usage18 = trusted ? USAGE_TRUST : USAGE_UNTRUST;
+  const usage19 = trusted ? USAGE_TRUST : USAGE_UNTRUST;
   const command = trusted ? "wallets trust" : "wallets untrust";
   const parsed = parseArgs(args, trusted ? {} : { booleanFlags: ["--yes"] });
   if ("error" in parsed) {
@@ -132485,7 +132931,7 @@ async function setTrust(args, ctx, trusted) {
     return 2;
   }
   if (parsed.positionals.length === 0) {
-    writeScreenUsageFailure(deps, `Name at least one wallet. ${usage18}`, json);
+    writeScreenUsageFailure(deps, `Name at least one wallet. ${usage19}`, json);
     return 2;
   }
   const skipConfirm = !trusted && parsed.booleans.has("--yes");
@@ -132898,7 +133344,8 @@ var COMMANDS = {
       delete: slicesDelete
     }
   },
-  groups: { subcommands: { list: groupsList, get: groupsGet } },
+  groups: { subcommands: { list: groupsList, get: groupsGet, mine: groupsMine } },
+  pit: { subcommands: { attributes: pitAttributes, wallet: pitWallet } },
   preflight: { bare: preflight },
   intel: {
     subcommands: {
@@ -133106,7 +133553,24 @@ var NEVER_GUARDED = new Set([
   "plugins",
   "tui"
 ]);
-var HACC_COMMANDS = new Set(["signals", "intel", "preflight", "groups", "slices", "lab"]);
+var HACC_COMMANDS = new Set([
+  "signals",
+  "intel",
+  "preflight",
+  "groups",
+  "slices",
+  "lab",
+  "pit"
+]);
+function routedHandler(tokens) {
+  const [word3, sub, ...rest] = tokens;
+  const route = word3 !== undefined && Object.hasOwn(COMMANDS, word3) ? COMMANDS[word3] : undefined;
+  const subcommands = route?.subcommands;
+  if (sub !== undefined && subcommands && Object.hasOwn(subcommands, sub)) {
+    return { handler: subcommands[sub], args: rest };
+  }
+  return route?.bare ? { handler: route.bare, args: tokens.slice(1) } : undefined;
+}
 function haccSkipsAccountCheck(word3, sub) {
   if (!HACC_COMMANDS.has(word3))
     return false;
@@ -133433,7 +133897,7 @@ function messageOf4(error2) {
 }
 async function buildRealDeps() {
   const { store, backend } = await resolveSecretStore();
-  const { store: secretsStore } = await resolveSecretStore(process.platform, {
+  const secretsStore = secretStoreFor(backend, {
     service: SECRETS_SERVICE,
     filePath: defaultSecretsPath(process.env)
   });
@@ -133582,6 +134046,7 @@ if (isMainModule) {
 }
 export {
   ALIASES,
+  HACC_COMMANDS,
   HELPER_WORKING_DIRECTORY,
   NEVER_GUARDED,
   ROUTED_COMMANDS,
@@ -133589,6 +134054,7 @@ export {
   buildRealDeps,
   haccSkipsAccountCheck,
   realSpawnHelper,
+  routedHandler,
   routesToCommand,
   run2 as run
 };
