@@ -81,8 +81,9 @@ export const labShapes = {
 
 export const LAB_DESCRIPTIONS: Record<LabToolName, string> = {
   candle_lab_status:
-    "Your strategy lab access: plan, allowed, replays used of today's cap and when it resets (00:00 UTC), the " +
-    "active job, the longest window. Call it first. allowed false means this key's plan does not include the " +
+    "Your strategy lab access: plan, allowed, replays and export pages each used of today's allowance (the " +
+    "same size) and when each resets (00:00 UTC), the active job, the longest window. Call it first. Past an " +
+    "allowance hacc answers 429 lab_quota with allowance, cap, used and resets_at, and charges nothing. allowed false means this key's plan does not include the " +
     `lab (yet); that is the answer, not a fault.${LAB_KEY}`,
   candle_lab_replay:
     "Submit a strategy replay (backtest) over a window of at most 14 days and return its job_id at once; it " +
@@ -94,9 +95,12 @@ export const LAB_DESCRIPTIONS: Record<LabToolName, string> = {
     "Read one replay job once: status pending, running, done or failed, and when done the result. Read " +
     "result.lead_card first when present: did the strategy beat the random-entry control arms, then is " +
     "break_even.cost_bps_per_side above your real cost a side, then the regime label (context only). Report its " +
-    "evidence_limitations with any figure. An older result has no lead card; read the summary. " +
+    "evidence_limitations with any figure. An older result has no lead card; read the summary. Each trade " +
+    "carries peak_multiple_held (highest mark from entry to exit, over entry) and peak_multiple_24h (highest " +
+    "within 24 hours of entry); peak_multiple_by_entry_bucket groups them by entry multiple, and caught_by_tier " +
+    "appears only for ladder exits. " +
     `${LAB_DISCLOSURE}${LAB_KEY}`,
-  candle_lab_runners: `The lab's runners table: tokens tracked wallets bought that ran, with peak and current gain.${LAB_KEY}`,
+  candle_lab_runners: `The lab's runners table: tokens tracked wallets bought that ran, with peak and current gain; age_s says how old the snapshot is (0 when this read computed it).${LAB_KEY}`,
   candle_lab_edges:
     "The lab's edges table: entry patterns with sample counts and median returns, already net of the round-trip " +
     `cost the table states (cost_pct).${LAB_KEY}`,

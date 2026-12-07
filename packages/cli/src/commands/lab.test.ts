@@ -61,18 +61,122 @@ describe("lab commands (R19–R24)", () => {
       plan: "pro",
       allowed: true,
       replays: { cap: 5, used: 2, resets_at: "2026-10-30T00:00:00Z" },
+      exports: { cap: 5, used: 5, resets_at: "2026-10-30T00:00:00Z" },
       active_job_id: 42,
       extra: true,
     }
+    const now = Date.parse("2026-10-29T20:48:00Z")
     for (const json of [false, true]) {
-      const t = setup({ [`${path}/status`]: () => jsonResponse(200, status) }, {}, json)
+      const t = setup({ [`${path}/status`]: () => jsonResponse(200, status) }, { now: () => now }, json)
       expect(await labStatus([], t.ctx)).toBe(0)
       if (json) expect(JSON.parse(t.stdout.text)).toEqual(status)
       else
-        for (const part of ["pro", "yes", "2 of 5", status.replays.resets_at, "42"])
+        for (const part of [
+          "pro",
+          "yes",
+          "Replays       2 of 5 used today",
+          "Export pages  5 of 5 used today",
+          "2026-10-30 00:00 UTC, in 3 h 12 min",
+          "42",
+        ])
           expect(t.stdout.text).toContain(part)
       expect(t.unmatched).toEqual([])
     }
+  })
+
+  test("status says when the two allowances reset apart, and a desk key has no cap", async () => {
+    const status = {
+      plan: "key",
+      allowed: true,
+      replays: { cap: null, used: null, resets_at: "2026-10-30T00:00:00Z" },
+      exports: { cap: 20, used: 3, resets_at: "2026-10-31T00:00:00Z" },
+      active_job_id: null,
+    }
+    const t = setup({ [`${path}/status`]: () => jsonResponse(200, status) })
+    expect(await labStatus([], t.ctx)).toBe(0)
+    for (const part of ["no daily cap", "3 of 20 used today", "Replays reset", "Exports reset", "2026-10-31 00:00 UTC"])
+      expect(t.stdout.text).toContain(part)
+  })
+
+  test("past an allowance the 429 prints which, how much, and the reset plainly; nothing is charged", async () => {
+    const quota = {
+      error: "daily replay quota reached (5 of 5 today); resets at 00:00 UTC",
+      code: "lab_quota",
+      allowance: "replays",
+      quota: 5,
+      used: 5,
+      resets_at: "2026-10-30T00:00:00Z",
+    }
+    const t = setup(
+      { [`${path}/replay`]: () => jsonResponse(429, quota) },
+      { now: () => Date.parse("2026-10-29T23:30:00Z") },
+    )
+    expect(await labReplay([...replayArgs, "--fee-bps", "50"], t.ctx)).toBe(1)
+    expect(t.stderr.text).toContain("Daily replay allowance used up (5 of 5). It resets ")
+    expect(t.stderr.text).toContain("2026-10-30 00:00 UTC")
+    expect(t.stderr.text).toContain(", in 30 min. Nothing was charged.")
+  })
+
+  test("a finished replay prints each trade's peaks, the peak buckets and the runners it missed", async () => {
+    const result = {
+      verdict: "pass",
+      trade_count: 2,
+      pnl_usd: "12.50",
+      max_drawdown_pct: 3,
+      labelled_runners: { traded: 1, missed: 0 },
+      skips: { candidates: 9, filled: 2, max_concurrent: 6, already_open: 1, other: 0 },
+      trades: [
+        {
+          asset_id: 182,
+          opened_at: "2026-10-25T01:00:00Z",
+          reason_closed: "stop_loss",
+          pnl_usd: -2.5,
+          entry_multiple: 1,
+          peak_multiple_held: 1.034,
+          peak_multiple_24h: 2.68,
+        },
+        {
+          asset_id: 183,
+          opened_at: "2026-10-25T02:00:00Z",
+          reason_closed: "take_profit",
+          pnl_usd: 15,
+          entry_multiple: 1.4,
+          peak_multiple_held: 2.1,
+          peak_multiple_24h: 3,
+        },
+      ],
+      peak_multiple_by_entry_bucket: {
+        "1x": {
+          trades: 1,
+          meanPeakMultiple: 1.03,
+          medianPeakMultiple: 1.03,
+          mean24hPeakMultiple: 2.68,
+          median24hPeakMultiple: 2.68,
+          medianExitMultiple: 0.6,
+        },
+      },
+    }
+    const t = setup({ [`${path}/replay/7`]: () => jsonResponse(200, { job_id: 7, status: "done", result }) })
+    expect(await labReplay(["get", "7"], t.ctx)).toBe(0)
+    for (const part of [
+      "1 traded, 0 missed",
+      "9, 2 filled; skipped 6 max_concurrent, 1 already_open",
+      "Peak held",
+      "1.03x",
+      "2.68x",
+      "Entry bucket",
+      "0.6x",
+    ])
+      expect(t.stdout.text).toContain(part)
+    expect(t.stdout.text).not.toContain("Caught by tier")
+  })
+
+  test("runners say how old their snapshot is", async () => {
+    const t = setup({
+      [`${path}/runners`]: () => jsonResponse(200, { computed_at: "2026-10-29T20:00:00Z", age_s: 42, leaderboard: [] }),
+    })
+    expect(await labRunners(["--hours", "24"], t.ctx)).toBe(0)
+    expect(t.stdout.text).toContain("Snapshot 42 s old, window ending 2026-10-29T20:00:00Z.")
   })
 
   test("a replay reads its file, gets the member fee, submits, waits and prints the lead card first", async () => {
@@ -220,7 +324,7 @@ describe("lab commands (R19–R24)", () => {
         if (json) expect(JSON.parse(t.stdout.text)).toEqual(body)
         else {
           expect(t.stderr.text).toContain(body.error)
-          if (status === 429) expect(t.stderr.text).toContain(body.resets_at)
+          if (status === 429) expect(t.stderr.text).toContain("It resets 2026-10-30 00:00 UTC")
         }
       }
     }

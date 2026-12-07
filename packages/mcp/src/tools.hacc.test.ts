@@ -155,6 +155,76 @@ describe("MCP hacc tools: signal truth, slices, groups, regime history and launc
     })
   })
 
+  test("count, sizing and the ledger filters reach hacc as typed; a plan past its allowance gets 429 and no payment header", async () => {
+    const t = await connect()
+    const where = [">=", "first20_reached_5x_30d", 3]
+    for (const [name, args] of [
+      ["candle_slices", { action: "count", chain: "solana", where, at: "2026-12-07T20:00:00Z" }],
+      [
+        "candle_slices",
+        {
+          action: "backtest",
+          id: 7,
+          from: "2026-11-27T00:00:00Z",
+          to: "2026-12-04T00:00:00Z",
+          exit: { max_hold_hours: 24 },
+          sizing: { max_concurrent: 50 },
+        },
+      ],
+      [
+        "candle_lab_export",
+        { wallet_ids: [7, 9], addresses: [SOL_WALLET], group: "kol", slice_id: 20, min_max_x: 2, limit: 5 },
+      ],
+    ] as const)
+      expect((await t.call(name, args)).isError).toBe(false)
+    expect(t.calls.map((c) => `${c.method} ${new URL(c.url).pathname}`)).toEqual([
+      "POST /v1/slices/count",
+      "POST /v1/slices/7/backtest",
+      "GET /v1/strategy-lab/ledger-export",
+    ])
+    expect(t.calls[0]?.body).toEqual({ chain: "solana", where, at: "2026-12-07T20:00:00Z" })
+    expect((t.calls[1]?.body as { sizing?: unknown }).sizing).toEqual({ max_concurrent: 50 })
+    const query = new URL(t.calls[2]?.url ?? "").searchParams
+    expect([...query.keys()].sort()).toEqual(["addresses", "group", "limit", "min_max_x", "slice_id", "wallet_ids"])
+    expect(query.get("min_max_x")).toBe("2")
+
+    const quota = {
+      error: "daily export quota reached (200 of 200 today); resets at 00:00 UTC",
+      code: "lab_quota",
+      allowance: "exports",
+      cap: 200,
+      used: 200,
+      resets_at: "2026-12-08T00:00:00.000Z",
+    }
+    const sent: Headers[] = []
+    const capped = await connect({
+      fetch: async (_url, init) => {
+        sent.push(new Headers(init?.headers))
+        return Response.json(quota, { status: 429 })
+      },
+    })
+    const refused = await capped.call("candle_lab_export", { min_max_x: 2 })
+    expect(refused.isError).toBe(true)
+    expect(refused.body.status).toBe(429)
+    expect(refused.body.body).toEqual(quota)
+    expect(sent.map((h) => [h.get("x-hacc-pay"), h.get("x-payment")])).toEqual([[null, null]])
+  })
+
+  test("ledger filters on an alpha or launch marks export, and a count without chain or members, are refused before any request", async () => {
+    const t = await connect()
+    expect((await t.call("candle_lab_export", { mode: "alpha", group: "kol" })).body.code).toBe("INVALID_ARGUMENTS")
+    expect((await t.call("candle_lab_export", { mode: "launch_marks", min_max_x: 2 })).body.code).toBe(
+      "INVALID_ARGUMENTS",
+    )
+    for (const args of [
+      { action: "count", where: [">=", "x", 1] },
+      { action: "count", chain: "solana" },
+      { action: "count", chain: "solana", wallets: [SOL_WALLET], where: [">=", "x", 1] },
+    ])
+      expect((await t.call("candle_slices", args)).body.code).toBe("INVALID_ARGUMENTS")
+    expect(t.calls).toHaveLength(0)
+  })
+
   test("a slice action without what it needs is refused before any request", async () => {
     const t = await connect()
     for (const args of [

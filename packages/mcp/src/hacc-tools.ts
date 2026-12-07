@@ -27,6 +27,8 @@ import {
   HACC_HOOD_VENUES,
   HACC_LEADERBOARD_SORTS,
   HACC_LEDGER_EXPORT_LIMIT_MAX,
+  HACC_LEDGER_EXPORT_MAX_X_MAX,
+  HACC_LEDGER_EXPORT_WALLETS_MAX,
   HACC_META_CLUSTER_WINDOWS,
   HACC_PAYER_BURST_STATES,
   HACC_PIT_ADDRESS_MAX,
@@ -138,6 +140,7 @@ export type HaccMarketIntelKind = (typeof HACC_MARKET_INTEL_KINDS)[number]
 
 export const HACC_SLICE_ACTIONS = [
   "create",
+  "count",
   "list",
   "get",
   "coverage",
@@ -359,28 +362,58 @@ export const haccShapes = {
     since: isoTime.optional().describe("Window start (launch_marks; default the last 24 h, at most 90 days)"),
     until: isoTime.optional().describe("Window end (launch_marks)"),
     after_mint: z.string().min(1).optional().describe("Cursor mint from the previous launch_marks page, with after_at"),
+    wallet_ids: z
+      .array(z.number().int().positive())
+      .min(1)
+      .max(HACC_LEDGER_EXPORT_WALLETS_MAX)
+      .optional()
+      .describe("Ledger rows from these hacc wallet ids (ledger; with addresses, rows from either)"),
+    addresses: z
+      .array(z.string().min(32).max(44))
+      .min(1)
+      .max(HACC_LEDGER_EXPORT_WALLETS_MAX)
+      .optional()
+      .describe("Ledger rows from these wallet addresses (ledger; 0x is Hood unless chain says)"),
+    group: z
+      .string()
+      .min(1)
+      .max(80)
+      .optional()
+      .describe("Ledger rows whose wallet was in this group, shared or yours, when the signal fired (ledger)"),
+    slice_id: z
+      .number()
+      .int()
+      .positive()
+      .optional()
+      .describe("Ledger rows whose wallet was a member of your slice on the signal's UTC day (ledger)"),
+    min_max_x: z
+      .number()
+      .positive()
+      .max(HACC_LEDGER_EXPORT_MAX_X_MAX)
+      .optional()
+      .describe("Ledger rows whose 24-hour peak multiple (path.max_x) is at least this (ledger)"),
   },
   candle_slices: {
     action: enumOf(HACC_SLICE_ACTIONS).describe(
-      "create, list, get, coverage, scorecard (a counted trial of the cube round, at most 20 a day), backtest (spends a daily lab replay; poll the job_id with candle_lab_replay_result), live (saves the slice as your user group and follows its members) or delete",
+      "create, count (a dry run: members and untracked a list or predicate would hold; stores nothing, counts no trial), list, get, coverage, scorecard (a counted trial of the cube round, at most 20 a day), backtest (spends a daily lab replay; poll the job_id with candle_lab_replay_result), live (saves the slice as your user group, follows its members and names the ones refused) or delete",
     ),
     id: z.number().int().positive().optional().describe("Slice id (every action but create and list)"),
     name: z.string().min(1).max(80).optional().describe("Slice name (create)"),
-    chain: chainEnum.optional().describe("Slice chain (create)"),
+    chain: chainEnum.optional().describe("Slice chain (create, count)"),
     wallets: z
       .array(z.string().min(1).max(64))
       .min(1)
       .max(HACC_SLICE_WALLET_CAP)
       .optional()
-      .describe("Member addresses for a list slice (create; exactly one of wallets or where)"),
+      .describe("Member addresses for a list slice (create, count; exactly one of wallets or where)"),
     where: z
       .array(z.unknown())
       .min(1)
       .optional()
       .describe(
-        'Typed predicate over the point-in-time wallet attributes (create), e.g. ["and", [">=", "win_rate_lb_30d", 0.6], [">=", "round_trips_30d", 20]]; ops and, or, not, <, <=, >, >=, =, !=, between, in, is, tag, known',
+        'Typed predicate over the point-in-time wallet attributes (create, count), e.g. ["and", [">=", "win_rate_lb_30d", 0.6], [">=", "round_trips_30d", 20]]; ops and, or, not, <, <=, >, >=, =, !=, between, in, is, tag, known',
       ),
-    at: isoTime.optional().describe("Members as of this moment (get)"),
+    at: isoTime.optional().describe("Members as of this moment (get, count)"),
     from: isoTime
       .optional()
       .describe(`Window start (coverage, at most ${HACC_SLICE_COVERAGE_MAX_DAYS} days; backtest, required)`),
@@ -393,7 +426,14 @@ export const haccShapes = {
       .record(z.unknown())
       .optional()
       .describe("Backtest exit (required): take_profit_pct, stop_loss_pct, max_hold_hours, exit_on_signal, trailing"),
-    sizing: z.record(z.unknown()).optional().describe("Backtest sizing; default usd_per_trade 100, max_concurrent 5"),
+    sizing: z
+      .object({
+        max_concurrent: z.number().int().min(1).optional().describe("Positions open at once (default 5)"),
+        usd_per_trade: z.number().positive().optional().describe("Dollars a trade (default 100)"),
+      })
+      .passthrough()
+      .optional()
+      .describe("Backtest sizing, each field defaulting on its own; the 202 echoes the sizing the replay runs with"),
     fee_bps_per_side: z.number().int().min(0).max(1_000).optional().describe("Backtest fee per side in bps"),
     slippage_bps_per_side: z.number().int().min(0).max(1_000).optional().describe("Backtest slippage per side"),
     group_name: z.string().min(1).max(80).optional().describe("User group name (live; default the slice's name)"),
@@ -411,7 +451,7 @@ export const HACC_TOOL_TITLES: Record<HaccToolName, string> = {
 
 export const HACC_TOOL_DESCRIPTIONS: Record<HaccToolName, string> = {
   candle_signals:
-    "Query hacc signals on Solana and Hood Chain: list (every pattern, with exclude_flags, after_id, and rank_by wallets_effective for tokens ranked by effective wallets), risk (negative/abstain risk signals), scores (calibrated ML scores with 14d percentiles/quintiles), trade_signals (curated analyst calls), health (each pattern's rows, mints, tradeable and scored shares, and the red invariants), and scorecard (the cube: each pattern's lift by wallet group, age and market-cap band, chain, horizon and entry, selected on a discovery week over every counted trial and proven only when the next week confirms it). Facts about what wallets did, not advice." +
+    "Query hacc signals on Solana and Hood Chain: list (every pattern, with exclude_flags, after_id, and rank_by wallets_effective for tokens ranked by effective wallets), risk (negative/abstain risk signals), scores (calibrated ML scores with 14d percentiles/quintiles), trade_signals (curated analyst calls), health (each pattern's rows, mints, tradeable and scored shares, and the red invariants), and scorecard (the cube: each pattern's lift by wallet group, age and market-cap band, chain, horizon and entry, selected on a discovery week over every counted trial and proven only when the next week confirms it; risk and exit cells score only tokens priced when the signal fired that have a trade to sell into by the entry, counting the rest per window in excluded, and a cell under the row floors is listed in suppressed with its n per week, suppressed_count in all, never dropped). Facts about what wallets did, not advice." +
     KEY_NOTE,
   candle_signal_catalog:
     "What each hacc signal pattern means and how it measures: status (measured from data, with its reasons), definition, inputs, delay, coverage and what its record shows. Read it before choosing a pattern to follow, backtest or explain." +
@@ -423,12 +463,14 @@ export const HACC_TOOL_DESCRIPTIONS: Record<HaccToolName, string> = {
     "Query hacc market, Hood alpha and wallet intelligence datasets: batch token prices (<= 50), batch token summaries (<= 50), developer trades, cached RugCheck risk reports, multi-DEX trade fees, funding clusters, snapshot leaderboard PnL (/v1/leaderboard/pnl), per-token wallet PnL (<= 50 wallets), rolling market regime, launch meta-clusters, Hood tokenized equity spreads, Solana/Hood cross-chain bridge flows, Hood launchpad venue mix and v4 hook safety, Hood payer-burst days, Solana launch marks, token holder quality, stored market regime history, wallet groups (groups lists hacc's shared groups, group reads one by id, my_groups lists your own user groups with their wallets, a live slice's among them), and point-in-time wallet data (pit_attributes: the attribute catalogue a slice predicate is written against, the quantile slice settings and how far back each history reaches; pit_wallet: one wallet's attributes and quantile slices as of a moment, from the latest daily cut at or before it). my_groups, pit_attributes and pit_wallet need Pro or Max; each returns the route's body unchanged." +
     KEY_NOTE,
   candle_lab_export:
-    "Export filtered strategy lab datasets from hacc: paged forward-return ledger rows (mode: ledger, default), 90-day point-in-time alpha-mining feature rows (mode: alpha, NDJSON bounded by limit), or launch marks with outcomes (mode: launch_marks, paged by after_at + after_mint). Exports count against the plan's daily export cap. Backtests and historical datasets model the past and never trade." +
+    "Export filtered strategy lab datasets from hacc: paged forward-return ledger rows (mode: ledger, default), 90-day point-in-time alpha-mining feature rows (mode: alpha, NDJSON bounded by limit), or launch marks with outcomes (mode: launch_marks, paged by after_at + after_mint). Ledger rows name their wallet_address and filter by wallet_ids, addresses, group, slice_id or min_max_x. Export pages have their own daily allowance, the size of the replay one (candle_lab_status shows both); past it hacc answers 429 lab_quota with resets_at, and nothing is charged. Backtests and historical datasets model the past and never trade." +
     KEY_NOTE,
   candle_slices:
-    "Custom wallet slices on hacc: a list of up to 1,000 addresses or a typed predicate over point-in-time wallet attributes. create (returns members now and 14-day coverage), list, get (members, optionally as of a moment), coverage (per-day ingest share, so no signals can be told from no data), scorecard (the slice on the scorecard cube with the trial count it adds), backtest (the slice's entry rule as a lab replay; returns a job_id for candle_lab_replay_result, whose result carries the slice coverage), live (saves the slice as your user group and follows its members; its signals then arrive on candle_signals with group set to that name) and delete. Never trades." +
+    "Custom wallet slices on hacc: a list of up to 1,000 addresses or a typed predicate over point-in-time wallet attributes. create (returns members now and how many hacc does not track), count (the same members as a dry run, optionally as of a moment, against the 1,000-member cap; stores nothing, counts no trial), list, get (members, optionally as of a moment), coverage (per-day ingest share, so no signals can be told from no data), scorecard (the slice on the scorecard cube with the trial count it adds), backtest (the slice's entry rule as a lab replay, sized by sizing; returns a job_id for candle_lab_replay_result, whose result carries the slice coverage and each trade's held and 24-hour peaks), live (saves the slice as your user group and follows its members, listing in refused each member not followed and why: known_infra, exchange or plumbing; its signals then arrive on candle_signals with group set to that name) and delete. Never trades." +
     KEY_NOTE.replace("read-only and ", ""),
 }
+
+const LEDGER_FILTERS = ["wallet_ids", "addresses", "group", "slice_id", "min_max_x"] as const
 
 function refusal(code: string, error: string, extra?: Record<string, unknown>): HaccToolResult {
   return { text: JSON.stringify({ error, code, ...(extra ?? {}) }), isError: true }
@@ -748,6 +790,9 @@ export async function executeHaccTool(
       }
       case "candle_lab_export": {
         const a = args as z.infer<z.ZodObject<typeof haccShapes.candle_lab_export>>
+        const ledgerOnly = LEDGER_FILTERS.filter((key) => a[key] !== undefined)
+        if (a.mode && a.mode !== "ledger" && ledgerOnly.length)
+          return refusal("INVALID_ARGUMENTS", `${ledgerOnly.join(", ")} filter ledger exports only.`)
         if (a.mode === "launch_marks") {
           const page = await hacc.lab.launchMarksExport({
             since: a.since,
@@ -790,6 +835,11 @@ export async function executeHaccTool(
           source_kind: a.source_kind,
           pattern: a.pattern,
           min_score_1h: a.min_score_1h,
+          wallet_ids: a.wallet_ids,
+          addresses: a.addresses,
+          group: a.group,
+          slice_id: a.slice_id,
+          min_max_x: a.min_max_x,
         })
         return { text: JSON.stringify(body), isError: false }
       }
@@ -806,6 +856,15 @@ export async function executeHaccTool(
               ? { name: a.name, chain: a.chain, wallets: a.wallets }
               : { name: a.name, chain: a.chain, where: a.where },
           )
+          return { text: JSON.stringify(body), isError: false }
+        }
+        if (a.action === "count") {
+          if (!a.chain) return refusal("INVALID_ARGUMENTS", "action=count requires chain.")
+          if ((a.wallets === undefined) === (a.where === undefined)) {
+            return refusal("INVALID_ARGUMENTS", "action=count takes exactly one of wallets or where.")
+          }
+          const members = a.wallets ? { wallets: a.wallets } : { where: a.where }
+          const body = await hacc.slices.count({ chain: a.chain, ...members, ...(a.at ? { at: a.at } : {}) })
           return { text: JSON.stringify(body), isError: false }
         }
         if (a.id === undefined) return refusal("INVALID_ARGUMENTS", `action=${a.action} requires id.`)

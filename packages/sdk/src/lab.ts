@@ -3,6 +3,8 @@
  * The CLI carries a byte-identical copy. Copy changes verbatim:
  * `cp packages/sdk/src/lab.ts packages/cli/src/lab.ts`.
  * Bodies, including refusals and older results without a lead card, are kept unchanged.
+ * A caller on a plan past a daily cap gets the 429 `lab_quota`; hacc offers x402 only to a client
+ * built with `pay: "x402"`, and this client never pays: a 402 is a refusal carrying the offer.
  */
 export const LAB_DEFAULT_URL = "https://api.hacc.fun"
 export const LAB_PATH = "/v1/strategy-lab"
@@ -13,10 +15,20 @@ export const LAB_REPLAY_TIMEOUT_MS = 660_000
 export type LabRecord = Record<string, unknown>
 export type LabJobId = string | number
 
+/** One daily allowance: `cap` and `used` are null for a desk key, which has none. */
+export interface LabAllowance {
+  cap: number | null
+  used: number | null
+  resets_at: string
+}
+
 export interface LabStatus extends LabRecord {
   plan: string
   allowed: boolean
-  replays: { cap: number | null; used: number | null; resets_at: string }
+  /** Replays and slice backtests started today. */
+  replays: LabAllowance
+  /** Export pages served today (ledger, alpha, launch marks): its own allowance, the size of `replays`. */
+  exports?: LabAllowance
   active_job_id: LabJobId | null
 }
 
@@ -54,6 +66,8 @@ export interface LabClientOptions {
   apiUrl?: string
   fetch?: typeof fetch
   callTimeoutMs?: number
+  /** `"x402"` sends `X-Hacc-Pay: x402`, asking for a payment offer past a plan's cap; it pays nothing. */
+  pay?: "x402"
   now?: () => number
   sleep?: (ms: number) => Promise<void>
 }
@@ -87,6 +101,7 @@ export function createLabClient(options: LabClientOptions): LabClient {
   if (base.protocol !== "https:" || base.username || base.password || base.search || base.hash) {
     throw new Error("The lab needs an HTTPS CANDLE_HACC_URL without credentials, query or fragment.")
   }
+  if (options.pay !== undefined && options.pay !== "x402") throw new Error('pay takes only "x402".')
   const root = base.toString().replace(/\/+$/, "")
   const doFetch = options.fetch ?? globalThis.fetch
   const callMs = options.callTimeoutMs ?? LAB_CALL_TIMEOUT_MS
@@ -117,6 +132,7 @@ export function createLabClient(options: LabClientOptions): LabClient {
           authorization: `Bearer ${options.apiKey}`,
           accept: "application/json",
           ...(body !== undefined ? { "content-type": "application/json" } : {}),
+          ...(options.pay === "x402" ? { "X-Hacc-Pay": "x402" } : {}),
         },
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       })

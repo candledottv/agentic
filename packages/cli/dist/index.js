@@ -208,7 +208,7 @@ var init_api_key_file = __esm(() => {
 });
 
 // src/version.ts
-var CLI_VERSION = "0.13.72";
+var CLI_VERSION = "0.13.73";
 
 // src/client.ts
 function withCliClientSurface(doFetch) {
@@ -11040,7 +11040,7 @@ var init_chain_registry = __esm(() => {
 });
 
 // ../mcp/src/version.ts
-var SERVER_VERSION = "0.10.62";
+var SERVER_VERSION = "0.10.63";
 
 // ../mcp/src/client.ts
 function isLoopbackHost2(hostname) {
@@ -11777,6 +11777,47 @@ async function* parseNdjsonStream(body) {
     reader.releaseLock();
   }
 }
+function sliceMembers(input) {
+  if (input.wallets !== undefined === (input.where !== undefined)) {
+    throw new HaccValidationError("INVALID_SLICE", "A slice takes exactly one of wallets or where.");
+  }
+  if (input.wallets === undefined)
+    return { where: input.where };
+  const wallets = input.wallets;
+  if (!Array.isArray(wallets) || wallets.length === 0 || wallets.length > HACC_SLICE_WALLET_CAP) {
+    throw new HaccValidationError("INVALID_WALLETS", `wallets must hold 1 to ${HACC_SLICE_WALLET_CAP} addresses.`);
+  }
+  return {
+    wallets: wallets.map((w, i) => {
+      const address2 = assertNonEmptyString(w, "INVALID_WALLETS", `wallets[${i}]`);
+      if (address2.length > 64)
+        throw new HaccValidationError("INVALID_WALLETS", `wallets[${i}] is longer than 64.`);
+      return address2;
+    })
+  };
+}
+function ledgerWalletIds(ids) {
+  if (ids === undefined)
+    return;
+  if (!Array.isArray(ids) || ids.length === 0 || ids.length > HACC_LEDGER_EXPORT_WALLETS_MAX) {
+    throw new HaccValidationError("INVALID_WALLET_IDS", `wallet_ids must hold 1 to ${HACC_LEDGER_EXPORT_WALLETS_MAX} wallet ids.`);
+  }
+  return ids.map((id, i) => String(assertId(id, `wallet_ids[${i}]`)));
+}
+function ledgerAddresses(addresses) {
+  if (addresses === undefined)
+    return;
+  if (!Array.isArray(addresses) || addresses.length === 0 || addresses.length > HACC_LEDGER_EXPORT_WALLETS_MAX) {
+    throw new HaccValidationError("INVALID_ADDRESSES", `addresses must hold 1 to ${HACC_LEDGER_EXPORT_WALLETS_MAX} wallet addresses.`);
+  }
+  return addresses.map((raw, i) => {
+    const address2 = typeof raw === "string" ? raw.trim() : "";
+    if (!LEDGER_ADDRESS.test(address2)) {
+      throw new HaccValidationError("INVALID_ADDRESSES", `addresses[${i}] is not a Solana or 0x wallet address.`);
+    }
+    return address2;
+  });
+}
 function createHaccClient(options) {
   const base = new URL(options.apiUrl ?? HACC_DEFAULT_URL);
   if (base.protocol !== "https:" || base.username || base.password || base.search || base.hash) {
@@ -11787,6 +11828,10 @@ function createHaccClient(options) {
   const doFetch = options.fetch ?? globalThis.fetch;
   const callMs = options.callTimeoutMs ?? HACC_CALL_TIMEOUT_MS;
   const authMode = options.authHeader ?? "bearer";
+  if (options.pay !== undefined && options.pay !== HACC_PAY_X402) {
+    throw new HaccValidationError("INVALID_PAY", `pay takes only "${HACC_PAY_X402}".`);
+  }
+  const payHeaders = options.pay === HACC_PAY_X402 ? { [HACC_PAY_HEADER]: HACC_PAY_X402 } : {};
   function authHeaders() {
     return authMode === "x-api-key" ? { "x-api-key": options.apiKey } : { authorization: `Bearer ${options.apiKey}` };
   }
@@ -11816,6 +11861,7 @@ function createHaccClient(options) {
             accept: opts.accept,
             ...opts.body !== undefined ? { "content-type": "application/json" } : {},
             ...opts.extraHeaders ?? {},
+            ...payHeaders,
             ...paymentHeader !== undefined ? { "X-PAYMENT": paymentHeader } : {}
           },
           ...opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}
@@ -12192,25 +12238,25 @@ function createHaccClient(options) {
       }
     },
     slices: {
+      count(input) {
+        assertChain(input?.chain);
+        if (input.at !== undefined && (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/.test(input.at) || Number.isNaN(Date.parse(input.at)))) {
+          throw new HaccValidationError("INVALID_AT", "at must be an ISO date-time with a zone, e.g. 2026-12-01T00:00:00Z.");
+        }
+        const body = sliceMembers(input);
+        return callJson("POST", "/v1/slices/count", {
+          chain: input.chain,
+          ...body,
+          ...input.at !== undefined ? { at: input.at } : {}
+        });
+      },
       create(input) {
         const name = assertNonEmptyString(input?.name, "INVALID_NAME", "name");
         if (name.length > HACC_NAME_MAX) {
           throw new HaccValidationError("INVALID_NAME", `name must be at most ${HACC_NAME_MAX} characters.`);
         }
         assertChain(input.chain);
-        const hasWallets = input.wallets !== undefined;
-        if (hasWallets === (input.where !== undefined)) {
-          throw new HaccValidationError("INVALID_SLICE", "A slice takes exactly one of wallets or where.");
-        }
-        if (hasWallets) {
-          const wallets = input.wallets ?? [];
-          if (!Array.isArray(wallets) || wallets.length === 0 || wallets.length > HACC_SLICE_WALLET_CAP) {
-            throw new HaccValidationError("INVALID_WALLETS", `wallets must hold 1 to ${HACC_SLICE_WALLET_CAP} addresses.`);
-          }
-          const list = wallets.map((w, i) => assertNonEmptyString(w, "INVALID_WALLETS", `wallets[${i}]`));
-          return callJson("POST", "/v1/slices", { name, chain: input.chain, wallets: list });
-        }
-        return callJson("POST", "/v1/slices", { name, chain: input.chain, where: input.where });
+        return callJson("POST", "/v1/slices", { name, chain: input.chain, ...sliceMembers(input) });
       },
       list() {
         return callJson("GET", "/v1/slices");
@@ -12233,6 +12279,12 @@ function createHaccClient(options) {
         const to = assertNonEmptyString(input?.to, "INVALID_WINDOW", "to");
         if (!isRecord2(input.exit))
           throw new HaccValidationError("INVALID_EXIT", "exit must be an object.");
+        if (input.sizing !== undefined) {
+          if (!isRecord2(input.sizing))
+            throw new HaccValidationError("INVALID_SIZING", "sizing must be an object.");
+          assertRangeNumber(input.sizing.max_concurrent, 1, Number.MAX_SAFE_INTEGER, "INVALID_SIZING", "sizing.max_concurrent", true);
+          assertPositiveNumber(input.sizing.usd_per_trade, "INVALID_SIZING", "sizing.usd_per_trade");
+        }
         return callJson("POST", `/v1/slices/${sliceId}/backtest`, {
           from,
           to,
@@ -12561,6 +12613,17 @@ function createHaccClient(options) {
         assertRangeNumber(params.days, 1, HACC_EXPORT_MAX_DAYS, "INVALID_DAYS", "days", true);
         assertRangeNumber(params.limit, 1, HACC_LEDGER_EXPORT_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
         assertRangeNumber(params.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
+        const walletIds = ledgerWalletIds(params.wallet_ids);
+        const addresses = ledgerAddresses(params.addresses);
+        const group = params.group === undefined ? undefined : params.group.trim();
+        if (group !== undefined && (!group || group.length > HACC_NAME_MAX)) {
+          throw new HaccValidationError("INVALID_GROUP", `group must be 1 to ${HACC_NAME_MAX} characters.`);
+        }
+        if (params.slice_id !== undefined)
+          assertId(params.slice_id, "slice_id");
+        if (params.min_max_x !== undefined && !(Number.isFinite(params.min_max_x) && params.min_max_x > 0 && params.min_max_x <= HACC_LEDGER_EXPORT_MAX_X_MAX)) {
+          throw new HaccValidationError("INVALID_MIN_MAX_X", `min_max_x must be above 0, up to ${HACC_LEDGER_EXPORT_MAX_X_MAX.toLocaleString("en-US")}.`);
+        }
         return callJson("GET", `/v1/strategy-lab/ledger-export${buildSearch({
           days: params.days,
           limit: params.limit,
@@ -12569,7 +12632,12 @@ function createHaccClient(options) {
           chain: params.chain,
           source_kind: params.source_kind,
           pattern: params.pattern,
-          min_score_1h: params.min_score_1h
+          min_score_1h: params.min_score_1h,
+          wallet_ids: walletIds,
+          addresses,
+          group,
+          slice_id: params.slice_id,
+          min_max_x: params.min_max_x
         })}`);
       },
       async alphaExport(params = {}) {
@@ -12700,7 +12768,7 @@ function createHaccClient(options) {
     }
   };
 }
-var HACC_DEFAULT_URL = "https://api.hacc.fun", HACC_CALL_TIMEOUT_MS = 15000, HACC_BATCH_MAX = 50, HACC_SIGNALS_LIMIT_MAX = 200, HACC_LEDGER_EXPORT_LIMIT_MAX = 500, HACC_EXPORT_MAX_DAYS = 90, HACC_CHAINS, HACC_RISK_PATTERNS, HACC_SMART_MONEY_PATTERNS, HACC_SIGNAL_PATTERNS, HACC_CATALOG_PATTERNS, HACC_RISK_SEVERITIES, HACC_STREAM_EXCLUDE_FLAGS, HACC_META_CLUSTER_WINDOWS, HACC_LAUNCH_MARK_OFFSETS, HACC_PAYER_BURST_STATES, HACC_HOOD_VENUES, HACC_LEADERBOARD_WINDOWS, HACC_LEADERBOARD_SORTS, HACC_TRADE_SIGNAL_STATUSES, HACC_TRADE_SIGNAL_SIDES, HACC_ALPHA_EXPORT_FORMATS, HACC_SCORECARD_STATUSES, HACC_SCORECARD_HORIZONS, HACC_SCORECARD_ENTRIES, HACC_SCORECARD_MEASURES, HACC_CUSTOMER_ROWS_MAX = 200, HACC_SCORECARD_LIMIT_MAX, HACC_SLICE_WALLET_CAP = 1000, HACC_SLICE_COVERAGE_MAX_DAYS = 90, HACC_GROUPS_LIMIT_MAX, HACC_GROUP_SORTS, HACC_REGIME_HISTORY_LIMIT_MAX, HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX, HACC_ALPHA_EXPORT_LIMIT_MAX, HACC_INTEL_LIMIT_MAX, HACC_INTEL_SHORT_LIMIT_MAX = 100, HACC_CLUSTER_MIN_SIZE_MAX = 1000, HACC_META_CLUSTER_SIZE_MIN = 2, HACC_META_CLUSTER_SIZE_MAX = 50, HACC_HOOD_HOURS_MAX = 168, HACC_HOOD_VENUE_HOURS_MAX = 720, HACC_NAME_MAX = 80, HACC_PIT_ADDRESS_MIN = 20, HACC_PIT_ADDRESS_MAX = 80, PaymentRequiredError, HaccApiError, HaccValidationError;
+var HACC_DEFAULT_URL = "https://api.hacc.fun", HACC_CALL_TIMEOUT_MS = 15000, HACC_BATCH_MAX = 50, HACC_SIGNALS_LIMIT_MAX = 200, HACC_LEDGER_EXPORT_LIMIT_MAX = 500, HACC_EXPORT_MAX_DAYS = 90, HACC_LEDGER_EXPORT_WALLETS_MAX = 50, HACC_LEDGER_EXPORT_MAX_X_MAX = 1e6, HACC_PAY_HEADER = "X-Hacc-Pay", HACC_PAY_X402 = "x402", HACC_CHAINS, HACC_RISK_PATTERNS, HACC_SMART_MONEY_PATTERNS, HACC_SIGNAL_PATTERNS, HACC_CATALOG_PATTERNS, HACC_RISK_SEVERITIES, HACC_STREAM_EXCLUDE_FLAGS, HACC_META_CLUSTER_WINDOWS, HACC_LAUNCH_MARK_OFFSETS, HACC_PAYER_BURST_STATES, HACC_HOOD_VENUES, HACC_LEADERBOARD_WINDOWS, HACC_LEADERBOARD_SORTS, HACC_TRADE_SIGNAL_STATUSES, HACC_TRADE_SIGNAL_SIDES, HACC_ALPHA_EXPORT_FORMATS, HACC_SCORECARD_STATUSES, HACC_SCORECARD_HORIZONS, HACC_SCORECARD_ENTRIES, HACC_SCORECARD_MEASURES, HACC_CUSTOMER_ROWS_MAX = 200, HACC_SCORECARD_LIMIT_MAX, HACC_SLICE_WALLET_CAP = 1000, HACC_SLICE_COVERAGE_MAX_DAYS = 90, HACC_GROUPS_LIMIT_MAX, HACC_GROUP_SORTS, HACC_REGIME_HISTORY_LIMIT_MAX, HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX, HACC_ALPHA_EXPORT_LIMIT_MAX, HACC_INTEL_LIMIT_MAX, HACC_INTEL_SHORT_LIMIT_MAX = 100, HACC_CLUSTER_MIN_SIZE_MAX = 1000, HACC_META_CLUSTER_SIZE_MIN = 2, HACC_META_CLUSTER_SIZE_MAX = 50, HACC_HOOD_HOURS_MAX = 168, HACC_HOOD_VENUE_HOURS_MAX = 720, HACC_NAME_MAX = 80, HACC_PIT_ADDRESS_MIN = 20, HACC_PIT_ADDRESS_MAX = 80, PaymentRequiredError, HaccApiError, HaccValidationError, LEDGER_ADDRESS;
 var init_hacc = __esm(() => {
   HACC_CHAINS = ["solana", "hood"];
   HACC_RISK_PATTERNS = [
@@ -12802,6 +12870,7 @@ var init_hacc = __esm(() => {
       this.code = code;
     }
   };
+  LEDGER_ADDRESS = /^(?:[1-9A-HJ-NP-Za-km-z]{32,44}|0x[0-9a-fA-F]{40})$/;
 });
 
 // ../mcp/src/hacc-tools.ts
@@ -13111,6 +13180,9 @@ async function executeHaccTool(name, args, cfg, env, doFetch) {
       }
       case "candle_lab_export": {
         const a = args;
+        const ledgerOnly = LEDGER_FILTERS.filter((key) => a[key] !== undefined);
+        if (a.mode && a.mode !== "ledger" && ledgerOnly.length)
+          return refusal("INVALID_ARGUMENTS", `${ledgerOnly.join(", ")} filter ledger exports only.`);
         if (a.mode === "launch_marks") {
           const page = await hacc.lab.launchMarksExport({
             since: a.since,
@@ -13152,7 +13224,12 @@ async function executeHaccTool(name, args, cfg, env, doFetch) {
           chain: a.chain,
           source_kind: a.source_kind,
           pattern: a.pattern,
-          min_score_1h: a.min_score_1h
+          min_score_1h: a.min_score_1h,
+          wallet_ids: a.wallet_ids,
+          addresses: a.addresses,
+          group: a.group,
+          slice_id: a.slice_id,
+          min_max_x: a.min_max_x
         });
         return { text: JSON.stringify(body), isError: false };
       }
@@ -13167,6 +13244,16 @@ async function executeHaccTool(name, args, cfg, env, doFetch) {
             return refusal("INVALID_ARGUMENTS", "action=create takes exactly one of wallets or where.");
           }
           const body2 = await hacc.slices.create(a.wallets ? { name: a.name, chain: a.chain, wallets: a.wallets } : { name: a.name, chain: a.chain, where: a.where });
+          return { text: JSON.stringify(body2), isError: false };
+        }
+        if (a.action === "count") {
+          if (!a.chain)
+            return refusal("INVALID_ARGUMENTS", "action=count requires chain.");
+          if (a.wallets === undefined === (a.where === undefined)) {
+            return refusal("INVALID_ARGUMENTS", "action=count takes exactly one of wallets or where.");
+          }
+          const members = a.wallets ? { wallets: a.wallets } : { where: a.where };
+          const body2 = await hacc.slices.count({ chain: a.chain, ...members, ...a.at ? { at: a.at } : {} });
           return { text: JSON.stringify(body2), isError: false };
         }
         if (a.id === undefined)
@@ -13209,7 +13296,7 @@ async function executeHaccTool(name, args, cfg, env, doFetch) {
     return errorToResult(err);
   }
 }
-var HACC_PRODUCTION_KEY_MESSAGE = "hacc tools need a production agent key. Create one with `candle keys create`.", KEY_NOTE = " Needs a production agent key (cndl_live_), sent to hacc as a Bearer; read-only and stdio only. Optional CANDLE_HACC_URL overrides https://api.hacc.fun (https only).", chainEnum, signalPatternEnum, catalogPatternEnum, riskSeverityEnum, streamExcludeFlagEnum, tradeSignalStatusEnum, tradeSignalSideEnum, metaClusterWindowEnum, hoodVenueEnum, payerBurstStateEnum, leaderboardSortEnum, HACC_SIGNALS_MODES, HACC_MARKET_INTEL_KINDS, HACC_SLICE_ACTIONS, enumOf = (values) => exports_external.enum(values), isoTime, haccShapes, HACC_TOOL_TITLES, HACC_TOOL_DESCRIPTIONS;
+var HACC_PRODUCTION_KEY_MESSAGE = "hacc tools need a production agent key. Create one with `candle keys create`.", KEY_NOTE = " Needs a production agent key (cndl_live_), sent to hacc as a Bearer; read-only and stdio only. Optional CANDLE_HACC_URL overrides https://api.hacc.fun (https only).", chainEnum, signalPatternEnum, catalogPatternEnum, riskSeverityEnum, streamExcludeFlagEnum, tradeSignalStatusEnum, tradeSignalSideEnum, metaClusterWindowEnum, hoodVenueEnum, payerBurstStateEnum, leaderboardSortEnum, HACC_SIGNALS_MODES, HACC_MARKET_INTEL_KINDS, HACC_SLICE_ACTIONS, enumOf = (values) => exports_external.enum(values), isoTime, haccShapes, HACC_TOOL_TITLES, HACC_TOOL_DESCRIPTIONS, LEDGER_FILTERS;
 var init_hacc_tools = __esm(() => {
   init_zod();
   init_hacc();
@@ -13251,6 +13338,7 @@ var init_hacc_tools = __esm(() => {
   ];
   HACC_SLICE_ACTIONS = [
     "create",
+    "count",
     "list",
     "get",
     "coverage",
@@ -13351,21 +13439,29 @@ var init_hacc_tools = __esm(() => {
       after_key: exports_external.string().min(1).optional().describe("Cursor key from previous ledger export page"),
       since: isoTime.optional().describe("Window start (launch_marks; default the last 24 h, at most 90 days)"),
       until: isoTime.optional().describe("Window end (launch_marks)"),
-      after_mint: exports_external.string().min(1).optional().describe("Cursor mint from the previous launch_marks page, with after_at")
+      after_mint: exports_external.string().min(1).optional().describe("Cursor mint from the previous launch_marks page, with after_at"),
+      wallet_ids: exports_external.array(exports_external.number().int().positive()).min(1).max(HACC_LEDGER_EXPORT_WALLETS_MAX).optional().describe("Ledger rows from these hacc wallet ids (ledger; with addresses, rows from either)"),
+      addresses: exports_external.array(exports_external.string().min(32).max(44)).min(1).max(HACC_LEDGER_EXPORT_WALLETS_MAX).optional().describe("Ledger rows from these wallet addresses (ledger; 0x is Hood unless chain says)"),
+      group: exports_external.string().min(1).max(80).optional().describe("Ledger rows whose wallet was in this group, shared or yours, when the signal fired (ledger)"),
+      slice_id: exports_external.number().int().positive().optional().describe("Ledger rows whose wallet was a member of your slice on the signal's UTC day (ledger)"),
+      min_max_x: exports_external.number().positive().max(HACC_LEDGER_EXPORT_MAX_X_MAX).optional().describe("Ledger rows whose 24-hour peak multiple (path.max_x) is at least this (ledger)")
     },
     candle_slices: {
-      action: enumOf(HACC_SLICE_ACTIONS).describe("create, list, get, coverage, scorecard (a counted trial of the cube round, at most 20 a day), backtest (spends a daily lab replay; poll the job_id with candle_lab_replay_result), live (saves the slice as your user group and follows its members) or delete"),
+      action: enumOf(HACC_SLICE_ACTIONS).describe("create, count (a dry run: members and untracked a list or predicate would hold; stores nothing, counts no trial), list, get, coverage, scorecard (a counted trial of the cube round, at most 20 a day), backtest (spends a daily lab replay; poll the job_id with candle_lab_replay_result), live (saves the slice as your user group, follows its members and names the ones refused) or delete"),
       id: exports_external.number().int().positive().optional().describe("Slice id (every action but create and list)"),
       name: exports_external.string().min(1).max(80).optional().describe("Slice name (create)"),
-      chain: chainEnum.optional().describe("Slice chain (create)"),
-      wallets: exports_external.array(exports_external.string().min(1).max(64)).min(1).max(HACC_SLICE_WALLET_CAP).optional().describe("Member addresses for a list slice (create; exactly one of wallets or where)"),
-      where: exports_external.array(exports_external.unknown()).min(1).optional().describe('Typed predicate over the point-in-time wallet attributes (create), e.g. ["and", [">=", "win_rate_lb_30d", 0.6], [">=", "round_trips_30d", 20]]; ops and, or, not, <, <=, >, >=, =, !=, between, in, is, tag, known'),
-      at: isoTime.optional().describe("Members as of this moment (get)"),
+      chain: chainEnum.optional().describe("Slice chain (create, count)"),
+      wallets: exports_external.array(exports_external.string().min(1).max(64)).min(1).max(HACC_SLICE_WALLET_CAP).optional().describe("Member addresses for a list slice (create, count; exactly one of wallets or where)"),
+      where: exports_external.array(exports_external.unknown()).min(1).optional().describe('Typed predicate over the point-in-time wallet attributes (create, count), e.g. ["and", [">=", "win_rate_lb_30d", 0.6], [">=", "round_trips_30d", 20]]; ops and, or, not, <, <=, >, >=, =, !=, between, in, is, tag, known'),
+      at: isoTime.optional().describe("Members as of this moment (get, count)"),
       from: isoTime.optional().describe(`Window start (coverage, at most ${HACC_SLICE_COVERAGE_MAX_DAYS} days; backtest, required)`),
       to: isoTime.optional().describe("Window end (coverage; backtest, required)"),
       entry: exports_external.record(exports_external.unknown()).optional().describe('Backtest entry; default {"source":"slice_pattern","pattern":"confluence"}'),
       exit: exports_external.record(exports_external.unknown()).optional().describe("Backtest exit (required): take_profit_pct, stop_loss_pct, max_hold_hours, exit_on_signal, trailing"),
-      sizing: exports_external.record(exports_external.unknown()).optional().describe("Backtest sizing; default usd_per_trade 100, max_concurrent 5"),
+      sizing: exports_external.object({
+        max_concurrent: exports_external.number().int().min(1).optional().describe("Positions open at once (default 5)"),
+        usd_per_trade: exports_external.number().positive().optional().describe("Dollars a trade (default 100)")
+      }).passthrough().optional().describe("Backtest sizing, each field defaulting on its own; the 202 echoes the sizing the replay runs with"),
       fee_bps_per_side: exports_external.number().int().min(0).max(1000).optional().describe("Backtest fee per side in bps"),
       slippage_bps_per_side: exports_external.number().int().min(0).max(1000).optional().describe("Backtest slippage per side"),
       group_name: exports_external.string().min(1).max(80).optional().describe("User group name (live; default the slice's name)")
@@ -13380,13 +13476,14 @@ var init_hacc_tools = __esm(() => {
     candle_slices: "hacc custom wallet slices"
   };
   HACC_TOOL_DESCRIPTIONS = {
-    candle_signals: "Query hacc signals on Solana and Hood Chain: list (every pattern, with exclude_flags, after_id, and rank_by wallets_effective for tokens ranked by effective wallets), risk (negative/abstain risk signals), scores (calibrated ML scores with 14d percentiles/quintiles), trade_signals (curated analyst calls), health (each pattern's rows, mints, tradeable and scored shares, and the red invariants), and scorecard (the cube: each pattern's lift by wallet group, age and market-cap band, chain, horizon and entry, selected on a discovery week over every counted trial and proven only when the next week confirms it). Facts about what wallets did, not advice." + KEY_NOTE,
+    candle_signals: "Query hacc signals on Solana and Hood Chain: list (every pattern, with exclude_flags, after_id, and rank_by wallets_effective for tokens ranked by effective wallets), risk (negative/abstain risk signals), scores (calibrated ML scores with 14d percentiles/quintiles), trade_signals (curated analyst calls), health (each pattern's rows, mints, tradeable and scored shares, and the red invariants), and scorecard (the cube: each pattern's lift by wallet group, age and market-cap band, chain, horizon and entry, selected on a discovery week over every counted trial and proven only when the next week confirms it; risk and exit cells score only tokens priced when the signal fired that have a trade to sell into by the entry, counting the rest per window in excluded, and a cell under the row floors is listed in suppressed with its n per week, suppressed_count in all, never dropped). Facts about what wallets did, not advice." + KEY_NOTE,
     candle_signal_catalog: "What each hacc signal pattern means and how it measures: status (measured from data, with its reasons), definition, inputs, delay, coverage and what its record shows. Read it before choosing a pattern to follow, backtest or explain." + KEY_NOTE,
     candle_preflight: "Single-call (chain + mint) or batch (items, up to 50) execution and safety preflight on hacc: two-sided executable quote and round-trip impact, trade fees, launch forensics, holder quality and freshness." + KEY_NOTE,
     candle_market_intel: "Query hacc market, Hood alpha and wallet intelligence datasets: batch token prices (<= 50), batch token summaries (<= 50), developer trades, cached RugCheck risk reports, multi-DEX trade fees, funding clusters, snapshot leaderboard PnL (/v1/leaderboard/pnl), per-token wallet PnL (<= 50 wallets), rolling market regime, launch meta-clusters, Hood tokenized equity spreads, Solana/Hood cross-chain bridge flows, Hood launchpad venue mix and v4 hook safety, Hood payer-burst days, Solana launch marks, token holder quality, stored market regime history, wallet groups (groups lists hacc's shared groups, group reads one by id, my_groups lists your own user groups with their wallets, a live slice's among them), and point-in-time wallet data (pit_attributes: the attribute catalogue a slice predicate is written against, the quantile slice settings and how far back each history reaches; pit_wallet: one wallet's attributes and quantile slices as of a moment, from the latest daily cut at or before it). my_groups, pit_attributes and pit_wallet need Pro or Max; each returns the route's body unchanged." + KEY_NOTE,
-    candle_lab_export: "Export filtered strategy lab datasets from hacc: paged forward-return ledger rows (mode: ledger, default), 90-day point-in-time alpha-mining feature rows (mode: alpha, NDJSON bounded by limit), or launch marks with outcomes (mode: launch_marks, paged by after_at + after_mint). Exports count against the plan's daily export cap. Backtests and historical datasets model the past and never trade." + KEY_NOTE,
-    candle_slices: "Custom wallet slices on hacc: a list of up to 1,000 addresses or a typed predicate over point-in-time wallet attributes. create (returns members now and 14-day coverage), list, get (members, optionally as of a moment), coverage (per-day ingest share, so no signals can be told from no data), scorecard (the slice on the scorecard cube with the trial count it adds), backtest (the slice's entry rule as a lab replay; returns a job_id for candle_lab_replay_result, whose result carries the slice coverage), live (saves the slice as your user group and follows its members; its signals then arrive on candle_signals with group set to that name) and delete. Never trades." + KEY_NOTE.replace("read-only and ", "")
+    candle_lab_export: "Export filtered strategy lab datasets from hacc: paged forward-return ledger rows (mode: ledger, default), 90-day point-in-time alpha-mining feature rows (mode: alpha, NDJSON bounded by limit), or launch marks with outcomes (mode: launch_marks, paged by after_at + after_mint). Ledger rows name their wallet_address and filter by wallet_ids, addresses, group, slice_id or min_max_x. Export pages have their own daily allowance, the size of the replay one (candle_lab_status shows both); past it hacc answers 429 lab_quota with resets_at, and nothing is charged. Backtests and historical datasets model the past and never trade." + KEY_NOTE,
+    candle_slices: "Custom wallet slices on hacc: a list of up to 1,000 addresses or a typed predicate over point-in-time wallet attributes. create (returns members now and how many hacc does not track), count (the same members as a dry run, optionally as of a moment, against the 1,000-member cap; stores nothing, counts no trial), list, get (members, optionally as of a moment), coverage (per-day ingest share, so no signals can be told from no data), scorecard (the slice on the scorecard cube with the trial count it adds), backtest (the slice's entry rule as a lab replay, sized by sizing; returns a job_id for candle_lab_replay_result, whose result carries the slice coverage and each trade's held and 24-hour peaks), live (saves the slice as your user group and follows its members, listing in refused each member not followed and why: known_infra, exchange or plumbing; its signals then arrive on candle_signals with group set to that name) and delete. Never trades." + KEY_NOTE.replace("read-only and ", "")
   };
+  LEDGER_FILTERS = ["wallet_ids", "addresses", "group", "slice_id", "min_max_x"];
 });
 
 // ../mcp/src/image.ts
@@ -13696,6 +13793,8 @@ function createLabClient(options) {
   if (base.protocol !== "https:" || base.username || base.password || base.search || base.hash) {
     throw new Error("The lab needs an HTTPS CANDLE_HACC_URL without credentials, query or fragment.");
   }
+  if (options.pay !== undefined && options.pay !== "x402")
+    throw new Error('pay takes only "x402".');
   const root = base.toString().replace(/\/+$/, "");
   const doFetch = options.fetch ?? globalThis.fetch;
   const callMs = options.callTimeoutMs ?? LAB_CALL_TIMEOUT_MS;
@@ -13718,7 +13817,8 @@ function createLabClient(options) {
         headers: {
           authorization: `Bearer ${options.apiKey}`,
           accept: "application/json",
-          ...body !== undefined ? { "content-type": "application/json" } : {}
+          ...body !== undefined ? { "content-type": "application/json" } : {},
+          ...options.pay === "x402" ? { "X-Hacc-Pay": "x402" } : {}
         },
         ...body !== undefined ? { body: JSON.stringify(body) } : {}
       });
@@ -13876,10 +13976,10 @@ var init_lab_tools = __esm(() => {
     }
   };
   LAB_DESCRIPTIONS = {
-    candle_lab_status: "Your strategy lab access: plan, allowed, replays used of today's cap and when it resets (00:00 UTC), the " + "active job, the longest window. Call it first. allowed false means this key's plan does not include the " + `lab (yet); that is the answer, not a fault.${LAB_KEY}`,
+    candle_lab_status: "Your strategy lab access: plan, allowed, replays and export pages each used of today's allowance (the " + "same size) and when each resets (00:00 UTC), the active job, the longest window. Call it first. Past an " + "allowance hacc answers 429 lab_quota with allowance, cap, used and resets_at, and charges nothing. allowed false means this key's plan does not include the " + `lab (yet); that is the answer, not a fault.${LAB_KEY}`,
     candle_lab_replay: "Submit a strategy replay (backtest) over a window of at most 14 days and return its job_id at once; it " + "never waits. A replay runs up to ten minutes: read it with candle_lab_replay_result, no more often than " + "every 5 seconds. Every submission counts against today's cap whatever becomes of it, and one job runs at a " + "time (lab_active names it). lab_quota carries resets_at; lab_busy carries retry_after_s. " + `${LAB_DISCLOSURE} Nothing is promoted to paper or live.${LAB_KEY}`,
-    candle_lab_replay_result: "Read one replay job once: status pending, running, done or failed, and when done the result. Read " + "result.lead_card first when present: did the strategy beat the random-entry control arms, then is " + "break_even.cost_bps_per_side above your real cost a side, then the regime label (context only). Report its " + "evidence_limitations with any figure. An older result has no lead card; read the summary. " + `${LAB_DISCLOSURE}${LAB_KEY}`,
-    candle_lab_runners: `The lab's runners table: tokens tracked wallets bought that ran, with peak and current gain.${LAB_KEY}`,
+    candle_lab_replay_result: "Read one replay job once: status pending, running, done or failed, and when done the result. Read " + "result.lead_card first when present: did the strategy beat the random-entry control arms, then is " + "break_even.cost_bps_per_side above your real cost a side, then the regime label (context only). Report its " + "evidence_limitations with any figure. An older result has no lead card; read the summary. Each trade " + "carries peak_multiple_held (highest mark from entry to exit, over entry) and peak_multiple_24h (highest " + "within 24 hours of entry); peak_multiple_by_entry_bucket groups them by entry multiple, and caught_by_tier " + "appears only for ladder exits. " + `${LAB_DISCLOSURE}${LAB_KEY}`,
+    candle_lab_runners: `The lab's runners table: tokens tracked wallets bought that ran, with peak and current gain; age_s says how old the snapshot is (0 when this read computed it).${LAB_KEY}`,
     candle_lab_edges: "The lab's edges table: entry patterns with sample counts and median returns, already net of the round-trip " + `cost the table states (cost_pct).${LAB_KEY}`
   };
 });
@@ -81284,7 +81384,7 @@ STRATEGY LAB (a production key, cndl_live_): candle_lab_status first, then candl
 
 SIGNAL RECORDS (a production key, cndl_live_; read-only): candle_signal_scorecard reads hacc's daily scorecard, candle_signal_records a page of per-signal measured records (page with before = next_before), candle_signal_record one signal's record. Every result carries measure: "Measured record, not a forecast." Quote that line with any figure from it; never say a signal will win.
 
-HACC SIGNALS, PREFLIGHT, INTEL & EXPORT (a production key, cndl_live_; read-only): candle_signals lists filtered tracked-wallet signals (mode health reads each pattern's health, mode scorecard the scorecard cube with its trial counts), candle_signal_catalog explains each pattern's measured status, definition and coverage, candle_preflight runs single-call or batch (<= 50) execution and safety preflight, candle_market_intel queries batch prices/tokens, dev trades, risk reports, trade fees, funding clusters, leaderboard PnL, per-token wallet PnL, regime history, wallet groups (my_groups: your own user groups) and point-in-time wallet data (pit_attributes, pit_wallet as of a moment), candle_lab_export pulls filtered ledger, 90-day alpha-mining or launch-marks dataset rows, and candle_slices builds custom wallet slices (a list or a typed predicate) and reads their coverage, scorecard, backtest (a replay job for candle_lab_replay_result) and live group.
+HACC SIGNALS, PREFLIGHT, INTEL & EXPORT (a production key, cndl_live_; read-only): candle_signals lists filtered tracked-wallet signals (mode health reads each pattern's health, mode scorecard the scorecard cube with its trial counts), candle_signal_catalog explains each pattern's measured status, definition and coverage, candle_preflight runs single-call or batch (<= 50) execution and safety preflight, candle_market_intel queries batch prices/tokens, dev trades, risk reports, trade fees, funding clusters, leaderboard PnL, per-token wallet PnL, regime history, wallet groups (my_groups: your own user groups) and point-in-time wallet data (pit_attributes, pit_wallet as of a moment), candle_lab_export pulls filtered ledger (by wallet, group, slice or min_max_x; each row names its wallet_address), 90-day alpha-mining or launch-marks dataset rows, and candle_slices builds custom wallet slices (a list or a typed predicate), counts one as a dry run, and reads their coverage, scorecard, sized backtest (a replay job for candle_lab_replay_result) and live group with its refusals. Past a daily lab allowance hacc answers 429 lab_quota with resets_at; nothing here ever pays.
 
 WRITING (trade, launch, transfer, sweep, swap) needs a key. If a call returns an auth error, the fix is on the human's side: they run \`candle auth login\`, which authorizes a device in the browser and stores the credentials. Do not ask them to paste a key into a config file, and do not retry the call until they confirm.
 
@@ -82856,6 +82956,10 @@ var HACC_BATCH_MAX2 = 50;
 var HACC_SIGNALS_LIMIT_MAX2 = 200;
 var HACC_LEDGER_EXPORT_LIMIT_MAX2 = 500;
 var HACC_EXPORT_MAX_DAYS2 = 90;
+var HACC_LEDGER_EXPORT_WALLETS_MAX2 = 50;
+var HACC_LEDGER_EXPORT_MAX_X_MAX2 = 1e6;
+var HACC_PAY_HEADER2 = "X-Hacc-Pay";
+var HACC_PAY_X4022 = "x402";
 var HACC_CHAINS2 = ["solana", "hood"];
 var HACC_RISK_PATTERNS2 = [
   "dev_dumped",
@@ -82945,6 +83049,9 @@ class PaymentRequiredError2 extends Error {
     this.offer = offer;
     this.body = offer.body;
   }
+}
+function isHaccLabQuota(body) {
+  return body !== null && typeof body === "object" && body.code === "lab_quota";
 }
 
 class HaccApiError2 extends Error {
@@ -83405,6 +83512,48 @@ async function* parseNdjsonStream2(body) {
     reader.releaseLock();
   }
 }
+function sliceMembers2(input) {
+  if (input.wallets !== undefined === (input.where !== undefined)) {
+    throw new HaccValidationError2("INVALID_SLICE", "A slice takes exactly one of wallets or where.");
+  }
+  if (input.wallets === undefined)
+    return { where: input.where };
+  const wallets2 = input.wallets;
+  if (!Array.isArray(wallets2) || wallets2.length === 0 || wallets2.length > HACC_SLICE_WALLET_CAP2) {
+    throw new HaccValidationError2("INVALID_WALLETS", `wallets must hold 1 to ${HACC_SLICE_WALLET_CAP2} addresses.`);
+  }
+  return {
+    wallets: wallets2.map((w, i) => {
+      const address2 = assertNonEmptyString2(w, "INVALID_WALLETS", `wallets[${i}]`);
+      if (address2.length > 64)
+        throw new HaccValidationError2("INVALID_WALLETS", `wallets[${i}] is longer than 64.`);
+      return address2;
+    })
+  };
+}
+function ledgerWalletIds2(ids) {
+  if (ids === undefined)
+    return;
+  if (!Array.isArray(ids) || ids.length === 0 || ids.length > HACC_LEDGER_EXPORT_WALLETS_MAX2) {
+    throw new HaccValidationError2("INVALID_WALLET_IDS", `wallet_ids must hold 1 to ${HACC_LEDGER_EXPORT_WALLETS_MAX2} wallet ids.`);
+  }
+  return ids.map((id, i) => String(assertId2(id, `wallet_ids[${i}]`)));
+}
+var LEDGER_ADDRESS2 = /^(?:[1-9A-HJ-NP-Za-km-z]{32,44}|0x[0-9a-fA-F]{40})$/;
+function ledgerAddresses2(addresses) {
+  if (addresses === undefined)
+    return;
+  if (!Array.isArray(addresses) || addresses.length === 0 || addresses.length > HACC_LEDGER_EXPORT_WALLETS_MAX2) {
+    throw new HaccValidationError2("INVALID_ADDRESSES", `addresses must hold 1 to ${HACC_LEDGER_EXPORT_WALLETS_MAX2} wallet addresses.`);
+  }
+  return addresses.map((raw2, i) => {
+    const address2 = typeof raw2 === "string" ? raw2.trim() : "";
+    if (!LEDGER_ADDRESS2.test(address2)) {
+      throw new HaccValidationError2("INVALID_ADDRESSES", `addresses[${i}] is not a Solana or 0x wallet address.`);
+    }
+    return address2;
+  });
+}
 function createHaccClient2(options) {
   const base2 = new URL(options.apiUrl ?? HACC_DEFAULT_URL2);
   if (base2.protocol !== "https:" || base2.username || base2.password || base2.search || base2.hash) {
@@ -83415,6 +83564,10 @@ function createHaccClient2(options) {
   const doFetch = options.fetch ?? globalThis.fetch;
   const callMs = options.callTimeoutMs ?? HACC_CALL_TIMEOUT_MS2;
   const authMode = options.authHeader ?? "bearer";
+  if (options.pay !== undefined && options.pay !== HACC_PAY_X4022) {
+    throw new HaccValidationError2("INVALID_PAY", `pay takes only "${HACC_PAY_X4022}".`);
+  }
+  const payHeaders = options.pay === HACC_PAY_X4022 ? { [HACC_PAY_HEADER2]: HACC_PAY_X4022 } : {};
   function authHeaders() {
     return authMode === "x-api-key" ? { "x-api-key": options.apiKey } : { authorization: `Bearer ${options.apiKey}` };
   }
@@ -83444,6 +83597,7 @@ function createHaccClient2(options) {
             accept: opts.accept,
             ...opts.body !== undefined ? { "content-type": "application/json" } : {},
             ...opts.extraHeaders ?? {},
+            ...payHeaders,
             ...paymentHeader !== undefined ? { "X-PAYMENT": paymentHeader } : {}
           },
           ...opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}
@@ -83820,25 +83974,25 @@ function createHaccClient2(options) {
       }
     },
     slices: {
+      count(input) {
+        assertChain2(input?.chain);
+        if (input.at !== undefined && (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/.test(input.at) || Number.isNaN(Date.parse(input.at)))) {
+          throw new HaccValidationError2("INVALID_AT", "at must be an ISO date-time with a zone, e.g. 2026-12-01T00:00:00Z.");
+        }
+        const body = sliceMembers2(input);
+        return callJson("POST", "/v1/slices/count", {
+          chain: input.chain,
+          ...body,
+          ...input.at !== undefined ? { at: input.at } : {}
+        });
+      },
       create(input) {
         const name = assertNonEmptyString2(input?.name, "INVALID_NAME", "name");
         if (name.length > HACC_NAME_MAX2) {
           throw new HaccValidationError2("INVALID_NAME", `name must be at most ${HACC_NAME_MAX2} characters.`);
         }
         assertChain2(input.chain);
-        const hasWallets = input.wallets !== undefined;
-        if (hasWallets === (input.where !== undefined)) {
-          throw new HaccValidationError2("INVALID_SLICE", "A slice takes exactly one of wallets or where.");
-        }
-        if (hasWallets) {
-          const wallets2 = input.wallets ?? [];
-          if (!Array.isArray(wallets2) || wallets2.length === 0 || wallets2.length > HACC_SLICE_WALLET_CAP2) {
-            throw new HaccValidationError2("INVALID_WALLETS", `wallets must hold 1 to ${HACC_SLICE_WALLET_CAP2} addresses.`);
-          }
-          const list = wallets2.map((w, i) => assertNonEmptyString2(w, "INVALID_WALLETS", `wallets[${i}]`));
-          return callJson("POST", "/v1/slices", { name, chain: input.chain, wallets: list });
-        }
-        return callJson("POST", "/v1/slices", { name, chain: input.chain, where: input.where });
+        return callJson("POST", "/v1/slices", { name, chain: input.chain, ...sliceMembers2(input) });
       },
       list() {
         return callJson("GET", "/v1/slices");
@@ -83861,6 +84015,12 @@ function createHaccClient2(options) {
         const to = assertNonEmptyString2(input?.to, "INVALID_WINDOW", "to");
         if (!isRecord5(input.exit))
           throw new HaccValidationError2("INVALID_EXIT", "exit must be an object.");
+        if (input.sizing !== undefined) {
+          if (!isRecord5(input.sizing))
+            throw new HaccValidationError2("INVALID_SIZING", "sizing must be an object.");
+          assertRangeNumber2(input.sizing.max_concurrent, 1, Number.MAX_SAFE_INTEGER, "INVALID_SIZING", "sizing.max_concurrent", true);
+          assertPositiveNumber2(input.sizing.usd_per_trade, "INVALID_SIZING", "sizing.usd_per_trade");
+        }
         return callJson("POST", `/v1/slices/${sliceId}/backtest`, {
           from,
           to,
@@ -84189,6 +84349,17 @@ function createHaccClient2(options) {
         assertRangeNumber2(params.days, 1, HACC_EXPORT_MAX_DAYS2, "INVALID_DAYS", "days", true);
         assertRangeNumber2(params.limit, 1, HACC_LEDGER_EXPORT_LIMIT_MAX2, "INVALID_LIMIT", "limit", true);
         assertRangeNumber2(params.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
+        const walletIds = ledgerWalletIds2(params.wallet_ids);
+        const addresses = ledgerAddresses2(params.addresses);
+        const group = params.group === undefined ? undefined : params.group.trim();
+        if (group !== undefined && (!group || group.length > HACC_NAME_MAX2)) {
+          throw new HaccValidationError2("INVALID_GROUP", `group must be 1 to ${HACC_NAME_MAX2} characters.`);
+        }
+        if (params.slice_id !== undefined)
+          assertId2(params.slice_id, "slice_id");
+        if (params.min_max_x !== undefined && !(Number.isFinite(params.min_max_x) && params.min_max_x > 0 && params.min_max_x <= HACC_LEDGER_EXPORT_MAX_X_MAX2)) {
+          throw new HaccValidationError2("INVALID_MIN_MAX_X", `min_max_x must be above 0, up to ${HACC_LEDGER_EXPORT_MAX_X_MAX2.toLocaleString("en-US")}.`);
+        }
         return callJson("GET", `/v1/strategy-lab/ledger-export${buildSearch2({
           days: params.days,
           limit: params.limit,
@@ -84197,7 +84368,12 @@ function createHaccClient2(options) {
           chain: params.chain,
           source_kind: params.source_kind,
           pattern: params.pattern,
-          min_score_1h: params.min_score_1h
+          min_score_1h: params.min_score_1h,
+          wallet_ids: walletIds,
+          addresses,
+          group,
+          slice_id: params.slice_id,
+          min_max_x: params.min_max_x
         })}`);
       },
       async alphaExport(params = {}) {
@@ -84464,6 +84640,8 @@ var HACC_FLAGS = {
   "lab export --ledger --min-score": real(0, 1),
   "lab export --alpha --min-score": real(0, 1),
   "lab export --ledger --limit": int(1, HACC_LEDGER_EXPORT_LIMIT_MAX2),
+  "lab export --ledger --slice": int(1, ANY),
+  "lab export --ledger --min-max-x": above(0, HACC_LEDGER_EXPORT_MAX_X_MAX2),
   "lab export --alpha --limit": int(1, HACC_ALPHA_EXPORT_LIMIT_MAX2),
   "lab export --launch-marks --limit": int(1, HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX2),
   "signals scorecard --limit": int(1, HACC_SCORECARD_LIMIT_MAX2),
@@ -84484,6 +84662,8 @@ var HACC_FLAGS = {
   "slices backtest --max-hold-hours": above(0, 24 * 365),
   "slices backtest --fee-bps": int(0, HACC_COST_BPS_MAX),
   "slices backtest --slippage-bps": int(0, HACC_COST_BPS_MAX),
+  "slices backtest --max-concurrent": int(1, ANY),
+  "slices backtest --usd-per-trade": above(0, 1000000000000),
   "slices stream --min-score": real(0, 1),
   "slices stream --max-events": int(1, ANY),
   "groups list --limit": int(1, HACC_GROUPS_LIMIT_MAX2),
@@ -84577,6 +84757,8 @@ function createLabClient2(options) {
   if (base2.protocol !== "https:" || base2.username || base2.password || base2.search || base2.hash) {
     throw new Error("The lab needs an HTTPS CANDLE_HACC_URL without credentials, query or fragment.");
   }
+  if (options.pay !== undefined && options.pay !== "x402")
+    throw new Error('pay takes only "x402".');
   const root = base2.toString().replace(/\/+$/, "");
   const doFetch = options.fetch ?? globalThis.fetch;
   const callMs = options.callTimeoutMs ?? LAB_CALL_TIMEOUT_MS2;
@@ -84599,7 +84781,8 @@ function createLabClient2(options) {
         headers: {
           authorization: `Bearer ${options.apiKey}`,
           accept: "application/json",
-          ...body !== undefined ? { "content-type": "application/json" } : {}
+          ...body !== undefined ? { "content-type": "application/json" } : {},
+          ...options.pay === "x402" ? { "X-Hacc-Pay": "x402" } : {}
         },
         ...body !== undefined ? { body: JSON.stringify(body) } : {}
       });
@@ -87175,22 +87358,28 @@ var HELP = {
     group: "Account",
     intro: "Strategy replays, runners, edges and exports",
     summary: "Strategy lab: replay a definition, export datasets, and read measured runners and edges",
-    description: `The hacc strategy lab, using this profile's production agent key. Access and daily caps come from the server; Pro access depends on admission. Replays wait by default, polling every ${LAB_REPLAY_INTERVAL_MS2 / 1000} seconds for up to ${LAB_REPLAY_TIMEOUT_MS2 / 60000} minutes. The lead card compares random controls within the definition's priceable candidates, break-even cost and regime context. Its tick-mark limitations are printed with the card. Backtests are a model of the past. The lab never trades. export pulls filtered ledger rows (--ledger), ${HACC_EXPORT_MAX_DAYS2}-day alpha-mining datasets (--alpha, ndjson or parquet) or launch marks with their outcomes (--launch-marks, NDJSON pages with an --after-at and --after-mint cursor) to stdout or --out. Exports count against the plan's daily export cap. --json preserves the server's body. A device token or test key cannot use the lab.`,
+    description: `The hacc strategy lab, using this profile's production agent key. Access and daily caps come from the server; Pro access depends on admission. Replays wait by default, polling every ${LAB_REPLAY_INTERVAL_MS2 / 1000} seconds for up to ${LAB_REPLAY_TIMEOUT_MS2 / 60000} minutes. The lead card compares random controls within the definition's priceable candidates, break-even cost and regime context. Its tick-mark limitations are printed with the card. Backtests are a model of the past. The lab never trades. export pulls filtered ledger rows (--ledger), ${HACC_EXPORT_MAX_DAYS2}-day alpha-mining datasets (--alpha, ndjson or parquet) or launch marks with their outcomes (--launch-marks, NDJSON pages with an --after-at and --after-mint cursor) to stdout or --out. Replays (slice backtests among them) and export pages each have their own daily allowance, the same size; status shows both and when they reset (00:00 UTC). Past an allowance hacc answers 429 with the reset time and nothing is charged. hacc offers an x402 payment only when you pass --pay x402 (ledger export, replay), and the CLI then prints the offer: it never pays one. --json preserves the server's body. A device token or test key cannot use the lab.`,
     usage: ["candle lab <status|replay|runners|edges|export> [flags]"],
     rows: [
-      { invocation: "status", description: "Plan, admission, replay cap and usage, reset time and active job" },
+      {
+        invocation: "status",
+        description: "Plan, admission, replay and export allowances with their use and reset, and the active job"
+      },
       {
         invocation: "replay --definition <file|-> --from <iso> --to <iso>",
-        description: "Submit and wait for a replay; replay get <job-id> reads it; replay cancel <job-id> cancels it"
+        description: "Submit and wait for a replay: verdict, trades with their held and 24h peaks, and peaks by entry bucket; replay get <job-id> reads it; replay cancel <job-id> cancels it"
       },
-      { invocation: "runners [--hours n] [--min-wallets n]", description: "Measured runners in the window" },
+      {
+        invocation: "runners [--hours n] [--min-wallets n]",
+        description: "Measured runners in the window, and how old the snapshot is"
+      },
       {
         invocation: "edges [--days n] [--min-n n]",
         description: "Signal edges net of the cost already used by the table"
       },
       {
         invocation: "export [--days n] [--chain solana|hood] [--pattern <p>] [--alpha|--ledger|--launch-marks]",
-        description: "Export ledger pages, 90-day alpha-mining datasets, or launch marks with outcomes"
+        description: "Export ledger pages (each row names its wallet_address; filter by wallet, group, slice or --min-max-x), 90-day alpha-mining datasets, or launch marks with outcomes"
       }
     ],
     flags: [
@@ -87207,6 +87396,10 @@ var HELP = {
         description: `Slippage per side, ${haccFlagRanges("lab", "--slippage-bps")} bps; used when a fee is available`
       },
       { invocation: "--no-wait", description: "Print the submitted job id immediately" },
+      {
+        invocation: "--pay <x402>",
+        description: "replay and ledger export: ask hacc for an x402 offer past your daily allowance instead of the 429. The CLI prints the offer and never pays it"
+      },
       { invocation: "--hours <n>", description: `runners window in hours, ${haccFlagRanges("lab", "--hours")}` },
       {
         invocation: "--min-wallets <n>",
@@ -87237,6 +87430,26 @@ var HELP = {
       },
       { invocation: "--after-mint <mint>", description: "Launch-marks cursor mint, with --after-at" },
       { invocation: "--after-key <key>", description: "Cursor key from the previous ledger export page" },
+      {
+        invocation: "--wallet-ids <a,b>",
+        description: `Ledger rows from these hacc wallet ids, up to ${HACC_LEDGER_EXPORT_WALLETS_MAX2}`
+      },
+      {
+        invocation: "--addresses <a,b>",
+        description: `Ledger rows from these wallet addresses (0x is hood unless --chain says), up to ${HACC_LEDGER_EXPORT_WALLETS_MAX2}; with --wallet-ids, rows from either`
+      },
+      {
+        invocation: "--group <name>",
+        description: "Ledger rows whose wallet was in this group (a shared one or yours) when the signal fired"
+      },
+      {
+        invocation: "--slice <id>",
+        description: `Ledger rows whose wallet was a member of your slice on the signal's UTC day, ${haccFlagRanges("lab", "--slice")}`
+      },
+      {
+        invocation: "--min-max-x <n>",
+        description: `Ledger rows whose 24-hour peak multiple (path.max_x) is at least n, ${haccFlagRanges("lab", "--min-max-x")}`
+      },
       { invocation: "--out <path>", description: "Write exported payload to a local file (required for parquet)" }
     ],
     examples: [
@@ -87247,6 +87460,8 @@ var HELP = {
       "candle lab runners --hours 24",
       "candle lab edges --days 7 --min-n 15",
       "candle lab export --ledger --days 14 --chain solana --pattern confluence --json",
+      "candle lab export --ledger --min-max-x 2 --limit 5",
+      "candle lab export --ledger --slice 20 --days 7 --json",
       "candle lab export --alpha --days 90 --format parquet --out ./alpha.parquet",
       `candle lab export --launch-marks --since 2026-12-01T00:00:00Z --limit ${HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX2} --out ./marks.ndjson`
     ],
@@ -87380,12 +87595,16 @@ var HELP = {
     group: "Account",
     intro: "Custom wallet slices on hacc",
     summary: "Custom wallet slices: create, coverage, scorecard, backtest, live group and stream",
-    description: `A slice is a set of wallets on one chain: a list of up to ${HACC_SLICE_WALLET_CAP2.toLocaleString("en-US")} addresses, or a typed predicate over hacc's point-in-time wallet attributes (GET /v1/pit/attributes), for example '["and",[">=","win_rate_lb_30d",0.6],[">=","round_trips_30d",20]]'. A predicate slice's members move with the attributes; get --at reads them as of a moment. coverage reports how much of the slice hacc ingested each day, so no signals can be told from no data. score reads the slice on the scorecard cube; every read is a counted trial of the round, at most 20 a day. backtest runs the slice's entry rule (default its confluence) over a window as a lab replay, which spends one of the plan's daily replays, waits for the result and prints its coverage. live saves the slice as your user group (candle groups mine lists it) and follows its members on your Candle account; stream then reads that group's signals from your personal stream. Uses this profile's production agent key. Backtests are a model of the past; nothing here trades.`,
-    usage: ["candle slices <create|list|get|coverage|score|backtest|live|stream|delete> [flags]"],
+    description: `A slice is a set of wallets on one chain: a list of up to ${HACC_SLICE_WALLET_CAP2.toLocaleString("en-US")} addresses, or a typed predicate over hacc's point-in-time wallet attributes (GET /v1/pit/attributes), for example '["and",[">=","win_rate_lb_30d",0.6],[">=","round_trips_30d",20]]'. A predicate slice's members move with the attributes; get --at reads them as of a moment, and count says how many members a list or predicate would hold (and how many hacc does not track) without storing anything or counting a trial. coverage reports how much of the slice hacc ingested each day, so no signals can be told from no data. score reads the slice on the scorecard cube; every read is a counted trial of the round, at most 20 a day. backtest runs the slice's entry rule (default its confluence) over a window as a lab replay, which spends one of the plan's daily replays, waits for the result and prints each trade's held and 24-hour peaks and the slice's coverage; --max-concurrent and --usd-per-trade size it (default 5 open at once, $100 a trade). live saves the slice as your user group (candle groups mine lists it) and follows its members on your Candle account, naming each member it refused and why (known_infra, exchange, plumbing); stream then reads that group's signals from your personal stream. Uses this profile's production agent key. Backtests are a model of the past; nothing here trades.`,
+    usage: ["candle slices <create|count|list|get|coverage|score|backtest|live|stream|delete> [flags]"],
     rows: [
       {
         invocation: "create --name <n> --chain solana|hood (--wallets a,b | --wallets-file <path> | --where <json>)",
         description: "Create a list or predicate slice; prints its members now and 14-day coverage"
+      },
+      {
+        invocation: "count --chain solana|hood (--wallets a,b | --wallets-file <path> | --where <json>) [--at <iso>]",
+        description: "Dry run: members and untracked members a slice would hold; stores nothing, counts no trial"
       },
       { invocation: "list", description: "Your slices" },
       { invocation: "get <id> [--at <iso>]", description: "One slice and its members, as of now or --at" },
@@ -87398,7 +87617,10 @@ var HELP = {
         invocation: "backtest <id> --from <iso> --to <iso> --take-profit-pct n --stop-loss-pct n --max-hold-hours n",
         description: "Replay the slice's entry rule and print the result with coverage"
       },
-      { invocation: "live <id> [--group-name <name>]", description: "Save as your group and follow its members" },
+      {
+        invocation: "live <id> [--group-name <name>]",
+        description: "Save as your group, follow its members, and list the members refused with why"
+      },
       {
         invocation: "stream <id> [--chain <c>] [--min-score n] [--max-events n]",
         description: "A live slice's signals"
@@ -87411,7 +87633,7 @@ var HELP = {
       { invocation: "--wallets <a,b,c>", description: "Member addresses, comma or space separated" },
       { invocation: "--wallets-file <path>", description: "A file of member addresses" },
       { invocation: "--where <json>", description: "A predicate over the point-in-time wallet attributes" },
-      { invocation: "--at <iso>", description: "get: members as of this moment" },
+      { invocation: "--at <iso>", description: "get and count: members as of this moment" },
       { invocation: "--from <iso>", description: "Window start (coverage default: 14 days ago)" },
       { invocation: "--to <iso>", description: "Window end (coverage default: now)" },
       {
@@ -87428,6 +87650,18 @@ var HELP = {
       },
       { invocation: "--exit <json>", description: "backtest exit as one JSON object, instead of the exit flags" },
       { invocation: "--entry <json>", description: "backtest entry; default the slice's confluence" },
+      {
+        invocation: "--max-concurrent <n>",
+        description: `backtest: positions open at once, ${haccFlagRanges("slices", "--max-concurrent")} (default 5)`
+      },
+      {
+        invocation: "--usd-per-trade <n>",
+        description: `backtest: dollars a trade, ${haccFlagRanges("slices", "--usd-per-trade")} (default 100)`
+      },
+      {
+        invocation: "--pay <x402>",
+        description: "backtest: ask hacc for an x402 offer past your daily replay allowance instead of the 429. The CLI prints the offer and never pays it"
+      },
       {
         invocation: "--fee-bps <n>",
         description: `Fee per side, ${haccFlagRanges("slices", "--fee-bps")} bps; otherwise your fee from Candle's tier endpoint`
@@ -87453,9 +87687,11 @@ var HELP = {
     ],
     examples: [
       `candle slices create --name lb60 --chain solana --where '[">=","win_rate_lb_30d",0.6]'`,
+      `candle slices count --chain solana --where '[">=","first20_reached_5x_30d",3]'`,
       "candle slices coverage 12 --from 2026-11-20T00:00:00Z",
       "candle slices score 12 --json",
       "candle slices backtest 12 --from 2026-11-27T00:00:00Z --to 2026-12-04T00:00:00Z --take-profit-pct 100 --stop-loss-pct 40 --max-hold-hours 24",
+      "candle slices backtest 12 --from 2026-11-27T00:00:00Z --to 2026-12-04T00:00:00Z --max-hold-hours 24 --max-concurrent 50 --usd-per-trade 25",
       "candle slices live 12 --group-name lb60",
       "candle slices stream 12 --max-events 10 --json"
     ],
@@ -87524,8 +87760,8 @@ var HELP = {
     summary: "Run hacc's single-call or batch execution and safety preflight, read-only",
     description: `Calls hacc's single-call preflight endpoint (GET /v1/preflight/:chain/:mint) or batch endpoint (POST /v1/preflight/batch, up to ${HACC_BATCH_MAX2} items) with this profile's production agent key. Combines executable two-sided quote impact, trade fees, launch forensics, holder quality and freshness in one request. Read-only; never signs or trades.`,
     usage: [
-      "candle preflight <solana|hood> <mint> [--usd <n>] [--fresh]",
-      "candle preflight --batch <file-or-csv> [--usd <n>] [--fresh]"
+      "candle preflight <solana|hood> <mint> [--usd <n>] [--fresh] [--pay x402]",
+      "candle preflight --batch <file-or-csv> [--usd <n>] [--fresh] [--pay x402]"
     ],
     rows: [],
     flags: [
@@ -87534,6 +87770,10 @@ var HELP = {
         description: `Trade clip size in USD to quote round-trip impact for, ${haccFlagRanges("preflight", "--usd")}`
       },
       { invocation: "--fresh", description: "Bypass cached preflight snapshot when permitted by plan or x402" },
+      {
+        invocation: "--pay <x402>",
+        description: "Ask hacc for an x402 offer instead of a refusal; the CLI prints the offer and never pays it"
+      },
       {
         invocation: "--batch <file-or-csv>",
         description: `Inline chain:mint CSV or path to a JSON/CSV file of 1 to ${HACC_BATCH_MAX2} items`
@@ -101124,20 +101364,62 @@ function haccCell(value) {
     return terminalText(JSON.stringify(value));
   return terminalText(String(value));
 }
-async function resolveHaccClient(ctx) {
+var PAY_USAGE = `--pay takes only ${HACC_PAY_X4022}: it asks hacc for an x402 offer past your daily cap; the CLI never pays one.`;
+function payFlag(value) {
+  if (value === undefined)
+    return {};
+  return value === HACC_PAY_X4022 ? { pay: HACC_PAY_X4022 } : null;
+}
+function resetText(resetsAt, nowMs) {
+  if (typeof resetsAt !== "string")
+    return "-";
+  const at2 = Date.parse(resetsAt);
+  if (!Number.isFinite(at2))
+    return terminalText(resetsAt);
+  const utc2 = `${new Date(at2).toISOString().replace("T", " ").slice(0, 16)} UTC`;
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const local = ["UTC", "Etc/UTC", "Etc/GMT"].includes(zone) ? utc2 : `${new Intl.DateTimeFormat("en-US", {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZoneName: "short"
+  }).format(at2)} (${utc2})`;
+  const minutes = Math.ceil((at2 - nowMs) / 60000);
+  if (minutes <= 0 || minutes > 48 * 60)
+    return local;
+  const hours = Math.floor(minutes / 60);
+  return `${local}, in ${hours ? `${hours} h ` : ""}${minutes % 60} min`;
+}
+function labQuotaMessage(body, nowMs) {
+  const allowance = body.allowance === "exports" ? "export" : body.allowance === "replays" ? "replay" : body.allowance ?? "lab";
+  const cap = body.cap ?? body.quota;
+  const said = typeof body.used === "number" && typeof cap === "number" ? `Daily ${allowance} allowance used up (${body.used} of ${cap})` : body.error ?? `Daily ${allowance} allowance used up`;
+  return terminalText(`${said}. It resets ${resetText(body.resets_at, nowMs)}. Nothing was charged.`);
+}
+function offerMessage(offer) {
+  const accepts = haccObject(offer).accepts;
+  const first = haccObject(Array.isArray(accepts) ? accepts[0] : undefined);
+  const atomic = Number(first.maxAmountRequired);
+  const price = Number.isFinite(atomic) && atomic > 0 ? ` for ${atomic / 1e6} USDC` : "";
+  const what = typeof first.description === "string" ? ` (${first.description})` : "";
+  return terminalText(`hacc offers this request${price} over x402${what}, as --pay x402 asked. The CLI never pays hacc offers: pay with an x402 client, such as the agent SDK's onPaymentRequired, or wait for the daily reset.`);
+}
+async function resolveHaccClient(ctx, opts = {}) {
   const apiKey = await resolveApiKey(ctx.deps, ctx.profile);
   if (!apiKey?.startsWith("cndl_live_")) {
     writeLocalFailure(ctx.deps, { code: "HACC_PRODUCTION_KEY_REQUIRED", message: HACC_PRODUCTION_KEY_MESSAGE2 }, ctx.json);
     return;
   }
-  return haccClientFor(ctx, apiKey);
+  return haccClientFor(ctx, apiKey, opts);
 }
-function haccClientFor(ctx, apiKey) {
+function haccClientFor(ctx, apiKey, opts = {}) {
   try {
     return createHaccClient2({
       apiKey,
       apiUrl: resolveHaccApiUrl2(ctx.deps.env),
-      fetch: ctx.deps.fetch
+      fetch: ctx.deps.fetch,
+      ...opts.pay ? { pay: opts.pay } : {}
     });
   } catch {
     writeLocalFailure(ctx.deps, {
@@ -101164,7 +101446,7 @@ function handleHaccFailure(ctx, err) {
       })}
 `);
     } else {
-      writeLocalFailure(ctx.deps, { code: err.code, message: terminalText(err.message) }, false);
+      writeLocalFailure(ctx.deps, { code: err.code, message: offerMessage(err.offer.offer) }, false);
     }
     return 1;
   }
@@ -101172,6 +101454,8 @@ function handleHaccFailure(ctx, err) {
     if (ctx.json && err.body !== undefined) {
       ctx.deps.stdout.write(`${JSON.stringify(err.body)}
 `);
+    } else if (err.status === 429 && isHaccLabQuota(err.body)) {
+      writeLocalFailure(ctx.deps, { code: err.code, message: labQuotaMessage(err.body, ctx.deps.now()) }, false);
     } else {
       const message2 = err.route && !err.message.includes(err.route) ? `${err.message} (${err.route})` : err.message;
       writeLocalFailure(ctx.deps, { code: err.code, message: terminalText(message2) }, ctx.json);
@@ -103798,7 +104082,8 @@ init_human_output();
 init_presentation();
 init_render();
 var PRODUCTION_KEY_MESSAGE = "The lab needs a production agent key. Create one with `candle keys create`.";
-var REPLAY_USAGE = "Usage: candle lab replay --definition <file|-> --from <iso> --to <iso> [--asset-ids a,b] [--fee-bps n] [--slippage-bps n] [--no-wait]";
+var REPLAY_USAGE = "Usage: candle lab replay --definition <file|-> --from <iso> --to <iso> [--asset-ids a,b] [--fee-bps n] [--slippage-bps n] [--no-wait] [--pay x402]";
+var TRADES_SHOWN = 20;
 function object4(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
 }
@@ -103809,7 +104094,7 @@ function usage5(ctx, message) {
   writeUsageFailure(ctx.deps, message, ctx.json);
   return 2;
 }
-async function labConnection(ctx) {
+async function labConnection(ctx, opts = {}) {
   const apiKey = await resolveApiKey(ctx.deps, ctx.profile);
   if (!apiKey?.startsWith("cndl_live_")) {
     writeLocalFailure(ctx.deps, { code: "LAB_PRODUCTION_KEY_REQUIRED", message: PRODUCTION_KEY_MESSAGE }, ctx.json);
@@ -103823,7 +104108,8 @@ async function labConnection(ctx) {
         apiUrl: ctx.deps.env.CANDLE_HACC_URL?.trim() || undefined,
         fetch: ctx.deps.fetch,
         now: ctx.deps.now,
-        sleep: ctx.deps.sleep
+        sleep: ctx.deps.sleep,
+        ...opts.pay ? { pay: opts.pay } : {}
       })
     };
   } catch {
@@ -103839,8 +104125,7 @@ function labFailure(answer2, ctx, statusRoute = false) {
     ctx.deps.stdout.write(`${JSON.stringify(refusal5.body)}
 `);
   else {
-    const body = object4(refusal5.body);
-    const message = statusRoute && refusal5.status === 404 ? "the lab on this server predates `candle lab status`" : `${refusal5.message}${refusal5.status === 429 && body.resets_at ? ` Resets at ${text3(body.resets_at)}.` : ""}`;
+    const message = statusRoute && refusal5.status === 404 ? "the lab on this server predates `candle lab status`" : refusal5.status === 429 && isHaccLabQuota(refusal5.body) ? labQuotaMessage(refusal5.body, ctx.deps.now()) : refusal5.status === 402 ? offerMessage(refusal5.body) : refusal5.message;
     writeLocalFailure(ctx.deps, { code: refusal5.code, message: terminalText(message) }, ctx.json);
   }
   return 1;
@@ -103886,11 +104171,83 @@ function replayOutput(body, ctx) {
         ["Verdict", text3(result2.verdict)],
         ["Trades", text3(result2.trade_count)],
         ["PnL USD", text3(result2.pnl_usd)],
-        ["Max drawdown %", text3(result2.max_drawdown_pct)]
+        ["Max drawdown %", text3(result2.max_drawdown_pct)],
+        ...replayFacts(result2)
       ] : []
     ], "Replay");
+    writeReplayDetail(ctx, result2);
   }
   return ["failed", "cancelled", "timed_out"].includes(String(body.status)) ? 1 : 0;
+}
+var multiple = (value) => typeof value === "number" && Number.isFinite(value) ? `${Number(value.toFixed(2))}x` : "-";
+function replayFacts(result2) {
+  const out = [];
+  const runners = object4(result2.labelled_runners);
+  if (Object.keys(runners).length)
+    out.push(["Runners (10x in 24h)", `${text3(runners.traded)} traded, ${text3(runners.missed)} missed`]);
+  const skips = object4(result2.skips);
+  const reasons = Object.entries(skips).filter(([key, n]) => key !== "candidates" && key !== "filled" && typeof n === "number" && n > 0).sort((a, b) => b[1] - a[1]);
+  if (typeof skips.candidates === "number")
+    out.push([
+      "Candidates",
+      `${text3(skips.candidates)}, ${text3(skips.filled)} filled${reasons.length ? `; skipped ${reasons.map(([k, n]) => `${text3(n)} ${k}`).join(", ")}` : ""}`
+    ]);
+  if (result2.caught_by_tier !== undefined)
+    out.push(["Caught by tier", text3(JSON.stringify(result2.caught_by_tier))]);
+  return out;
+}
+function writeReplayDetail(ctx, result2) {
+  const trades = Array.isArray(result2.trades) ? result2.trades.map(object4) : [];
+  if (trades.length) {
+    ctx.deps.stdout.write(`
+`);
+    writeTable(ctx.deps, "stdout", ["Asset", "Opened", "Closed by", "PnL USD", "Entry x", "Peak held", "Peak 24h"], trades.slice(0, TRADES_SHOWN).map((t) => [
+      text3(t.asset_id),
+      text3(t.opened_at),
+      text3(t.reason_closed),
+      typeof t.pnl_usd === "number" ? t.pnl_usd.toFixed(2) : text3(t.pnl_usd),
+      multiple(t.entry_multiple),
+      multiple(t.peak_multiple_held),
+      multiple(t.peak_multiple_24h)
+    ]), Array.from({ length: 7 }, () => ({})));
+    const total = typeof result2.trade_count === "number" ? result2.trade_count : trades.length;
+    if (total > TRADES_SHOWN)
+      ctx.deps.stdout.write(`First ${TRADES_SHOWN} of ${total} trades; --json has every trade the job kept.
+`);
+    notice(ctx.deps, "stdout", "note", "Peak held: the highest mark from entry to exit, over entry. Peak 24h: the highest within 24 hours of entry.");
+  }
+  const buckets = Object.entries(object4(result2.peak_multiple_by_entry_bucket));
+  if (buckets.length) {
+    ctx.deps.stdout.write(`
+`);
+    writeTable(ctx.deps, "stdout", [
+      "Entry bucket",
+      "Trades",
+      "Peak held median",
+      "Peak held mean",
+      "Peak 24h median",
+      "Peak 24h mean",
+      "Exit median"
+    ], buckets.map(([bucket, raw2]) => {
+      const row2 = object4(raw2);
+      return [
+        terminalText(bucket),
+        text3(row2.trades),
+        multiple(row2.medianPeakMultiple),
+        multiple(row2.meanPeakMultiple),
+        multiple(row2.median24hPeakMultiple),
+        multiple(row2.mean24hPeakMultiple),
+        multiple(row2.medianExitMultiple)
+      ];
+    }), Array.from({ length: 7 }, () => ({})));
+  }
+}
+function allowanceText(allowance) {
+  if (!allowance)
+    return "-";
+  if (allowance.cap === null)
+    return "no daily cap";
+  return `${text3(allowance.used)} of ${text3(allowance.cap)} used today`;
 }
 async function labStatus(args, ctx) {
   const parsed = parseArgs(args, {});
@@ -103902,17 +104259,23 @@ async function labStatus(args, ctx) {
   const answer2 = await connected.lab.status();
   if (!answer2.ok)
     return labFailure(answer2, ctx, true);
-  if (ctx.json)
+  if (ctx.json) {
     ctx.deps.stdout.write(`${JSON.stringify(answer2.body)}
 `);
-  else
-    writeFields(ctx.deps, "stdout", [
-      ["Plan", text3(answer2.body.plan)],
-      ["Allowed", answer2.body.allowed ? "yes" : "no"],
-      ["Replays", `${text3(answer2.body.replays.used)} of ${text3(answer2.body.replays.cap)}`],
-      ["Resets at", text3(answer2.body.replays.resets_at)],
-      ["Active job", text3(answer2.body.active_job_id)]
-    ], "Lab status");
+    return 0;
+  }
+  const { replays, exports } = answer2.body;
+  const now = ctx.deps.now();
+  const sameReset = !exports || exports.resets_at === replays.resets_at;
+  writeFields(ctx.deps, "stdout", [
+    ["Plan", text3(answer2.body.plan)],
+    ["Allowed", answer2.body.allowed ? "yes" : "no"],
+    ["Replays", allowanceText(replays)],
+    ...exports ? [["Export pages", allowanceText(exports)]] : [],
+    [sameReset ? "Resets" : "Replays reset", resetText(replays.resets_at, now)],
+    ...sameReset ? [] : [["Exports reset", resetText(exports?.resets_at, now)]],
+    ["Active job", text3(answer2.body.active_job_id)]
+  ], "Lab status");
   return 0;
 }
 function numberFlag(key, value) {
@@ -103959,7 +104322,7 @@ async function labReplay(args, ctx) {
   }
   const stdin = args[args.lastIndexOf("--definition") + 1] === "-";
   const parsed = parseArgs(args.map((arg, i) => arg === "-" && args[i - 1] === "--definition" ? "<stdin>" : arg), {
-    valueFlags: ["--definition", "--from", "--to", "--asset-ids", "--fee-bps", "--slippage-bps"],
+    valueFlags: ["--definition", "--from", "--to", "--asset-ids", "--fee-bps", "--slippage-bps", "--pay"],
     booleanFlags: ["--no-wait"],
     pathFlags: ["--definition"]
   });
@@ -103967,6 +104330,10 @@ async function labReplay(args, ctx) {
     return usage5(ctx, `${parsed.error}
 ${REPLAY_USAGE}`);
   const v = parsed.values;
+  const pay = payFlag(v["--pay"]);
+  if (!pay)
+    return usage5(ctx, `${PAY_USAGE}
+${REPLAY_USAGE}`);
   const iso = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
   if (parsed.positionals.length || !v["--definition"] || !v["--from"] || !v["--to"] || !iso.test(v["--from"]) || !iso.test(v["--to"]) || !Number.isFinite(Date.parse(v["--from"])) || !Number.isFinite(Date.parse(v["--to"])) || Date.parse(v["--to"]) <= Date.parse(v["--from"]))
     return usage5(ctx, REPLAY_USAGE);
@@ -104001,7 +104368,7 @@ ${REPLAY_USAGE}`);
   } catch {
     return usage5(ctx, "--definition must name a readable JSON object file, or - for JSON on stdin.");
   }
-  const connected = await labConnection(ctx);
+  const connected = await labConnection(ctx, pay);
   if (!connected)
     return 1;
   if (fee === undefined)
@@ -104071,6 +104438,9 @@ async function report(args, ctx, kind) {
     if (kind === "edges")
       ctx.deps.stdout.write(`Edges net of ${text3(body.cost_pct)}% round-trip cost (server's table).
 `);
+    if (kind === "runners" && typeof body.age_s === "number")
+      ctx.deps.stdout.write(`Snapshot ${body.age_s === 0 ? "computed by this read" : `${text3(body.age_s)} s old`}, window ending ${text3(body.computed_at)}.
+`);
     const rows = Array.isArray(list) ? list.map((row2) => columns.map((column) => text3(object4(row2)[column]))) : [];
     if (!rows.length)
       ctx.deps.stdout.write(`No ${kind} in this window.
@@ -104083,6 +104453,7 @@ async function report(args, ctx, kind) {
 var labRunners = (args, ctx) => report(args, ctx, "runners");
 var labEdges = (args, ctx) => report(args, ctx, "edges");
 var EXPORT_USAGE = `Usage: candle lab export [--days 1-${HACC_EXPORT_MAX_DAYS2}] [--chain ${HACC_CHAINS2.join("|")}] ` + `[--pattern ${HACC_SIGNAL_PATTERNS2.join("|")}] [--source-kind <kind>] [--min-score <0-1>] ` + `[--format ${HACC_ALPHA_EXPORT_FORMATS2.join("|")}] [--alpha|--ledger] [--limit 1-${HACC_LEDGER_EXPORT_LIMIT_MAX2}, alpha 1-${HACC_ALPHA_EXPORT_LIMIT_MAX2}] ` + `[--after-at <iso>] [--after-key <key>] [--out <path>]
+` + `       ledger only: [--wallet-ids a,b] [--addresses a,b] (up to ${HACC_LEDGER_EXPORT_WALLETS_MAX2} each) [--group <name>] ` + `[--slice <id>] [--min-max-x n] [--pay x402]
 ` + `       candle lab export --launch-marks [--since <iso>] [--until <iso>] [--limit 1-${HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX2}] ` + "[--after-at <iso> --after-mint <mint>] [--out <path>]";
 async function launchMarksExport(ctx, v) {
   const limit = haccFlag("lab export --launch-marks --limit", v["--limit"]);
@@ -104132,6 +104503,63 @@ async function launchMarksExport(ctx, v) {
     return handleHaccFailure(ctx, err);
   }
 }
+var LEDGER_ONLY = ["--wallet-ids", "--addresses", "--group", "--slice", "--min-max-x", "--pay"];
+function ledgerFilters(v) {
+  const out = {};
+  const cap = HACC_LEDGER_EXPORT_WALLETS_MAX2;
+  if (v["--wallet-ids"] !== undefined) {
+    const ids = parseCsvList(v["--wallet-ids"]);
+    if (!ids.length || ids.length > cap || !ids.every((id) => /^[1-9]\d{0,15}$/.test(id)))
+      return `--wallet-ids takes 1 to ${cap} hacc wallet ids, comma separated.`;
+    out.wallet_ids = ids.map(Number);
+  }
+  if (v["--addresses"] !== undefined) {
+    const addresses = parseCsvList(v["--addresses"]);
+    if (!addresses.length || addresses.length > cap)
+      return `--addresses takes 1 to ${cap} wallet addresses.`;
+    out.addresses = addresses;
+  }
+  if (v["--group"] !== undefined) {
+    const group = v["--group"].trim();
+    if (!group || group.length > HACC_NAME_MAX2)
+      return `--group takes a group name of 1 to ${HACC_NAME_MAX2} characters.`;
+    out.group = group;
+  }
+  const slice = haccFlag("lab export --ledger --slice", v["--slice"]);
+  if (slice === null)
+    return "--slice takes one of your slice ids.";
+  if (slice !== undefined)
+    out.slice_id = slice;
+  const maxX = haccFlag("lab export --ledger --min-max-x", v["--min-max-x"]);
+  if (maxX === null)
+    return "--min-max-x takes the 24-hour peak multiple a row must reach, above 0.";
+  if (maxX !== undefined)
+    out.min_max_x = maxX;
+  return out;
+}
+function writeLedgerRows(ctx, rows) {
+  if (!rows.length)
+    return;
+  const net = (row2) => {
+    const value = object4(object4(object4(row2.returns)["1h"])).net;
+    return typeof value === "number" ? `${(value * 100).toFixed(1)}%` : "-";
+  };
+  const maxX = (row2) => {
+    const value = object4(row2.path).max_x;
+    return typeof value === "number" ? `${Number(value.toFixed(2))}x` : "-";
+  };
+  ctx.deps.stdout.write(`
+`);
+  writeTable(ctx.deps, "stdout", ["Emitted", "Chain", "Signal", "Asset", "Wallet", "Max x 24h", "Net 1h"], rows.map((row2) => [
+    text3(row2.emitted_at),
+    text3(row2.chain),
+    text3(row2.variant ?? row2.source_kind),
+    text3(row2.asset_id),
+    text3(row2.wallet_address),
+    maxX(row2),
+    net(row2)
+  ]), Array.from({ length: 7 }, () => ({})));
+}
 async function labExport(args, ctx) {
   const parsed = parseArgs(args, {
     valueFlags: [
@@ -104147,7 +104575,8 @@ async function labExport(args, ctx) {
       "--after-mint",
       "--since",
       "--until",
-      "--out"
+      "--out",
+      ...LEDGER_ONLY
     ],
     booleanFlags: ["--alpha", "--ledger", "--launch-marks"],
     pathFlags: ["--out"]
@@ -104163,7 +104592,16 @@ ${EXPORT_USAGE}`);
     return usage5(ctx, `Choose one of --alpha, --ledger or --launch-marks.
 ${EXPORT_USAGE}`);
   const marksOnly = ["--since", "--until", "--after-mint"].filter((f) => v[f] !== undefined);
-  const notMarks = ["--days", "--chain", "--pattern", "--source-kind", "--min-score", "--format", "--after-key"];
+  const notMarks = [
+    "--days",
+    "--chain",
+    "--pattern",
+    "--source-kind",
+    "--min-score",
+    "--format",
+    "--after-key",
+    ...LEDGER_ONLY
+  ];
   if (marksFlag) {
     if (parsed.positionals.length || notMarks.some((f) => v[f] !== undefined))
       return usage5(ctx, `--launch-marks takes --since, --until, --limit, --after-at with --after-mint, and --out.
@@ -104192,12 +104630,24 @@ ${EXPORT_USAGE}`);
     return usage5(ctx, `--after-at and --after-key are only supported with --ledger exports.
 ${EXPORT_USAGE}`);
   }
+  const ledgerOnly = LEDGER_ONLY.filter((f) => v[f] !== undefined);
+  if (useAlpha && ledgerOnly.length)
+    return usage5(ctx, `${ledgerOnly.join(", ")} go with --ledger exports.
+${EXPORT_USAGE}`);
+  const filters = ledgerFilters(v);
+  if (typeof filters === "string")
+    return usage5(ctx, `${filters}
+${EXPORT_USAGE}`);
+  const pay = payFlag(v["--pay"]);
+  if (!pay)
+    return usage5(ctx, `${PAY_USAGE}
+${EXPORT_USAGE}`);
   const effectiveFormat = format ?? "ndjson";
   if (useAlpha && effectiveFormat === "parquet" && !outPath) {
     return usage5(ctx, `--format parquet writes binary bytes and requires --out <path>.
 ${EXPORT_USAGE}`);
   }
-  const hacc = await resolveHaccClient(ctx);
+  const hacc = await resolveHaccClient(ctx, pay);
   if (!hacc)
     return 1;
   try {
@@ -104258,7 +104708,8 @@ ${EXPORT_USAGE}`);
       ...chain2 !== undefined ? { chain: chain2 } : {},
       ...v["--source-kind"] ? { source_kind: v["--source-kind"] } : {},
       ...pattern !== undefined ? { pattern } : {},
-      ...minScore !== undefined ? { min_score_1h: minScore } : {}
+      ...minScore !== undefined ? { min_score_1h: minScore } : {},
+      ...filters
     });
     const rows = Array.isArray(body.rows) ? body.rows : [];
     if (outPath) {
@@ -104299,6 +104750,7 @@ ${EXPORT_USAGE}`);
         ...body.next_after_at ? [["Next after_at", text3(body.next_after_at)]] : [],
         ...body.next_after_key ? [["Next after_key", text3(body.next_after_key)]] : []
       ], "Lab ledger export");
+      writeLedgerRows(ctx, rows.map(object4));
     }
     return 0;
   } catch (err) {
@@ -107174,10 +107626,10 @@ function perpsFeeMultiplier2(meta, dex) {
   if (dex === "")
     return "1";
   const share = nonnegative2(meta.deployerFeeScale ?? "0") ?? 0n;
-  let multiple = share <= ONE3 ? ONE3 + share : 2n * share;
+  let multiple2 = share <= ONE3 ? ONE3 + share : 2n * share;
   if (meta.growthMode === "enabled")
-    multiple = multiple / 10n;
-  return trim2(multiple);
+    multiple2 = multiple2 / 10n;
+  return trim2(multiple2);
 }
 function trim2(value) {
   return fixed2(value, 18).replace(/\.?0+$/, "") || "0";
@@ -118294,8 +118746,8 @@ ${financialHeading("Hyperliquid (live from Hyperliquid, not in the ledger; not i
 init_args();
 init_human_output();
 init_render();
-var USAGE18 = `Usage: candle preflight <${HACC_CHAINS2.join("|")}> <mint> [--usd <n>] [--fresh]
-` + "       candle preflight --batch <file-or-csv> [--usd <n>] [--fresh]";
+var USAGE18 = `Usage: candle preflight <${HACC_CHAINS2.join("|")}> <mint> [--usd <n>] [--fresh] [--pay x402]
+` + "       candle preflight --batch <file-or-csv> [--usd <n>] [--fresh] [--pay x402]";
 function parseBatchItemToken(raw2) {
   const token2 = raw2.trim();
   if (!token2)
@@ -118398,7 +118850,7 @@ function renderSinglePreflight(ctx, body, chain2, mint) {
 }
 async function preflight(args, ctx) {
   const parsed = parseArgs(args, {
-    valueFlags: ["--usd", "--batch"],
+    valueFlags: ["--usd", "--batch", "--pay"],
     booleanFlags: ["--fresh"]
   });
   if ("error" in parsed) {
@@ -118409,6 +118861,12 @@ ${USAGE18}`, ctx.json);
   const usd2 = haccFlag("preflight --usd", parsed.values["--usd"]);
   if (usd2 === null) {
     writeUsageFailure(ctx.deps, `--usd must be a positive number.
+${USAGE18}`, ctx.json);
+    return 2;
+  }
+  const pay = payFlag(parsed.values["--pay"]);
+  if (!pay) {
+    writeUsageFailure(ctx.deps, `${PAY_USAGE}
 ${USAGE18}`, ctx.json);
     return 2;
   }
@@ -118431,7 +118889,7 @@ ${USAGE18}`, ctx.json);
 ${USAGE18}`, ctx.json);
       return 2;
     }
-    const hacc2 = await resolveHaccClient(ctx);
+    const hacc2 = await resolveHaccClient(ctx, pay);
     if (!hacc2)
       return 1;
     try {
@@ -118468,7 +118926,7 @@ ${USAGE18}`, ctx.json);
     writeUsageFailure(ctx.deps, USAGE18, ctx.json);
     return 2;
   }
-  const hacc = await resolveHaccClient(ctx);
+  const hacc = await resolveHaccClient(ctx, pay);
   if (!hacc)
     return 1;
   try {
@@ -120038,6 +120496,73 @@ function scorecardTable(ctx, cells, bands) {
   };
   writeTable(ctx.deps, "stdout", headers2, rows, headers2.map((h) => drop[h] ?? {}));
 }
+var EXCLUSIONS = [
+  ["unpriced_at_emission", "Unpriced at signal"],
+  ["unexitable", "No exit price"],
+  ["baseline_unexitable", "Baseline no exit price"]
+];
+function exclusionsTable(ctx, cells, bands) {
+  const rows = [];
+  for (const cell of cells)
+    for (const [week, raw2] of [
+      ["discovery", cell.discovery],
+      ["confirm", cell.confirmation]
+    ]) {
+      const window = object6(raw2);
+      const excluded = object6(window.excluded);
+      if (!Object.keys(excluded).length)
+        continue;
+      rows.push([
+        text4(cell.pattern),
+        ...bands ? [text4(cell.wallet_group)] : [],
+        text4(cell.chain),
+        `${text4(cell.horizon)} ${text4(cell.entry)}`,
+        week,
+        text4(window.n),
+        ...EXCLUSIONS.map(([key]) => text4(excluded[key]))
+      ]);
+    }
+  if (!rows.length)
+    return;
+  ctx.deps.stdout.write(`
+Risk and exit cells score only tokens priced when the signal fired that have a trade to sell into by the entry; the rest are excluded, not scored:
+`);
+  const headers2 = [
+    "Pattern",
+    ...bands ? ["Group"] : [],
+    "Chain",
+    "Horizon",
+    "Week",
+    "Scored n",
+    ...EXCLUSIONS.map(([, label]) => label)
+  ];
+  writeTable(ctx.deps, "stdout", headers2, rows, headers2.map((h) => h === "Pattern" ? { id: true } : {}));
+}
+function suppressedTable(ctx, body) {
+  const listed = Array.isArray(body.suppressed) ? body.suppressed.map(object6) : [];
+  if (!listed.length)
+    return;
+  const total = typeof body.suppressed_count === "number" ? body.suppressed_count : listed.length;
+  ctx.deps.stdout.write(`
+${total} suppressed cell${total === 1 ? "" : "s"} under the row floors, listed, not scored${listed.length < total ? ` (first ${listed.length}; --limit lists more)` : ""}:
+`);
+  const headers2 = ["Pattern", "Group", "Age/Mcap", "Chain", "Horizon", "Entry", "Reason", "Discovery n", "Confirm n"];
+  writeTable(ctx.deps, "stdout", headers2, listed.map((cell) => [
+    text4(cell.pattern),
+    text4(cell.wallet_group),
+    `${text4(cell.age_band)}/${text4(cell.mcap_band)}`,
+    text4(cell.chain),
+    cell.horizon === null ? "every" : text4(cell.horizon),
+    cell.entry === null ? "every" : text4(cell.entry),
+    text4(cell.reason),
+    text4(cell.discovery_n),
+    text4(cell.confirmation_n)
+  ]), headers2.map((h) => h === "Pattern" ? { id: true } : {}));
+  const floors = object6(object6(body.method).floors);
+  if (typeof floors.cell_rows === "number")
+    ctx.deps.stdout.write(`Floors: ${text4(floors.cell_rows)} rows a cell over both weeks (rows_under_floor), ${text4(floors.settled_rows)} settled, paired rows each horizon and entry (settled_under_floor).
+`);
+}
 async function signalsCube(parsed, ctx) {
   const v = parsed.values;
   const limit = haccFlag("signals scorecard --limit", v["--limit"]);
@@ -120077,6 +120602,7 @@ async function signalsCube(parsed, ctx) {
   const confirmation = object6(run2.confirmation);
   writeFields(ctx.deps, "stdout", [
     ["Round", text4(run2.round)],
+    ...run2.engine !== undefined ? [["Engine", text4(run2.engine)]] : [],
     ["Computed", text4(run2.computed_at)],
     ["Discovery week", `${text4(discovery.from)} to ${text4(discovery.to)}`],
     ["Confirmation week", `${text4(confirmation.from)} to ${text4(confirmation.to)}`],
@@ -120092,10 +120618,13 @@ async function signalsCube(parsed, ctx) {
 `);
   const cells = Array.isArray(body.cells) ? body.cells.map(object6) : [];
   if (!cells.length)
-    ctx.deps.stdout.write(`No cells matched.
+    ctx.deps.stdout.write(`No scored cells matched.
 `);
-  else
+  else {
     scorecardTable(ctx, cells, true);
+    exclusionsTable(ctx, cells, true);
+  }
+  suppressedTable(ctx, body);
   measureLine(ctx, "stdout");
   return 0;
 }
@@ -120788,16 +121317,18 @@ ${HEALTH_USAGE}`);
 // src/commands/slices.ts
 init_args();
 init_human_output();
+init_presentation();
 init_render();
 var ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 var GROUPS_DEFAULT_LIMIT = 50;
 var SLICES_USAGE = {
   create: `Usage: candle slices create --name <name> --chain ${HACC_CHAINS2.join("|")} ` + `(--wallets a,b,c | --wallets-file <path> | --where '<json predicate>')`,
+  count: `Usage: candle slices count --chain ${HACC_CHAINS2.join("|")} ` + "(--wallets a,b,c | --wallets-file <path> | --where '<json predicate>') [--at <iso>]",
   list: "Usage: candle slices list",
   get: "Usage: candle slices get <id> [--at <iso>]",
   coverage: `Usage: candle slices coverage <id> [--from <iso>] [--to <iso>] (at most ${HACC_SLICE_COVERAGE_MAX_DAYS2} days)`,
   score: "Usage: candle slices score <id>",
-  backtest: "Usage: candle slices backtest <id> --from <iso> --to <iso> " + "(--take-profit-pct n | --stop-loss-pct n | --max-hold-hours n | --exit '<json>') " + "[--entry '<json>'] [--fee-bps n] [--slippage-bps n] [--no-wait]",
+  backtest: "Usage: candle slices backtest <id> --from <iso> --to <iso> " + "(--take-profit-pct n | --stop-loss-pct n | --max-hold-hours n | --exit '<json>') " + "[--entry '<json>'] [--max-concurrent n] [--usd-per-trade n] [--fee-bps n] [--slippage-bps n] [--no-wait] [--pay x402]",
   live: "Usage: candle slices live <id> [--group-name <name>]",
   stream: `Usage: candle slices stream <id> [--chain ${HACC_CHAINS2.join("|")}] [--min-score <0-1>] [--after-id <id>] [--max-events n]`,
   delete: "Usage: candle slices delete <id>"
@@ -120855,9 +121386,31 @@ function writeCoverage(ctx, report2, title2) {
     writeTable(ctx.deps, "stdout", ["Day", "Members", "Ingested", "Share"], days.map((d) => [haccCell(d.day), haccCell(d.members), haccCell(d.ingested), share2(d.share)]), [{}, {}, {}, {}]);
   }
 }
+var MEMBER_FLAGS = ["--wallets", "--wallets-file", "--where"];
+async function readMembers(ctx, v, usageLine) {
+  if (MEMBER_FLAGS.filter((f) => v[f] !== undefined).length !== 1)
+    return usageLine;
+  if (v["--where"] !== undefined) {
+    const where = jsonFlag(v["--where"]);
+    return Array.isArray(where) ? { where } : `--where takes a JSON predicate such as '[">=","win_rate_lb_30d",0.6]'.`;
+  }
+  let raw2 = v["--wallets"] ?? "";
+  if (v["--wallets-file"] !== undefined) {
+    try {
+      raw2 = await ctx.deps.readFile(v["--wallets-file"]);
+    } catch {
+      return "--wallets-file must name a readable file of addresses, one per line or comma separated.";
+    }
+  }
+  const wallets2 = [...new Set(parseCsvList(raw2.replace(/\s+/g, ",")))];
+  if (!wallets2.length || wallets2.length > HACC_SLICE_WALLET_CAP2)
+    return `A wallet slice holds 1 to ${HACC_SLICE_WALLET_CAP2} addresses.
+${usageLine}`;
+  return { wallets: wallets2 };
+}
 async function slicesCreate(args, ctx) {
   const parsed = parseArgs(args, {
-    valueFlags: ["--name", "--chain", "--wallets", "--wallets-file", "--where"],
+    valueFlags: ["--name", "--chain", ...MEMBER_FLAGS],
     pathFlags: ["--wallets-file"]
   });
   if ("error" in parsed)
@@ -120866,35 +121419,17 @@ ${SLICES_USAGE.create}`);
   const v = parsed.values;
   const name2 = v["--name"]?.trim();
   const chain2 = v["--chain"];
-  const sources2 = ["--wallets", "--wallets-file", "--where"].filter((f) => v[f] !== undefined);
-  if (parsed.positionals.length || !name2 || name2.length > HACC_NAME_MAX2 || !chain2 || !isHaccChain2(chain2) || sources2.length !== 1)
+  if (parsed.positionals.length || !name2 || name2.length > HACC_NAME_MAX2 || !chain2 || !isHaccChain2(chain2))
     return usage18(ctx, SLICES_USAGE.create);
-  let wallets2;
-  let where;
-  if (v["--where"] !== undefined) {
-    where = jsonFlag(v["--where"]);
-    if (!Array.isArray(where))
-      return usage18(ctx, `--where takes a JSON predicate such as '[">=","win_rate_lb_30d",0.6]'.`);
-  } else {
-    let raw2 = v["--wallets"] ?? "";
-    if (v["--wallets-file"] !== undefined) {
-      try {
-        raw2 = await ctx.deps.readFile(v["--wallets-file"]);
-      } catch {
-        return usage18(ctx, "--wallets-file must name a readable file of addresses, one per line or comma separated.");
-      }
-    }
-    wallets2 = [...new Set(parseCsvList(raw2.replace(/\s+/g, ",")))];
-    if (!wallets2.length || wallets2.length > HACC_SLICE_WALLET_CAP2)
-      return usage18(ctx, `A wallet slice holds 1 to ${HACC_SLICE_WALLET_CAP2} addresses.
-${SLICES_USAGE.create}`);
-  }
+  const members = await readMembers(ctx, v, SLICES_USAGE.create);
+  if (typeof members === "string")
+    return usage18(ctx, members);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
     return 1;
   let body;
   try {
-    body = await hacc.slices.create(wallets2 ? { name: name2, chain: chain2, wallets: wallets2 } : { name: name2, chain: chain2, where });
+    body = await hacc.slices.create({ name: name2, chain: chain2, ...members });
   } catch (err) {
     return handleHaccFailure(ctx, err);
   }
@@ -120902,13 +121437,54 @@ ${SLICES_USAGE.create}`);
     writeJson2(ctx, body);
     return 0;
   }
-  writeFields(ctx.deps, "stdout", [...sliceFields(haccObject(body.slice)), ["Members now", haccCell(body.members_now)]], "Slice created");
-  const report2 = haccObject(body.report);
-  if (Object.keys(report2).length) {
-    ctx.deps.stdout.write(`
-`);
-    writeCoverage(ctx, report2, "Coverage, last 14 days");
+  const slice = haccObject(body.slice);
+  writeFields(ctx.deps, "stdout", [
+    ...sliceFields(slice),
+    ["Members now", haccCell(body.members_now)],
+    ...body.untracked_now !== undefined ? [["Untracked now", haccCell(body.untracked_now)]] : [],
+    ["Coverage", `candle slices coverage ${haccCell(slice.id)}`]
+  ], "Slice created");
+  return 0;
+}
+async function slicesCount(args, ctx) {
+  const parsed = parseArgs(args, { valueFlags: ["--chain", "--at", ...MEMBER_FLAGS], pathFlags: ["--wallets-file"] });
+  if ("error" in parsed)
+    return usage18(ctx, `${parsed.error}
+${SLICES_USAGE.count}`);
+  const v = parsed.values;
+  const chain2 = v["--chain"];
+  const at3 = v["--at"];
+  if (parsed.positionals.length || !chain2 || !isHaccChain2(chain2) || at3 !== undefined && !ISO.test(at3))
+    return usage18(ctx, SLICES_USAGE.count);
+  const members = await readMembers(ctx, v, SLICES_USAGE.count);
+  if (typeof members === "string")
+    return usage18(ctx, members);
+  const hacc = await resolveHaccClient(ctx);
+  if (!hacc)
+    return 1;
+  let body;
+  try {
+    body = await hacc.slices.count({ chain: chain2, ...members, ...at3 ? { at: at3 } : {} });
+  } catch (err) {
+    return handleHaccFailure(ctx, err);
   }
+  if (ctx.json) {
+    writeJson2(ctx, body);
+    return 0;
+  }
+  const count3 = (n) => typeof n === "number" ? n.toLocaleString("en-US") : haccCell(n);
+  writeFields(ctx.deps, "stdout", [
+    ["Chain", haccCell(body.chain)],
+    ["As of", haccCell(body.as_of)],
+    ["Members", count3(body.members)],
+    ["Untracked", count3(body.untracked)],
+    ["Slice cap", count3(body.slice_wallet_cap)],
+    ["Population", haccCell(body.population)]
+  ], "Slice count (dry run)");
+  if (typeof body.members === "number" && typeof body.slice_wallet_cap === "number" && body.members > body.slice_wallet_cap)
+    notice(ctx.deps, "stdout", "warning", `Past the ${count3(body.slice_wallet_cap)}-member cap: a create would be refused. Tighten the predicate first.`);
+  else
+    notice(ctx.deps, "stdout", "note", "A dry run: nothing was stored and no trial was counted.");
   return 0;
 }
 async function slicesList(args, ctx) {
@@ -121045,8 +121621,10 @@ ${SLICES_USAGE.score}`);
   if (!cells.length)
     ctx.deps.stdout.write(`No cells: the slice's members emitted no scored signals this round.
 `);
-  else
+  else {
     scorecardTable(ctx, cells, false);
+    exclusionsTable(ctx, cells, false);
+  }
   return 0;
 }
 async function slicesBacktest(args, ctx) {
@@ -121060,7 +121638,10 @@ async function slicesBacktest(args, ctx) {
       "--exit",
       "--entry",
       "--fee-bps",
-      "--slippage-bps"
+      "--slippage-bps",
+      "--max-concurrent",
+      "--usd-per-trade",
+      "--pay"
     ],
     booleanFlags: ["--no-wait"]
   });
@@ -121078,11 +121659,21 @@ ${SLICES_USAGE.backtest}`);
   const maxHold = haccFlag("slices backtest --max-hold-hours", v["--max-hold-hours"]);
   const fee = haccFlag("slices backtest --fee-bps", v["--fee-bps"]);
   const slippage2 = haccFlag("slices backtest --slippage-bps", v["--slippage-bps"]);
+  const maxConcurrent = haccFlag("slices backtest --max-concurrent", v["--max-concurrent"]);
+  const usdPerTrade = haccFlag("slices backtest --usd-per-trade", v["--usd-per-trade"]);
+  const pay = payFlag(v["--pay"]);
+  if (!pay)
+    return usage18(ctx, `${PAY_USAGE}
+${SLICES_USAGE.backtest}`);
   const exitJson = jsonFlag(v["--exit"]);
   const entry2 = jsonFlag(v["--entry"]);
   const exitFlags = [takeProfit, stopLoss, maxHold].some((n) => n !== undefined);
-  if (takeProfit === null || stopLoss === null || maxHold === null || fee === null || slippage2 === null)
+  if (takeProfit === null || stopLoss === null || maxHold === null || fee === null || slippage2 === null || maxConcurrent === null || usdPerTrade === null)
     return usage18(ctx, SLICES_USAGE.backtest);
+  const sizing = {
+    ...maxConcurrent !== undefined ? { max_concurrent: maxConcurrent } : {},
+    ...usdPerTrade !== undefined ? { usd_per_trade: usdPerTrade } : {}
+  };
   if (exitFlags === (v["--exit"] !== undefined))
     return usage18(ctx, `Give the exit as flags or as --exit '<json>', one of the two.
 ${SLICES_USAGE.backtest}`);
@@ -121095,10 +121686,10 @@ ${SLICES_USAGE.backtest}`);
     ...stopLoss !== undefined ? { stop_loss_pct: stopLoss } : {},
     ...maxHold !== undefined ? { max_hold_hours: maxHold } : {}
   } : exitJson;
-  const connected = await labConnection(ctx);
+  const connected = await labConnection(ctx, pay);
   if (!connected)
     return 1;
-  const hacc = haccClientFor(ctx, connected.apiKey);
+  const hacc = haccClientFor(ctx, connected.apiKey, pay);
   if (!hacc)
     return 1;
   const feeBps = fee ?? await memberFee(ctx, connected.apiKey);
@@ -121109,6 +121700,7 @@ ${SLICES_USAGE.backtest}`);
       to,
       exit,
       ...entry2 !== undefined ? { entry: entry2 } : {},
+      ...Object.keys(sizing).length ? { sizing } : {},
       ...feeBps !== undefined ? {
         cost: { fee_bps_per_side: feeBps, ...slippage2 !== undefined ? { slippage_bps_per_side: slippage2 } : {} }
       } : {}
@@ -121117,6 +121709,11 @@ ${SLICES_USAGE.backtest}`);
     return handleHaccFailure(ctx, err);
   }
   const jobId = started.job_id;
+  const ran = haccObject(started.sizing);
+  const sizingLine = [
+    "Sizing",
+    `${haccCell(ran.max_concurrent ?? 5)} open at once, $${haccCell(ran.usd_per_trade ?? 100)} a trade`
+  ];
   if (parsed.booleans.has("--no-wait") || typeof jobId !== "number" && typeof jobId !== "string") {
     if (ctx.json)
       writeJson2(ctx, started);
@@ -121124,10 +121721,13 @@ ${SLICES_USAGE.backtest}`);
       writeFields(ctx.deps, "stdout", [
         ["Job", haccCell(jobId)],
         ["Slice", haccCell(started.slice_id)],
+        sizingLine,
         ["Read it with", `candle lab replay get ${haccCell(jobId)}`]
       ]);
     return 0;
   }
+  if (!ctx.json)
+    writeFields(ctx.deps, "stdout", [sizingLine]);
   const result2 = await connected.lab.waitForReplay(jobId);
   if (!result2.ok)
     return labFailure(result2, ctx);
@@ -121166,9 +121766,10 @@ ${SLICES_USAGE.live}`);
   const follows = haccObject(body.follows);
   writeFields(ctx.deps, "stdout", [
     ["Slice", haccCell(body.slice_id)],
-    ["Group", haccCell(body.group_id)],
+    ["Group", `${haccCell(body.group_name)} (${haccCell(body.group_id)})`],
     ["As of", haccCell(body.as_of)],
     ["Members", haccCell(Array.isArray(body.members) ? body.members.length : body.members)],
+    ...body.untracked !== undefined ? [["Untracked, now ingested", haccCell(body.untracked)]] : [],
     ["Following live", haccCell(follows.live)],
     ["Paused", haccCell(follows.paused)],
     ["Already followed", haccCell(follows.already)],
@@ -121176,6 +121777,13 @@ ${SLICES_USAGE.live}`);
     ["Not followed (cap)", haccCell(follows.not_followed)],
     ...body.follow_cap ? [["Follow cap", haccCell(body.follow_cap)]] : []
   ], "Slice live");
+  const refused2 = Array.isArray(body.refused) ? body.refused.map(haccObject) : [];
+  if (refused2.length) {
+    ctx.deps.stdout.write(`
+Not followed, as no trader:
+`);
+    writeTable(ctx.deps, "stdout", ["Address", "Reason"], refused2.map((r) => [haccCell(r.address), haccCell(r.reason)]), [{}, {}]);
+  }
   ctx.deps.stdout.write(`
 Its signals arrive on candle slices stream ${id}.
 `);
@@ -133334,6 +133942,7 @@ var COMMANDS = {
   slices: {
     subcommands: {
       create: slicesCreate,
+      count: slicesCount,
       list: slicesList,
       get: slicesGet,
       coverage: slicesCoverage,

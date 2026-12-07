@@ -2,13 +2,20 @@
  * Shared helpers for direct hacc CLI commands (`signals list|catalog|stream`, `preflight`,
  * `lab export`, `intel ...`). Keeps production-key checks, HTTPS URL overrides, and error/x402
  * reporting consistent across every hacc command.
+ *
+ * Payment: a hacc client here never carries `onPaymentRequired`, so the CLI settles no 402. It
+ * sends `X-Hacc-Pay: x402` only when the user passed `--pay x402`; without it a plan past a daily
+ * cap gets hacc's 429 `lab_quota`, printed with its reset time.
  */
 import { type CommandContext, resolveApiKey } from "../deps"
 import {
   createHaccClient,
+  HACC_PAY_X402,
   HaccApiError,
   type HaccClient,
+  type HaccLabQuota,
   HaccValidationError,
+  isHaccLabQuota,
   PaymentRequiredError,
   resolveHaccApiUrl,
 } from "../hacc"
@@ -30,7 +37,64 @@ export function haccCell(value: unknown): string {
   return terminalText(String(value))
 }
 
-export async function resolveHaccClient(ctx: CommandContext): Promise<HaccClient | undefined> {
+/** `--pay x402` asks hacc for a payment offer past a cap; the CLI still pays nothing. */
+export type HaccPay = { pay?: typeof HACC_PAY_X402 }
+
+export const PAY_USAGE = `--pay takes only ${HACC_PAY_X402}: it asks hacc for an x402 offer past your daily cap; the CLI never pays one.`
+
+/** The `--pay` flag: `{}` when absent, `{ pay: "x402" }`, or null for any other value. */
+export function payFlag(value: string | undefined): HaccPay | null {
+  if (value === undefined) return {}
+  return value === HACC_PAY_X402 ? { pay: HACC_PAY_X402 } : null
+}
+
+/** A moment read plainly: local time first, UTC beside it, and how far off it is from now. */
+export function resetText(resetsAt: unknown, nowMs: number): string {
+  if (typeof resetsAt !== "string") return "-"
+  const at = Date.parse(resetsAt)
+  if (!Number.isFinite(at)) return terminalText(resetsAt)
+  const utc = `${new Date(at).toISOString().replace("T", " ").slice(0, 16)} UTC`
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
+  const local = ["UTC", "Etc/UTC", "Etc/GMT"].includes(zone)
+    ? utc
+    : `${new Intl.DateTimeFormat("en-US", {
+        month: "short",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+        timeZoneName: "short",
+      }).format(at)} (${utc})`
+  const minutes = Math.ceil((at - nowMs) / 60_000)
+  if (minutes <= 0 || minutes > 48 * 60) return local
+  const hours = Math.floor(minutes / 60)
+  return `${local}, in ${hours ? `${hours} h ` : ""}${minutes % 60} min`
+}
+
+/** hacc's 429 past a daily lab allowance, as one sentence with the reset. */
+export function labQuotaMessage(body: HaccLabQuota, nowMs: number): string {
+  const allowance =
+    body.allowance === "exports" ? "export" : body.allowance === "replays" ? "replay" : (body.allowance ?? "lab")
+  const cap = body.cap ?? body.quota
+  const said =
+    typeof body.used === "number" && typeof cap === "number"
+      ? `Daily ${allowance} allowance used up (${body.used} of ${cap})`
+      : (body.error ?? `Daily ${allowance} allowance used up`)
+  return terminalText(`${said}. It resets ${resetText(body.resets_at, nowMs)}. Nothing was charged.`)
+}
+
+/** A 402 offer the user asked for with --pay x402, with its price; the CLI does not pay it. */
+export function offerMessage(offer: unknown): string {
+  const accepts = haccObject(offer).accepts
+  const first = haccObject(Array.isArray(accepts) ? accepts[0] : undefined)
+  const atomic = Number(first.maxAmountRequired)
+  const price = Number.isFinite(atomic) && atomic > 0 ? ` for ${atomic / 1_000_000} USDC` : ""
+  const what = typeof first.description === "string" ? ` (${first.description})` : ""
+  return terminalText(
+    `hacc offers this request${price} over x402${what}, as --pay x402 asked. The CLI never pays hacc offers: pay with an x402 client, such as the agent SDK's onPaymentRequired, or wait for the daily reset.`,
+  )
+}
+
+export async function resolveHaccClient(ctx: CommandContext, opts: HaccPay = {}): Promise<HaccClient | undefined> {
   const apiKey = await resolveApiKey(ctx.deps, ctx.profile)
   if (!apiKey?.startsWith("cndl_live_")) {
     writeLocalFailure(
@@ -40,15 +104,16 @@ export async function resolveHaccClient(ctx: CommandContext): Promise<HaccClient
     )
     return undefined
   }
-  return haccClientFor(ctx, apiKey)
+  return haccClientFor(ctx, apiKey, opts)
 }
 
-export function haccClientFor(ctx: CommandContext, apiKey: string): HaccClient | undefined {
+export function haccClientFor(ctx: CommandContext, apiKey: string, opts: HaccPay = {}): HaccClient | undefined {
   try {
     return createHaccClient({
       apiKey,
       apiUrl: resolveHaccApiUrl(ctx.deps.env),
       fetch: ctx.deps.fetch,
+      ...(opts.pay ? { pay: opts.pay } : {}),
     })
   } catch {
     writeLocalFailure(
@@ -81,13 +146,15 @@ export function handleHaccFailure(ctx: CommandContext, err: unknown): number {
         })}\n`,
       )
     } else {
-      writeLocalFailure(ctx.deps, { code: err.code, message: terminalText(err.message) }, false)
+      writeLocalFailure(ctx.deps, { code: err.code, message: offerMessage(err.offer.offer) }, false)
     }
     return 1
   }
   if (err instanceof HaccApiError) {
     if (ctx.json && err.body !== undefined) {
       ctx.deps.stdout.write(`${JSON.stringify(err.body)}\n`)
+    } else if (err.status === 429 && isHaccLabQuota(err.body)) {
+      writeLocalFailure(ctx.deps, { code: err.code, message: labQuotaMessage(err.body, ctx.deps.now()) }, false)
     } else {
       const message = err.route && !err.message.includes(err.route) ? `${err.message} (${err.route})` : err.message
       writeLocalFailure(ctx.deps, { code: err.code, message: terminalText(message) }, ctx.json)

@@ -32,9 +32,11 @@
  *   90-day alpha-mining export (`GET /v1/strategy-lab/alpha-export`, NDJSON or Parquet, with
  *   a streaming line iterator helper), and launch marks with outcomes
  *   (`GET /v1/strategy-lab/launch-marks-export`, cursor-paged NDJSON).
- * - x402 overflow hook: optional `onPaymentRequired` callback that receives a parsed `X402Offer`
- *   on HTTP 402 and retries the request once with `X-PAYMENT` (zero secrets handled here; fails
- *   cleanly with typed `PaymentRequiredError` when unhandled).
+ * - x402 overflow, opt-in only: a caller on a plan past a daily cap gets hacc's 429 `lab_quota`
+ *   (`isHaccLabQuota`) and no offer unless the client is built with `pay: "x402"`, which sends
+ *   `X-Hacc-Pay: x402`. A 402 offer goes to the optional `onPaymentRequired` callback, which may
+ *   return a payment proof to retry the request once with `X-PAYMENT`; without one it throws a typed
+ *   `PaymentRequiredError`. Nothing here signs or pays.
  *
  * The CLI and MCP server carry byte-identical copies. Copy changes verbatim:
  *   `cp packages/sdk/src/hacc.ts packages/cli/src/hacc.ts`
@@ -47,6 +49,13 @@ export const HACC_BATCH_MAX = 50
 export const HACC_SIGNALS_LIMIT_MAX = 200
 export const HACC_LEDGER_EXPORT_LIMIT_MAX = 500
 export const HACC_EXPORT_MAX_DAYS = 90
+/** Wallet ids or addresses one ledger export page may filter on, each. */
+export const HACC_LEDGER_EXPORT_WALLETS_MAX = 50
+/** The largest `min_max_x` a ledger export accepts. */
+export const HACC_LEDGER_EXPORT_MAX_X_MAX = 1_000_000
+/** The request header that asks hacc for an x402 offer past a plan's cap, and its one value. */
+export const HACC_PAY_HEADER = "X-Hacc-Pay"
+export const HACC_PAY_X402 = "x402"
 
 export const HACC_CHAINS = ["solana", "hood"] as const
 export type HaccChain = (typeof HACC_CHAINS)[number]
@@ -206,6 +215,22 @@ export class PaymentRequiredError extends Error {
   }
 }
 
+/** hacc's 429 past a daily lab allowance: `allowance` names it, `resets_at` is the next 00:00 UTC. */
+export interface HaccLabQuota {
+  error?: string
+  code: "lab_quota"
+  allowance?: "replays" | "exports" | (string & {})
+  quota?: number
+  cap?: number
+  used?: number
+  resets_at?: string
+}
+
+/** True for the body of hacc's 429 `lab_quota`, from `HaccApiError.body` or a lab refusal's `body`. */
+export function isHaccLabQuota(body: unknown): body is HaccLabQuota {
+  return body !== null && typeof body === "object" && (body as { code?: unknown }).code === "lab_quota"
+}
+
 export class HaccApiError extends Error {
   readonly status: number
   readonly code: string
@@ -252,6 +277,12 @@ export interface HaccClientOptions {
   /** Optional custom WebSocket factory (primarily for tests or custom Node/Bun WS clients). */
   webSocket?: HaccWebSocketFactory
   callTimeoutMs?: number
+  /**
+   * `"x402"` asks hacc for a payment offer past a plan's daily cap: every request carries
+   * `X-Hacc-Pay: x402`. Without it a caller on a plan gets the 429 `lab_quota` and is never offered
+   * a payment. Asking pays nothing by itself: an offer still needs `onPaymentRequired`.
+   */
+  pay?: typeof HACC_PAY_X402
   /**
    * Optional x402 overflow hook. When hacc returns HTTP 402, this callback receives the parsed
    * offer. Returning a non-empty payment proof string retries the request once with `X-PAYMENT`.
@@ -328,13 +359,32 @@ export type HaccSliceCreateInput = { name: string; chain: HaccChain } & (
   | { where: unknown; wallets?: never }
 )
 
+/** A dry-run count's members: a list or a predicate, on a chain, as of `at` (default now). */
+export type HaccSliceCountInput = { chain: HaccChain; at?: string } & (
+  | { wallets: readonly string[]; where?: never }
+  | { where: unknown; wallets?: never }
+)
+
+/** `POST /v1/slices/count`: how many members a slice would hold, and how many hacc does not track for you. */
+export interface HaccSliceCount extends HaccRecord {
+  chain: HaccChain
+  as_of: string
+  members: number
+  untracked: number
+  slice_wallet_cap: number
+  population: string
+}
+
+/** Positions open at once (default 5) and dollars a trade (default 100), each defaulting on its own. */
+export type HaccSliceSizing = { max_concurrent?: number; usd_per_trade?: number } & HaccRecord
+
 export interface HaccSliceBacktestInput {
   from: string
   to: string
   /** Default `{ source: "slice_pattern", pattern: "confluence" }`; a `pattern` entry is gated to the slice. */
   entry?: HaccRecord
   exit: HaccRecord
-  sizing?: HaccRecord
+  sizing?: HaccSliceSizing
   cost?: { fee_bps_per_side?: number; slippage_bps_per_side?: number }
 }
 
@@ -554,6 +604,15 @@ export interface HaccLedgerExportParams {
   source_kind?: string
   pattern?: HaccSignalPattern
   min_score_1h?: number
+  /** Rows from any of these wallets, by hacc wallet id or address (up to 50 each). */
+  wallet_ids?: readonly number[]
+  addresses?: readonly string[]
+  /** Rows whose wallet was in this group (a shared group or one of yours) when the signal fired. */
+  group?: string
+  /** Rows whose wallet was a member of this slice of yours on the signal's UTC day. */
+  slice_id?: number
+  /** Rows whose 24-hour peak multiple `path.max_x` is at least this. */
+  min_max_x?: number
 }
 
 export interface HaccAlphaExportParams {
@@ -602,15 +661,17 @@ export interface HaccClient {
   }
   slices: {
     create(input: HaccSliceCreateInput): Promise<HaccRecord>
+    /** A dry run: members and untracked members a slice would hold; stores nothing and counts no trial. */
+    count(input: HaccSliceCountInput): Promise<HaccSliceCount>
     list(): Promise<HaccRecord>
     get(id: number, opts?: { at?: string }): Promise<HaccRecord>
     delete(id: number): Promise<HaccRecord>
     coverage(id: number, opts?: { from?: string; to?: string }): Promise<HaccRecord>
-    /** Queues the slice's entry rule as a replay (202 `{ job_id, slice_id, poll }`); poll with the lab client. */
+    /** Queues the slice's entry rule as a replay (202 `{ job_id, slice_id, sizing, poll }`); poll with the lab client. */
     backtest(id: number, input: HaccSliceBacktestInput): Promise<HaccRecord>
     /** The slice on the scorecard cube; every read is a counted trial of the cube's round. */
     scorecard(id: number): Promise<HaccRecord>
-    /** Saves the slice as your user group and follows its members (Candle accounts). */
+    /** Saves the slice as your user group and follows its members (Candle accounts); `refused` names each member not followed, with why. */
     live(id: number, opts?: { group_name?: string }): Promise<HaccRecord>
     /** The live slice's signals: your personal stream filtered to the slice's group. */
     stream(id: number, opts?: HaccSliceStreamOptions): AsyncIterable<HaccSignalStreamEvent>
@@ -1189,6 +1250,59 @@ export async function* parseNdjsonStream(body: ReadableStream<Uint8Array>): Asyn
   }
 }
 
+/** A slice's member side, exactly one of a wallet list (1 to the cap, each up to 64 characters) or a predicate. */
+function sliceMembers(input: { wallets?: readonly string[]; where?: unknown }): {
+  wallets?: string[]
+  where?: unknown
+} {
+  if ((input.wallets !== undefined) === (input.where !== undefined)) {
+    throw new HaccValidationError("INVALID_SLICE", "A slice takes exactly one of wallets or where.")
+  }
+  if (input.wallets === undefined) return { where: input.where }
+  const wallets = input.wallets
+  if (!Array.isArray(wallets) || wallets.length === 0 || wallets.length > HACC_SLICE_WALLET_CAP) {
+    throw new HaccValidationError("INVALID_WALLETS", `wallets must hold 1 to ${HACC_SLICE_WALLET_CAP} addresses.`)
+  }
+  return {
+    wallets: wallets.map((w, i) => {
+      const address = assertNonEmptyString(w, "INVALID_WALLETS", `wallets[${i}]`)
+      if (address.length > 64) throw new HaccValidationError("INVALID_WALLETS", `wallets[${i}] is longer than 64.`)
+      return address
+    }),
+  }
+}
+
+function ledgerWalletIds(ids: readonly number[] | undefined): string[] | undefined {
+  if (ids === undefined) return undefined
+  if (!Array.isArray(ids) || ids.length === 0 || ids.length > HACC_LEDGER_EXPORT_WALLETS_MAX) {
+    throw new HaccValidationError(
+      "INVALID_WALLET_IDS",
+      `wallet_ids must hold 1 to ${HACC_LEDGER_EXPORT_WALLETS_MAX} wallet ids.`,
+    )
+  }
+  return ids.map((id, i) => String(assertId(id, `wallet_ids[${i}]`)))
+}
+
+/** A Solana address of 32 to 44 characters or a 0x Hood address, as hacc's ledger export reads them. */
+const LEDGER_ADDRESS = /^(?:[1-9A-HJ-NP-Za-km-z]{32,44}|0x[0-9a-fA-F]{40})$/
+
+function ledgerAddresses(addresses: readonly string[] | undefined): string[] | undefined {
+  if (addresses === undefined) return undefined
+  if (!Array.isArray(addresses) || addresses.length === 0 || addresses.length > HACC_LEDGER_EXPORT_WALLETS_MAX) {
+    throw new HaccValidationError(
+      "INVALID_ADDRESSES",
+      `addresses must hold 1 to ${HACC_LEDGER_EXPORT_WALLETS_MAX} wallet addresses.`,
+    )
+  }
+  return addresses.map((raw, i) => {
+    const address = typeof raw === "string" ? raw.trim() : ""
+    if (!LEDGER_ADDRESS.test(address)) {
+      throw new HaccValidationError("INVALID_ADDRESSES", `addresses[${i}] is not a Solana or 0x wallet address.`)
+    }
+    return address
+  })
+}
+
 export function createHaccClient(options: HaccClientOptions): HaccClient {
   const base = new URL(options.apiUrl ?? HACC_DEFAULT_URL)
   if (base.protocol !== "https:" || base.username || base.password || base.search || base.hash) {
@@ -1199,6 +1313,10 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
   const doFetch = options.fetch ?? globalThis.fetch
   const callMs = options.callTimeoutMs ?? HACC_CALL_TIMEOUT_MS
   const authMode = options.authHeader ?? "bearer"
+  if (options.pay !== undefined && options.pay !== HACC_PAY_X402) {
+    throw new HaccValidationError("INVALID_PAY", `pay takes only "${HACC_PAY_X402}".`)
+  }
+  const payHeaders: Record<string, string> = options.pay === HACC_PAY_X402 ? { [HACC_PAY_HEADER]: HACC_PAY_X402 } : {}
 
   function authHeaders(): Record<string, string> {
     return authMode === "x-api-key" ? { "x-api-key": options.apiKey } : { authorization: `Bearer ${options.apiKey}` }
@@ -1241,6 +1359,7 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
             accept: opts.accept,
             ...(opts.body !== undefined ? { "content-type": "application/json" } : {}),
             ...(opts.extraHeaders ?? {}),
+            ...payHeaders,
             ...(paymentHeader !== undefined ? { "X-PAYMENT": paymentHeader } : {}),
           },
           ...(opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}),
@@ -1688,28 +1807,33 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
     },
 
     slices: {
+      count(input) {
+        assertChain(input?.chain)
+        if (
+          input.at !== undefined &&
+          (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/.test(input.at) ||
+            Number.isNaN(Date.parse(input.at)))
+        ) {
+          throw new HaccValidationError(
+            "INVALID_AT",
+            "at must be an ISO date-time with a zone, e.g. 2026-12-01T00:00:00Z.",
+          )
+        }
+        const body = sliceMembers(input)
+        return callJson("POST", "/v1/slices/count", {
+          chain: input.chain,
+          ...body,
+          ...(input.at !== undefined ? { at: input.at } : {}),
+        }) as Promise<HaccSliceCount>
+      },
+
       create(input) {
         const name = assertNonEmptyString(input?.name, "INVALID_NAME", "name")
         if (name.length > HACC_NAME_MAX) {
           throw new HaccValidationError("INVALID_NAME", `name must be at most ${HACC_NAME_MAX} characters.`)
         }
         assertChain(input.chain)
-        const hasWallets = input.wallets !== undefined
-        if (hasWallets === (input.where !== undefined)) {
-          throw new HaccValidationError("INVALID_SLICE", "A slice takes exactly one of wallets or where.")
-        }
-        if (hasWallets) {
-          const wallets = input.wallets ?? []
-          if (!Array.isArray(wallets) || wallets.length === 0 || wallets.length > HACC_SLICE_WALLET_CAP) {
-            throw new HaccValidationError(
-              "INVALID_WALLETS",
-              `wallets must hold 1 to ${HACC_SLICE_WALLET_CAP} addresses.`,
-            )
-          }
-          const list = wallets.map((w, i) => assertNonEmptyString(w, "INVALID_WALLETS", `wallets[${i}]`))
-          return callJson("POST", "/v1/slices", { name, chain: input.chain, wallets: list })
-        }
-        return callJson("POST", "/v1/slices", { name, chain: input.chain, where: input.where })
+        return callJson("POST", "/v1/slices", { name, chain: input.chain, ...sliceMembers(input) })
       },
 
       list() {
@@ -1736,6 +1860,18 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
         const from = assertNonEmptyString(input?.from, "INVALID_WINDOW", "from")
         const to = assertNonEmptyString(input?.to, "INVALID_WINDOW", "to")
         if (!isRecord(input.exit)) throw new HaccValidationError("INVALID_EXIT", "exit must be an object.")
+        if (input.sizing !== undefined) {
+          if (!isRecord(input.sizing)) throw new HaccValidationError("INVALID_SIZING", "sizing must be an object.")
+          assertRangeNumber(
+            input.sizing.max_concurrent,
+            1,
+            Number.MAX_SAFE_INTEGER,
+            "INVALID_SIZING",
+            "sizing.max_concurrent",
+            true,
+          )
+          assertPositiveNumber(input.sizing.usd_per_trade, "INVALID_SIZING", "sizing.usd_per_trade")
+        }
         return callJson("POST", `/v1/slices/${sliceId}/backtest`, {
           from,
           to,
@@ -2171,6 +2307,26 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
         assertRangeNumber(params.days, 1, HACC_EXPORT_MAX_DAYS, "INVALID_DAYS", "days", true)
         assertRangeNumber(params.limit, 1, HACC_LEDGER_EXPORT_LIMIT_MAX, "INVALID_LIMIT", "limit", true)
         assertRangeNumber(params.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h")
+        const walletIds = ledgerWalletIds(params.wallet_ids)
+        const addresses = ledgerAddresses(params.addresses)
+        const group = params.group === undefined ? undefined : params.group.trim()
+        if (group !== undefined && (!group || group.length > HACC_NAME_MAX)) {
+          throw new HaccValidationError("INVALID_GROUP", `group must be 1 to ${HACC_NAME_MAX} characters.`)
+        }
+        if (params.slice_id !== undefined) assertId(params.slice_id, "slice_id")
+        if (
+          params.min_max_x !== undefined &&
+          !(
+            Number.isFinite(params.min_max_x) &&
+            params.min_max_x > 0 &&
+            params.min_max_x <= HACC_LEDGER_EXPORT_MAX_X_MAX
+          )
+        ) {
+          throw new HaccValidationError(
+            "INVALID_MIN_MAX_X",
+            `min_max_x must be above 0, up to ${HACC_LEDGER_EXPORT_MAX_X_MAX.toLocaleString("en-US")}.`,
+          )
+        }
         return callJson(
           "GET",
           `/v1/strategy-lab/ledger-export${buildSearch({
@@ -2182,6 +2338,11 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
             source_kind: params.source_kind,
             pattern: params.pattern,
             min_score_1h: params.min_score_1h,
+            wallet_ids: walletIds,
+            addresses,
+            group,
+            slice_id: params.slice_id,
+            min_max_x: params.min_max_x,
           })}`,
         )
       },

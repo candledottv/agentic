@@ -288,6 +288,83 @@ describe("candle signals: errors carry the fixed line", () => {
     expect(new URL(t.calls[0]?.url ?? "").origin).toBe("https://hacc.example")
   })
 
+  test("the cube names its engine, a risk cell's excluded rows by reason, and every suppressed cell with its n", async () => {
+    const run = {
+      id: 9,
+      engine: 3,
+      round: 2970,
+      computed_at: "2026-12-07T12:00:00Z",
+      discovery: { from: "2026-11-23", to: "2026-11-30" },
+      confirmation: { from: "2026-11-30", to: "2026-12-07" },
+      cells: 4100,
+      trials: 3900,
+    }
+    const method = { floors: { cell_rows: 100, settled_rows: 100 } }
+    const suppressed = Array.from({ length: 9 }, (_, i) => ({
+      pattern: `p${i}`,
+      wallet_group: "all",
+      age_band: "all",
+      mcap_band: "100k_1m",
+      chain: "solana",
+      horizon: i === 0 ? null : "1h",
+      entry: null,
+      reason: i === 0 ? "rows_under_floor" : "settled_under_floor",
+      discovery_n: 40 + i,
+      confirmation_n: 30 + i,
+    }))
+    const argv = ["--mcap-band", "100k_1m", "--chain", "solana", "--horizon", "1h", "--wallet-group", "all"]
+    const empty = setup({
+      "/v1/signals/scorecard": () =>
+        jsonResponse(200, { run, method, cells: [], count: 0, suppressed, suppressed_count: 9 }),
+    })
+    expect(await signalsScorecard([...argv, "--age-band", "all"], empty.ctx)).toBe(0)
+    for (const part of [
+      "Engine",
+      "No scored cells matched.",
+      "9 suppressed cells under the row floors, listed, not scored:",
+      "settled_under_floor",
+      "every",
+      "48",
+      "Floors: 100 rows a cell over both weeks",
+    ])
+      expect(empty.stdout.text).toContain(part)
+    expect(lastLine(empty.stdout.text)).toBe(MEASURE)
+
+    const window = (n: number) => ({ n, excluded: { unpriced_at_emission: 12, unexitable: 3, baseline_unexitable: 1 } })
+    const risk = {
+      pattern: "dev_dumped",
+      wallet_group: "all",
+      age_band: "all",
+      mcap_band: "100k_1m",
+      chain: "solana",
+      horizon: "1h",
+      entry: "e60",
+      status: "untested",
+      discovery: window(140),
+      confirmation: window(120),
+    }
+    const one = setup({
+      "/v1/signals/scorecard": () =>
+        jsonResponse(200, {
+          run,
+          method,
+          cells: [risk],
+          count: 1,
+          suppressed: suppressed.slice(0, 2),
+          suppressed_count: 9,
+        }),
+    })
+    expect(await signalsScorecard(argv, one.ctx)).toBe(0)
+    for (const part of [
+      "score only tokens priced when the signal fired that have a trade to sell into by the entry",
+      "Unpriced at signal",
+      "140",
+      "12",
+      "(first 2; --limit lists more)",
+    ])
+      expect(one.stdout.text).toContain(part)
+  })
+
   test("bad arguments are usage errors (exit 2) with the fixed line, and nothing is sent", async () => {
     const cases: Array<[typeof signalsScorecard, string[]]> = [
       [signalsScorecard, ["--date", "2026-13-01"]],

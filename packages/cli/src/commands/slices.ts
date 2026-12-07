@@ -2,7 +2,8 @@
  * `candle slices` and `candle groups`: hacc custom wallet slices (a wallet list, or a typed predicate
  * over the point-in-time attributes) with their coverage, scorecard, backtest, live group and
  * stream, and hacc's wallet groups. A backtest spends one of the account's daily lab replays, a
- * scorecard read is a counted trial of the cube's round, and `live` follows the members.
+ * scorecard read is a counted trial of the cube's round, and `live` follows the members. `count`
+ * is a dry run: it stores nothing and counts no trial.
  */
 import { parseArgs } from "../args"
 import type { CommandContext } from "../deps"
@@ -19,18 +20,21 @@ import {
 } from "../hacc"
 import { haccFlag } from "../hacc-flags"
 import { writeFields, writeTable } from "../human-output"
+import { notice } from "../presentation"
 import { terminalText, writeUsageFailure } from "../render"
 import {
   haccCell,
   haccClientFor,
   haccObject,
   handleHaccFailure,
+  PAY_USAGE,
   parseCsvList,
   parseStrictInt,
+  payFlag,
   resolveHaccClient,
 } from "./hacc-support"
 import { labConnection, labFailure, memberFee, replayOutput } from "./lab"
-import { scorecardTable, writeStreamEvent } from "./signals"
+import { exclusionsTable, scorecardTable, writeStreamEvent } from "./signals"
 
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/
 const GROUPS_DEFAULT_LIMIT = 50
@@ -39,6 +43,9 @@ export const SLICES_USAGE = {
   create:
     `Usage: candle slices create --name <name> --chain ${HACC_CHAINS.join("|")} ` +
     `(--wallets a,b,c | --wallets-file <path> | --where '<json predicate>')`,
+  count:
+    `Usage: candle slices count --chain ${HACC_CHAINS.join("|")} ` +
+    "(--wallets a,b,c | --wallets-file <path> | --where '<json predicate>') [--at <iso>]",
   list: "Usage: candle slices list",
   get: "Usage: candle slices get <id> [--at <iso>]",
   coverage: `Usage: candle slices coverage <id> [--from <iso>] [--to <iso>] (at most ${HACC_SLICE_COVERAGE_MAX_DAYS} days)`,
@@ -46,7 +53,7 @@ export const SLICES_USAGE = {
   backtest:
     "Usage: candle slices backtest <id> --from <iso> --to <iso> " +
     "(--take-profit-pct n | --stop-loss-pct n | --max-hold-hours n | --exit '<json>') " +
-    "[--entry '<json>'] [--fee-bps n] [--slippage-bps n] [--no-wait]",
+    "[--entry '<json>'] [--max-concurrent n] [--usd-per-trade n] [--fee-bps n] [--slippage-bps n] [--no-wait] [--pay x402]",
   live: "Usage: candle slices live <id> [--group-name <name>]",
   stream: `Usage: candle slices stream <id> [--chain ${HACC_CHAINS.join("|")}] [--min-score <0-1>] [--after-id <id>] [--max-events n]`,
   delete: "Usage: candle slices delete <id>",
@@ -119,49 +126,51 @@ function writeCoverage(ctx: CommandContext, report: HaccRecord, title: string): 
   }
 }
 
+const MEMBER_FLAGS = ["--wallets", "--wallets-file", "--where"]
+
+/** A slice's members from exactly one of --wallets, --wallets-file or --where, or the sentence that refuses them. */
+async function readMembers(
+  ctx: CommandContext,
+  v: Record<string, string | undefined>,
+  usageLine: string,
+): Promise<{ wallets: string[] } | { where: unknown } | string> {
+  if (MEMBER_FLAGS.filter((f) => v[f] !== undefined).length !== 1) return usageLine
+  if (v["--where"] !== undefined) {
+    const where = jsonFlag(v["--where"])
+    return Array.isArray(where) ? { where } : `--where takes a JSON predicate such as '[">=","win_rate_lb_30d",0.6]'.`
+  }
+  let raw = v["--wallets"] ?? ""
+  if (v["--wallets-file"] !== undefined) {
+    try {
+      raw = await ctx.deps.readFile(v["--wallets-file"])
+    } catch {
+      return "--wallets-file must name a readable file of addresses, one per line or comma separated."
+    }
+  }
+  const wallets = [...new Set(parseCsvList(raw.replace(/\s+/g, ",")))]
+  if (!wallets.length || wallets.length > HACC_SLICE_WALLET_CAP)
+    return `A wallet slice holds 1 to ${HACC_SLICE_WALLET_CAP} addresses.\n${usageLine}`
+  return { wallets }
+}
+
 export async function slicesCreate(args: string[], ctx: CommandContext): Promise<number> {
   const parsed = parseArgs(args, {
-    valueFlags: ["--name", "--chain", "--wallets", "--wallets-file", "--where"],
+    valueFlags: ["--name", "--chain", ...MEMBER_FLAGS],
     pathFlags: ["--wallets-file"],
   })
   if ("error" in parsed) return usage(ctx, `${parsed.error}\n${SLICES_USAGE.create}`)
   const v = parsed.values
   const name = v["--name"]?.trim()
   const chain = v["--chain"]
-  const sources = ["--wallets", "--wallets-file", "--where"].filter((f) => v[f] !== undefined)
-  if (
-    parsed.positionals.length ||
-    !name ||
-    name.length > HACC_NAME_MAX ||
-    !chain ||
-    !isHaccChain(chain) ||
-    sources.length !== 1
-  )
+  if (parsed.positionals.length || !name || name.length > HACC_NAME_MAX || !chain || !isHaccChain(chain))
     return usage(ctx, SLICES_USAGE.create)
-  let wallets: string[] | undefined
-  let where: unknown
-  if (v["--where"] !== undefined) {
-    where = jsonFlag(v["--where"])
-    if (!Array.isArray(where))
-      return usage(ctx, `--where takes a JSON predicate such as '[">=","win_rate_lb_30d",0.6]'.`)
-  } else {
-    let raw = v["--wallets"] ?? ""
-    if (v["--wallets-file"] !== undefined) {
-      try {
-        raw = await ctx.deps.readFile(v["--wallets-file"])
-      } catch {
-        return usage(ctx, "--wallets-file must name a readable file of addresses, one per line or comma separated.")
-      }
-    }
-    wallets = [...new Set(parseCsvList(raw.replace(/\s+/g, ",")))]
-    if (!wallets.length || wallets.length > HACC_SLICE_WALLET_CAP)
-      return usage(ctx, `A wallet slice holds 1 to ${HACC_SLICE_WALLET_CAP} addresses.\n${SLICES_USAGE.create}`)
-  }
+  const members = await readMembers(ctx, v, SLICES_USAGE.create)
+  if (typeof members === "string") return usage(ctx, members)
   const hacc = await resolveHaccClient(ctx)
   if (!hacc) return 1
   let body: HaccRecord
   try {
-    body = await hacc.slices.create(wallets ? { name, chain, wallets } : { name, chain, where })
+    body = await hacc.slices.create({ name, chain, ...members })
   } catch (err) {
     return handleHaccFailure(ctx, err)
   }
@@ -169,17 +178,71 @@ export async function slicesCreate(args: string[], ctx: CommandContext): Promise
     writeJson(ctx, body)
     return 0
   }
+  const slice = haccObject(body.slice)
   writeFields(
     ctx.deps,
     "stdout",
-    [...sliceFields(haccObject(body.slice)), ["Members now", haccCell(body.members_now)]],
+    [
+      ...sliceFields(slice),
+      ["Members now", haccCell(body.members_now)],
+      ...(body.untracked_now !== undefined
+        ? [["Untracked now", haccCell(body.untracked_now)] as [string, string]]
+        : []),
+      ["Coverage", `candle slices coverage ${haccCell(slice.id)}`],
+    ],
     "Slice created",
   )
-  const report = haccObject(body.report)
-  if (Object.keys(report).length) {
-    ctx.deps.stdout.write("\n")
-    writeCoverage(ctx, report, "Coverage, last 14 days")
+  return 0
+}
+
+export async function slicesCount(args: string[], ctx: CommandContext): Promise<number> {
+  const parsed = parseArgs(args, { valueFlags: ["--chain", "--at", ...MEMBER_FLAGS], pathFlags: ["--wallets-file"] })
+  if ("error" in parsed) return usage(ctx, `${parsed.error}\n${SLICES_USAGE.count}`)
+  const v = parsed.values
+  const chain = v["--chain"]
+  const at = v["--at"]
+  if (parsed.positionals.length || !chain || !isHaccChain(chain) || (at !== undefined && !ISO.test(at)))
+    return usage(ctx, SLICES_USAGE.count)
+  const members = await readMembers(ctx, v, SLICES_USAGE.count)
+  if (typeof members === "string") return usage(ctx, members)
+  const hacc = await resolveHaccClient(ctx)
+  if (!hacc) return 1
+  let body: HaccRecord
+  try {
+    body = await hacc.slices.count({ chain, ...members, ...(at ? { at } : {}) })
+  } catch (err) {
+    return handleHaccFailure(ctx, err)
   }
+  if (ctx.json) {
+    writeJson(ctx, body)
+    return 0
+  }
+  const count = (n: unknown) => (typeof n === "number" ? n.toLocaleString("en-US") : haccCell(n))
+  writeFields(
+    ctx.deps,
+    "stdout",
+    [
+      ["Chain", haccCell(body.chain)],
+      ["As of", haccCell(body.as_of)],
+      ["Members", count(body.members)],
+      ["Untracked", count(body.untracked)],
+      ["Slice cap", count(body.slice_wallet_cap)],
+      ["Population", haccCell(body.population)],
+    ],
+    "Slice count (dry run)",
+  )
+  if (
+    typeof body.members === "number" &&
+    typeof body.slice_wallet_cap === "number" &&
+    body.members > body.slice_wallet_cap
+  )
+    notice(
+      ctx.deps,
+      "stdout",
+      "warning",
+      `Past the ${count(body.slice_wallet_cap)}-member cap: a create would be refused. Tighten the predicate first.`,
+    )
+  else notice(ctx.deps, "stdout", "note", "A dry run: nothing was stored and no trial was counted.")
   return 0
 }
 
@@ -315,7 +378,10 @@ export async function slicesScore(args: string[], ctx: CommandContext): Promise<
   const cells = Array.isArray(body.cells) ? body.cells.map(haccObject) : []
   ctx.deps.stdout.write("\n")
   if (!cells.length) ctx.deps.stdout.write("No cells: the slice's members emitted no scored signals this round.\n")
-  else scorecardTable(ctx, cells, false)
+  else {
+    scorecardTable(ctx, cells, false)
+    exclusionsTable(ctx, cells, false)
+  }
   return 0
 }
 
@@ -331,6 +397,9 @@ export async function slicesBacktest(args: string[], ctx: CommandContext): Promi
       "--entry",
       "--fee-bps",
       "--slippage-bps",
+      "--max-concurrent",
+      "--usd-per-trade",
+      "--pay",
     ],
     booleanFlags: ["--no-wait"],
   })
@@ -346,11 +415,27 @@ export async function slicesBacktest(args: string[], ctx: CommandContext): Promi
   const maxHold = haccFlag("slices backtest --max-hold-hours", v["--max-hold-hours"])
   const fee = haccFlag("slices backtest --fee-bps", v["--fee-bps"])
   const slippage = haccFlag("slices backtest --slippage-bps", v["--slippage-bps"])
+  const maxConcurrent = haccFlag("slices backtest --max-concurrent", v["--max-concurrent"])
+  const usdPerTrade = haccFlag("slices backtest --usd-per-trade", v["--usd-per-trade"])
+  const pay = payFlag(v["--pay"])
+  if (!pay) return usage(ctx, `${PAY_USAGE}\n${SLICES_USAGE.backtest}`)
   const exitJson = jsonFlag(v["--exit"])
   const entry = jsonFlag(v["--entry"])
   const exitFlags = [takeProfit, stopLoss, maxHold].some((n) => n !== undefined)
-  if (takeProfit === null || stopLoss === null || maxHold === null || fee === null || slippage === null)
+  if (
+    takeProfit === null ||
+    stopLoss === null ||
+    maxHold === null ||
+    fee === null ||
+    slippage === null ||
+    maxConcurrent === null ||
+    usdPerTrade === null
+  )
     return usage(ctx, SLICES_USAGE.backtest)
+  const sizing = {
+    ...(maxConcurrent !== undefined ? { max_concurrent: maxConcurrent } : {}),
+    ...(usdPerTrade !== undefined ? { usd_per_trade: usdPerTrade } : {}),
+  }
   if (exitFlags === (v["--exit"] !== undefined))
     return usage(ctx, `Give the exit as flags or as --exit '<json>', one of the two.\n${SLICES_USAGE.backtest}`)
   const record = (x: unknown) => x !== null && typeof x === "object" && !Array.isArray(x)
@@ -364,9 +449,9 @@ export async function slicesBacktest(args: string[], ctx: CommandContext): Promi
       }
     : (exitJson as HaccRecord)
 
-  const connected = await labConnection(ctx)
+  const connected = await labConnection(ctx, pay)
   if (!connected) return 1
-  const hacc = haccClientFor(ctx, connected.apiKey)
+  const hacc = haccClientFor(ctx, connected.apiKey, pay)
   if (!hacc) return 1
   const feeBps = fee ?? (await memberFee(ctx, connected.apiKey))
   let started: HaccRecord
@@ -376,6 +461,7 @@ export async function slicesBacktest(args: string[], ctx: CommandContext): Promi
       to,
       exit,
       ...(entry !== undefined ? { entry: entry as HaccRecord } : {}),
+      ...(Object.keys(sizing).length ? { sizing } : {}),
       ...(feeBps !== undefined
         ? {
             cost: { fee_bps_per_side: feeBps, ...(slippage !== undefined ? { slippage_bps_per_side: slippage } : {}) },
@@ -386,16 +472,23 @@ export async function slicesBacktest(args: string[], ctx: CommandContext): Promi
     return handleHaccFailure(ctx, err)
   }
   const jobId = started.job_id
+  const ran = haccObject(started.sizing)
+  const sizingLine: [string, string] = [
+    "Sizing",
+    `${haccCell(ran.max_concurrent ?? 5)} open at once, $${haccCell(ran.usd_per_trade ?? 100)} a trade`,
+  ]
   if (parsed.booleans.has("--no-wait") || (typeof jobId !== "number" && typeof jobId !== "string")) {
     if (ctx.json) writeJson(ctx, started)
     else
       writeFields(ctx.deps, "stdout", [
         ["Job", haccCell(jobId)],
         ["Slice", haccCell(started.slice_id)],
+        sizingLine,
         ["Read it with", `candle lab replay get ${haccCell(jobId)}`],
       ])
     return 0
   }
+  if (!ctx.json) writeFields(ctx.deps, "stdout", [sizingLine])
   const result = await connected.lab.waitForReplay(jobId)
   if (!result.ok) return labFailure(result, ctx)
   const code = replayOutput(result.body, ctx)
@@ -438,9 +531,12 @@ export async function slicesLive(args: string[], ctx: CommandContext): Promise<n
     "stdout",
     [
       ["Slice", haccCell(body.slice_id)],
-      ["Group", haccCell(body.group_id)],
+      ["Group", `${haccCell(body.group_name)} (${haccCell(body.group_id)})`],
       ["As of", haccCell(body.as_of)],
       ["Members", haccCell(Array.isArray(body.members) ? body.members.length : body.members)],
+      ...(body.untracked !== undefined
+        ? [["Untracked, now ingested", haccCell(body.untracked)] as [string, string]]
+        : []),
       ["Following live", haccCell(follows.live)],
       ["Paused", haccCell(follows.paused)],
       ["Already followed", haccCell(follows.already)],
@@ -450,6 +546,17 @@ export async function slicesLive(args: string[], ctx: CommandContext): Promise<n
     ],
     "Slice live",
   )
+  const refused = Array.isArray(body.refused) ? body.refused.map(haccObject) : []
+  if (refused.length) {
+    ctx.deps.stdout.write("\nNot followed, as no trader:\n")
+    writeTable(
+      ctx.deps,
+      "stdout",
+      ["Address", "Reason"],
+      refused.map((r) => [haccCell(r.address), haccCell(r.reason)]),
+      [{}, {}],
+    )
+  }
   ctx.deps.stdout.write(`\nIts signals arrive on candle slices stream ${id}.\n`)
   return 0
 }

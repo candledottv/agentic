@@ -10,7 +10,7 @@ import {
 } from "../test-support"
 import { labExport } from "./lab"
 import { signalsHealth, signalsStream } from "./signals"
-import { groupsList, slicesBacktest, slicesCreate, slicesScore, slicesStream } from "./slices"
+import { groupsList, slicesBacktest, slicesCount, slicesCreate, slicesLive, slicesScore, slicesStream } from "./slices"
 
 const KEY = "cndl_live_slices_cli_fixture"
 
@@ -47,25 +47,71 @@ const sse = (payload: string) =>
   )
 
 describe("candle slices", () => {
-  test("create sends a predicate as typed JSON and prints members and coverage", async () => {
+  test("create sends a predicate as typed JSON and prints members, untracked and where coverage is", async () => {
     const t = setup({
       "/v1/slices": () =>
         jsonResponse(201, {
           slice: { id: 12, name: "lb60", chain: "solana", kind: "predicate", group_id: null },
           members_now: 431,
-          report: {
-            members: 431,
-            known_members: 430,
-            mean_coverage: 0.91,
-            coverage: [{ day: "2026-12-03", share: 0.9 }],
-          },
+          untracked_now: 7,
+          coverage: "/v1/slices/12/coverage",
         }),
     })
     const where = '["and",[">=","win_rate_lb_30d",0.6],[">=","round_trips_30d",20]]'
     expect(await slicesCreate(["--name", "lb60", "--chain", "solana", "--where", where], t.ctx)).toBe(0)
     expect(bodyOf(t.calls[0]?.init ?? {})).toEqual({ name: "lb60", chain: "solana", where: JSON.parse(where) })
-    expect(t.stdout.text).toContain("431")
-    expect(t.stdout.text).toContain("91.0%")
+    for (const part of ["431", "Untracked now", "7", "candle slices coverage 12"]) expect(t.stdout.text).toContain(part)
+  })
+
+  test("count is a dry run: same member sources as create, an optional at, and the cap said plainly", async () => {
+    const answer = {
+      chain: "solana",
+      as_of: "2026-12-07T20:00:00.000Z",
+      members: 2806,
+      untracked: 0,
+      slice_wallet_cap: 1000,
+      population: "tracked",
+    }
+    const t = setup({ "/v1/slices/count": () => jsonResponse(200, answer) })
+    const where = '[">=","first20_reached_5x_30d",3]'
+    expect(await slicesCount(["--chain", "solana", "--where", where, "--at", "2026-12-07T20:00:00Z"], t.ctx)).toBe(0)
+    expect(bodyOf(t.calls[0]?.init ?? {})).toEqual({
+      chain: "solana",
+      where: JSON.parse(where),
+      at: "2026-12-07T20:00:00Z",
+    })
+    for (const part of ["2,806", "1,000", "a create would be refused"]) expect(t.stdout.text).toContain(part)
+    const refused = setup({})
+    for (const argv of [
+      ["--chain", "solana"],
+      ["--chain", "solana", "--where", where, "--wallets", "a"],
+      ["--chain", "solana", "--where", where, "--at", "yesterday"],
+      ["--chain", "base", "--where", where],
+    ])
+      expect(await slicesCount(argv, refused.ctx)).toBe(2)
+    expect(refused.calls).toHaveLength(0)
+  })
+
+  test("live names each refused member and why", async () => {
+    const t = setup({
+      "/v1/slices/20/live": () =>
+        jsonResponse(200, {
+          slice_id: 20,
+          group_id: 88,
+          group_name: "first20 5x",
+          as_of: "2026-12-07T20:00:00.000Z",
+          members: 412,
+          untracked: 0,
+          follows: { live: 407, paused: 0, already: 407, not_followed: 0, refused: 2 },
+          refused: [
+            { address: "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4", reason: "known_infra" },
+            { address: "5Q544fKrFoe6tsEbD7S8EmxGTJYAKtTVhAW5Q5pge4j1", reason: "exchange" },
+          ],
+        }),
+    })
+    expect(await slicesLive(["20"], t.ctx)).toBe(0)
+    for (const part of ["first20 5x (88)", "Not followed, as no trader", "known_infra", "exchange", "JUP6Lkb"])
+      expect(t.stdout.text).toContain(part)
   })
 
   test("create takes exactly one member source and a JSON predicate, before any request", async () => {
@@ -109,6 +155,31 @@ describe("candle slices", () => {
     })
     expect(t.stdout.text).toContain("Slice 12 coverage over the backtest")
     expect(t.stdout.text).toContain("87.0%")
+  })
+
+  test("backtest sends either sizing field alone and prints the sizing the replay runs with", async () => {
+    const t = setup({
+      "/v1/slices/12/backtest": () =>
+        jsonResponse(202, {
+          job_id: 43,
+          slice_id: 12,
+          sizing: { max_concurrent: 50, usd_per_trade: 100 },
+          poll: "/v1/strategy-lab/replay/43",
+        }),
+    })
+    const argv = ["12", "--from", "2026-11-27T00:00:00Z", "--to", "2026-12-04T00:00:00Z", "--max-hold-hours", "24"]
+    expect(await slicesBacktest([...argv, "--max-concurrent", "50", "--no-wait"], t.ctx)).toBe(0)
+    const posted = t.calls.filter((c) => c.url.endsWith("/v1/slices/12/backtest"))
+    expect(bodyOf(posted[0]?.init ?? {}).sizing).toEqual({ max_concurrent: 50 })
+    expect(t.stdout.text).toContain("50 open at once, $100 a trade")
+    for (const bad of [
+      ["--max-concurrent", "0"],
+      ["--max-concurrent", "2.5"],
+      ["--usd-per-trade", "0"],
+      ["--pay", "card"],
+    ])
+      expect(await slicesBacktest([...argv, ...bad], t.ctx)).toBe(2)
+    expect(t.calls.filter((c) => c.url.endsWith("/v1/slices/12/backtest"))).toHaveLength(1)
   })
 
   test("a backtest needs its exit as flags or JSON, not both and not neither", async () => {

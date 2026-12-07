@@ -220,6 +220,88 @@ export function scorecardTable(ctx: CommandContext, cells: Row[], bands: boolean
   )
 }
 
+const EXCLUSIONS = [
+  ["unpriced_at_emission", "Unpriced at signal"],
+  ["unexitable", "No exit price"],
+  ["baseline_unexitable", "Baseline no exit price"],
+] as const
+
+/** Risk and exit cells' rows left unscored, per week and reason, beside the n they did score. */
+export function exclusionsTable(ctx: CommandContext, cells: Row[], bands: boolean): void {
+  const rows: string[][] = []
+  for (const cell of cells)
+    for (const [week, raw] of [
+      ["discovery", cell.discovery],
+      ["confirm", cell.confirmation],
+    ] as const) {
+      const window = object(raw)
+      const excluded = object(window.excluded)
+      if (!Object.keys(excluded).length) continue
+      rows.push([
+        text(cell.pattern),
+        ...(bands ? [text(cell.wallet_group)] : []),
+        text(cell.chain),
+        `${text(cell.horizon)} ${text(cell.entry)}`,
+        week,
+        text(window.n),
+        ...EXCLUSIONS.map(([key]) => text(excluded[key])),
+      ])
+    }
+  if (!rows.length) return
+  ctx.deps.stdout.write(
+    "\nRisk and exit cells score only tokens priced when the signal fired that have a trade to sell into by the entry; the rest are excluded, not scored:\n",
+  )
+  const headers = [
+    "Pattern",
+    ...(bands ? ["Group"] : []),
+    "Chain",
+    "Horizon",
+    "Week",
+    "Scored n",
+    ...EXCLUSIONS.map(([, label]) => label),
+  ]
+  writeTable(
+    ctx.deps,
+    "stdout",
+    headers,
+    rows,
+    headers.map((h) => (h === "Pattern" ? { id: true } : {})),
+  )
+}
+
+/** Cells under the row floors: never scored, so listed with their rows per week rather than dropped. */
+function suppressedTable(ctx: CommandContext, body: Row): void {
+  const listed = Array.isArray(body.suppressed) ? body.suppressed.map(object) : []
+  if (!listed.length) return
+  const total = typeof body.suppressed_count === "number" ? body.suppressed_count : listed.length
+  ctx.deps.stdout.write(
+    `\n${total} suppressed cell${total === 1 ? "" : "s"} under the row floors, listed, not scored${listed.length < total ? ` (first ${listed.length}; --limit lists more)` : ""}:\n`,
+  )
+  const headers = ["Pattern", "Group", "Age/Mcap", "Chain", "Horizon", "Entry", "Reason", "Discovery n", "Confirm n"]
+  writeTable(
+    ctx.deps,
+    "stdout",
+    headers,
+    listed.map((cell) => [
+      text(cell.pattern),
+      text(cell.wallet_group),
+      `${text(cell.age_band)}/${text(cell.mcap_band)}`,
+      text(cell.chain),
+      cell.horizon === null ? "every" : text(cell.horizon),
+      cell.entry === null ? "every" : text(cell.entry),
+      text(cell.reason),
+      text(cell.discovery_n),
+      text(cell.confirmation_n),
+    ]),
+    headers.map((h) => (h === "Pattern" ? { id: true } : {})),
+  )
+  const floors = object(object(body.method).floors)
+  if (typeof floors.cell_rows === "number")
+    ctx.deps.stdout.write(
+      `Floors: ${text(floors.cell_rows)} rows a cell over both weeks (rows_under_floor), ${text(floors.settled_rows)} settled, paired rows each horizon and entry (settled_under_floor).\n`,
+    )
+}
+
 async function signalsCube(parsed: { values: Record<string, string | undefined> }, ctx: CommandContext) {
   const v = parsed.values
   const limit = haccFlag("signals scorecard --limit", v["--limit"])
@@ -263,6 +345,7 @@ async function signalsCube(parsed: { values: Record<string, string | undefined> 
     "stdout",
     [
       ["Round", text(run.round)],
+      ...(run.engine !== undefined ? [["Engine", text(run.engine)] as [string, string]] : []),
       ["Computed", text(run.computed_at)],
       ["Discovery week", `${text(discovery.from)} to ${text(discovery.to)}`],
       ["Confirmation week", `${text(confirmation.from)} to ${text(confirmation.to)}`],
@@ -278,8 +361,12 @@ async function signalsCube(parsed: { values: Record<string, string | undefined> 
   )
   ctx.deps.stdout.write("\n")
   const cells = Array.isArray(body.cells) ? body.cells.map(object) : []
-  if (!cells.length) ctx.deps.stdout.write("No cells matched.\n")
-  else scorecardTable(ctx, cells, true)
+  if (!cells.length) ctx.deps.stdout.write("No scored cells matched.\n")
+  else {
+    scorecardTable(ctx, cells, true)
+    exclusionsTable(ctx, cells, true)
+  }
+  suppressedTable(ctx, body)
   measureLine(ctx, "stdout")
   return 0
 }

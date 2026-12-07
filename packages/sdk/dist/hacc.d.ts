@@ -32,9 +32,11 @@
  *   90-day alpha-mining export (`GET /v1/strategy-lab/alpha-export`, NDJSON or Parquet, with
  *   a streaming line iterator helper), and launch marks with outcomes
  *   (`GET /v1/strategy-lab/launch-marks-export`, cursor-paged NDJSON).
- * - x402 overflow hook: optional `onPaymentRequired` callback that receives a parsed `X402Offer`
- *   on HTTP 402 and retries the request once with `X-PAYMENT` (zero secrets handled here; fails
- *   cleanly with typed `PaymentRequiredError` when unhandled).
+ * - x402 overflow, opt-in only: a caller on a plan past a daily cap gets hacc's 429 `lab_quota`
+ *   (`isHaccLabQuota`) and no offer unless the client is built with `pay: "x402"`, which sends
+ *   `X-Hacc-Pay: x402`. A 402 offer goes to the optional `onPaymentRequired` callback, which may
+ *   return a payment proof to retry the request once with `X-PAYMENT`; without one it throws a typed
+ *   `PaymentRequiredError`. Nothing here signs or pays.
  *
  * The CLI and MCP server carry byte-identical copies. Copy changes verbatim:
  *   `cp packages/sdk/src/hacc.ts packages/cli/src/hacc.ts`
@@ -46,6 +48,13 @@ export declare const HACC_BATCH_MAX = 50;
 export declare const HACC_SIGNALS_LIMIT_MAX = 200;
 export declare const HACC_LEDGER_EXPORT_LIMIT_MAX = 500;
 export declare const HACC_EXPORT_MAX_DAYS = 90;
+/** Wallet ids or addresses one ledger export page may filter on, each. */
+export declare const HACC_LEDGER_EXPORT_WALLETS_MAX = 50;
+/** The largest `min_max_x` a ledger export accepts. */
+export declare const HACC_LEDGER_EXPORT_MAX_X_MAX = 1000000;
+/** The request header that asks hacc for an x402 offer past a plan's cap, and its one value. */
+export declare const HACC_PAY_HEADER = "X-Hacc-Pay";
+export declare const HACC_PAY_X402 = "x402";
 export declare const HACC_CHAINS: readonly ["solana", "hood"];
 export type HaccChain = (typeof HACC_CHAINS)[number];
 export declare const HACC_RISK_PATTERNS: readonly ["dev_dumped", "dev_transferred_supply", "sell_route_refused", "farm_ring_detected", "payer_burst_detected", "pvp_leader_flipped", "bundle_share_high", "lp_draining"];
@@ -135,6 +144,18 @@ export declare class PaymentRequiredError extends Error {
     readonly body: unknown;
     constructor(message: string, offer: X402Offer, code?: string);
 }
+/** hacc's 429 past a daily lab allowance: `allowance` names it, `resets_at` is the next 00:00 UTC. */
+export interface HaccLabQuota {
+    error?: string;
+    code: "lab_quota";
+    allowance?: "replays" | "exports" | (string & {});
+    quota?: number;
+    cap?: number;
+    used?: number;
+    resets_at?: string;
+}
+/** True for the body of hacc's 429 `lab_quota`, from `HaccApiError.body` or a lab refusal's `body`. */
+export declare function isHaccLabQuota(body: unknown): body is HaccLabQuota;
 export declare class HaccApiError extends Error {
     readonly status: number;
     readonly code: string;
@@ -164,6 +185,12 @@ export interface HaccClientOptions {
     /** Optional custom WebSocket factory (primarily for tests or custom Node/Bun WS clients). */
     webSocket?: HaccWebSocketFactory;
     callTimeoutMs?: number;
+    /**
+     * `"x402"` asks hacc for a payment offer past a plan's daily cap: every request carries
+     * `X-Hacc-Pay: x402`. Without it a caller on a plan gets the 429 `lab_quota` and is never offered
+     * a payment. Asking pays nothing by itself: an offer still needs `onPaymentRequired`.
+     */
+    pay?: typeof HACC_PAY_X402;
     /**
      * Optional x402 overflow hook. When hacc returns HTTP 402, this callback receives the parsed
      * offer. Returning a non-empty payment proof string retries the request once with `X-PAYMENT`.
@@ -241,13 +268,38 @@ export type HaccSliceCreateInput = {
     where: unknown;
     wallets?: never;
 });
+/** A dry-run count's members: a list or a predicate, on a chain, as of `at` (default now). */
+export type HaccSliceCountInput = {
+    chain: HaccChain;
+    at?: string;
+} & ({
+    wallets: readonly string[];
+    where?: never;
+} | {
+    where: unknown;
+    wallets?: never;
+});
+/** `POST /v1/slices/count`: how many members a slice would hold, and how many hacc does not track for you. */
+export interface HaccSliceCount extends HaccRecord {
+    chain: HaccChain;
+    as_of: string;
+    members: number;
+    untracked: number;
+    slice_wallet_cap: number;
+    population: string;
+}
+/** Positions open at once (default 5) and dollars a trade (default 100), each defaulting on its own. */
+export type HaccSliceSizing = {
+    max_concurrent?: number;
+    usd_per_trade?: number;
+} & HaccRecord;
 export interface HaccSliceBacktestInput {
     from: string;
     to: string;
     /** Default `{ source: "slice_pattern", pattern: "confluence" }`; a `pattern` entry is gated to the slice. */
     entry?: HaccRecord;
     exit: HaccRecord;
-    sizing?: HaccRecord;
+    sizing?: HaccSliceSizing;
     cost?: {
         fee_bps_per_side?: number;
         slippage_bps_per_side?: number;
@@ -460,6 +512,15 @@ export interface HaccLedgerExportParams {
     source_kind?: string;
     pattern?: HaccSignalPattern;
     min_score_1h?: number;
+    /** Rows from any of these wallets, by hacc wallet id or address (up to 50 each). */
+    wallet_ids?: readonly number[];
+    addresses?: readonly string[];
+    /** Rows whose wallet was in this group (a shared group or one of yours) when the signal fired. */
+    group?: string;
+    /** Rows whose wallet was a member of this slice of yours on the signal's UTC day. */
+    slice_id?: number;
+    /** Rows whose 24-hour peak multiple `path.max_x` is at least this. */
+    min_max_x?: number;
 }
 export interface HaccAlphaExportParams {
     days?: number;
@@ -504,6 +565,8 @@ export interface HaccClient {
     };
     slices: {
         create(input: HaccSliceCreateInput): Promise<HaccRecord>;
+        /** A dry run: members and untracked members a slice would hold; stores nothing and counts no trial. */
+        count(input: HaccSliceCountInput): Promise<HaccSliceCount>;
         list(): Promise<HaccRecord>;
         get(id: number, opts?: {
             at?: string;
@@ -513,11 +576,11 @@ export interface HaccClient {
             from?: string;
             to?: string;
         }): Promise<HaccRecord>;
-        /** Queues the slice's entry rule as a replay (202 `{ job_id, slice_id, poll }`); poll with the lab client. */
+        /** Queues the slice's entry rule as a replay (202 `{ job_id, slice_id, sizing, poll }`); poll with the lab client. */
         backtest(id: number, input: HaccSliceBacktestInput): Promise<HaccRecord>;
         /** The slice on the scorecard cube; every read is a counted trial of the cube's round. */
         scorecard(id: number): Promise<HaccRecord>;
-        /** Saves the slice as your user group and follows its members (Candle accounts). */
+        /** Saves the slice as your user group and follows its members (Candle accounts); `refused` names each member not followed, with why. */
         live(id: number, opts?: {
             group_name?: string;
         }): Promise<HaccRecord>;

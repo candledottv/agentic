@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test"
 import {
   createHaccClient,
   HACC_BATCH_MAX,
+  HACC_LEDGER_EXPORT_MAX_X_MAX,
+  HACC_LEDGER_EXPORT_WALLETS_MAX,
   HACC_PIT_ADDRESS_MAX,
   HACC_PIT_ADDRESS_MIN,
   HACC_RISK_PATTERNS,
@@ -11,6 +13,7 @@ import {
   type HaccSignalStreamEvent,
   HaccValidationError,
   type HaccWebSocketLike,
+  isHaccLabQuota,
   PaymentRequiredError,
   type X402Offer,
 } from "./hacc"
@@ -892,5 +895,164 @@ describe("createHaccClient: your own groups and point-in-time wallet reads", () 
     expect(() => client.pit.wallet("a".repeat(HACC_PIT_ADDRESS_MIN))).not.toThrow()
     expect(() => client.pit.wallet("a".repeat(HACC_PIT_ADDRESS_MAX))).not.toThrow()
     expect(calls).toBe(2)
+  })
+})
+
+describe("createHaccClient: payment only on opt-in, ledger filters, dry-run count and sizing", () => {
+  const SOL = "5Q544fKrFoe6tsEbD7S8EmxGTJYAKtTVhAW5Q5pge4j1"
+  const HOOD = "0x1111111111111111111111111111111111111111"
+  const quota = {
+    error: "daily export allowance reached",
+    code: "lab_quota",
+    allowance: "exports",
+    quota: 200,
+    cap: 200,
+    used: 200,
+    resets_at: "2026-12-08T00:00:00.000Z",
+  }
+
+  test("no request carries X-Hacc-Pay or X-PAYMENT unless pay is x402; a 429 lab_quota is a typed error", async () => {
+    const seen: Headers[] = []
+    const make = (pay?: "x402") =>
+      createHaccClient({
+        apiKey: KEY,
+        apiUrl: "https://hacc.example",
+        ...(pay ? { pay } : {}),
+        fetch: asFetch(async (_input, init) => {
+          seen.push(new Headers(init?.headers))
+          return Response.json(quota, { status: 429 })
+        }),
+      })
+    const err = await make()
+      .lab.ledgerExport({ min_max_x: 2 })
+      .catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(HaccApiError)
+    expect((err as HaccApiError).status).toBe(429)
+    expect(isHaccLabQuota((err as HaccApiError).body)).toBe(true)
+    expect(seen[0]?.has("x-hacc-pay")).toBe(false)
+    expect(seen[0]?.has("x-payment")).toBe(false)
+    await make("x402")
+      .lab.ledgerExport()
+      .catch(() => undefined)
+    expect(seen[1]?.get("x-hacc-pay")).toBe("x402")
+    expect(seen[1]?.has("x-payment")).toBe(false)
+    expect(isHaccLabQuota({ code: "lab_busy" })).toBe(false)
+    expect(() => createHaccClient({ apiKey: KEY, pay: "card" as "x402" })).toThrow(HaccValidationError)
+  })
+
+  test("asking for an offer pays nothing: a 402 without onPaymentRequired throws and is never retried", async () => {
+    let calls = 0
+    const client = createHaccClient({
+      apiKey: KEY,
+      apiUrl: "https://hacc.example",
+      pay: "x402",
+      fetch: asFetch(async (_input, init) => {
+        calls++
+        expect(new Headers(init?.headers).has("x-payment")).toBe(false)
+        return Response.json({ error: "payment required", code: "PAYMENT_REQUIRED" }, { status: 402 })
+      }),
+    })
+    await expect(client.lab.ledgerExport()).rejects.toBeInstanceOf(PaymentRequiredError)
+    expect(calls).toBe(1)
+  })
+
+  test("ledgerExport sends wallet, group, slice and max_x filters as hacc reads them", async () => {
+    const urls: string[] = []
+    const client = createHaccClient({
+      apiKey: KEY,
+      apiUrl: "https://hacc.example",
+      fetch: asFetch(async (input) => {
+        urls.push(String(input))
+        return Response.json({ rows: [{ wallet_id: 7, wallet_address: SOL }], truncated: false })
+      }),
+    })
+    const body = await client.lab.ledgerExport({
+      wallet_ids: [7, 9],
+      addresses: [SOL, HOOD],
+      group: " kol ",
+      slice_id: 20,
+      min_max_x: 2,
+      limit: 5,
+    })
+    expect((body.rows as Array<{ wallet_address: string }>)[0]?.wallet_address).toBe(SOL)
+    expect(Object.fromEntries(new URL(urls[0] as string).searchParams)).toEqual({
+      limit: "5",
+      wallet_ids: "7,9",
+      addresses: `${SOL},${HOOD}`,
+      group: "kol",
+      slice_id: "20",
+      min_max_x: "2",
+    })
+  })
+
+  test("ledgerExport refuses a bad wallet filter, group, slice or max_x before any request", () => {
+    const client = createHaccClient({
+      apiKey: KEY,
+      fetch: asFetch(async () => {
+        throw new Error("no request expected")
+      }),
+    })
+    const bad = [
+      { wallet_ids: [] },
+      { wallet_ids: [0] },
+      { wallet_ids: Array.from({ length: HACC_LEDGER_EXPORT_WALLETS_MAX + 1 }, (_, i) => i + 1) },
+      { addresses: ["not-an-address"] },
+      { addresses: Array.from({ length: HACC_LEDGER_EXPORT_WALLETS_MAX + 1 }, () => SOL) },
+      { group: " " },
+      { group: "g".repeat(81) },
+      { slice_id: 1.5 },
+      { min_max_x: 0 },
+      { min_max_x: HACC_LEDGER_EXPORT_MAX_X_MAX + 1 },
+      { min_max_x: Number.NaN },
+    ]
+    for (const params of bad) expect(() => client.lab.ledgerExport(params)).toThrow(HaccValidationError)
+  })
+
+  test("slices.count posts a list or a predicate with at; backtest sends sizing and refuses a bad one", async () => {
+    const calls: Array<[string, string, unknown]> = []
+    const client = createHaccClient({
+      apiKey: KEY,
+      apiUrl: "https://hacc.example",
+      fetch: asFetch(async (input, init) => {
+        calls.push([init?.method ?? "GET", new URL(String(input)).pathname, JSON.parse(String(init?.body ?? "null"))])
+        return String(input).endsWith("/count")
+          ? Response.json({
+              chain: "solana",
+              as_of: "2026-12-07T10:00:00.000Z",
+              members: 2806,
+              untracked: 1989,
+              slice_wallet_cap: 1000,
+              population: "every trader on the first-buyer tape",
+            })
+          : Response.json({ job_id: 9, slice_id: 20, sizing: { max_concurrent: 50 } }, { status: 202 })
+      }),
+    })
+    const where = [">=", "first20_reached_5x_30d", 3]
+    const window = { from: "2026-12-01T00:00:00Z", to: "2026-12-02T00:00:00Z" }
+    expect((await client.slices.count({ chain: "solana", where, at: "2026-12-07T00:00:00Z" })).members).toBe(2806)
+    await client.slices.count({ chain: "hood", wallets: [HOOD] })
+    const started = await client.slices.backtest(20, {
+      ...window,
+      exit: { max_hold_hours: 24 },
+      sizing: { max_concurrent: 50 },
+    })
+    expect(started.sizing).toEqual({ max_concurrent: 50 })
+    expect(calls).toEqual([
+      ["POST", "/v1/slices/count", { chain: "solana", where, at: "2026-12-07T00:00:00Z" }],
+      ["POST", "/v1/slices/count", { chain: "hood", wallets: [HOOD] }],
+      ["POST", "/v1/slices/20/backtest", { ...window, exit: { max_hold_hours: 24 }, sizing: { max_concurrent: 50 } }],
+    ])
+    const refused = [
+      () => client.slices.count({ chain: "solana" } as never),
+      () => client.slices.count({ chain: "solana", wallets: [SOL], where } as never),
+      () => client.slices.count({ chain: "eth" as "solana", where }),
+      () => client.slices.count({ chain: "solana", where, at: "2026-12-07" }),
+      () => client.slices.count({ chain: "solana", wallets: ["x".repeat(65)] }),
+      () => client.slices.backtest(20, { ...window, exit: {}, sizing: { max_concurrent: 0 } }),
+      () => client.slices.backtest(20, { ...window, exit: {}, sizing: { max_concurrent: 2.5 } }),
+      () => client.slices.backtest(20, { ...window, exit: {}, sizing: { usd_per_trade: -1 } }),
+    ]
+    for (const call of refused) expect(call).toThrow(HaccValidationError)
+    expect(calls.length).toBe(3)
   })
 })

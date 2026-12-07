@@ -9,21 +9,43 @@ import {
   HACC_EXPORT_MAX_DAYS,
   HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX,
   HACC_LEDGER_EXPORT_LIMIT_MAX,
+  HACC_LEDGER_EXPORT_WALLETS_MAX,
+  HACC_NAME_MAX,
   HACC_SIGNAL_PATTERNS,
   isHaccAlphaExportFormat,
   isHaccChain,
+  isHaccLabQuota,
   isHaccSignalPattern,
 } from "../hacc"
 import { HACC_COST_BPS_MAX, HACC_REPLAY_ASSET_IDS_MAX, type HaccFlagKey, haccFlag } from "../hacc-flags"
 import { writeFields, writeTable } from "../human-output"
-import { createLabClient, type LabAnswer, type LabClient, type LabRecord, type LabReplayInput } from "../lab"
+import {
+  createLabClient,
+  type LabAllowance,
+  type LabAnswer,
+  type LabClient,
+  type LabRecord,
+  type LabReplayInput,
+} from "../lab"
 import { notice } from "../presentation"
 import { terminalText, writeLocalFailure, writeUsageFailure } from "../render"
-import { handleHaccFailure, resolveHaccClient } from "./hacc-support"
+import {
+  type HaccPay,
+  handleHaccFailure,
+  labQuotaMessage,
+  offerMessage,
+  PAY_USAGE,
+  parseCsvList,
+  payFlag,
+  resetText,
+  resolveHaccClient,
+} from "./hacc-support"
 
 const PRODUCTION_KEY_MESSAGE = "The lab needs a production agent key. Create one with `candle keys create`."
 const REPLAY_USAGE =
-  "Usage: candle lab replay --definition <file|-> --from <iso> --to <iso> [--asset-ids a,b] [--fee-bps n] [--slippage-bps n] [--no-wait]"
+  "Usage: candle lab replay --definition <file|-> --from <iso> --to <iso> [--asset-ids a,b] [--fee-bps n] [--slippage-bps n] [--no-wait] [--pay x402]"
+/** Trades a human replay prints; --json carries every trade the job kept. */
+const TRADES_SHOWN = 20
 
 function object(value: unknown): LabRecord {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as LabRecord) : {}
@@ -38,7 +60,10 @@ function usage(ctx: CommandContext, message: string): number {
   return 2
 }
 
-export async function labConnection(ctx: CommandContext): Promise<{ lab: LabClient; apiKey: string } | undefined> {
+export async function labConnection(
+  ctx: CommandContext,
+  opts: HaccPay = {},
+): Promise<{ lab: LabClient; apiKey: string } | undefined> {
   const apiKey = await resolveApiKey(ctx.deps, ctx.profile)
   if (!apiKey?.startsWith("cndl_live_")) {
     writeLocalFailure(ctx.deps, { code: "LAB_PRODUCTION_KEY_REQUIRED", message: PRODUCTION_KEY_MESSAGE }, ctx.json)
@@ -53,6 +78,7 @@ export async function labConnection(ctx: CommandContext): Promise<{ lab: LabClie
         fetch: ctx.deps.fetch,
         now: ctx.deps.now,
         sleep: ctx.deps.sleep,
+        ...(opts.pay ? { pay: opts.pay } : {}),
       }),
     }
   } catch {
@@ -75,11 +101,14 @@ export function labFailure(
   const { refusal } = answer
   if (ctx.json && refusal.body !== undefined) ctx.deps.stdout.write(`${JSON.stringify(refusal.body)}\n`)
   else {
-    const body = object(refusal.body)
     const message =
       statusRoute && refusal.status === 404
         ? "the lab on this server predates `candle lab status`"
-        : `${refusal.message}${refusal.status === 429 && body.resets_at ? ` Resets at ${text(body.resets_at)}.` : ""}`
+        : refusal.status === 429 && isHaccLabQuota(refusal.body)
+          ? labQuotaMessage(refusal.body, ctx.deps.now())
+          : refusal.status === 402
+            ? offerMessage(refusal.body)
+            : refusal.message
     writeLocalFailure(ctx.deps, { code: refusal.code, message: terminalText(message) }, ctx.json)
   }
   return 1
@@ -132,13 +161,107 @@ export function replayOutput(body: LabRecord, ctx: CommandContext): number {
               ["Trades", text(result.trade_count)] as const,
               ["PnL USD", text(result.pnl_usd)] as const,
               ["Max drawdown %", text(result.max_drawdown_pct)] as const,
+              ...replayFacts(result),
             ]
           : []),
       ],
       "Replay",
     )
+    writeReplayDetail(ctx, result)
   }
   return ["failed", "cancelled", "timed_out"].includes(String(body.status)) ? 1 : 0
+}
+
+const multiple = (value: unknown) =>
+  typeof value === "number" && Number.isFinite(value) ? `${Number(value.toFixed(2))}x` : "-"
+
+/** Runners traded or missed, why candidates were skipped, and the ladder's tiers when it is a ladder. */
+function replayFacts(result: LabRecord): Array<readonly [string, string]> {
+  const out: Array<readonly [string, string]> = []
+  const runners = object(result.labelled_runners)
+  if (Object.keys(runners).length)
+    out.push(["Runners (10x in 24h)", `${text(runners.traded)} traded, ${text(runners.missed)} missed`])
+  const skips = object(result.skips)
+  const reasons = Object.entries(skips)
+    .filter(([key, n]) => key !== "candidates" && key !== "filled" && typeof n === "number" && n > 0)
+    .sort((a, b) => (b[1] as number) - (a[1] as number))
+  if (typeof skips.candidates === "number")
+    out.push([
+      "Candidates",
+      `${text(skips.candidates)}, ${text(skips.filled)} filled${reasons.length ? `; skipped ${reasons.map(([k, n]) => `${text(n)} ${k}`).join(", ")}` : ""}`,
+    ])
+  if (result.caught_by_tier !== undefined) out.push(["Caught by tier", text(JSON.stringify(result.caught_by_tier))])
+  return out
+}
+
+/** Each trade's held and 24-hour peaks over entry, and the peaks by entry bucket. */
+function writeReplayDetail(ctx: CommandContext, result: LabRecord): void {
+  const trades = Array.isArray(result.trades) ? result.trades.map(object) : []
+  if (trades.length) {
+    ctx.deps.stdout.write("\n")
+    writeTable(
+      ctx.deps,
+      "stdout",
+      ["Asset", "Opened", "Closed by", "PnL USD", "Entry x", "Peak held", "Peak 24h"],
+      trades
+        .slice(0, TRADES_SHOWN)
+        .map((t) => [
+          text(t.asset_id),
+          text(t.opened_at),
+          text(t.reason_closed),
+          typeof t.pnl_usd === "number" ? t.pnl_usd.toFixed(2) : text(t.pnl_usd),
+          multiple(t.entry_multiple),
+          multiple(t.peak_multiple_held),
+          multiple(t.peak_multiple_24h),
+        ]),
+      Array.from({ length: 7 }, () => ({})),
+    )
+    const total = typeof result.trade_count === "number" ? result.trade_count : trades.length
+    if (total > TRADES_SHOWN)
+      ctx.deps.stdout.write(`First ${TRADES_SHOWN} of ${total} trades; --json has every trade the job kept.\n`)
+    notice(
+      ctx.deps,
+      "stdout",
+      "note",
+      "Peak held: the highest mark from entry to exit, over entry. Peak 24h: the highest within 24 hours of entry.",
+    )
+  }
+  const buckets = Object.entries(object(result.peak_multiple_by_entry_bucket))
+  if (buckets.length) {
+    ctx.deps.stdout.write("\n")
+    writeTable(
+      ctx.deps,
+      "stdout",
+      [
+        "Entry bucket",
+        "Trades",
+        "Peak held median",
+        "Peak held mean",
+        "Peak 24h median",
+        "Peak 24h mean",
+        "Exit median",
+      ],
+      buckets.map(([bucket, raw]) => {
+        const row = object(raw)
+        return [
+          terminalText(bucket),
+          text(row.trades),
+          multiple(row.medianPeakMultiple),
+          multiple(row.meanPeakMultiple),
+          multiple(row.median24hPeakMultiple),
+          multiple(row.mean24hPeakMultiple),
+          multiple(row.medianExitMultiple),
+        ]
+      }),
+      Array.from({ length: 7 }, () => ({})),
+    )
+  }
+}
+
+function allowanceText(allowance: LabAllowance | undefined): string {
+  if (!allowance) return "-"
+  if (allowance.cap === null) return "no daily cap"
+  return `${text(allowance.used)} of ${text(allowance.cap)} used today`
 }
 
 export async function labStatus(args: string[], ctx: CommandContext): Promise<number> {
@@ -148,20 +271,27 @@ export async function labStatus(args: string[], ctx: CommandContext): Promise<nu
   if (!connected) return 1
   const answer = await connected.lab.status()
   if (!answer.ok) return labFailure(answer, ctx, true)
-  if (ctx.json) ctx.deps.stdout.write(`${JSON.stringify(answer.body)}\n`)
-  else
-    writeFields(
-      ctx.deps,
-      "stdout",
-      [
-        ["Plan", text(answer.body.plan)],
-        ["Allowed", answer.body.allowed ? "yes" : "no"],
-        ["Replays", `${text(answer.body.replays.used)} of ${text(answer.body.replays.cap)}`],
-        ["Resets at", text(answer.body.replays.resets_at)],
-        ["Active job", text(answer.body.active_job_id)],
-      ],
-      "Lab status",
-    )
+  if (ctx.json) {
+    ctx.deps.stdout.write(`${JSON.stringify(answer.body)}\n`)
+    return 0
+  }
+  const { replays, exports } = answer.body
+  const now = ctx.deps.now()
+  const sameReset = !exports || exports.resets_at === replays.resets_at
+  writeFields(
+    ctx.deps,
+    "stdout",
+    [
+      ["Plan", text(answer.body.plan)],
+      ["Allowed", answer.body.allowed ? "yes" : "no"],
+      ["Replays", allowanceText(replays)],
+      ...(exports ? [["Export pages", allowanceText(exports)] as const] : []),
+      [sameReset ? "Resets" : "Replays reset", resetText(replays.resets_at, now)],
+      ...(sameReset ? [] : [["Exports reset", resetText(exports?.resets_at, now)] as const]),
+      ["Active job", text(answer.body.active_job_id)],
+    ],
+    "Lab status",
+  )
   return 0
 }
 
@@ -209,13 +339,15 @@ export async function labReplay(args: string[], ctx: CommandContext): Promise<nu
   const parsed = parseArgs(
     args.map((arg, i) => (arg === "-" && args[i - 1] === "--definition" ? "<stdin>" : arg)),
     {
-      valueFlags: ["--definition", "--from", "--to", "--asset-ids", "--fee-bps", "--slippage-bps"],
+      valueFlags: ["--definition", "--from", "--to", "--asset-ids", "--fee-bps", "--slippage-bps", "--pay"],
       booleanFlags: ["--no-wait"],
       pathFlags: ["--definition"],
     },
   )
   if ("error" in parsed) return usage(ctx, `${parsed.error}\n${REPLAY_USAGE}`)
   const v = parsed.values
+  const pay = payFlag(v["--pay"])
+  if (!pay) return usage(ctx, `${PAY_USAGE}\n${REPLAY_USAGE}`)
   const iso = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/
   if (
     parsed.positionals.length ||
@@ -261,7 +393,7 @@ export async function labReplay(args: string[], ctx: CommandContext): Promise<nu
   } catch {
     return usage(ctx, "--definition must name a readable JSON object file, or - for JSON on stdin.")
   }
-  const connected = await labConnection(ctx)
+  const connected = await labConnection(ctx, pay)
   if (!connected) return 1
   if (fee === undefined) fee = await memberFee(ctx, connected.apiKey)
   const body: LabReplayInput = {
@@ -331,6 +463,10 @@ async function report(args: string[], ctx: CommandContext, kind: "runners" | "ed
         : ["Pattern", "Group", "Age", "Market cap", "Held", "Samples", "Net median 1h %", "Net median 24h %"]
     if (kind === "edges")
       ctx.deps.stdout.write(`Edges net of ${text(body.cost_pct)}% round-trip cost (server's table).\n`)
+    if (kind === "runners" && typeof body.age_s === "number")
+      ctx.deps.stdout.write(
+        `Snapshot ${body.age_s === 0 ? "computed by this read" : `${text(body.age_s)} s old`}, window ending ${text(body.computed_at)}.\n`,
+      )
     const rows = Array.isArray(list) ? list.map((row) => columns.map((column) => text(object(row)[column]))) : []
     if (!rows.length) ctx.deps.stdout.write(`No ${kind} in this window.\n`)
     else
@@ -353,6 +489,8 @@ const EXPORT_USAGE =
   `[--pattern ${HACC_SIGNAL_PATTERNS.join("|")}] [--source-kind <kind>] [--min-score <0-1>] ` +
   `[--format ${HACC_ALPHA_EXPORT_FORMATS.join("|")}] [--alpha|--ledger] [--limit 1-${HACC_LEDGER_EXPORT_LIMIT_MAX}, alpha 1-${HACC_ALPHA_EXPORT_LIMIT_MAX}] ` +
   "[--after-at <iso>] [--after-key <key>] [--out <path>]\n" +
+  `       ledger only: [--wallet-ids a,b] [--addresses a,b] (up to ${HACC_LEDGER_EXPORT_WALLETS_MAX} each) [--group <name>] ` +
+  "[--slice <id>] [--min-max-x n] [--pay x402]\n" +
   `       candle lab export --launch-marks [--since <iso>] [--until <iso>] [--limit 1-${HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX}] ` +
   "[--after-at <iso> --after-mint <mint>] [--out <path>]"
 
@@ -404,6 +542,75 @@ async function launchMarksExport(ctx: CommandContext, v: Record<string, string |
   }
 }
 
+/** Ledger export filters only the ledger route reads, and --pay, which only it of the three prices. */
+const LEDGER_ONLY = ["--wallet-ids", "--addresses", "--group", "--slice", "--min-max-x", "--pay"]
+
+type LedgerFilters = {
+  wallet_ids?: number[]
+  addresses?: string[]
+  group?: string
+  slice_id?: number
+  min_max_x?: number
+}
+
+/** The wallet, group, slice and max_x filters, or the sentence that refuses them. */
+function ledgerFilters(v: Record<string, string | undefined>): LedgerFilters | string {
+  const out: LedgerFilters = {}
+  const cap = HACC_LEDGER_EXPORT_WALLETS_MAX
+  if (v["--wallet-ids"] !== undefined) {
+    const ids = parseCsvList(v["--wallet-ids"])
+    if (!ids.length || ids.length > cap || !ids.every((id) => /^[1-9]\d{0,15}$/.test(id)))
+      return `--wallet-ids takes 1 to ${cap} hacc wallet ids, comma separated.`
+    out.wallet_ids = ids.map(Number)
+  }
+  if (v["--addresses"] !== undefined) {
+    const addresses = parseCsvList(v["--addresses"])
+    if (!addresses.length || addresses.length > cap) return `--addresses takes 1 to ${cap} wallet addresses.`
+    out.addresses = addresses
+  }
+  if (v["--group"] !== undefined) {
+    const group = v["--group"].trim()
+    if (!group || group.length > HACC_NAME_MAX) return `--group takes a group name of 1 to ${HACC_NAME_MAX} characters.`
+    out.group = group
+  }
+  const slice = haccFlag("lab export --ledger --slice", v["--slice"])
+  if (slice === null) return "--slice takes one of your slice ids."
+  if (slice !== undefined) out.slice_id = slice
+  const maxX = haccFlag("lab export --ledger --min-max-x", v["--min-max-x"])
+  if (maxX === null) return "--min-max-x takes the 24-hour peak multiple a row must reach, above 0."
+  if (maxX !== undefined) out.min_max_x = maxX
+  return out
+}
+
+/** One line per ledger row: when, what, which wallet, how far it ran and its 1h net. */
+function writeLedgerRows(ctx: CommandContext, rows: LabRecord[]): void {
+  if (!rows.length) return
+  const net = (row: LabRecord) => {
+    const value = object(object(object(row.returns)["1h"])).net
+    return typeof value === "number" ? `${(value * 100).toFixed(1)}%` : "-"
+  }
+  const maxX = (row: LabRecord) => {
+    const value = object(row.path).max_x
+    return typeof value === "number" ? `${Number(value.toFixed(2))}x` : "-"
+  }
+  ctx.deps.stdout.write("\n")
+  writeTable(
+    ctx.deps,
+    "stdout",
+    ["Emitted", "Chain", "Signal", "Asset", "Wallet", "Max x 24h", "Net 1h"],
+    rows.map((row) => [
+      text(row.emitted_at),
+      text(row.chain),
+      text(row.variant ?? row.source_kind),
+      text(row.asset_id),
+      text(row.wallet_address),
+      maxX(row),
+      net(row),
+    ]),
+    Array.from({ length: 7 }, () => ({})),
+  )
+}
+
 export async function labExport(args: string[], ctx: CommandContext): Promise<number> {
   const parsed = parseArgs(args, {
     valueFlags: [
@@ -420,6 +627,7 @@ export async function labExport(args: string[], ctx: CommandContext): Promise<nu
       "--since",
       "--until",
       "--out",
+      ...LEDGER_ONLY,
     ],
     booleanFlags: ["--alpha", "--ledger", "--launch-marks"],
     pathFlags: ["--out"],
@@ -432,7 +640,16 @@ export async function labExport(args: string[], ctx: CommandContext): Promise<nu
   if ([alphaFlag, ledgerFlag, marksFlag].filter(Boolean).length > 1)
     return usage(ctx, `Choose one of --alpha, --ledger or --launch-marks.\n${EXPORT_USAGE}`)
   const marksOnly = ["--since", "--until", "--after-mint"].filter((f) => v[f] !== undefined)
-  const notMarks = ["--days", "--chain", "--pattern", "--source-kind", "--min-score", "--format", "--after-key"]
+  const notMarks = [
+    "--days",
+    "--chain",
+    "--pattern",
+    "--source-kind",
+    "--min-score",
+    "--format",
+    "--after-key",
+    ...LEDGER_ONLY,
+  ]
   if (marksFlag) {
     if (parsed.positionals.length || notMarks.some((f) => v[f] !== undefined))
       return usage(
@@ -469,12 +686,19 @@ export async function labExport(args: string[], ctx: CommandContext): Promise<nu
   if (useAlpha && (v["--after-at"] !== undefined || v["--after-key"] !== undefined)) {
     return usage(ctx, `--after-at and --after-key are only supported with --ledger exports.\n${EXPORT_USAGE}`)
   }
+  const ledgerOnly = LEDGER_ONLY.filter((f) => v[f] !== undefined)
+  if (useAlpha && ledgerOnly.length)
+    return usage(ctx, `${ledgerOnly.join(", ")} go with --ledger exports.\n${EXPORT_USAGE}`)
+  const filters = ledgerFilters(v)
+  if (typeof filters === "string") return usage(ctx, `${filters}\n${EXPORT_USAGE}`)
+  const pay = payFlag(v["--pay"])
+  if (!pay) return usage(ctx, `${PAY_USAGE}\n${EXPORT_USAGE}`)
   const effectiveFormat = format ?? "ndjson"
   if (useAlpha && effectiveFormat === "parquet" && !outPath) {
     return usage(ctx, `--format parquet writes binary bytes and requires --out <path>.\n${EXPORT_USAGE}`)
   }
 
-  const hacc = await resolveHaccClient(ctx)
+  const hacc = await resolveHaccClient(ctx, pay)
   if (!hacc) return 1
   try {
     if (useAlpha) {
@@ -552,6 +776,7 @@ export async function labExport(args: string[], ctx: CommandContext): Promise<nu
       ...(v["--source-kind"] ? { source_kind: v["--source-kind"] } : {}),
       ...(pattern !== undefined ? { pattern } : {}),
       ...(minScore !== undefined ? { min_score_1h: minScore } : {}),
+      ...filters,
     })
     const rows = Array.isArray(body.rows) ? body.rows : []
     if (outPath) {
@@ -602,6 +827,7 @@ export async function labExport(args: string[], ctx: CommandContext): Promise<nu
         ],
         "Lab ledger export",
       )
+      writeLedgerRows(ctx, rows.map(object))
     }
     return 0
   } catch (err) {

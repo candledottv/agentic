@@ -9042,7 +9042,7 @@ function generateClientLaunchId() {
 function generateClientTradeId() {
   return generateSdkId();
 }
-var SDK_VERSION = "0.6.53";
+var SDK_VERSION = "0.6.54";
 var sdkUpdateWarned = false;
 function noteLatestSdkVersion(value) {
   if (sdkUpdateWarned || !value || !/^\d+\.\d+\.\d+$/.test(value))
@@ -9064,6 +9064,10 @@ var HACC_BATCH_MAX = 50;
 var HACC_SIGNALS_LIMIT_MAX = 200;
 var HACC_LEDGER_EXPORT_LIMIT_MAX = 500;
 var HACC_EXPORT_MAX_DAYS = 90;
+var HACC_LEDGER_EXPORT_WALLETS_MAX = 50;
+var HACC_LEDGER_EXPORT_MAX_X_MAX = 1e6;
+var HACC_PAY_HEADER = "X-Hacc-Pay";
+var HACC_PAY_X402 = "x402";
 var HACC_CHAINS = ["solana", "hood"];
 var HACC_RISK_PATTERNS = [
   "dev_dumped",
@@ -9154,6 +9158,9 @@ class PaymentRequiredError extends Error {
     this.offer = offer;
     this.body = offer.body;
   }
+}
+function isHaccLabQuota(body) {
+  return body !== null && typeof body === "object" && body.code === "lab_quota";
 }
 
 class HaccApiError extends Error {
@@ -9614,6 +9621,48 @@ async function* parseNdjsonStream(body) {
     reader.releaseLock();
   }
 }
+function sliceMembers(input) {
+  if (input.wallets !== undefined === (input.where !== undefined)) {
+    throw new HaccValidationError("INVALID_SLICE", "A slice takes exactly one of wallets or where.");
+  }
+  if (input.wallets === undefined)
+    return { where: input.where };
+  const wallets = input.wallets;
+  if (!Array.isArray(wallets) || wallets.length === 0 || wallets.length > HACC_SLICE_WALLET_CAP) {
+    throw new HaccValidationError("INVALID_WALLETS", `wallets must hold 1 to ${HACC_SLICE_WALLET_CAP} addresses.`);
+  }
+  return {
+    wallets: wallets.map((w, i) => {
+      const address2 = assertNonEmptyString(w, "INVALID_WALLETS", `wallets[${i}]`);
+      if (address2.length > 64)
+        throw new HaccValidationError("INVALID_WALLETS", `wallets[${i}] is longer than 64.`);
+      return address2;
+    })
+  };
+}
+function ledgerWalletIds(ids) {
+  if (ids === undefined)
+    return;
+  if (!Array.isArray(ids) || ids.length === 0 || ids.length > HACC_LEDGER_EXPORT_WALLETS_MAX) {
+    throw new HaccValidationError("INVALID_WALLET_IDS", `wallet_ids must hold 1 to ${HACC_LEDGER_EXPORT_WALLETS_MAX} wallet ids.`);
+  }
+  return ids.map((id, i) => String(assertId(id, `wallet_ids[${i}]`)));
+}
+var LEDGER_ADDRESS = /^(?:[1-9A-HJ-NP-Za-km-z]{32,44}|0x[0-9a-fA-F]{40})$/;
+function ledgerAddresses(addresses) {
+  if (addresses === undefined)
+    return;
+  if (!Array.isArray(addresses) || addresses.length === 0 || addresses.length > HACC_LEDGER_EXPORT_WALLETS_MAX) {
+    throw new HaccValidationError("INVALID_ADDRESSES", `addresses must hold 1 to ${HACC_LEDGER_EXPORT_WALLETS_MAX} wallet addresses.`);
+  }
+  return addresses.map((raw2, i) => {
+    const address2 = typeof raw2 === "string" ? raw2.trim() : "";
+    if (!LEDGER_ADDRESS.test(address2)) {
+      throw new HaccValidationError("INVALID_ADDRESSES", `addresses[${i}] is not a Solana or 0x wallet address.`);
+    }
+    return address2;
+  });
+}
 function createHaccClient(options) {
   const base = new URL(options.apiUrl ?? HACC_DEFAULT_URL);
   if (base.protocol !== "https:" || base.username || base.password || base.search || base.hash) {
@@ -9624,6 +9673,10 @@ function createHaccClient(options) {
   const doFetch = options.fetch ?? globalThis.fetch;
   const callMs = options.callTimeoutMs ?? HACC_CALL_TIMEOUT_MS;
   const authMode = options.authHeader ?? "bearer";
+  if (options.pay !== undefined && options.pay !== HACC_PAY_X402) {
+    throw new HaccValidationError("INVALID_PAY", `pay takes only "${HACC_PAY_X402}".`);
+  }
+  const payHeaders = options.pay === HACC_PAY_X402 ? { [HACC_PAY_HEADER]: HACC_PAY_X402 } : {};
   function authHeaders() {
     return authMode === "x-api-key" ? { "x-api-key": options.apiKey } : { authorization: `Bearer ${options.apiKey}` };
   }
@@ -9653,6 +9706,7 @@ function createHaccClient(options) {
             accept: opts.accept,
             ...opts.body !== undefined ? { "content-type": "application/json" } : {},
             ...opts.extraHeaders ?? {},
+            ...payHeaders,
             ...paymentHeader !== undefined ? { "X-PAYMENT": paymentHeader } : {}
           },
           ...opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}
@@ -10029,25 +10083,25 @@ function createHaccClient(options) {
       }
     },
     slices: {
+      count(input) {
+        assertChain(input?.chain);
+        if (input.at !== undefined && (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/.test(input.at) || Number.isNaN(Date.parse(input.at)))) {
+          throw new HaccValidationError("INVALID_AT", "at must be an ISO date-time with a zone, e.g. 2026-12-01T00:00:00Z.");
+        }
+        const body = sliceMembers(input);
+        return callJson("POST", "/v1/slices/count", {
+          chain: input.chain,
+          ...body,
+          ...input.at !== undefined ? { at: input.at } : {}
+        });
+      },
       create(input) {
         const name = assertNonEmptyString(input?.name, "INVALID_NAME", "name");
         if (name.length > HACC_NAME_MAX) {
           throw new HaccValidationError("INVALID_NAME", `name must be at most ${HACC_NAME_MAX} characters.`);
         }
         assertChain(input.chain);
-        const hasWallets = input.wallets !== undefined;
-        if (hasWallets === (input.where !== undefined)) {
-          throw new HaccValidationError("INVALID_SLICE", "A slice takes exactly one of wallets or where.");
-        }
-        if (hasWallets) {
-          const wallets = input.wallets ?? [];
-          if (!Array.isArray(wallets) || wallets.length === 0 || wallets.length > HACC_SLICE_WALLET_CAP) {
-            throw new HaccValidationError("INVALID_WALLETS", `wallets must hold 1 to ${HACC_SLICE_WALLET_CAP} addresses.`);
-          }
-          const list = wallets.map((w, i) => assertNonEmptyString(w, "INVALID_WALLETS", `wallets[${i}]`));
-          return callJson("POST", "/v1/slices", { name, chain: input.chain, wallets: list });
-        }
-        return callJson("POST", "/v1/slices", { name, chain: input.chain, where: input.where });
+        return callJson("POST", "/v1/slices", { name, chain: input.chain, ...sliceMembers(input) });
       },
       list() {
         return callJson("GET", "/v1/slices");
@@ -10070,6 +10124,12 @@ function createHaccClient(options) {
         const to = assertNonEmptyString(input?.to, "INVALID_WINDOW", "to");
         if (!isRecord2(input.exit))
           throw new HaccValidationError("INVALID_EXIT", "exit must be an object.");
+        if (input.sizing !== undefined) {
+          if (!isRecord2(input.sizing))
+            throw new HaccValidationError("INVALID_SIZING", "sizing must be an object.");
+          assertRangeNumber(input.sizing.max_concurrent, 1, Number.MAX_SAFE_INTEGER, "INVALID_SIZING", "sizing.max_concurrent", true);
+          assertPositiveNumber(input.sizing.usd_per_trade, "INVALID_SIZING", "sizing.usd_per_trade");
+        }
         return callJson("POST", `/v1/slices/${sliceId}/backtest`, {
           from,
           to,
@@ -10398,6 +10458,17 @@ function createHaccClient(options) {
         assertRangeNumber(params.days, 1, HACC_EXPORT_MAX_DAYS, "INVALID_DAYS", "days", true);
         assertRangeNumber(params.limit, 1, HACC_LEDGER_EXPORT_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
         assertRangeNumber(params.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
+        const walletIds = ledgerWalletIds(params.wallet_ids);
+        const addresses = ledgerAddresses(params.addresses);
+        const group = params.group === undefined ? undefined : params.group.trim();
+        if (group !== undefined && (!group || group.length > HACC_NAME_MAX)) {
+          throw new HaccValidationError("INVALID_GROUP", `group must be 1 to ${HACC_NAME_MAX} characters.`);
+        }
+        if (params.slice_id !== undefined)
+          assertId(params.slice_id, "slice_id");
+        if (params.min_max_x !== undefined && !(Number.isFinite(params.min_max_x) && params.min_max_x > 0 && params.min_max_x <= HACC_LEDGER_EXPORT_MAX_X_MAX)) {
+          throw new HaccValidationError("INVALID_MIN_MAX_X", `min_max_x must be above 0, up to ${HACC_LEDGER_EXPORT_MAX_X_MAX.toLocaleString("en-US")}.`);
+        }
         return callJson("GET", `/v1/strategy-lab/ledger-export${buildSearch({
           days: params.days,
           limit: params.limit,
@@ -10406,7 +10477,12 @@ function createHaccClient(options) {
           chain: params.chain,
           source_kind: params.source_kind,
           pattern: params.pattern,
-          min_score_1h: params.min_score_1h
+          min_score_1h: params.min_score_1h,
+          wallet_ids: walletIds,
+          addresses,
+          group,
+          slice_id: params.slice_id,
+          min_max_x: params.min_max_x
         })}`);
       },
       async alphaExport(params = {}) {
@@ -10671,6 +10747,8 @@ function createLabClient(options) {
   if (base.protocol !== "https:" || base.username || base.password || base.search || base.hash) {
     throw new Error("The lab needs an HTTPS CANDLE_HACC_URL without credentials, query or fragment.");
   }
+  if (options.pay !== undefined && options.pay !== "x402")
+    throw new Error('pay takes only "x402".');
   const root = base.toString().replace(/\/+$/, "");
   const doFetch = options.fetch ?? globalThis.fetch;
   const callMs = options.callTimeoutMs ?? LAB_CALL_TIMEOUT_MS;
@@ -10693,7 +10771,8 @@ function createLabClient(options) {
         headers: {
           authorization: `Bearer ${options.apiKey}`,
           accept: "application/json",
-          ...body !== undefined ? { "content-type": "application/json" } : {}
+          ...body !== undefined ? { "content-type": "application/json" } : {},
+          ...options.pay === "x402" ? { "X-Hacc-Pay": "x402" } : {}
         },
         ...body !== undefined ? { body: JSON.stringify(body) } : {}
       });
@@ -11207,11 +11286,15 @@ export {
   HACC_LEADERBOARD_SORTS,
   HACC_LEADERBOARD_WINDOWS,
   HACC_LEDGER_EXPORT_LIMIT_MAX,
+  HACC_LEDGER_EXPORT_MAX_X_MAX,
+  HACC_LEDGER_EXPORT_WALLETS_MAX,
   HACC_META_CLUSTER_SIZE_MAX,
   HACC_META_CLUSTER_SIZE_MIN,
   HACC_META_CLUSTER_WINDOWS,
   HACC_NAME_MAX,
   HACC_PAYER_BURST_STATES,
+  HACC_PAY_HEADER,
+  HACC_PAY_X402,
   HACC_PIT_ADDRESS_MAX,
   HACC_PIT_ADDRESS_MIN,
   HACC_REGIME_HISTORY_LIMIT_MAX,
@@ -11294,6 +11377,7 @@ export {
   isHaccChain,
   isHaccGroupSort,
   isHaccHoodVenue,
+  isHaccLabQuota,
   isHaccLaunchMarkOffset,
   isHaccLeaderboardSort,
   isHaccLeaderboardWindow,

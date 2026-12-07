@@ -17,6 +17,7 @@ import { describe, expect, test } from "bun:test"
 import { join } from "node:path"
 import type { CommandContext } from "./deps"
 import { HACC_FLAGS, type HaccFlagRule, haccRuleText } from "./hacc-flags"
+import { BASE, MINT } from "./hacc-invocations.test-support"
 import { HELP, type Topic } from "./help"
 import { HACC_COMMANDS, ROUTED_SUBCOMMANDS, routedHandler } from "./index"
 import { tempDirs } from "./temp-dirs.test-support"
@@ -25,78 +26,6 @@ import { createCapture, createFakeStore, createTestDeps } from "./test-support"
 const tempDir = tempDirs()
 
 const KEY = "cndl_live_help_drift_fixture"
-const FROM = "2026-12-01T00:00:00Z"
-const TO = "2026-12-02T00:00:00Z"
-const MINT = "So11111111111111111111111111111111111111112"
-
-/**
- * The arguments that take each hacc invocation to its first request. Every routed hacc subcommand
- * has at least one; a mode flag that changes which ranges apply (`lab export --alpha`) is its own.
- */
-const BASE: Record<string, string[]> = {
-  "lab status": [],
-  "lab replay": ["--definition", "def.json", "--from", FROM, "--to", TO, "--no-wait"],
-  "lab runners": [],
-  "lab edges": [],
-  "lab export --ledger": ["--ledger"],
-  "lab export --alpha": ["--alpha"],
-  "lab export --launch-marks": ["--launch-marks"],
-  "signals health": [],
-  "signals scorecard": [],
-  "signals records": [],
-  "signals record": ["pattern", "1"],
-  "signals list": [],
-  "signals risk": [],
-  "signals scores": [],
-  "signals trade-calls": [],
-  "signals catalog": [],
-  "signals stream": ["--max-events", "1"],
-  "slices create": ["--name", "s", "--chain", "solana", "--wallets", MINT],
-  "slices list": [],
-  "slices get": ["12"],
-  "slices coverage": ["12"],
-  "slices score": ["12"],
-  "slices backtest": [
-    "12",
-    "--from",
-    FROM,
-    "--to",
-    TO,
-    "--take-profit-pct",
-    "100",
-    "--stop-loss-pct",
-    "40",
-    "--max-hold-hours",
-    "24",
-    "--no-wait",
-  ],
-  "slices live": ["12"],
-  "slices stream": ["12", "--max-events", "1"],
-  "slices delete": ["12"],
-  "groups list": [],
-  "groups get": ["57107"],
-  "groups mine": [],
-  "pit attributes": [],
-  "pit wallet": [MINT],
-  preflight: ["solana", MINT],
-  "intel prices": ["solana", MINT],
-  "intel tokens": ["solana", MINT],
-  "intel dev-trades": [MINT],
-  "intel risk": [MINT],
-  "intel trade-fee": [MINT],
-  "intel clusters": [],
-  "intel leaderboard": [],
-  "intel token-pnl": [MINT, MINT],
-  "intel regime": [],
-  "intel regime --history": ["--history"],
-  "intel meta-clusters": [],
-  "intel hood-equities": [],
-  "intel hood-flows": [],
-  "intel hood-venues": [],
-  "intel hood-payer-bursts": [],
-  "intel launch-marks": [],
-  "intel holder-quality": [MINT],
-}
 
 /** Opaque cursors: the server's own ids, passed through as text, with no range to state. */
 const CURSORS = new Set(["--after-id"])

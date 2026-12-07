@@ -11,11 +11,11 @@ import { HACC_BATCH_MAX, HACC_CHAINS, type HaccChain, type HaccPreflightBatchIte
 import { haccFlag } from "../hacc-flags"
 import { writeFields, writeTable } from "../human-output"
 import { writeUsageFailure } from "../render"
-import { haccCell, haccObject, handleHaccFailure, resolveHaccClient } from "./hacc-support"
+import { haccCell, haccObject, handleHaccFailure, PAY_USAGE, payFlag, resolveHaccClient } from "./hacc-support"
 
 const USAGE =
-  `Usage: candle preflight <${HACC_CHAINS.join("|")}> <mint> [--usd <n>] [--fresh]\n` +
-  "       candle preflight --batch <file-or-csv> [--usd <n>] [--fresh]"
+  `Usage: candle preflight <${HACC_CHAINS.join("|")}> <mint> [--usd <n>] [--fresh] [--pay x402]\n` +
+  "       candle preflight --batch <file-or-csv> [--usd <n>] [--fresh] [--pay x402]"
 
 function parseBatchItemToken(raw: string): HaccPreflightBatchItem | null {
   const token = raw.trim()
@@ -127,7 +127,7 @@ function renderSinglePreflight(
 
 export async function preflight(args: string[], ctx: CommandContext): Promise<number> {
   const parsed = parseArgs(args, {
-    valueFlags: ["--usd", "--batch"],
+    valueFlags: ["--usd", "--batch", "--pay"],
     booleanFlags: ["--fresh"],
   })
   if ("error" in parsed) {
@@ -137,6 +137,11 @@ export async function preflight(args: string[], ctx: CommandContext): Promise<nu
   const usd = haccFlag("preflight --usd", parsed.values["--usd"])
   if (usd === null) {
     writeUsageFailure(ctx.deps, `--usd must be a positive number.\n${USAGE}`, ctx.json)
+    return 2
+  }
+  const pay = payFlag(parsed.values["--pay"])
+  if (!pay) {
+    writeUsageFailure(ctx.deps, `${PAY_USAGE}\n${USAGE}`, ctx.json)
     return 2
   }
   const fresh = parsed.booleans.has("--fresh")
@@ -164,7 +169,7 @@ export async function preflight(args: string[], ctx: CommandContext): Promise<nu
       )
       return 2
     }
-    const hacc = await resolveHaccClient(ctx)
+    const hacc = await resolveHaccClient(ctx, pay)
     if (!hacc) return 1
     try {
       const body = await hacc.preflight.batch(items, { ...(usd !== undefined ? { usd } : {}), fresh })
@@ -209,7 +214,7 @@ export async function preflight(args: string[], ctx: CommandContext): Promise<nu
     writeUsageFailure(ctx.deps, USAGE, ctx.json)
     return 2
   }
-  const hacc = await resolveHaccClient(ctx)
+  const hacc = await resolveHaccClient(ctx, pay)
   if (!hacc) return 1
   try {
     const body = await hacc.preflight.get(chain, mint.trim(), { ...(usd !== undefined ? { usd } : {}), fresh })

@@ -130,6 +130,7 @@ import {
   groupsList,
   groupsMine,
   slicesBacktest,
+  slicesCount,
   slicesCoverage,
   slicesCreate,
   slicesDelete,
@@ -421,6 +422,7 @@ const COMMANDS: Record<string, CommandRoute> = {
   slices: {
     subcommands: {
       create: slicesCreate,
+      count: slicesCount,
       list: slicesList,
       get: slicesGet,
       coverage: slicesCoverage,
