@@ -202,6 +202,7 @@ Every command accepts these global options:
 | `--no-verify-account` | Skips the check that the stored key belongs to the profile's account. |
 | `--full` | Prints ids in full where a table would shorten them (`9EAq…9Hd7`). |
 | `--json` | Machine-readable output instead of a formatted table or summary, generally the underlying API response. Two exceptions: `auth login`'s JSON result still omits the plaintext device token and API key, matching its human-readable summary, since login never displays either value in any mode; and its device-code progress (code, approval URL, expiry) is printed to stderr as one JSON object with `"stage":"device_code"`, keeping stdout a single parseable JSON value. |
+| `--prompt-fd <n>` | For a Candle view (Candle Harness, Candle Desktop) that started this process: every prompt and every line travels as a typed step over inherited descriptor `n` (a socket or pipe, 3 or above) instead of the terminal. Every step is still asked and answered by a person; see [the prompt channel](https://docs.candle.tv/developers/cli-prompt-channel). |
 | `--help`, `-h` | Prints usage. |
 | `--version`, `-v` | Prints the CLI version. |
 

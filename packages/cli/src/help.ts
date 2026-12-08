@@ -242,6 +242,11 @@ export const GLOBAL_FLAGS: Row[] = [
     description:
       "Owner steps that need a browser confirm: print the URL and code and exit 7 without waiting; nothing changes. (tee signer new, lab and wallets authorize keep their own --no-wait.)",
   },
+  {
+    invocation: "--prompt-fd <n>",
+    description:
+      "For a Candle view that started this process: carry every prompt and every line as typed steps over inherited descriptor n (a socket or pipe, 3 or above). Every step is still asked",
+  },
   { invocation: "--help, -h", description: "Show help; after a command word, that command's help" },
   { invocation: "--version, -v", description: "Show the CLI version" },
 ]

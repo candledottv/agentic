@@ -229,6 +229,8 @@ import {
   resolveProfileName,
   resolveProfileNameForLogin,
 } from "./profiles"
+import { runOverPromptChannel } from "./prompt-channel/channel"
+import { checkPromptFd, fdTransport, takePromptFd } from "./prompt-channel/fd-transport"
 import { platformKey } from "./release"
 import { writeLocalFailure, writeUsageFailure } from "./render"
 import { defaultSecretsPath, promptHiddenSecret, promptVisibleLine, SECRET_REFS } from "./secret-store"
@@ -1527,6 +1529,15 @@ function realRunHook(
 }
 
 async function main(): Promise<void> {
+  // The prompt channel (`prompt-channel/contract.ts`) opens here and nowhere else, from an
+  // inherited descriptor the parent names. Without `--prompt-fd` nothing below changes.
+  const taken = takePromptFd(process.argv.slice(2))
+  const refusal = "error" in taken ? taken.error : taken.fd === undefined ? undefined : checkPromptFd(taken.fd)
+  if ("error" in taken || refusal !== undefined) {
+    process.stderr.write(`${terminalText(refusal ?? "")}\n`)
+    process.exitCode = 2
+    return
+  }
   const deps = await buildRealDeps()
   // Set, not exited (BE-299). `process.exit` ends the process before a pending pipe write has
   // drained: to a pipe, `process.stdout.write` hands the kernel one buffer (64 KiB) and finishes
@@ -1534,7 +1545,12 @@ async function main(): Promise<void> {
   // buffer while still reporting the command's code. Returning lets the runtime exit once both
   // streams are drained, which is the documented contract for `exitCode`. The compiled-binary
   // test drives `candle` through a real pipe with a slow reader and is the check that this stays.
-  process.exitCode = await run(process.argv.slice(2), deps)
+  process.exitCode =
+    taken.fd === undefined
+      ? await run(taken.argv, deps)
+      : await runOverPromptChannel(taken.argv, deps, fdTransport(taken.fd), run, (error) =>
+          terminalText(error instanceof Error ? error.message : String(error)),
+        )
 }
 
 // Only run the bin entry when this module is executed directly, not when a test imports `run`.

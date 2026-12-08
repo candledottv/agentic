@@ -208,7 +208,7 @@ var init_api_key_file = __esm(() => {
 });
 
 // src/version.ts
-var CLI_VERSION = "0.13.73";
+var CLI_VERSION = "0.13.74";
 
 // src/client.ts
 function withCliClientSurface(doFetch) {
@@ -28444,7 +28444,7 @@ function onInterrupted(rl, io, reject) {
     rl.close();
     io.output.write(`
 `);
-    reject(new Error("Interrupted (Ctrl-C); run the command again"));
+    reject(new Error(PROMPT_INTERRUPTED));
   });
 }
 function toBase642(bytes) {
@@ -28453,7 +28453,7 @@ function toBase642(bytes) {
 function fromBase64(base642) {
   return new Uint8Array(Buffer.from(base642, "base64"));
 }
-var SECRET_REFS, PBKDF2_ITERATIONS = 210000, SALT_LENGTH_BYTES = 16, IV_LENGTH_BYTES = 12;
+var SECRET_REFS, PBKDF2_ITERATIONS = 210000, SALT_LENGTH_BYTES = 16, IV_LENGTH_BYTES = 12, PROMPT_INTERRUPTED = "Interrupted (Ctrl-C); run the command again";
 var init_secret_store = __esm(() => {
   init_file_lock();
   SECRET_REFS = {
@@ -86461,6 +86461,10 @@ var GLOBAL_FLAGS = [
     invocation: "--no-wait",
     description: "Owner steps that need a browser confirm: print the URL and code and exit 7 without waiting; nothing changes. (tee signer new, lab and wallets authorize keep their own --no-wait.)"
   },
+  {
+    invocation: "--prompt-fd <n>",
+    description: "For a Candle view that started this process: carry every prompt and every line as typed steps over inherited descriptor n (a socket or pipe, 3 or above). Every step is still asked"
+  },
   { invocation: "--help, -h", description: "Show help; after a command word, that command's help" },
   { invocation: "--version, -v", description: "Show the CLI version" }
 ];
@@ -133738,6 +133742,308 @@ async function writeOwnerOnlyFile(path, content) {
 
 // src/index.ts
 init_profiles();
+
+// src/prompt-channel/channel.ts
+init_secret_store();
+
+// src/prompt-channel/contract.ts
+var PROMPT_CHANNEL_PROTOCOL = 1;
+var PROMPT_CHANNEL_MAX_FRAME = 65536;
+
+// src/prompt-channel/channel.ts
+class PromptChannelProtocolError extends Error {
+}
+var CLEAR_SCREEN = /\u001b\[2J(?:\u001b\[H)?/;
+var FACTOR_OPS = {
+  assert: "security-key",
+  register: "security-key",
+  decrypt: "touch-id",
+  "passkey-assert": "passkey",
+  "passkey-register": "passkey"
+};
+function factorWaitedOn(requestLine) {
+  const op = /^\{"op":"([a-z-]+)"/.exec(requestLine)?.[1];
+  return op === undefined ? undefined : FACTOR_OPS[op];
+}
+function classifyPrompt(text5) {
+  if (/\[y\/N\]\s*$/.test(text5))
+    return { kind: "confirm", text: text5, secret: false, word: "y" };
+  const prefix = /\bType the key prefix (\S+) to\b/.exec(text5) ?? /^Rotate (\S+)\?.*\bType the prefix to confirm: $/s.exec(text5);
+  if (prefix?.[1])
+    return { kind: "confirm", text: text5, secret: false, word: prefix[1] };
+  const word3 = /\bType ([a-z]+) to\b/.exec(text5)?.[1];
+  if (word3 !== undefined && word3 !== "it")
+    return { kind: "confirm", text: text5, secret: false, word: word3 };
+  if (/\bpress enter\b/i.test(text5) && !/\btype\b/i.test(text5))
+    return { kind: "line", text: text5, secret: false, enter: true, choices: [] };
+  const choices = menuChoices(text5);
+  if (choices.length > 0)
+    return { kind: "line", text: text5, secret: false, enter: false, choices };
+  if (/\bpath\b[^\n]*:\s*$/i.test(text5))
+    return { kind: "path", text: text5, secret: false };
+  return { kind: "line", text: text5, secret: false, enter: false, choices: [] };
+}
+function menuChoices(text5) {
+  if (!text5.endsWith("> "))
+    return [];
+  const choices = [];
+  for (const line of text5.split(`
+`)) {
+    const row2 = /^\s*([1-9][0-9]?)\s{2,}(\S.*?)\s*$/.exec(line);
+    if (row2?.[1] && row2[2])
+      choices.push({ answer: row2[1], label: row2[2] });
+  }
+  return choices;
+}
+function lastLineOf(text5) {
+  return text5.split(`
+`).map((line) => line.trim()).filter((line) => line !== "").at(-1);
+}
+
+class PromptChannel {
+  transport;
+  nextId = 1;
+  lastShown = "";
+  ended = false;
+  constructor(transport) {
+    this.transport = transport;
+    this.send({ v: 1, type: "hello", protocol: PROMPT_CHANNEL_PROTOCOL, cli: CLI_VERSION });
+  }
+  show(stream, chunk) {
+    const parts = chunk.split(CLEAR_SCREEN);
+    parts.forEach((part, index) => {
+      if (index > 0)
+        this.step({ kind: "clear", text: "", secret: false });
+      if (part === "")
+        return;
+      this.step({ kind: "show", stream, text: part, secret: false });
+      this.lastShown = lastLineOf(part) ?? this.lastShown;
+    });
+  }
+  async ask(hidden, text5) {
+    const id = this.step(hidden ? { kind: "secret", text: text5, secret: true } : classifyPrompt(text5));
+    return this.answerTo(id);
+  }
+  async waitOnFactor(factor, wait) {
+    const id = this.step({ kind: "factor", factor, text: this.lastShown, secret: false });
+    try {
+      return await wait();
+    } finally {
+      this.send({ v: 1, type: "done", id });
+    }
+  }
+  async end(exitCode) {
+    if (this.ended)
+      return;
+    this.ended = true;
+    this.send({ v: 1, type: "end", exitCode });
+    try {
+      await this.transport.drain();
+    } finally {
+      this.transport.close();
+    }
+  }
+  step(body) {
+    const id = this.nextId++;
+    this.send({ v: 1, type: "step", id, ...body });
+    return id;
+  }
+  send(event) {
+    this.transport.write(`${JSON.stringify(event)}
+`);
+  }
+  async answerTo(id) {
+    const bytes = await this.transport.read();
+    if (bytes === null)
+      throw new Error(PROMPT_INTERRUPTED);
+    let frame;
+    try {
+      if (bytes.length > PROMPT_CHANNEL_MAX_FRAME)
+        throw new Error("too long");
+      frame = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    } catch {
+      throw protocolError(`step ${id} got a frame that is not one JSON object of at most ${PROMPT_CHANNEL_MAX_FRAME} bytes`);
+    } finally {
+      bytes.fill(0);
+    }
+    const reply = frame;
+    if (reply === null || typeof reply !== "object" || reply.v !== 1 || reply.id !== id) {
+      throw protocolError(`step ${id} got a frame for another step or protocol`);
+    }
+    if (reply.type === "cancel")
+      throw new Error(PROMPT_INTERRUPTED);
+    if (reply.type !== "answer" || typeof reply.text !== "string" || /[\r\n\0]/.test(reply.text)) {
+      throw protocolError(`step ${id} takes one answer: one line of text`);
+    }
+    return reply.text;
+  }
+}
+function protocolError(detail) {
+  return new PromptChannelProtocolError(`The prompt channel broke protocol (${detail}); nothing more was asked.`);
+}
+function attachPromptChannel(deps, channel) {
+  return {
+    ...deps,
+    stdout: { write: (chunk) => channel.show("stdout", chunk) },
+    stderr: { write: (chunk) => channel.show("stderr", chunk) },
+    promptSecret: (text5) => channel.ask(true, text5),
+    promptLine: (text5) => channel.ask(false, text5),
+    isTTY: { stdin: true, stdout: true, stderr: true },
+    presentation: { ...deps.presentation, plain: true },
+    spawnHelper: (path, requestLine, opts) => {
+      const factor = factorWaitedOn(requestLine);
+      const spawn3 = () => deps.spawnHelper(path, requestLine, opts);
+      return factor === undefined ? spawn3() : channel.waitOnFactor(factor, spawn3);
+    }
+  };
+}
+async function runOverPromptChannel(argv, deps, transport, run2, describeError) {
+  const channel = new PromptChannel(transport);
+  let exitCode = 1;
+  try {
+    exitCode = await run2(argv, attachPromptChannel(deps, channel));
+  } catch (error) {
+    channel.show("stderr", `Unexpected error: ${describeError(error)}
+`);
+  } finally {
+    await channel.end(exitCode);
+  }
+  return exitCode;
+}
+
+// src/prompt-channel/fd-transport.ts
+import { closeSync as closeSync3, fstatSync as fstatSync2, read as read3, write as write3 } from "node:fs";
+var RETRY_MS2 = 10;
+function takePromptFd(argv) {
+  const rest = [];
+  let value;
+  let seen = false;
+  for (let i = 0;i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--") {
+      rest.push(...argv.slice(i));
+      break;
+    }
+    if (arg === "--prompt-fd" || arg.startsWith("--prompt-fd=")) {
+      if (seen)
+        return { error: "--prompt-fd was given twice" };
+      seen = true;
+      value = arg === "--prompt-fd" ? argv[++i] : arg.slice("--prompt-fd=".length);
+      continue;
+    }
+    rest.push(arg);
+  }
+  if (!seen)
+    return { argv: rest };
+  if (value === undefined || !/^[1-9][0-9]{0,4}$/.test(value) || Number(value) < 3) {
+    return { error: "--prompt-fd takes the number of an inherited descriptor, 3 or above" };
+  }
+  return { argv: rest, fd: Number(value) };
+}
+function checkPromptFd(fd, stat8 = fstatSync2) {
+  try {
+    const kind = stat8(fd);
+    if (kind.isSocket() || kind.isFIFO())
+      return;
+  } catch {
+    return `--prompt-fd ${fd} is not open in this process`;
+  }
+  return `--prompt-fd ${fd} is not a socket or a pipe; the prompt channel never reads a file or a terminal`;
+}
+function isRetry(error) {
+  return error?.code === "EAGAIN" || error?.code === "EWOULDBLOCK" || error?.code === "EINTR";
+}
+function readOnce2(fd, into) {
+  return new Promise((resolve7, reject) => {
+    const attempt = () => read3(fd, into, 0, into.length, null, (error, bytes) => {
+      if (isRetry(error))
+        setTimeout(attempt, RETRY_MS2);
+      else if (error)
+        reject(error);
+      else
+        resolve7(bytes);
+    });
+    attempt();
+  });
+}
+function writeAll(fd, bytes) {
+  return new Promise((resolve7, reject) => {
+    const from = (offset) => write3(fd, bytes, offset, bytes.length - offset, null, (error, written) => {
+      if (isRetry(error))
+        setTimeout(() => from(offset), RETRY_MS2);
+      else if (error)
+        reject(error);
+      else if (offset + written < bytes.length)
+        from(offset + written);
+      else
+        resolve7();
+    });
+    from(0);
+  });
+}
+function fdTransport(fd) {
+  let pending = Buffer.alloc(0);
+  let writes = Promise.resolve();
+  let broken;
+  let closed = false;
+  return {
+    write(line) {
+      const bytes = Buffer.from(line, "utf8");
+      writes = writes.then(() => broken === undefined ? writeAll(fd, bytes).catch((error) => {
+        broken = error;
+      }) : undefined);
+    },
+    async read() {
+      await writes;
+      for (;; ) {
+        const newline = pending.indexOf(10);
+        if (newline >= 0) {
+          const frame = Buffer.from(pending.subarray(0, newline));
+          const rest = Buffer.from(pending.subarray(newline + 1));
+          pending.fill(0);
+          pending = rest;
+          return frame;
+        }
+        if (pending.length > PROMPT_CHANNEL_MAX_FRAME) {
+          const overlong = pending;
+          pending = Buffer.alloc(0);
+          return overlong;
+        }
+        const chunk = Buffer.alloc(4096);
+        let count3;
+        try {
+          count3 = await readOnce2(fd, chunk);
+        } catch {
+          count3 = 0;
+        }
+        if (count3 === 0) {
+          chunk.fill(0);
+          pending.fill(0);
+          pending = Buffer.alloc(0);
+          return null;
+        }
+        const merged = Buffer.concat([pending, chunk.subarray(0, count3)]);
+        chunk.fill(0);
+        pending.fill(0);
+        pending = merged;
+      }
+    },
+    async drain() {
+      await writes;
+    },
+    close() {
+      if (closed)
+        return;
+      closed = true;
+      pending.fill(0);
+      try {
+        closeSync3(fd);
+      } catch {}
+    }
+  };
+}
+
+// src/index.ts
 init_release();
 init_render();
 init_secret_store();
@@ -134620,8 +134926,16 @@ function realRunHook(command, stdin, env, timeoutMs) {
   });
 }
 async function main() {
+  const taken = takePromptFd(process.argv.slice(2));
+  const refusal6 = "error" in taken ? taken.error : taken.fd === undefined ? undefined : checkPromptFd(taken.fd);
+  if ("error" in taken || refusal6 !== undefined) {
+    process.stderr.write(`${escapeTerminalText(refusal6 ?? "")}
+`);
+    process.exitCode = 2;
+    return;
+  }
   const deps = await buildRealDeps();
-  process.exitCode = await run2(process.argv.slice(2), deps);
+  process.exitCode = taken.fd === undefined ? await run2(taken.argv, deps) : await runOverPromptChannel(taken.argv, deps, fdTransport(taken.fd), run2, (error2) => escapeTerminalText(error2 instanceof Error ? error2.message : String(error2)));
 }
 function entryHref(argv1) {
   try {

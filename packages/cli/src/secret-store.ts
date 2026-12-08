@@ -398,6 +398,9 @@ export async function readHiddenLine(promptText: string, io: PromptStreams): Pro
   })
 }
 
+/** How a prompt ends when the person stops it: Ctrl-C here, a `cancel` on the prompt channel. */
+export const PROMPT_INTERRUPTED = "Interrupted (Ctrl-C); run the command again"
+
 /**
  * Ctrl-C at a terminal-mode readline prompt (BE-2675): with no SIGINT listener on the
  * interface, readline swallows the interrupt, the question callback never fires, and the
@@ -413,7 +416,7 @@ function onInterrupted(
   rl.on("SIGINT", () => {
     rl.close()
     io.output.write("\n")
-    reject(new Error("Interrupted (Ctrl-C); run the command again"))
+    reject(new Error(PROMPT_INTERRUPTED))
   })
 }
 
