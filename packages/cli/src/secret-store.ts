@@ -168,9 +168,11 @@ export interface EncryptedFileSecretStoreOptions {
  *     ciphertext record per `ref`. A wrong passphrase derives the wrong key and WebCrypto's
  *     auth-tag check makes `get` throw rather than ever return garbage plaintext.
  *
- * Passphrase resolution (every public method resolves it first, even when the operation would not
+ * Passphrase resolution (`set` and `delete` resolve it first, even when the operation would not
  * otherwise need the filesystem, so a non-TTY caller with no passphrase available fails loudly and
- * consistently rather than only on some code paths):
+ * consistently rather than only on some code paths; `get` resolves it once the file holds an entry
+ * for the ref, and a ref with no entry returns `null` without asking, because nothing stored means
+ * nothing to decrypt):
  *   1. `CANDLE_KEYRING_PASSPHRASE`, if set.
  *   2. An interactive hidden prompt, if `process.stdin.isTTY`.
  *   3. Otherwise, a hard error naming the environment variable -- never a silent plaintext file.
@@ -191,11 +193,11 @@ export class EncryptedFileSecretStore implements SecretStore {
   }
 
   async get(ref: string): Promise<string | null> {
-    const passphrase = await this.resolvePassphrase()
     const contents = await this.readContents()
-    const entry = contents[ref]
+    const entry = Object.hasOwn(contents, ref) ? contents[ref] : undefined
     if (!entry) return null
 
+    const passphrase = await this.resolvePassphrase()
     const salt = fromBase64(entry.salt)
     const key = await deriveKey(passphrase, salt, entry.iterations)
     const iv = fromBase64(entry.iv)

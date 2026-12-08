@@ -114,7 +114,8 @@ describe("EncryptedFileSecretStore", () => {
     await expect(wrongStore.get("device_token")).rejects.toThrow(/passphrase/i)
   })
 
-  test("non-TTY with no CANDLE_KEYRING_PASSPHRASE refuses every operation, naming the env var", async () => {
+  test("non-TTY with no CANDLE_KEYRING_PASSPHRASE refuses every operation on a stored credential, naming the env var", async () => {
+    await new EncryptedFileSecretStore({ path }).set("device_token", "dtok_abc123")
     delete process.env.CANDLE_KEYRING_PASSPHRASE
     process.stdin.isTTY = false as unknown as true
 
@@ -123,6 +124,115 @@ describe("EncryptedFileSecretStore", () => {
     await expect(store.set("device_token", "x")).rejects.toThrow(/CANDLE_KEYRING_PASSPHRASE/)
     await expect(store.delete("device_token")).rejects.toThrow(/CANDLE_KEYRING_PASSPHRASE/)
   })
+})
+
+/**
+ * Nothing stored asks nothing. A read of a ref with no entry has nothing to decrypt, so it must
+ * neither ask for the store's passphrase nor fail for want of one: on a Linux machine with no
+ * keychain and no CANDLE_KEYRING_PASSPHRASE, `vault restore` reads the API key, finds none, and
+ * must end as it does on a Mac instead of dying on a passphrase it never needed. Writes, and reads
+ * of a stored entry, ask and check exactly as before.
+ */
+describe("EncryptedFileSecretStore: a credential that is not stored asks for no passphrase", () => {
+  const tempDir = tempDirs()
+  const previous = process.env.CANDLE_KEYRING_PASSPHRASE
+  let path: string
+
+  beforeEach(() => {
+    path = join(tempDir("candle-nothing-stored-"), "credentials.enc")
+    delete process.env.CANDLE_KEYRING_PASSPHRASE
+    process.stdin.isTTY = false as unknown as true
+  })
+  afterEach(() => {
+    if (previous === undefined) delete process.env.CANDLE_KEYRING_PASSPHRASE
+    else process.env.CANDLE_KEYRING_PASSPHRASE = previous
+    process.stdin.isTTY = ORIGINAL_IS_TTY
+  })
+
+  async function storeHolding(ref: string): Promise<void> {
+    process.env.CANDLE_KEYRING_PASSPHRASE = "correct horse battery staple"
+    await new EncryptedFileSecretStore({ path }).set(ref, `value-${ref}`)
+    delete process.env.CANDLE_KEYRING_PASSPHRASE
+  }
+
+  test("with no file, every read returns null and writes nothing, while set and delete still refuse", async () => {
+    const store = new EncryptedFileSecretStore({ path })
+    expect(await store.get(SECRET_REFS.apiKey)).toBeNull()
+    expect(await store.get(SECRET_REFS.deviceToken)).toBeNull()
+    await expect(stat(path)).rejects.toThrow()
+    await expect(store.set(SECRET_REFS.apiKey, "x")).rejects.toThrow(/CANDLE_KEYRING_PASSPHRASE/)
+    await expect(store.delete(SECRET_REFS.apiKey)).rejects.toThrow(/CANDLE_KEYRING_PASSPHRASE/)
+    await expect(stat(path)).rejects.toThrow()
+  })
+
+  test("with a file that holds another credential, its absent ref reads null and its stored ref still refuses", async () => {
+    await storeHolding(SECRET_REFS.deviceToken)
+    const store = new EncryptedFileSecretStore({ path })
+    expect(await store.get(SECRET_REFS.apiKey)).toBeNull()
+    expect(await store.get("constructor")).toBeNull()
+    await expect(store.get(SECRET_REFS.deviceToken)).rejects.toThrow(/CANDLE_KEYRING_PASSPHRASE/)
+  })
+
+  test("a wrong passphrase still fails closed on a stored ref, and an absent ref beside it reads null", async () => {
+    await storeHolding(SECRET_REFS.deviceToken)
+    process.env.CANDLE_KEYRING_PASSPHRASE = "an entirely different passphrase"
+    const store = new EncryptedFileSecretStore({ path })
+    await expect(store.get(SECRET_REFS.deviceToken)).rejects.toThrow(/likely wrong/)
+    expect(await store.get(SECRET_REFS.apiKey)).toBeNull()
+  })
+
+  test("a present file that is empty or corrupt is never read as a missing one", async () => {
+    for (const raw of ["", "{ this is not valid json at all"]) {
+      await writeFile(path, raw, "utf8")
+      const store = new EncryptedFileSecretStore({ path })
+      await expect(store.get(SECRET_REFS.apiKey)).rejects.toThrow(path)
+      process.env.CANDLE_KEYRING_PASSPHRASE = "correct horse battery staple"
+      await expect(new EncryptedFileSecretStore({ path }).get(SECRET_REFS.apiKey)).rejects.toThrow(path)
+      delete process.env.CANDLE_KEYRING_PASSPHRASE
+    }
+  })
+
+  test("on a terminal, reading an absent ref shows no passphrase prompt, and reading a stored one does", async () => {
+    await storeHolding(SECRET_REFS.deviceToken)
+    // A child process, because the prompt reads the real stdin. There it is /dev/null under a forced
+    // isTTY, so a prompt is written and never answered: the child is stopped once it shows one.
+    const prompt = "Passphrase for Candle credential store"
+    const readOnTerminal = async (ref: string) => {
+      const script = [
+        `import { EncryptedFileSecretStore } from ${JSON.stringify(join(import.meta.dir, "secret-store.ts"))}`,
+        "process.stdin.isTTY = true",
+        `const store = new EncryptedFileSecretStore({ path: ${JSON.stringify(path)} })`,
+        `console.log(JSON.stringify(await store.get(${JSON.stringify(ref)})))`,
+      ].join("\n")
+      const env: Record<string, string> = { PATH: process.env.PATH ?? "", HOME: tempDir("candle-tty-home-") }
+      const child = Bun.spawn([process.execPath, "-e", script], {
+        env,
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+      })
+      const reader = child.stderr.getReader()
+      const decoder = new TextDecoder()
+      let stderr = ""
+      for (;;) {
+        const { value, done } = await reader.read()
+        if (done) break
+        stderr += decoder.decode(value, { stream: true })
+        if (stderr.includes(prompt)) {
+          child.kill()
+          break
+        }
+      }
+      await child.exited
+      return { stderr, stdout: await new Response(child.stdout).text() }
+    }
+    const absent = await readOnTerminal(SECRET_REFS.apiKey)
+    expect(absent.stderr).toBe("")
+    expect(absent.stdout.trim()).toBe("null")
+    const stored = await readOnTerminal(SECRET_REFS.deviceToken)
+    expect(stored.stderr).toContain(prompt)
+    expect(stored.stdout).toBe("")
+  }, 30_000)
 })
 
 describe("signer PEM storage format", () => {

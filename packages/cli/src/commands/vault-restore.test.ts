@@ -13,14 +13,24 @@
  * flag that survives: no sequence of `new-key` calls may reach an index the restore did not see.
  */
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
-import { existsSync } from "node:fs"
-import { readFile } from "node:fs/promises"
+import { readFile, stat } from "node:fs/promises"
 import { join } from "node:path"
 import type { CliConfig } from "../config"
 import type { Deps } from "../deps"
 import { humanText } from "../human-output.test-support"
 import { run } from "../index"
-import { SECRET_REFS } from "../secret-store"
+import { CREDENTIAL_SERVICE, resolveSecretStore, type SecretToolIo, secretStoreFor } from "../keychain"
+import { notice } from "../presentation"
+import {
+  answered,
+  bothWays,
+  type Ceremony,
+  onTerminal,
+  type Person,
+  snapshot,
+  withSeed,
+} from "../prompt-channel/view.test-support"
+import { SECRET_REFS, type SecretStore } from "../secret-store"
 import { tempDirs } from "../temp-dirs.test-support"
 import {
   createCapture,
@@ -32,7 +42,10 @@ import {
   type RouteHandler,
 } from "../test-support"
 import { deriveSolanaKey, solanaExternalPath, solanaTeePath, solanaVaultPath } from "../vault/hd"
-import { FIXTURE_ENTROPY, FIXTURE_PHRASE, generatedPassphraseFrom, useCheapKdf } from "../vault/test-vault"
+import { APPLE_ACCOUNT_NOTICE, SAVED_IT_PROMPT } from "../vault/passphrase"
+import { FIXTURE_ENTROPY, FIXTURE_PHRASE, generatedPassphraseFrom, reopen, useCheapKdf } from "../vault/test-vault"
+import { INIT_PASSPHRASE_PROMPT } from "./vault-init"
+import { RESTORE_PASSPHRASE_PROMPT } from "./vault-restore"
 import { groupAddress } from "./vault-support"
 
 const tempDir = tempDirs()
@@ -993,4 +1006,122 @@ describe("BE-355 T14: restore refuses a default and ambient endpoints", () => {
     expect(h.stderr.text).not.toContain("Using the public Solana RPC")
     expect(humanText(h.stdout.text)).toContain(humanText("gap-scanned to index"))
   })
+})
+
+/**
+ * Found by the harness's first run against the real CLI 0.13.75: on Linux with no keychain, no
+ * CANDLE_KEYRING_PASSPHRASE and no credentials file, a restore built and verified the new vault,
+ * then died reading the API key ("No keychain available and no CANDLE_KEYRING_PASSPHRASE set"),
+ * removed the vault and exited 1. Nothing was stored, so nothing needed the store's passphrase: it
+ * must end as it does on a Mac with nothing stored, with the vault kept, on a terminal and over the
+ * prompt channel alike. The store is the one the CLI resolves on such a machine.
+ */
+describe("a restore with no keychain, no CANDLE_KEYRING_PASSPHRASE and no credentials file", () => {
+  const NO_KEYCHAIN: SecretToolIo = {
+    run: async () => {
+      throw new Error("no secret-tool on this machine")
+    },
+    sleep: async () => {},
+    random: () => 0,
+    resolvable: () => false,
+  }
+  const noNetwork = (async () => {
+    throw new Error("a restore with no API key makes no network call")
+  }) as unknown as typeof fetch
+  const person: Person = (prompt, screen) => {
+    if (prompt.startsWith("Recovery phrase")) return FIXTURE_PHRASE
+    if (prompt.includes(RESTORE_PASSPHRASE_PROMPT)) return ""
+    if (prompt.includes("Type it back in full")) return generatedPassphraseFrom(screen)
+    throw new Error(`the person has no answer for: ${prompt}`)
+  }
+
+  test("ends as on a Mac with nothing stored: exit 3, no exposure read, the vault kept", async () => {
+    const home = tempDir("candle-restore-no-keychain-")
+    const credentials = join(home, "credentials.enc")
+    const vaultPath = join(home, "vault.enc")
+    const ceremony = (platform: NodeJS.Platform, store: () => SecretStore): Ceremony => ({
+      argv: ["vault", "restore", "--phrase", "--count", "1", "--keystore", vaultPath],
+      deps: () => ({ fetch: noNetwork, store: store(), platform, env: { CANDLE_CONFIG_DIR: home, HOME: home } }),
+      person,
+      dirs: [home],
+    })
+    const previousPassphrase = process.env.CANDLE_KEYRING_PASSPHRASE
+    const previousIsTTY = process.stdin.isTTY
+    delete process.env.CANDLE_KEYRING_PASSPHRASE
+    process.stdin.isTTY = false as unknown as true
+    try {
+      const namespace = { service: CREDENTIAL_SERVICE, filePath: credentials }
+      const { backend } = await resolveSecretStore("linux", namespace, NO_KEYCHAIN)
+      expect(backend).toBe("encrypted-file")
+
+      const putBack = await snapshot([home])
+      const mac = await withSeed(7, () => onTerminal(ceremony("darwin", () => createFakeStore())))
+      await putBack()
+      const { terminal, channel } = await bothWays(
+        ceremony("linux", () => secretStoreFor(backend, namespace, NO_KEYCHAIN)),
+        7,
+      )
+
+      expect([mac.exitCode, terminal.exitCode, channel.exitCode]).toEqual([3, 3, 3])
+      const screen = humanText(terminal.screen)
+      expect(screen).toContain(humanText("Verified in full (all eight steps)"))
+      expect(screen).toContain(
+        humanText("No API key is stored for this profile, so this restore read no exposure at all."),
+      )
+      expect(screen).not.toContain("CANDLE_KEYRING_PASSPHRASE")
+      expect(screen).not.toContain("was removed because the restore did not complete")
+
+      // The Mac run differs by the Apple-account notice and by nothing else.
+      const appleNotice = createCapture()
+      notice(
+        createTestDeps({ fetch: noNetwork, stdout: appleNotice, presentation: { plain: true } }),
+        "stdout",
+        "note",
+        APPLE_ACCOUNT_NOTICE,
+      )
+      expect(mac.screen).toContain(appleNotice.text)
+      expect(terminal.screen).not.toContain("Apple account")
+      expect(mac.screen.replace(appleNotice.text, "")).toBe(terminal.screen)
+
+      // Over the prompt channel: the same steps in the same order, and none for the store's passphrase.
+      expect(channel.events).toEqual(terminal.events)
+      expect(answered(channel.frames).map((step) => step.kind)).toEqual(["secret", "line", "secret"])
+
+      const vault = await reopen(vaultPath, generatedPassphraseFrom(channel.screen))
+      expect(vault.index.entries).toHaveLength(3)
+      await expect(stat(credentials)).rejects.toThrow()
+    } finally {
+      if (previousPassphrase === undefined) delete process.env.CANDLE_KEYRING_PASSPHRASE
+      else process.env.CANDLE_KEYRING_PASSPHRASE = previousPassphrase
+      process.stdin.isTTY = previousIsTTY
+    }
+  })
+})
+
+describe("the Apple-account notice on restore appears exactly where vault init shows it", () => {
+  const showsAppleNotice = (text: string) => humanText(text).includes(humanText(APPLE_ACCOUNT_NOTICE))
+
+  for (const platform of ["darwin", "linux", "win32"] as const) {
+    test(platform, async () => {
+      const init = await harness()
+      init.deps.platform = platform
+      const answers = new Map([
+        [INIT_PASSPHRASE_PROMPT, ""],
+        [SAVED_IT_PROMPT, ""],
+        ["Show the recovery phrase now?", "no"],
+      ])
+      init.deps.promptLine = async (text: string) => {
+        for (const [prompt, answer] of answers) if (text.includes(prompt)) return answer
+        throw new Error(`init asked something this test does not answer: ${text}`)
+      }
+      expect(await run(["vault", "init", "--keystore", init.vaultPath], init.deps)).toBe(0)
+
+      const restored = await harness()
+      restored.deps.platform = platform
+      expect(await restore(restored, ["--count", "1"])).toBe(0)
+
+      expect(showsAppleNotice(restored.stdout.text)).toBe(showsAppleNotice(init.stdout.text))
+      expect(showsAppleNotice(restored.stdout.text)).toBe(platform === "darwin")
+    })
+  }
 })

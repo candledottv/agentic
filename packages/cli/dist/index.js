@@ -208,7 +208,7 @@ var init_api_key_file = __esm(() => {
 });
 
 // src/version.ts
-var CLI_VERSION = "0.13.75";
+var CLI_VERSION = "0.13.76";
 
 // src/client.ts
 function withCliClientSurface(doFetch) {
@@ -28538,11 +28538,11 @@ class EncryptedFileSecretStore {
     this.iterations = options.iterations ?? PBKDF2_ITERATIONS;
   }
   async get(ref) {
-    const passphrase = await this.resolvePassphrase();
     const contents = await this.readContents();
-    const entry = contents[ref];
+    const entry = Object.hasOwn(contents, ref) ? contents[ref] : undefined;
     if (!entry)
       return null;
+    const passphrase = await this.resolvePassphrase();
     const salt = fromBase64(entry.salt);
     const key = await deriveKey(passphrase, salt, entry.iterations);
     const iv = fromBase64(entry.iv);
@@ -132325,7 +132325,8 @@ async function vaultRestore(args, ctx) {
         ["Path", path],
         ["Verified", "in full (all eight steps)"]
       ], "New vault");
-      notice(deps, "stdout", "note", `${APPLE_ACCOUNT_NOTICE}
+      if (deps.platform === "darwin")
+        notice(deps, "stdout", "note", `${APPLE_ACCOUNT_NOTICE}
 
 `.trim());
       const solana = rpcUrlFlag === undefined ? undefined : solanaClientFor(ctx, flagEndpoint(rpcUrlFlag));

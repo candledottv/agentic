@@ -227,7 +227,7 @@ export async function vaultRestore(args: string[], ctx: CommandContext): Promise
         ],
         "New vault",
       )
-      notice(deps, "stdout", "note", `${APPLE_ACCOUNT_NOTICE}\n\n`.trim())
+      if (deps.platform === "darwin") notice(deps, "stdout", "note", `${APPLE_ACCOUNT_NOTICE}\n\n`.trim())
 
       const solana = rpcUrlFlag === undefined ? undefined : solanaClientFor(ctx, flagEndpoint(rpcUrlFlag))
 
