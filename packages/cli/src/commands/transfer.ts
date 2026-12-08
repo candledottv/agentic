@@ -50,6 +50,7 @@ import {
   decimalAmount,
   HOOD_BASES,
   type Json,
+  namesEmbeddedWallet,
   rawAmount,
   relaySign,
   request,
@@ -77,7 +78,7 @@ import {
 } from "./swap"
 
 const USAGE =
-  "Usage: candle transfer --to <address|wallet name|allowlist label|vault> --asset <SOL|USDC|CNDL|ETH|USDG>|--mint <mint>|--token <0x...> --amount <decimal|max> [--wallet <name>] [--client-id <id>] [--rpc-url <url>] [--yes] [--json]\n       candle transfer status <transfer id|client id> [--json]"
+  "Usage: candle transfer --to <address|wallet name|allowlist label|vault> --asset <SOL|USDC|CNDL|ETH|USDG>|--mint <mint>|--token <0x...> --amount <decimal|max> [--wallet <tee>|embedded] [--client-id <id>] [--rpc-url <url>] [--yes] [--json]\n       candle transfer status <transfer id|client id> [--json]"
 
 /** What `--client-id` may be: the API's own pattern for `clientTransferId` (1 to 128 of A-Za-z0-9._:-). */
 const CLIENT_ID = /^[A-Za-z0-9._:-]{1,128}$/
@@ -451,7 +452,7 @@ async function payerOrOwner(
     return { via: "key", key, payer: await tradingPayer(ctx, key, walletName, "transfer:write", chain) }
   } catch (error) {
     if (!(error instanceof TradingError) || !NO_WITHDRAW_KEY.has(error.code)) throw error
-    if (walletName !== undefined && walletName.toLowerCase() !== "embedded") throw error
+    if (walletName !== undefined && !namesEmbeddedWallet(walletName)) throw error
     const deviceToken = await resolveDeviceToken(ctx.deps, ctx.profile)
     if (!deviceToken) throw error
     return { via: "owner", deviceToken }

@@ -809,3 +809,71 @@ describe("candle transfer by the owner's sign-in: the browser confirm reads the 
     })
   }
 })
+
+describe("candle transfer --wallet embedded with a Withdraw key: the terminal's steps, and its address's", () => {
+  const EMBEDDED_WALLET = "9dXSV8VWuYvGfTzqvkBeoFwH9ihVTybDuWo5VaJPCNDL"
+  const keyDeps = (home: string) => () => ({
+    fetch: createRoutedFetch({
+      "/api/v1/agent/wallets/trading": () =>
+        jsonResponse(200, {
+          scopes: ["swap:write", "transfer:write", "transfer:bound"],
+          privyAppId: "app",
+          page: [
+            {
+              id: "wallet",
+              address: "7ZL9FvkpCMgdvzfoMSYZSuCXLCYN25dfgtDXej1BBJaB",
+              label: "agent-one",
+              chain: "solana",
+              active: true,
+              allowLaunch: false,
+              privyWalletId: "privy",
+            },
+          ],
+          isDone: true,
+        }),
+      "/api/v1/agent/wallets/embedded": () =>
+        jsonResponse(200, { success: true, wallets: { solana: { address: EMBEDDED_WALLET }, evm: null } }),
+      "/api/v1/agent/transfer": (req) =>
+        jsonResponse(200, {
+          success: true,
+          status: "confirmed",
+          signature: "KeySig1",
+          ...JSON.parse(String(req.init.body)),
+        }),
+    }).fetch,
+    env: { CANDLE_CONFIG_DIR: home, HOME: home, CANDLE_API_KEY: "bound-key" },
+  })
+
+  for (const [answer, exit] of [
+    ["y", 0],
+    ["n", 5],
+  ] as const)
+    for (const json of [false, true])
+      test(`answered ${answer}${json ? " --json" : ""}: the same steps on the terminal and over the channel`, async () => {
+        const home = tempDir("candle-channel-key-transfer-")
+        const ceremony = (wallet: string): Ceremony => ({
+          argv: [
+            "transfer",
+            "--wallet",
+            wallet,
+            "--to",
+            DESTINATION,
+            "--asset",
+            "SOL",
+            "--amount",
+            "0.1",
+            "--client-id",
+            "key-1",
+            ...(json ? ["--json"] : []),
+          ],
+          deps: keyDeps(home),
+          person: personFrom([["Proceed? [y/N]", answer]]),
+          dirs: [home],
+        })
+        const byWord = await sameCeremony(ceremony("embedded"), exit)
+        expect(answered(byWord.frames).map((step) => step.kind)).toEqual(["confirm"])
+        expect(byWord.screen).toContain(`Transfer 0.1 SOL from the embedded wallet (solana) to ${DESTINATION}`)
+        const byAddress = await sameCeremony(ceremony(EMBEDDED_WALLET), exit)
+        expect(byWord.events).toEqual(byAddress.events)
+      })
+})

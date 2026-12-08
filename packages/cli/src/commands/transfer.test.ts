@@ -31,6 +31,8 @@ const EMBEDDED = "9dXSV8VWuYvGfTzqvkBeoFwH9ihVTybDuWo5VaJPCNDL"
 const TREASURY = "4Nd1mYvM6HqS8VqLFPzWx5W2sTQeXKZbLqBTdrBGTsGa"
 /** The TEE wallet's pinned vault. */
 const VAULT = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"
+/** A Hood TEE wallet bound to the key, for `hoodTee`. */
+const HOOD_TEE = "0x4444444444444444444444444444444444444444"
 /** An address that is nobody's linked wallet. */
 const STRANGER = "8pM1nYvQ6HqS8VqLFPzWx5W2sTQeXKZbLqBTdrBGTsGb"
 const MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
@@ -50,6 +52,8 @@ async function fixture(
     vault?: string | null
     /** BE-249 shape: the account's only payer is the embedded wallet. */
     teeWallets?: number
+    /** A Hood TEE wallet bound to the key beside the Solana ones. */
+    hoodTee?: boolean
     /** The linked wallets GET /wallets lists besides the TEE wallet itself. */
     linked?: { _id: string; address: string; label?: string; chain?: string; revokedAt?: number }[]
     /** BE-2601: what GET /withdrawal-addresses lists; empty by default. */
@@ -82,15 +86,30 @@ async function fixture(
       return ok({
         scopes: opts.scopes ?? ["swap:write", "transfer:write", "transfer:bound"],
         privyAppId: "app",
-        page: Array.from({ length: opts.teeWallets ?? 1 }, () => ({
-          id: "wallet",
-          address: TEE,
-          label: "agent-one",
-          chain: "solana",
-          active: true,
-          allowLaunch: false,
-          privyWalletId: "privy",
-        })),
+        page: [
+          ...Array.from({ length: opts.teeWallets ?? 1 }, () => ({
+            id: "wallet",
+            address: TEE,
+            label: "agent-one",
+            chain: "solana",
+            active: true,
+            allowLaunch: false,
+            privyWalletId: "privy",
+          })),
+          ...(opts.hoodTee
+            ? [
+                {
+                  id: "hood-wallet",
+                  address: HOOD_TEE,
+                  label: "hood-agent",
+                  chain: "evm",
+                  active: true,
+                  allowLaunch: false,
+                  privyWalletId: "privy-hood",
+                },
+              ]
+            : []),
+        ],
         isDone: true,
       })
     if (path === "/api/v1/agent/wallets/embedded")
@@ -951,6 +970,28 @@ describe("candle transfer by the owner's sign-in (D3)", () => {
     expect(f.ownerSends()).toHaveLength(2)
   })
 
+  test("without a key that may move funds, the word in any case is the owner path exactly as no --wallet is", async () => {
+    const ownerRun = async (keyed: { apiKey?: string; scopes?: string[] }, wallet: string[]) => {
+      const f = await ownerFixture(keyed)
+      const code = await run(
+        ["transfer", ...wallet, "--to", TREASURY, "--asset", "SOL", "--amount", "1", "--client-id", "own-2"],
+        f.deps,
+      )
+      const requests = f.routed.calls.map((call) => ({
+        path: new URL(call.url).pathname,
+        body: call.init.body,
+        confirm: header(call as never, "Candle-Owner-Confirm"),
+      }))
+      return { code, requests, stdout: f.stdout.text, stderr: f.stderr.text }
+    }
+    for (const keyed of [{}, { apiKey: "read-key", scopes: ["account:read"] }]) {
+      const unnamed = await ownerRun(keyed, [])
+      expect(unnamed.code).toBe(0)
+      expect(unnamed.requests.filter((request) => request.path === OWNER_PATH)).toHaveLength(2)
+      for (const word of ["embedded", "EMBEDDED"]) expect(await ownerRun(keyed, ["--wallet", word])).toEqual(unnamed)
+    }
+  })
+
   test("no key and no sign-in: the key's refusal, unchanged", async () => {
     const f = await ownerFixture({ deviceToken: null })
     const code = await run(["transfer", "--to", TREASURY, "--asset", "SOL", "--amount", "1", "--json"], f.deps)
@@ -1025,5 +1066,99 @@ describe("candle transfer by the owner's sign-in (D3)", () => {
       amountRaw: "10000000000000000",
       to,
     })
+  })
+})
+
+describe("--wallet embedded with a key that may move funds: the embedded wallet's own address, word for word", () => {
+  const HOOD_EMBEDDED = "0x2222222222222222222222222222222222222222"
+  const HOOD_TO = "0x1111111111111111111111111111111111111111"
+  const CHAINS = [
+    { chain: "solana", address: EMBEDDED, args: ["--to", TREASURY, "--asset", "USDC", "--amount", "1.5"] },
+    { chain: "hood", address: HOOD_EMBEDDED, args: ["--to", HOOD_TO, "--asset", "ETH", "--amount", "0.01"] },
+  ] as const
+  const MODES = [
+    { mode: "confirmed at the terminal", extra: ["--client-id", "e-1"], opts: { prompt: "y" }, exit: 0, sent: true },
+    { mode: "declined at the terminal", extra: ["--client-id", "e-1"], opts: { prompt: "n" }, exit: 5, sent: false },
+    { mode: "--yes --json", extra: ["--client-id", "e-1", "--yes", "--json"], opts: {}, exit: 0, sent: true },
+    { mode: "no terminal and no --yes", extra: ["--json"], opts: { tty: false }, exit: 1, sent: false },
+    { mode: "--yes, under the id the CLI picks", extra: ["--yes"], opts: {}, exit: 0, sent: true },
+  ] as const
+  const PICKED = /transfer-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g
+  const picked = (text: string) => text.replace(PICKED, "transfer-<picked>")
+
+  async function transferFrom(
+    wallet: string | undefined,
+    args: readonly string[],
+    opts: Parameters<typeof fixture>[0],
+  ) {
+    const f = await fixture({ hoodTee: true, embeddedEvm: HOOD_EMBEDDED, ...opts })
+    const code = await run(["transfer", ...(wallet === undefined ? [] : ["--wallet", wallet]), ...args], f.deps)
+    return {
+      code,
+      requests: picked(JSON.stringify(f.calls)),
+      stdout: picked(f.stdout.text),
+      stderr: picked(f.stderr.text),
+      paths: f.paths(),
+    }
+  }
+
+  for (const c of CHAINS)
+    for (const m of MODES)
+      test(`${c.chain}, ${m.mode}: the same requests, lines, streams and exit as the address`, async () => {
+        const byAddress = await transferFrom(c.address, [...c.args, ...m.extra], m.opts)
+        expect(byAddress.code).toBe(m.exit)
+        expect(byAddress.paths.includes("/api/v1/agent/transfer")).toBe(m.sent)
+        expect(byAddress.paths).not.toContain("/api/v1/agent/transfer/build")
+        for (const word of ["embedded", "EMBEDDED"])
+          expect(await transferFrom(word, [...c.args, ...m.extra], m.opts)).toEqual(byAddress)
+      })
+
+  test("with a TEE wallet on the same chain, no --wallet asks for the payer, and the word names the embedded one", async () => {
+    for (const c of CHAINS) {
+      const unnamed = await transferFrom(undefined, [...c.args, "--yes", "--json"], {})
+      expect(JSON.parse(unnamed.stdout).code).toBe("PAYER_REQUIRED")
+      const named = await transferFrom("embedded", [...c.args, "--yes", "--json"], {})
+      expect(named.code).toBe(0)
+      expect(named.paths).toContain("/api/v1/agent/transfer")
+    }
+  })
+
+  test("a key denied the embedded wallet: the word gets the address's refusal, and nothing is built or sent", async () => {
+    for (const c of CHAINS) {
+      const byAddress = await transferFrom(c.address, [...c.args, "--yes", "--json"], { embeddedPermission: "denied" })
+      expect(byAddress.code).toBe(1)
+      expect(JSON.parse(byAddress.stdout).code).toBe("EMBEDDED_WALLET_NOT_PERMITTED")
+      expect(byAddress.paths.filter((path) => path.startsWith("/api/v1/agent/transfer"))).toEqual([])
+      expect(await transferFrom("embedded", [...c.args, "--yes", "--json"], { embeddedPermission: "denied" })).toEqual(
+        byAddress,
+      )
+    }
+  })
+
+  test("no embedded wallet on the operation's chain: a refusal that says so, and nothing is sent", async () => {
+    const f = await fixture({ hoodTee: true })
+    const code = await run(
+      ["transfer", "--wallet", "embedded", "--to", HOOD_TO, "--asset", "ETH", "--amount", "0.01", "--yes", "--json"],
+      f.deps,
+    )
+    expect(code).toBe(1)
+    const failure = JSON.parse(f.stdout.text)
+    expect(failure.code).toBe("AGENT_WALLET_MISSING")
+    expect(failure.message).toBe(
+      `This account has no embedded Hood wallet. On Hood it can pay from: TEE hood-agent (hood-wallet, ${HOOD_TEE}).`,
+    )
+    expect(f.paths().filter((path) => path.startsWith("/api/v1/agent/transfer"))).toEqual([])
+  })
+
+  test("a wallet on the other chain keeps the chain-mismatch refusal", async () => {
+    for (const [wallet, args] of [
+      [HOOD_EMBEDDED, ["--to", TREASURY, "--asset", "USDC", "--amount", "1"]],
+      [EMBEDDED, ["--to", HOOD_TO, "--asset", "ETH", "--amount", "0.01"]],
+    ] as const) {
+      const refused = await transferFrom(wallet, [...args, "--yes", "--json"], {})
+      expect(refused.code).toBe(1)
+      expect(JSON.parse(refused.stdout).code).toBe("CHAIN_MISMATCH")
+      expect(refused.paths.filter((path) => path.startsWith("/api/v1/agent/transfer"))).toEqual([])
+    }
   })
 })

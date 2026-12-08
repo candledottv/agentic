@@ -827,6 +827,24 @@ describe("TEE CLI trading", () => {
     expect(executes).toHaveLength(2)
     expect(JSON.parse(f.stdout.text)).toMatchObject({ status: "executed", wallet: expect.any(String) })
   })
+  test("--wallet embedded swaps exactly as the embedded wallet's own address does", async () => {
+    const swapFrom = async (wallet: string, json: string[]) => {
+      const f = await fixture()
+      const code = await run(
+        ["swap", "SOL", mint, "--amount", "1", "--wallet", wallet, "--client-trade-id", "t-1", "--yes", ...json],
+        f.deps,
+      )
+      return { code, calls: f.calls, stdout: f.stdout.text, stderr: f.stderr.text }
+    }
+    for (const json of [[], ["--json"]]) {
+      const byAddress = await swapFrom(embedded, json)
+      expect(byAddress.code).toBe(0)
+      expect(byAddress.calls.find((call) => call.path.endsWith("trade/agent/build"))?.body).toMatchObject({
+        payer: { type: "main" },
+      })
+      for (const word of ["embedded", "EMBEDDED"]) expect(await swapFrom(word, json)).toEqual(byAddress)
+    }
+  })
   // ── BE-3923: the CLI fast path ─────────────────────────────────────────────────────────────
   test("a passed execute probe is cached, so the next embedded trade does not repeat it", async () => {
     const f = await fixture()

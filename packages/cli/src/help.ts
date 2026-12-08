@@ -328,7 +328,7 @@ export const HELP: Record<string, Topic> = {
     rows: [
       {
         invocation:
-          "<from> <to> --amount <n>|--percent <n> --wallet <tee> [--to <tee>] [--wait | --wait-sent] [--hide]",
+          "<from> <to> --amount <n>|--percent <n> --wallet <tee>|embedded [--to <tee>] [--wait | --wait-sent] [--hide]",
         description: "Quote, confirm and swap on Solana or Hood, or bridge between them",
       },
       {
@@ -504,7 +504,8 @@ export const HELP: Record<string, Topic> = {
         description: "OHLCV candles (default 1h, 100); oldest first, directly from Hyperliquid",
       },
       {
-        invocation: "deposit <amount> <SOL|USDC|ETH|USDG> [--wallet <tee>] [--to <evm tee>] | deposit status <id>",
+        invocation:
+          "deposit <amount> <SOL|USDC|ETH|USDG> [--wallet <tee>|embedded] [--to <evm tee>] | deposit status <id>",
         description:
           "Move funds onto the Hyperliquid account through Relay, from the key's Solana or Hood TEE wallet (swap:write); only configured raw caps and USD limits apply (unset means unlimited, zero still binds); --no-submit is a dry run that holds no wallet and uses no limit; status reads one",
       },
@@ -743,7 +744,7 @@ export const HELP: Record<string, Topic> = {
     description:
       "Moves one asset out of the embedded wallet (through Candle's transfer rail, as MCP candle_transfer: --to a plain address, one of the account's own wallets or an owner-approved withdrawal address; transfer:write; Candle signs) or out of a TEE wallet this machine can sign for. From the embedded wallet --client-id names the transfer too (the CLI picks one when it is absent and prints it before it sends): a repeat of a sent transfer replays its answer and sends nothing, a repeat of a transfer that may have landed is refused, and candle transfer status <id> reads it; a failure that is not a definite refusal (no answer, a timeout, a 5xx, TRANSFER_FAILED) exits 3 and names the id, so read it, or check candle activity or the chain, before sending again. For a TEE wallet the bound key must be a Withdraw key (transfer:bound); from that wallet, Candle allows only its own pinned vault or another of the account's wallets you linked while signed in or marked trusted, and an address on the account's withdrawal allowlist (named by its label, id or address). To a linked wallet or an approved address only configured raw caps and USD limits apply (unset means unlimited, zero still binds), and the asset must be a base asset; to the vault any token and max are allowed. Candle builds the transaction, this machine approves the relay, Privy signs, Candle broadcasts. The destination and its kind are shown before you confirm. candle transfer status <id> reads a transfer by its id or your --client-id: built, expired, submitted with its signature, unconfirmed (check the chain or candle activity before using a new client id), or failed (kept for 24 hours; older transfers are in candle activity). The asset decides the chain: ETH, USDG or --token is Hood, from a Hood TEE wallet, where this machine checks the one leg moves exactly what you confirmed before it is signed, and ETH max leaves the gas reserve.",
     usage: [
-      "candle transfer --to <address|wallet name|allowlist label|vault> --asset <SOL|USDC|CNDL|ETH|USDG>|--mint <mint>|--token <0x...> --amount <decimal|max> [--wallet <tee>] [--client-id <id>] [--yes] [--json]",
+      "candle transfer --to <address|wallet name|allowlist label|vault> --asset <SOL|USDC|CNDL|ETH|USDG>|--mint <mint>|--token <0x...> --amount <decimal|max> [--wallet <tee>|embedded] [--client-id <id>] [--yes] [--json]",
       "candle transfer status <transfer id|client id> [--json]",
     ],
     rows: [],
@@ -760,7 +761,11 @@ export const HELP: Record<string, Topic> = {
       { invocation: "--mint <mint>", description: "Any Solana mint, instead of --asset (vault destinations only)" },
       { invocation: "--token <0x...>", description: "Any Hood ERC-20, instead of --asset (vault destinations only)" },
       { invocation: "--amount <decimal|max>", description: "How much, or max for the whole spendable balance" },
-      { invocation: "--wallet <tee>", description: "The TEE wallet the funds leave; optional with one payer" },
+      {
+        invocation: "--wallet <tee>|embedded",
+        description:
+          "The wallet the funds leave: a TEE wallet by id, address or label, or embedded for the account's embedded wallet (as its address names it); optional with one payer",
+      },
       {
         invocation: "--rpc-url <url>",
         description: "Your own Solana RPC, or on Hood the EVM RPC a --token's decimals are read over (optional)",

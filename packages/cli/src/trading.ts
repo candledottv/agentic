@@ -726,6 +726,14 @@ export async function tradingPayer(
 export type TradingWalletListing = Awaited<ReturnType<typeof listTradingWallets>>
 export type PayerSelection = { kind: "tee"; row: TradingWalletRow } | Extract<SwapPayer, { kind: "embedded" }>
 
+/**
+ * `--wallet embedded`, in any case: the account's embedded wallet on the operation's chain, selected
+ * exactly as its own address is. A TEE wallet whose id or label is that exact name still wins it.
+ */
+export function namesEmbeddedWallet(name: string): boolean {
+  return name.toLowerCase() === "embedded"
+}
+
 /** Shared selection, without completion, so diagnostics can collect independent refusals. */
 export async function selectTradingPayer(
   ctx: CommandContext,
@@ -773,11 +781,19 @@ export async function selectTradingPayer(
   const matches = rows.filter((row) => matchesName(row, name))
   if (matches.length === 1) return { kind: "tee", row: matches[0] as WalletRow }
   if (matches.length === 0) {
-    if (embedded !== undefined && sameAddress(embedded, name)) return asEmbedded()
-    if (deniedAddress !== undefined && sameAddress(deniedAddress, name)) throw deniedError()
+    const named = namesEmbeddedWallet(name) ? embeddedOn[chain] : name
+    if (named === undefined)
+      throw new TradingError(
+        "AGENT_WALLET_MISSING",
+        onChain.length === 0
+          ? `This account has no embedded ${chainName(chain)} wallet, and no ${chainName(chain)} TEE wallet on this key: create an embedded wallet in the app, or enrol a ${chainName(chain)} TEE wallet.`
+          : `This account has no embedded ${chainName(chain)} wallet. On ${chainName(chain)} it can pay from: ${options}.`,
+      )
+    if (embedded !== undefined && sameAddress(embedded, named)) return asEmbedded()
+    if (deniedAddress !== undefined && sameAddress(deniedAddress, named)) throw deniedError()
     for (const other of Object.keys(embeddedOn) as TradeChain[]) {
       const address = embeddedOn[other]
-      if (other !== chain && address !== undefined && sameAddress(address, name))
+      if (other !== chain && address !== undefined && sameAddress(address, named))
         throw chainMismatch(`The embedded wallet ${address}`, other, chain)
     }
   }
