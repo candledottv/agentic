@@ -32,6 +32,25 @@ const lead = {
   summary: "Beat 9 of 10 random arms.",
   evidence_limitations: [limitation],
 }
+
+/**
+ * A reset at 2026-10-30 00:00 UTC as `resetText` prints it in whatever zone this machine is in: the
+ * UTC time alone in UTC, or the local time with UTC beside it. The zones test pins each exact form.
+ */
+const RESET_AT = String.raw`(?:2026-10-30 00:00 UTC|[^\n(]+ \(2026-10-30 00:00 UTC\))`
+
+/** Runs `body` with this machine's time zone set to `zone`, then puts the zone back. */
+async function inZone<T>(zone: string, body: () => Promise<T>): Promise<T> {
+  const before = process.env.TZ
+  process.env.TZ = zone
+  try {
+    return await body()
+  } finally {
+    if (before === undefined) delete process.env.TZ
+    else process.env.TZ = before
+  }
+}
+
 const job = {
   job_id: 42,
   status: "done",
@@ -70,17 +89,38 @@ describe("lab commands (R19–R24)", () => {
       const t = setup({ [`${path}/status`]: () => jsonResponse(200, status) }, { now: () => now }, json)
       expect(await labStatus([], t.ctx)).toBe(0)
       if (json) expect(JSON.parse(t.stdout.text)).toEqual(status)
-      else
-        for (const part of [
-          "pro",
-          "yes",
-          "Replays       2 of 5 used today",
-          "Export pages  5 of 5 used today",
-          "2026-10-30 00:00 UTC, in 3 h 12 min",
-          "42",
-        ])
+      else {
+        for (const part of ["pro", "yes", "Replays       2 of 5 used today", "Export pages  5 of 5 used today", "42"])
           expect(t.stdout.text).toContain(part)
+        expect(t.stdout.text).toMatch(new RegExp(`Resets {8}${RESET_AT}, in 3 h 12 min\n`))
+      }
       expect(t.unmatched).toEqual([])
+    }
+  })
+
+  test("a reset reads in this machine's zone first, with UTC beside it, in any zone", async () => {
+    const status = {
+      plan: "pro",
+      allowed: true,
+      replays: { cap: 5, used: 2, resets_at: "2026-10-30T00:00:00Z" },
+      exports: { cap: 5, used: 5, resets_at: "2026-10-30T00:00:00Z" },
+      active_job_id: null,
+    }
+    const quota = { code: "lab_quota", error: "server refusal", resets_at: "2026-10-30T00:00:00Z" }
+    const now = () => Date.parse("2026-10-29T20:48:00Z")
+    for (const [zone, at] of [
+      ["UTC", "2026-10-30 00:00 UTC"],
+      ["America/Los_Angeles", "Oct 29, 5:00 PM PDT (2026-10-30 00:00 UTC)"],
+      ["Asia/Tokyo", "Oct 30, 9:00 AM GMT+9 (2026-10-30 00:00 UTC)"],
+    ] as const) {
+      await inZone(zone, async () => {
+        const read = setup({ [`${path}/status`]: () => jsonResponse(200, status) }, { now })
+        expect(await labStatus([], read.ctx)).toBe(0)
+        expect(read.stdout.text).toContain(`  Resets        ${at}, in 3 h 12 min\n`)
+        const refused = setup({ [`${path}/replay`]: () => jsonResponse(429, quota) }, { now })
+        expect(await labReplay([...replayArgs, "--fee-bps", "50"], refused.ctx)).toBe(1)
+        expect(refused.stderr.text).toContain(`It resets ${at}, in 3 h 12 min. Nothing was charged.`)
+      })
     }
   })
 
@@ -324,7 +364,7 @@ describe("lab commands (R19–R24)", () => {
         if (json) expect(JSON.parse(t.stdout.text)).toEqual(body)
         else {
           expect(t.stderr.text).toContain(body.error)
-          if (status === 429) expect(t.stderr.text).toContain("It resets 2026-10-30 00:00 UTC")
+          if (status === 429) expect(t.stderr.text).toMatch(new RegExp(`It resets ${RESET_AT}\\.`))
         }
       }
     }
