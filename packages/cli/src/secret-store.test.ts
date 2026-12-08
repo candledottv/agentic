@@ -10,7 +10,13 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { EncryptedFileSecretStore, pemToStoredSigner, SECRET_REFS, storedSignerToPem } from "./secret-store"
+import {
+  EncryptedFileSecretStore,
+  NO_STORE_PASSPHRASE,
+  pemToStoredSigner,
+  SECRET_REFS,
+  storedSignerToPem,
+} from "./secret-store"
 import { tempDirs } from "./temp-dirs.test-support"
 
 const ORIGINAL_PASSPHRASE_ENV = process.env.CANDLE_KEYRING_PASSPHRASE
@@ -233,6 +239,56 @@ describe("EncryptedFileSecretStore: a credential that is not stored asks for no 
     expect(stored.stderr).toContain(prompt)
     expect(stored.stdout).toBe("")
   }, 30_000)
+})
+
+/**
+ * What a command checks before it puts anything up for approval: `unavailableReason` says, without
+ * asking, whether the store can be opened here and why not, in the words a write would fail with;
+ * `prepareWrite` gets the passphrase a later write needs, or fails exactly as that write would.
+ */
+describe("EncryptedFileSecretStore: knowing before a write whether it can be opened", () => {
+  const tempDir = tempDirs()
+  const previous = process.env.CANDLE_KEYRING_PASSPHRASE
+  let path: string
+
+  beforeEach(() => {
+    path = join(tempDir("candle-store-ready-"), "credentials.enc")
+    delete process.env.CANDLE_KEYRING_PASSPHRASE
+    process.stdin.isTTY = false as unknown as true
+  })
+  afterEach(() => {
+    if (previous === undefined) delete process.env.CANDLE_KEYRING_PASSPHRASE
+    else process.env.CANDLE_KEYRING_PASSPHRASE = previous
+    process.stdin.isTTY = ORIGINAL_IS_TTY
+  })
+
+  test("with no passphrase source and no terminal, both name the write's own refusal, and nothing is written", async () => {
+    const store = new EncryptedFileSecretStore({ path })
+    expect(store.unavailableReason()).toBe(NO_STORE_PASSPHRASE)
+    await expect(store.prepareWrite()).rejects.toThrow(NO_STORE_PASSPHRASE)
+    await expect(store.set(SECRET_REFS.deviceToken, "x")).rejects.toThrow(NO_STORE_PASSPHRASE)
+    await expect(stat(path)).rejects.toThrow()
+  })
+
+  test("with CANDLE_KEYRING_PASSPHRASE set, or on a terminal, it can be opened", () => {
+    const store = new EncryptedFileSecretStore({ path })
+    process.stdin.isTTY = true
+    expect(store.unavailableReason()).toBeUndefined()
+    process.stdin.isTTY = false as unknown as true
+    process.env.CANDLE_KEYRING_PASSPHRASE = "correct horse battery staple"
+    expect(store.unavailableReason()).toBeUndefined()
+  })
+
+  test("a passphrase prepareWrite resolved is the one the write uses, and it stays known to the process", async () => {
+    process.env.CANDLE_KEYRING_PASSPHRASE = "correct horse battery staple"
+    const store = new EncryptedFileSecretStore({ path })
+    await store.prepareWrite()
+    delete process.env.CANDLE_KEYRING_PASSPHRASE
+    expect(store.unavailableReason()).toBeUndefined()
+    await store.set(SECRET_REFS.deviceToken, "dtok_prepared")
+    process.env.CANDLE_KEYRING_PASSPHRASE = "correct horse battery staple"
+    expect(await new EncryptedFileSecretStore({ path }).get(SECRET_REFS.deviceToken)).toBe("dtok_prepared")
+  })
 })
 
 describe("signer PEM storage format", () => {

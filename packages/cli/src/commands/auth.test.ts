@@ -5,11 +5,17 @@
  * task-3-brief.md Step 4's numbered comment for the binding login sequence these tests pin.
  */
 
-import { describe, expect, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { stat } from "node:fs/promises"
+import { join } from "node:path"
+import { stripVTControlCharacters } from "node:util"
 import { resolveApiKey, resolveDeviceToken } from "../deps"
+import { humanText } from "../human-output.test-support"
 import { run } from "../index"
+import { CREDENTIAL_SERVICE, resolveSecretStore, type SecretToolIo, secretStoreFor } from "../keychain"
 import { displayWidth } from "../presentation"
-import { SECRET_REFS } from "../secret-store"
+import { EncryptedFileSecretStore, NO_STORE_PASSPHRASE, SECRET_REFS, type SecretStore } from "../secret-store"
+import { tempDirs } from "../temp-dirs.test-support"
 import type { RouteHandler } from "../test-support"
 import {
   createCapture,
@@ -1784,4 +1790,201 @@ describe("auth login: the embedded wallet defaults to deny", () => {
     expect(code).toBe(1)
     expect(calls).toHaveLength(0)
   })
+})
+
+/**
+ * A machine whose credential store cannot take a token: Linux with no keychain, no
+ * CANDLE_KEYRING_PASSPHRASE and no terminal. Nothing stored reads as not signed in, so a login used
+ * to start, the person approved in the browser, and only then did the token's write fail. It now
+ * fails before anything is put up for approval, with the same sentence, and `auth status` says the
+ * same thing up front in `credentialStore`. The store is the one the CLI resolves on such a machine.
+ */
+describe("auth on a machine whose credential store cannot be opened", () => {
+  const tempDir = tempDirs()
+  const NO_KEYCHAIN: SecretToolIo = {
+    run: async () => {
+      throw new Error("no secret-tool on this machine")
+    },
+    sleep: async () => {},
+    random: () => 0,
+    resolvable: () => false,
+  }
+  const LOGIN = ["auth", "login", "--api-url", "https://api.candle.test"]
+  const previousPassphrase = process.env.CANDLE_KEYRING_PASSPHRASE
+  const previousIsTTY = process.stdin.isTTY
+
+  beforeEach(() => {
+    delete process.env.CANDLE_KEYRING_PASSPHRASE
+    process.stdin.isTTY = false as unknown as true
+  })
+  afterEach(() => {
+    if (previousPassphrase === undefined) delete process.env.CANDLE_KEYRING_PASSPHRASE
+    else process.env.CANDLE_KEYRING_PASSPHRASE = previousPassphrase
+    process.stdin.isTTY = previousIsTTY
+  })
+
+  /** `asBefore` is the same store without its two new methods: every login and status ran so before. */
+  async function machine(opts: { asBefore?: boolean } = {}) {
+    const dir = tempDir("candle-auth-store-")
+    const namespace = { service: CREDENTIAL_SERVICE, filePath: join(dir, "credentials.enc") }
+    const { backend } = await resolveSecretStore("linux", namespace, NO_KEYCHAIN)
+    expect(backend).toBe("encrypted-file")
+    const real = secretStoreFor(backend, namespace, NO_KEYCHAIN)
+    const store: SecretStore = opts.asBefore
+      ? { get: (ref) => real.get(ref), set: (ref, value) => real.set(ref, value), delete: (ref) => real.delete(ref) }
+      : real
+    const routed = createRoutedFetch(deviceFlowRoutes())
+    const opened: string[] = []
+    const stdout = createCapture()
+    const stderr = createCapture()
+    const configStore = createFakeConfigStore()
+    const clock = createFakeClock()
+    const deps = createTestDeps({
+      fetch: routed.fetch,
+      store,
+      backend,
+      readConfig: configStore.readConfig,
+      writeConfig: configStore.writeConfig,
+      clearConfig: configStore.clearConfig,
+      updateProfile: configStore.updateProfile,
+      now: clock.now,
+      sleep: clock.sleep,
+      stdout,
+      stderr,
+      openBrowser: (url) => {
+        opened.push(url)
+      },
+      env: { CANDLE_CONFIG_DIR: dir, HOME: dir },
+    })
+    const paths = () => routed.calls.map((call) => new URL(call.url).pathname)
+    const text = (capture: { text: string }) => capture.text.replaceAll(dir, "<dir>")
+    return { deps, paths, opened, stdout, stderr, text, store, credentials: namespace.filePath }
+  }
+
+  async function outcome(running: Promise<number>): Promise<{ exit: number } | { thrown: string }> {
+    try {
+      return { exit: await running }
+    } catch (error) {
+      return { thrown: error instanceof Error ? error.message : String(error) }
+    }
+  }
+
+  for (const json of [false, true]) {
+    test(`login${json ? " --json" : ""} ends at once with the late failure's sentence: no device code, nothing shown, no browser`, async () => {
+      const argv = [...LOGIN, ...(json ? ["--json"] : [])]
+      const before = await machine({ asBefore: true })
+      const late = await outcome(run(argv, before.deps))
+      expect(late).toEqual({ thrown: NO_STORE_PASSPHRASE })
+      // What it replaces: a device code issued and a browser opened for an approval that was wasted.
+      expect(before.paths()).toContain("/api/v1/agent/device/code")
+      expect(before.opened).toHaveLength(1)
+
+      const now = await machine()
+      expect(await outcome(run(argv, now.deps))).toEqual(late)
+      expect(now.paths()).toEqual([])
+      expect(now.opened).toEqual([])
+      expect(now.stdout.text).toBe("")
+      expect(now.stderr.text).toBe("")
+      await expect(stat(now.credentials)).rejects.toThrow()
+    })
+  }
+
+  test("auth status --json says not signed in, and that the store cannot be opened here and why", async () => {
+    const m = await machine()
+    expect(await run(["auth", "status", "--json"], m.deps)).toBe(0)
+    const body = JSON.parse(m.stdout.text) as {
+      backend: string
+      credentialStore: unknown
+      rows: Array<{ check: string; state: string; detail: string }>
+    }
+    expect(body.credentialStore).toEqual({ canOpen: false, reason: NO_STORE_PASSPHRASE })
+    expect(body.backend).toBe("encrypted-file")
+    expect(body.rows.find((row) => row.check === "Device token")).toEqual({
+      check: "Device token",
+      state: "SKIP",
+      detail: "not set. Run: candle auth login",
+    })
+    expect(m.paths()).toEqual([])
+  })
+
+  test("auth status on screen names it beside the backend", async () => {
+    const m = await machine()
+    expect(await run(["auth", "status"], m.deps)).toBe(0)
+    expect(humanText(m.stdout.text)).toContain(
+      humanText(`Credential store cannot be opened here: ${NO_STORE_PASSPHRASE}`),
+    )
+  })
+
+  test("with CANDLE_KEYRING_PASSPHRASE set, login and status read exactly as they did", async () => {
+    process.env.CANDLE_KEYRING_PASSPHRASE = "correct horse battery staple"
+    const before = await machine({ asBefore: true })
+    const now = await machine()
+    for (const m of [before, now]) expect(await run(LOGIN, m.deps)).toBe(0)
+    expect(now.text(now.stdout)).toBe(before.text(before.stdout))
+    expect(now.text(now.stderr)).toBe(before.text(before.stderr))
+    expect(now.paths()).toEqual(before.paths())
+    expect(now.opened).toEqual(before.opened)
+    expect(await now.store.get("profile:api-candle-test:device_token")).toBe(DEVICE_TOKEN)
+
+    for (const argv of [
+      ["auth", "status"],
+      ["auth", "status", "--json"],
+    ]) {
+      const exits: number[] = []
+      for (const m of [before, now]) {
+        m.stdout.text = ""
+        m.stderr.text = ""
+        exits.push(await run(argv, m.deps))
+      }
+      expect(exits[1]).toBe(exits[0] as number)
+      expect(now.text(now.stdout)).toBe(before.text(before.stdout))
+      expect(now.text(now.stderr)).toBe(before.text(before.stderr))
+    }
+    expect(JSON.parse(now.stdout.text).credentialStore).toEqual({ canOpen: true })
+  })
+
+  test("on a terminal, login asks for the store's passphrase once, before the device code and the browser", async () => {
+    const dir = tempDir("candle-auth-tty-")
+    const src = join(import.meta.dir, "..")
+    // A child process, because the store's prompt reads the real stdin: there a pipe under a forced
+    // isTTY, holding the answer. The device flow and the browser mark themselves on stderr beside it.
+    const script = `
+      import { run } from ${JSON.stringify(join(src, "index.ts"))}
+      import { EncryptedFileSecretStore } from ${JSON.stringify(join(src, "secret-store.ts"))}
+      import * as t from ${JSON.stringify(join(src, "test-support.ts"))}
+      process.stdin.isTTY = true
+      const routed = t.createRoutedFetch({
+        "/api/v1/agent/device/code": () => {
+          process.stderr.write("[device code]\\n")
+          return t.jsonResponse(200, ${JSON.stringify(CODE_RESPONSE)})
+        },
+        "/api/v1/agent/device/token": () =>
+          t.jsonResponse(200, { deviceToken: ${JSON.stringify(DEVICE_TOKEN)}, tokenPrefix: "dvctty", apiKey: null }),
+      })
+      const clock = t.createFakeClock()
+      const deps = t.createTestDeps({
+        fetch: routed.fetch,
+        store: new EncryptedFileSecretStore({ path: ${JSON.stringify(join(dir, "credentials.enc"))} }),
+        ...t.createFakeConfigStore(),
+        now: clock.now,
+        sleep: clock.sleep,
+        openBrowser: () => process.stderr.write("[browser]\\n"),
+        env: { CANDLE_CONFIG_DIR: ${JSON.stringify(dir)}, HOME: ${JSON.stringify(dir)} },
+      })
+      process.stderr.write("[exit " + (await run(${JSON.stringify(LOGIN)}, deps)) + "]\\n")
+    `
+    const child = Bun.spawnSync([process.execPath, "-e", script], {
+      env: { PATH: process.env.PATH ?? "", HOME: dir },
+      stdin: Buffer.from("a passphrase of my own\n"),
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 30_000,
+    })
+    const lines = humanText(stripVTControlCharacters(child.stderr.toString()))
+    expect(lines).toBe("Passphrase for Candle credential store: [device code] [browser] [exit 0]")
+
+    process.env.CANDLE_KEYRING_PASSPHRASE = "a passphrase of my own"
+    const stored = new EncryptedFileSecretStore({ path: join(dir, "credentials.enc") })
+    expect(await stored.get("profile:api-candle-test:device_token")).toBe(DEVICE_TOKEN)
+  }, 40_000)
 })

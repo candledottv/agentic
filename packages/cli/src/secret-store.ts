@@ -21,7 +21,22 @@ export interface SecretStore {
   set(ref: string, value: string): Promise<void>
   /** Removes any stored value for `ref`. A no-op if nothing was stored under it. */
   delete(ref: string): Promise<void>
+  /**
+   * Gets now whatever a later `set` needs from the person or the environment (the encrypted file's
+   * passphrase), so a command about to send someone to approve something asks first, or fails
+   * before anything is approved. Absent where a write needs nothing more (an OS keychain).
+   */
+  prepareWrite?(): Promise<void>
+  /**
+   * Why this store cannot be opened in this process, in the words its first read of a stored entry
+   * or first write would fail with; `undefined` when it can. Never asks anything.
+   */
+  unavailableReason?(): string | undefined
 }
+
+/** The encrypted file store's refusal with no keychain, no passphrase in the environment and no terminal. */
+export const NO_STORE_PASSPHRASE =
+  "No keychain available and no CANDLE_KEYRING_PASSPHRASE set; set it to use the encrypted file store on this machine"
 
 /**
  * The two credentials the CLI ever stores, and the stable `ref` string each is keyed under across
@@ -257,6 +272,17 @@ export class EncryptedFileSecretStore implements SecretStore {
     })
   }
 
+  async prepareWrite(): Promise<void> {
+    await this.resolvePassphrase()
+  }
+
+  unavailableReason(): string | undefined {
+    if (this.cachedPassphrase !== undefined || process.env.CANDLE_KEYRING_PASSPHRASE || process.stdin.isTTY) {
+      return undefined
+    }
+    return NO_STORE_PASSPHRASE
+  }
+
   private async resolvePassphrase(): Promise<string> {
     if (this.cachedPassphrase !== undefined) return this.cachedPassphrase
 
@@ -272,9 +298,7 @@ export class EncryptedFileSecretStore implements SecretStore {
       return prompted
     }
 
-    throw new Error(
-      "No keychain available and no CANDLE_KEYRING_PASSPHRASE set; set it to use the encrypted file store on this machine",
-    )
+    throw new Error(NO_STORE_PASSPHRASE)
   }
 
   private async readContents(): Promise<FileContents> {

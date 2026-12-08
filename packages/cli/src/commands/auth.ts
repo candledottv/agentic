@@ -249,6 +249,10 @@ export async function authLogin(args: string[], ctx: CommandContext): Promise<nu
   const host = await resolveLoginApiUrl(ctx)
   if (!host.ok) return host.code
   const apiUrl = host.apiUrl
+  // Before anything is put up for approval: a store that cannot take the token fails the login
+  // here, as its write would have after the browser step, and one that needs a passphrase from a
+  // terminal asks for it now, once.
+  await deps.store.prepareWrite?.()
   if (embeddedWallet === "allowed") {
     const stop = await confirmCreateAllow(ctx)
     if (stop !== null) return stop
@@ -877,10 +881,15 @@ export async function authStatus(args: string[], ctx: CommandContext): Promise<n
     account !== cachedAccount &&
     credentialEnvOverrides(deps.env).length === 0
 
+  // Nothing stored reads as not signed in, so whether this machine could store a sign-in at all is
+  // said on its own.
+  const storeUnavailable = deps.store.unavailableReason?.()
   if (json) {
     deps.stdout.write(
       `${JSON.stringify({
         backend: deps.backend,
+        credentialStore:
+          storeUnavailable === undefined ? { canOpen: true } : { canOpen: false, reason: storeUnavailable },
         profile: ctx.profile,
         deviceTokenPrefix: profileFields.deviceTokenPrefix,
         keyPrefix: shownKeyPrefix,
@@ -926,6 +935,9 @@ export async function authStatus(args: string[], ctx: CommandContext): Promise<n
     `\n${heading("Credentials", style)}\n\n${fields(
       [
         ["Backend", deps.backend],
+        ...(storeUnavailable === undefined
+          ? []
+          : ([["Credential store", `cannot be opened here: ${storeUnavailable}`]] as const)),
         ["Device token prefix", profileFields.deviceTokenPrefix],
         ["API key prefix", shownKeyPrefix],
         ["Config file", configPath],

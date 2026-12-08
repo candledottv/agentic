@@ -208,7 +208,7 @@ var init_api_key_file = __esm(() => {
 });
 
 // src/version.ts
-var CLI_VERSION = "0.13.76";
+var CLI_VERSION = "0.13.77";
 
 // src/client.ts
 function withCliClientSurface(doFetch) {
@@ -28582,6 +28582,15 @@ class EncryptedFileSecretStore {
       await this.writeContents(contents);
     });
   }
+  async prepareWrite() {
+    await this.resolvePassphrase();
+  }
+  unavailableReason() {
+    if (this.cachedPassphrase !== undefined || process.env.CANDLE_KEYRING_PASSPHRASE || process.stdin.isTTY) {
+      return;
+    }
+    return NO_STORE_PASSPHRASE;
+  }
   async resolvePassphrase() {
     if (this.cachedPassphrase !== undefined)
       return this.cachedPassphrase;
@@ -28595,7 +28604,7 @@ class EncryptedFileSecretStore {
       this.cachedPassphrase = prompted;
       return prompted;
     }
-    throw new Error("No keychain available and no CANDLE_KEYRING_PASSPHRASE set; set it to use the encrypted file store on this machine");
+    throw new Error(NO_STORE_PASSPHRASE);
   }
   async readContents() {
     let raw2;
@@ -28680,7 +28689,7 @@ function toBase642(bytes) {
 function fromBase64(base642) {
   return new Uint8Array(Buffer.from(base642, "base64"));
 }
-var SECRET_REFS, PBKDF2_ITERATIONS = 210000, SALT_LENGTH_BYTES = 16, IV_LENGTH_BYTES = 12, PROMPT_INTERRUPTED = "Interrupted (Ctrl-C); run the command again";
+var NO_STORE_PASSPHRASE = "No keychain available and no CANDLE_KEYRING_PASSPHRASE set; set it to use the encrypted file store on this machine", SECRET_REFS, PBKDF2_ITERATIONS = 210000, SALT_LENGTH_BYTES = 16, IV_LENGTH_BYTES = 12, PROMPT_INTERRUPTED = "Interrupted (Ctrl-C); run the command again";
 var init_secret_store = __esm(() => {
   init_file_lock();
   SECRET_REFS = {
@@ -82706,6 +82715,7 @@ async function authLogin(args, ctx) {
   if (!host.ok)
     return host.code;
   const apiUrl = host.apiUrl;
+  await deps.store.prepareWrite?.();
   if (embeddedWallet === "allowed") {
     const stop = await confirmCreateAllow(ctx);
     if (stop !== null)
@@ -83129,9 +83139,11 @@ async function authStatus(args, ctx) {
   const cachedAccount = ctx.profile !== undefined ? profileFields.account : undefined;
   const shownKeyPrefix = credential.source === "file" ? apiKey ? apiKeyPrefix(apiKey) : undefined : profileFields.keyPrefix;
   const mismatch = ctx.profile !== undefined && account !== undefined && cachedAccount !== undefined && account !== cachedAccount && credentialEnvOverrides(deps.env).length === 0;
+  const storeUnavailable = deps.store.unavailableReason?.();
   if (json) {
     deps.stdout.write(`${JSON.stringify({
       backend: deps.backend,
+      credentialStore: storeUnavailable === undefined ? { canOpen: true } : { canOpen: false, reason: storeUnavailable },
       profile: ctx.profile,
       deviceTokenPrefix: profileFields.deviceTokenPrefix,
       keyPrefix: shownKeyPrefix,
@@ -83161,6 +83173,7 @@ ${heading("Credentials", style)}
 
 ${fields([
     ["Backend", deps.backend],
+    ...storeUnavailable === undefined ? [] : [["Credential store", `cannot be opened here: ${storeUnavailable}`]],
     ["Device token prefix", profileFields.deviceTokenPrefix],
     ["API key prefix", shownKeyPrefix],
     ["Config file", configPath]
