@@ -19,7 +19,7 @@ import {
   transferScenario,
   unsignedTransaction,
 } from "../solana-verify.fixtures"
-import { createCapture, createFakeStore, createTestDeps } from "../test-support"
+import { createCapture, createFakeStore, createRoutedFetch, createTestDeps } from "../test-support"
 
 const pair = generateKeyPairSync("ec", { namedCurve: "P-256" })
 const pem = pair.privateKey.export({ type: "pkcs8", format: "pem" }).toString()
@@ -769,5 +769,261 @@ describe("BE-2601: candle transfer to an approved withdrawal address", () => {
     expect(await run([...base, "--to", "cold", "--asset", "SOL", "--amount", "1", "--json"], f.deps)).toBe(1)
     expect(JSON.parse(f.stdout.text).code).toBe("TRANSFER_DESTINATION_NOT_APPROVED")
     expect(f.paths().some((p) => p.endsWith("/sign"))).toBe(false)
+  })
+})
+
+// D3 (2026-12-07): no Withdraw key on the profile, the owner's sign-in moves the embedded wallet and the owner
+// approves that exact transfer in the browser, as every other owner step.
+describe("candle transfer by the owner's sign-in (D3)", () => {
+  const OWNER_PATH = "/api/v1/agent/transfer/owner"
+  const STATUS = "/api/v1/agent/device/confirm/status"
+  const SUMMARY = `Send 1.5 SOL on Solana from your embedded wallet to one of your own wallets\nTo: ${TREASURY}\nSaved as: "treasury"`
+  const confirmRequired = () =>
+    Response.json(
+      {
+        error: {
+          code: "OWNER_CONFIRM_REQUIRED",
+          message: "Confirm this in your browser.",
+          retryable: true,
+          ownerConfirm: {
+            confirmId: "c".repeat(43),
+            userCode: "KQ7M-3XPD",
+            verificationUri: "https://candle.tv/dev/agent/confirm",
+            verificationUriComplete: "https://candle.tv/dev/agent/confirm?code=KQ7M-3XPD",
+            expiresIn: 300,
+            interval: 5,
+            step: "embedded_wallet.transfer",
+            summary: SUMMARY,
+            account: { wallet: "AcctSo1MainAAAA111111111111111111111111111", displayName: null },
+            reason: "required",
+          },
+        },
+      },
+      { status: 403 },
+    )
+  const status = (value: string) => () => Response.json({ success: true, status: value, expiresAt: 0, interval: 5 })
+  const sent = (req: { init: RequestInit }) =>
+    Response.json({
+      success: true,
+      chain: "solana",
+      destinationClass: "own",
+      signature: "OwnerSig1",
+      ...JSON.parse(String(req.init.body)),
+    })
+
+  async function ownerFixture(
+    opts: {
+      apiKey?: string
+      scopes?: string[]
+      deviceToken?: string | null
+      owner?: Array<(req: { init: RequestInit }) => Response>
+      confirm?: string
+      tty?: boolean
+    } = {},
+  ) {
+    const dir = await mkdtemp(join(tmpdir(), "candle-transfer-owner-"))
+    folders.push(dir)
+    const routed = createRoutedFetch({
+      [OWNER_PATH]: opts.owner ?? [() => confirmRequired(), sent],
+      [STATUS]: status(opts.confirm ?? "approved"),
+      "/api/v1/agent/wallets/trading": () =>
+        Response.json({ scopes: opts.scopes ?? ["swap:write"], privyAppId: "app", page: [], isDone: true }),
+      "/api/v1/agent/wallets/embedded": () =>
+        Response.json({ success: true, wallets: { solana: { address: EMBEDDED } } }),
+      "/api/v1/agent/transfer": () => Response.json({ success: true, signature: "KeySig1" }),
+    })
+    const stdout = createCapture()
+    const stderr = createCapture()
+    const tty = opts.tty ?? false
+    const deps = createTestDeps({
+      fetch: routed.fetch,
+      env: { CANDLE_CONFIG_DIR: dir, ...(opts.apiKey ? { CANDLE_API_KEY: opts.apiKey } : {}) },
+      store: createFakeStore(opts.deviceToken === null ? {} : { device_token: opts.deviceToken ?? "cndl_dvc_x" }),
+      stdout,
+      stderr,
+      isTTY: { stdin: tty, stdout: tty, stderr: tty },
+      promptLine: async () => {
+        throw new Error("the owner path asks nothing at the terminal: the browser is the confirm")
+      },
+    })
+    const paths = () => routed.calls.map((c) => new URL(c.url).pathname)
+    const ownerSends = () => routed.calls.filter((c) => new URL(c.url).pathname === OWNER_PATH)
+    return { deps, routed, stdout, stderr, paths, ownerSends }
+  }
+  const header = (req: { init: RequestInit }, name: string) => {
+    const headers = req.init.headers as Record<string, string> | undefined
+    return headers?.[name] ?? headers?.[name.toLowerCase()]
+  }
+
+  test("no key and no terminal: the browser confirm, then the identical request again with the grant", async () => {
+    const f = await ownerFixture()
+    const code = await run(
+      ["transfer", "--to", TREASURY, "--asset", "SOL", "--amount", "1.5", "--client-id", "own-1"],
+      f.deps,
+    )
+    expect(code).toBe(0)
+    const [first, second] = f.ownerSends()
+    expect(JSON.parse(String(first?.init.body))).toEqual({
+      chain: "solana",
+      asset: "SOL",
+      amountRaw: "1500000000",
+      to: TREASURY,
+      clientTransferId: "own-1",
+    })
+    expect(second?.init.body).toBe(first?.init.body)
+    expect(header(first as never, "Authorization")).toBe("Bearer cndl_dvc_x")
+    expect(header(first as never, "Candle-Owner-Confirm")).toBeUndefined()
+    expect(header(second as never, "Candle-Owner-Confirm")).toBe("c".repeat(43))
+    // The key rail is never reached, and nothing about a key is read.
+    expect(f.paths().filter((p) => p !== OWNER_PATH && p !== STATUS)).toEqual([])
+    expect(f.stdout.text).toContain(`Transfer 1.5 SOL from your embedded wallet (solana) to ${TREASURY}`)
+    expect(f.stdout.text).toContain("--client-id own-1")
+    for (const line of [
+      `This needs your approval in the browser as Acct…1111: ${SUMMARY.split("\n")[0]}`,
+      `To: ${TREASURY}`,
+      'Saved as: "treasury"',
+      "Open https://candle.tv/dev/agent/confirm?code=KQ7M-3XPD",
+      "Code: KQ7M-3XPD",
+      "Only approve if you just ran this command.",
+    ])
+      expect(f.stderr.text).toContain(line)
+  })
+
+  test("--json: the pending line on stderr names what is approved, and the receipt alone is on stdout", async () => {
+    const f = await ownerFixture()
+    const code = await run(
+      ["transfer", "--to", TREASURY, "--asset", "SOL", "--amount", "1.5", "--client-id", "own-1", "--json"],
+      f.deps,
+    )
+    expect(code).toBe(0)
+    expect(JSON.parse(f.stdout.text)).toMatchObject({
+      success: true,
+      signature: "OwnerSig1",
+      clientTransferId: "own-1",
+    })
+    const pending = f.stderr.text
+      .split("\n")
+      .filter((line) => line.startsWith("{"))
+      .map((line) => JSON.parse(line))
+    expect(pending).toEqual([
+      expect.objectContaining({
+        pending: true,
+        code: "OWNER_CONFIRM_REQUIRED",
+        ownerConfirm: expect.objectContaining({ step: "embedded_wallet.transfer", summary: SUMMARY }),
+      }),
+    ])
+    expect(f.stderr.text).not.toContain("c".repeat(43))
+  })
+
+  test("a key without transfer:write takes the same owner path for the embedded wallet", async () => {
+    const f = await ownerFixture({ apiKey: "read-key", scopes: ["account:read"] })
+    expect(await run(["transfer", "--to", TREASURY, "--asset", "SOL", "--amount", "1"], f.deps)).toBe(0)
+    expect(f.ownerSends()).toHaveLength(2)
+    expect(f.paths()).not.toContain("/api/v1/agent/transfer")
+  })
+
+  test("with a Withdraw key the command is unchanged: the key rail, never the owner route", async () => {
+    const f = await ownerFixture({ apiKey: "bound-key", scopes: ["swap:write", "transfer:write"], tty: true })
+    f.deps.promptLine = async () => "y"
+    expect(await run(["transfer", "--to", TREASURY, "--asset", "SOL", "--amount", "1"], f.deps)).toBe(0)
+    expect(f.paths()).toContain("/api/v1/agent/transfer")
+    expect(f.ownerSends()).toHaveLength(0)
+  })
+
+  test("a named TEE wallet never takes the owner path: the key's refusal stands and nothing is sent", async () => {
+    const f = await ownerFixture()
+    const code = await run(
+      ["transfer", "--wallet", "agent-one", "--to", TREASURY, "--asset", "SOL", "--amount", "1", "--json"],
+      f.deps,
+    )
+    expect(code).toBe(1)
+    expect(JSON.parse(f.stdout.text).code).toBe("API_KEY_REQUIRED")
+    expect(f.routed.calls).toHaveLength(0)
+  })
+
+  test("--wallet embedded names the owner path explicitly", async () => {
+    const f = await ownerFixture()
+    const code = await run(
+      ["transfer", "--wallet", "embedded", "--to", TREASURY, "--asset", "SOL", "--amount", "1"],
+      f.deps,
+    )
+    expect(code).toBe(0)
+    expect(f.ownerSends()).toHaveLength(2)
+  })
+
+  test("no key and no sign-in: the key's refusal, unchanged", async () => {
+    const f = await ownerFixture({ deviceToken: null })
+    const code = await run(["transfer", "--to", TREASURY, "--asset", "SOL", "--amount", "1", "--json"], f.deps)
+    expect(code).toBe(1)
+    expect(JSON.parse(f.stdout.text).code).toBe("API_KEY_REQUIRED")
+    expect(f.routed.calls).toHaveLength(0)
+  })
+
+  test("denied in the browser: exit 1, nothing resent", async () => {
+    const f = await ownerFixture({ confirm: "denied" })
+    const code = await run(["transfer", "--to", TREASURY, "--asset", "SOL", "--amount", "1", "--json"], f.deps)
+    expect(code).toBe(1)
+    expect(JSON.parse(f.stdout.text).code).toBe("OWNER_CONFIRM_DENIED")
+    expect(f.ownerSends()).toHaveLength(1)
+  })
+
+  test("a refusal before any confirm is definite: exit 1, no browser step", async () => {
+    const f = await ownerFixture({
+      owner: [
+        () =>
+          Response.json(
+            { error: { code: "TRANSFER_DESTINATION_NOT_APPROVED", message: "Not yours.", beforeOwnerConfirm: true } },
+            { status: 403 },
+          ),
+      ],
+    })
+    const code = await run(["transfer", "--to", STRANGER, "--asset", "SOL", "--amount", "1", "--json"], f.deps)
+    expect(code).toBe(1)
+    expect(JSON.parse(f.stdout.text).code).toBe("TRANSFER_DESTINATION_NOT_APPROVED")
+    expect(f.paths()).not.toContain(STATUS)
+  })
+
+  test("an approved send that may have landed exits 3 and names the same command with the same client id", async () => {
+    const f = await ownerFixture({
+      owner: [
+        () => confirmRequired(),
+        () =>
+          Response.json(
+            { error: { code: "TRANSFER_FAILED", message: "The broadcast did not confirm.", signature: "Sig9" } },
+            { status: 502 },
+          ),
+      ],
+    })
+    const code = await run(
+      ["transfer", "--to", TREASURY, "--asset", "SOL", "--amount", "1", "--client-id", "own-9", "--json"],
+      f.deps,
+    )
+    expect(code).toBe(3)
+    const failure = JSON.parse(f.stdout.text)
+    expect(failure.code).toBe("TRANSFER_FAILED")
+    expect(failure.message).toContain("--client-id own-9")
+    expect(failure.suggestion).toBe("the same candle transfer command with --client-id own-9")
+  })
+
+  test("an API without the owner route: a plain refusal, nothing sent, the key ways named", async () => {
+    const f = await ownerFixture({ owner: [() => new Response("404 Not Found", { status: 404 })] })
+    const code = await run(["transfer", "--to", TREASURY, "--asset", "SOL", "--amount", "1", "--json"], f.deps)
+    expect(code).toBe(1)
+    const failure = JSON.parse(f.stdout.text)
+    expect(failure.code).toBe("OWNER_TRANSFER_UNAVAILABLE")
+    expect(failure.message).toContain("--access withdraw")
+    expect(f.ownerSends()).toHaveLength(1)
+  })
+
+  test("Hood: the same owner path, in wei", async () => {
+    const f = await ownerFixture()
+    const to = "0x1111111111111111111111111111111111111111"
+    expect(await run(["transfer", "--to", to, "--asset", "ETH", "--amount", "0.01"], f.deps)).toBe(0)
+    expect(JSON.parse(String(f.ownerSends()[0]?.init.body))).toMatchObject({
+      chain: "hood",
+      asset: "ETH",
+      amountRaw: "10000000000000000",
+      to,
+    })
   })
 })

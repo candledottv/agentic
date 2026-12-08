@@ -208,7 +208,7 @@ var init_api_key_file = __esm(() => {
 });
 
 // src/version.ts
-var CLI_VERSION = "0.13.77";
+var CLI_VERSION = "0.13.78";
 
 // src/client.ts
 function withCliClientSurface(doFetch) {
@@ -124838,6 +124838,7 @@ More: --cursor ${escapeTerminalText(data.nextCursor)}
 // src/commands/transfer.ts
 init_args();
 init_client();
+init_deps();
 init_evm_lite();
 init_presentation();
 init_profiles();
@@ -124970,7 +124971,7 @@ ${fields(rows, style).join(`
   if (note)
     notice(ctx.deps, "stderr", "note", note);
 }
-async function embeddedTransfer(ctx, key, t) {
+async function embeddedTransfer(ctx, credential, t) {
   const plain = t.chain === "hood" ? checkEvmAddress(t.to).ok : BASE58_ADDRESS.test(t.to);
   if (!plain)
     throw new TradingError("VALIDATION_FAILED", `From the embedded wallet, --to must be a ${t.chain === "hood" ? "0x" : "Solana"} address: one of the account's own wallets or an owner-approved withdrawal address. Nothing was sent.`);
@@ -124978,12 +124979,20 @@ async function embeddedTransfer(ctx, key, t) {
   const label = t.asset ?? t.token;
   const amountText2 = t.isMax ? `the full spendable balance of ${label}` : `${t.amount} ${label}`;
   const clientTransferId = t.clientId ?? `transfer-${randomUUID18()}`;
-  const confirmed = await confirmTransfer(ctx, [
-    `Transfer ${amountText2} from the embedded wallet (${t.chain}) to ${t.to}`,
-    `Client id: ${clientTransferId} (if the answer is lost, read it with candle transfer status ${clientTransferId}; do not send again under a new id)`
-  ], t.yes);
-  if (!confirmed)
-    return printCancelledResult(ctx, { success: true, status: "cancelled", wallet: "embedded", to: t.to });
+  if (credential.via === "owner") {
+    writeTransferLines(ctx, [
+      `Transfer ${amountText2} from your embedded wallet (${t.chain}) to ${t.to}`,
+      `Client id: ${clientTransferId} (if the answer is lost, run this command again with --client-id ${clientTransferId}: Candle answers with that transfer and never sends it twice)`,
+      "This profile has no Withdraw key, so Candle asks you to approve this exact transfer in the browser. Nothing moves until you do."
+    ]);
+  } else {
+    const confirmed = await confirmTransfer(ctx, [
+      `Transfer ${amountText2} from the embedded wallet (${t.chain}) to ${t.to}`,
+      `Client id: ${clientTransferId} (if the answer is lost, read it with candle transfer status ${clientTransferId}; do not send again under a new id)`
+    ], t.yes);
+    if (!confirmed)
+      return printCancelledResult(ctx, { success: true, status: "cancelled", wallet: "embedded", to: t.to });
+  }
   const body = { chain: t.chain };
   if (t.asset !== undefined)
     body.asset = t.asset;
@@ -124992,26 +125001,27 @@ async function embeddedTransfer(ctx, key, t) {
   body.amountRaw = amountRaw;
   body.to = t.to;
   body.clientTransferId = clientTransferId;
-  const result2 = await apiRequest("/api/v1/agent/transfer", {
+  const result2 = await apiRequest(credential.via === "owner" ? "/api/v1/agent/transfer/owner" : "/api/v1/agent/transfer", {
     apiUrl: ctx.apiUrl,
-    credentials: { apiKey: key },
-    auth: "key",
+    ...credential.via === "owner" ? { credentials: { deviceToken: credential.deviceToken }, auth: "device" } : { credentials: { apiKey: credential.key }, auth: "key" },
     method: "POST",
     body,
     fetch: ctx.deps.fetch,
     env: ctx.deps.env
   });
+  if (!result2.ok && credential.via === "owner" && result2.status === 404 && !candleRefusal(result2.raw))
+    throw new TradingError("OWNER_TRANSFER_UNAVAILABLE", "This Candle API does not take the owner's transfer from the embedded wallet yet. Nothing was sent. Move it with a Withdraw key (candle keys create --access withdraw --embedded-wallet allow), or from candle.tv.");
   if (!result2.ok)
-    throw embeddedTransferFailure(result2, clientTransferId);
+    throw embeddedTransferFailure(result2, clientTransferId, credential.via);
   if (!result2.body || typeof result2.body !== "object")
     throw new TradingError("INVALID_RESPONSE", "Candle returned an invalid response.", {
       exitCode: 3,
-      suggestion: `candle transfer status ${clientTransferId}`,
+      suggestion: readBack(clientTransferId, credential.via),
       details: { clientTransferId }
     });
   return printTradingResult(ctx, { ...result2.body, clientTransferId });
 }
-function embeddedTransferFailure(result2, id) {
+function embeddedTransferFailure(result2, id, via = "key") {
   const error = result2.raw?.error;
   const signature = typeof error?.signature === "string" ? error.signature : undefined;
   const stage = typeof error?.stage === "string" ? error.stage : undefined;
@@ -125023,16 +125033,39 @@ function embeddedTransferFailure(result2, id) {
       ...result2.uiHint ? { suggestion: result2.uiHint } : {},
       details
     });
-  const named = `Read it with candle transfer status ${id}, or check candle activity or the chain, before sending again: a new client id sends again and can move the funds twice.`;
+  const named = via === "owner" ? `Run this command again with --client-id ${id}, or check candle activity or the chain, before sending again: Candle answers with that transfer under the same id, and a new client id sends again and can move the funds twice.` : `Read it with candle transfer status ${id}, or check candle activity or the chain, before sending again: a new client id sends again and can move the funds twice.`;
   if (code === "TRANSFER_FAILED")
-    return new TradingError(code, `Candle could not confirm the embedded transfer, so it may have landed on chain. ${named}${signature ? ` Signature: ${signature}.` : ""}`, { exitCode: 3, suggestion: `candle transfer status ${id}`, details });
-  return new TradingError(code, `${result2.message} The request was sent, so the embedded transfer may have landed on chain (client id ${id}). ${named}`, { exitCode: 3, suggestion: `candle transfer status ${id}`, details });
+    return new TradingError(code, `Candle could not confirm the embedded transfer, so it may have landed on chain. ${named}${signature ? ` Signature: ${signature}.` : ""}`, { exitCode: 3, suggestion: readBack(id, via), details });
+  return new TradingError(code, `${result2.message} The request was sent, so the embedded transfer may have landed on chain (client id ${id}). ${named}`, { exitCode: 3, suggestion: readBack(id, via), details });
 }
-async function confirmTransfer(ctx, lines, yes) {
+var candleRefusal = (raw2) => typeof raw2 === "object" && raw2 !== null && typeof raw2.error === "object";
+function readBack(id, via) {
+  return via === "owner" ? `the same candle transfer command with --client-id ${id}` : `candle transfer status ${id}`;
+}
+var NO_WITHDRAW_KEY = new Set(["API_KEY_REQUIRED", "SCOPE_MISSING"]);
+async function payerOrOwner(ctx, walletName2, chain2) {
+  try {
+    const key = await tradingKey(ctx);
+    return { via: "key", key, payer: await tradingPayer(ctx, key, walletName2, "transfer:write", chain2) };
+  } catch (error) {
+    if (!(error instanceof TradingError) || !NO_WITHDRAW_KEY.has(error.code))
+      throw error;
+    if (walletName2 !== undefined && walletName2.toLowerCase() !== "embedded")
+      throw error;
+    const deviceToken = await resolveDeviceToken(ctx.deps, ctx.profile);
+    if (!deviceToken)
+      throw error;
+    return { via: "owner", deviceToken };
+  }
+}
+function writeTransferLines(ctx, lines) {
   const output = ctx.json ? ctx.deps.stderr : ctx.deps.stdout;
   for (const line of lines)
     output.write(`${safeText(line)}
 `);
+}
+async function confirmTransfer(ctx, lines, yes) {
+  writeTransferLines(ctx, lines);
   if (yes)
     return true;
   if (!ctx.deps.isTTY.stdin)
@@ -125085,20 +125118,23 @@ async function transfer(args, ctx) {
       return await hoodTransfer(ctx, { flags: flags2, asset, to, isMax, yes: parsed.booleans.has("--yes") });
     if (!isMax)
       rawAmount(flags2["--amount"], 18);
-    const key = await tradingKey(ctx);
-    const payer = await tradingPayer(ctx, key, flags2["--wallet"], "transfer:write");
+    const embedded = {
+      chain: "solana",
+      asset,
+      token: flags2["--mint"],
+      to,
+      isMax,
+      amount: flags2["--amount"],
+      clientId: flags2["--client-id"],
+      yes: parsed.booleans.has("--yes"),
+      decimals: async () => asset ? BASES[asset]?.decimals ?? 9 : await decimalsFor(ctx, flags2["--mint"], lazySolanaClient(ctx, flags2["--rpc-url"]))
+    };
+    const spend = await payerOrOwner(ctx, flags2["--wallet"], "solana");
+    if (spend.via === "owner")
+      return await embeddedTransfer(ctx, spend, embedded);
+    const { key, payer } = spend;
     if (payer.kind === "embedded")
-      return await embeddedTransfer(ctx, key, {
-        chain: "solana",
-        asset,
-        token: flags2["--mint"],
-        to,
-        isMax,
-        amount: flags2["--amount"],
-        clientId: flags2["--client-id"],
-        yes: parsed.booleans.has("--yes"),
-        decimals: async () => asset ? BASES[asset]?.decimals ?? 9 : await decimalsFor(ctx, flags2["--mint"], lazySolanaClient(ctx, flags2["--rpc-url"]))
-      });
+      return await embeddedTransfer(ctx, { via: "key", key }, embedded);
     if (!payer.scopes.includes("transfer:bound"))
       throw new TradingError("SCOPE_MISSING", `Moving funds out of a TEE wallet needs a Withdraw key. Widen the bound key with: candle keys access ${apiKeyPrefix(key) ?? "<bound prefix>"} --access withdraw. Or mint one with: candle keys create --access withdraw, then bind the wallet to it with: candle tee rebind`);
     const wallet3 = payer.wallet;
@@ -125187,20 +125223,23 @@ async function hoodTransfer(ctx, args) {
   const label = asset ?? tokenAddress;
   if (!isMax)
     rawAmount(flags2["--amount"], 18);
-  const key = await tradingKey(ctx);
-  const payer = await tradingPayer(ctx, key, flags2["--wallet"], "transfer:write", "hood");
+  const embedded = {
+    chain: "hood",
+    asset,
+    token: tokenAddress ?? undefined,
+    to,
+    isMax,
+    amount: flags2["--amount"],
+    clientId: flags2["--client-id"],
+    yes,
+    decimals: async () => asset ? HOOD_BASES[asset]?.decimals ?? 18 : await hoodDecimals({ chain: "hood", asset: tokenAddress }, lazyEvmRpc(ctx, flags2["--rpc-url"]))
+  };
+  const spend = await payerOrOwner(ctx, flags2["--wallet"], "hood");
+  if (spend.via === "owner")
+    return await embeddedTransfer(ctx, spend, embedded);
+  const { key, payer } = spend;
   if (payer.kind === "embedded")
-    return await embeddedTransfer(ctx, key, {
-      chain: "hood",
-      asset,
-      token: tokenAddress ?? undefined,
-      to,
-      isMax,
-      amount: flags2["--amount"],
-      clientId: flags2["--client-id"],
-      yes,
-      decimals: async () => asset ? HOOD_BASES[asset]?.decimals ?? 18 : await hoodDecimals({ chain: "hood", asset: tokenAddress }, lazyEvmRpc(ctx, flags2["--rpc-url"]))
-    });
+    return await embeddedTransfer(ctx, { via: "key", key }, embedded);
   if (!payer.scopes.includes("transfer:bound"))
     throw new TradingError("SCOPE_MISSING", `Moving funds out of a TEE wallet needs a Withdraw key. Widen the bound key with: candle keys access ${apiKeyPrefix(key) ?? "<bound prefix>"} --access withdraw. Or mint one with: candle keys create --access withdraw, then bind the wallet to it with: candle tee rebind`);
   const wallet3 = payer.wallet;

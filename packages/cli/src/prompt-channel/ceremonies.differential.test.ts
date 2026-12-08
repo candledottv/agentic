@@ -733,3 +733,79 @@ describe("the vault's life over the channel: init, factor add, backup and verify
     expect(answered(channel.frames).map((step) => step.kind)).toEqual(["secret", "line", "secret", "confirm"])
   })
 })
+
+// ── The owner's transfer from the embedded wallet (D3) ────────────────────────────────────────
+
+describe("candle transfer by the owner's sign-in: the browser confirm reads the same over the channel", () => {
+  const SUMMARY = `Send 0.1 SOL on Solana from your embedded wallet to an approved withdrawal address\nTo: ${DESTINATION}\nSaved as: "cold"`
+  const ownerDeps = (home: string) => () => ({
+    fetch: createRoutedFetch({
+      "/api/v1/agent/transfer/owner": [
+        () =>
+          jsonResponse(403, {
+            error: {
+              code: "OWNER_CONFIRM_REQUIRED",
+              message: "Confirm this in your browser.",
+              retryable: true,
+              ownerConfirm: {
+                confirmId: "c".repeat(43),
+                userCode: "KQ7M-3XPD",
+                verificationUri: "https://candle.tv/dev/agent/confirm",
+                verificationUriComplete: "https://candle.tv/dev/agent/confirm?code=KQ7M-3XPD",
+                expiresIn: 300,
+                interval: 5,
+                step: "embedded_wallet.transfer",
+                summary: SUMMARY,
+                reason: "required",
+              },
+            },
+          }),
+        (req) => jsonResponse(200, { success: true, signature: "OwnerSig1", ...JSON.parse(String(req.init.body)) }),
+      ],
+      "/api/v1/agent/device/confirm/status": () =>
+        jsonResponse(200, { success: true, status: "approved", expiresAt: 0, interval: 5 }),
+    }).fetch,
+    store: createFakeStore({ device_token: "cndl_dvc_x" }),
+    env: { CANDLE_CONFIG_DIR: home, HOME: home },
+  })
+
+  for (const json of [false, true]) {
+    test(`candle transfer from the embedded wallet${json ? " --json" : ""}: shown, never asked`, async () => {
+      const home = tempDir("candle-channel-owner-transfer-")
+      const channel = await sameCeremony(
+        {
+          argv: [
+            "transfer",
+            "--to",
+            DESTINATION,
+            "--asset",
+            "SOL",
+            "--amount",
+            "0.1",
+            "--client-id",
+            "own-1",
+            ...(json ? ["--json"] : []),
+          ],
+          deps: ownerDeps(home),
+          person: personFrom([]),
+          dirs: [home],
+        },
+        0,
+      )
+      expect(answered(channel.frames)).toEqual([])
+      const shown = channel.screen
+      for (const line of json
+        ? ['"step":"embedded_wallet.transfer"', '"userCode":"KQ7M-3XPD"']
+        : [
+            `This needs your approval in the browser: ${SUMMARY.split("\n")[0]}`,
+            `To: ${DESTINATION}`,
+            'Saved as: "cold"',
+            "Open https://candle.tv/dev/agent/confirm?code=KQ7M-3XPD",
+            "Code: KQ7M-3XPD",
+            "Only approve if you just ran this command.",
+          ])
+        expect(shown).toContain(line)
+      expect(shown).not.toContain("c".repeat(43))
+    })
+  }
+})

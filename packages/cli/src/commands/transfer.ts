@@ -25,6 +25,10 @@
  * `walletId`, `wallet` and `destination`. A cancel never carried a transfer id. The local preview
  * (Built, Checked locally) is stderr only. The embedded-wallet rail is POST /agent/transfer (see `embeddedTransfer`).
  *
+ * D3 (2026-12-07): with no key on this profile that may move funds, the owner's own sign-in moves the
+ * embedded wallet through POST /agent/transfer/owner, and the owner approves that exact transfer in the
+ * browser (`payerOrOwner`). Only the embedded wallet: a TEE wallet or a vault key moves on the vault's rail.
+ *
  * Phase 4b-2 (spec `2026-09-24-ember-phase-4b-hood-tee-wallets-design.md`, D9): from a Hood TEE
  * wallet, `--asset ETH|USDG` or `--token <0x...>`. The same destinations apply, with EVM addresses
  * compared case-blind. The one leg runs through the D4 leg loop: Candle sets its nonce and fees,
@@ -34,7 +38,7 @@
 import { randomUUID } from "node:crypto"
 import { parseArgs } from "../args"
 import { type ApiResult, apiRequest } from "../client"
-import type { CommandContext } from "../deps"
+import { type CommandContext, resolveDeviceToken } from "../deps"
 import { checkEvmAddress, decodeErc20Transfer, formatUnits, hexToBytes, sameEvmAddress } from "../evm-lite"
 import { fields, heading, notice, terminalStyle } from "../presentation"
 import { apiKeyPrefix } from "../profiles"
@@ -51,6 +55,7 @@ import {
   request,
   runSequencedLegs,
   type SequencedLeg,
+  type SwapPayer,
   safeText,
   sequencedSchema,
   type TradeChain,
@@ -293,7 +298,7 @@ function writePreview(
  */
 async function embeddedTransfer(
   ctx: CommandContext,
-  key: string,
+  credential: EmbeddedCredential,
   t: {
     chain: TradeChain
     asset: string | undefined
@@ -319,36 +324,56 @@ async function embeddedTransfer(
   const amountText = t.isMax ? `the full spendable balance of ${label}` : `${t.amount} ${label}`
   // The id is fixed and shown before the POST, so a caller who loses the answer can still read the transfer back.
   const clientTransferId = t.clientId ?? `transfer-${randomUUID()}`
-  const confirmed = await confirmTransfer(
-    ctx,
-    [
-      `Transfer ${amountText} from the embedded wallet (${t.chain}) to ${t.to}`,
-      `Client id: ${clientTransferId} (if the answer is lost, read it with candle transfer status ${clientTransferId}; do not send again under a new id)`,
-    ],
-    t.yes,
-  )
-  if (!confirmed) return printCancelledResult(ctx, { success: true, status: "cancelled", wallet: "embedded", to: t.to })
+  if (credential.via === "owner") {
+    // The browser approval is the confirm: there is no second prompt here, and --yes skips nothing.
+    writeTransferLines(ctx, [
+      `Transfer ${amountText} from your embedded wallet (${t.chain}) to ${t.to}`,
+      `Client id: ${clientTransferId} (if the answer is lost, run this command again with --client-id ${clientTransferId}: Candle answers with that transfer and never sends it twice)`,
+      "This profile has no Withdraw key, so Candle asks you to approve this exact transfer in the browser. Nothing moves until you do.",
+    ])
+  } else {
+    const confirmed = await confirmTransfer(
+      ctx,
+      [
+        `Transfer ${amountText} from the embedded wallet (${t.chain}) to ${t.to}`,
+        `Client id: ${clientTransferId} (if the answer is lost, read it with candle transfer status ${clientTransferId}; do not send again under a new id)`,
+      ],
+      t.yes,
+    )
+    if (!confirmed)
+      return printCancelledResult(ctx, { success: true, status: "cancelled", wallet: "embedded", to: t.to })
+  }
   const body: Record<string, string> = { chain: t.chain }
   if (t.asset !== undefined) body.asset = t.asset
   else body.mint = t.token as string
   body.amountRaw = amountRaw
   body.to = t.to
   body.clientTransferId = clientTransferId
-  const result = await apiRequest("/api/v1/agent/transfer", {
-    apiUrl: ctx.apiUrl,
-    credentials: { apiKey: key },
-    auth: "key",
-    method: "POST",
-    body,
-    fetch: ctx.deps.fetch,
-    env: ctx.deps.env,
-  })
-  if (!result.ok) throw embeddedTransferFailure(result, clientTransferId)
+  const result = await apiRequest(
+    credential.via === "owner" ? "/api/v1/agent/transfer/owner" : "/api/v1/agent/transfer",
+    {
+      apiUrl: ctx.apiUrl,
+      ...(credential.via === "owner"
+        ? { credentials: { deviceToken: credential.deviceToken }, auth: "device" as const }
+        : { credentials: { apiKey: credential.key }, auth: "key" as const }),
+      method: "POST",
+      body,
+      fetch: ctx.deps.fetch,
+      env: ctx.deps.env,
+    },
+  )
+  // An API before D3 has no such route: its bare 404 is not a Candle refusal, and nothing was sent.
+  if (!result.ok && credential.via === "owner" && result.status === 404 && !candleRefusal(result.raw))
+    throw new TradingError(
+      "OWNER_TRANSFER_UNAVAILABLE",
+      "This Candle API does not take the owner's transfer from the embedded wallet yet. Nothing was sent. Move it with a Withdraw key (candle keys create --access withdraw --embedded-wallet allow), or from candle.tv.",
+    )
+  if (!result.ok) throw embeddedTransferFailure(result, clientTransferId, credential.via)
   if (!result.body || typeof result.body !== "object")
     // The POST was answered, so the transfer may have been sent: say so, and name the id.
     throw new TradingError("INVALID_RESPONSE", "Candle returned an invalid response.", {
       exitCode: 3,
-      suggestion: `candle transfer status ${clientTransferId}`,
+      suggestion: readBack(clientTransferId, credential.via),
       details: { clientTransferId },
     })
   return printTradingResult(ctx, { ...(result.body as Json), clientTransferId })
@@ -359,7 +384,11 @@ async function embeddedTransfer(
  * Anything else (no answer, a gateway timeout, a 5xx, a rate limit, TRANSFER_FAILED) may have
  * landed, so it is exit 3 and always names the client id.
  */
-function embeddedTransferFailure(result: Extract<ApiResult, { ok: false }>, id: string): TradingError {
+function embeddedTransferFailure(
+  result: Extract<ApiResult, { ok: false }>,
+  id: string,
+  via: EmbeddedCredential["via"] = "key",
+): TradingError {
   const error = (result.raw as { error?: { signature?: unknown; stage?: unknown } } | undefined)?.error
   const signature = typeof error?.signature === "string" ? error.signature : undefined
   const stage = typeof error?.stage === "string" ? error.stage : undefined
@@ -376,23 +405,66 @@ function embeddedTransferFailure(result: Extract<ApiResult, { ok: false }>, id: 
       ...(result.uiHint ? { suggestion: result.uiHint } : {}),
       details,
     })
-  const named = `Read it with candle transfer status ${id}, or check candle activity or the chain, before sending again: a new client id sends again and can move the funds twice.`
+  const named =
+    via === "owner"
+      ? `Run this command again with --client-id ${id}, or check candle activity or the chain, before sending again: Candle answers with that transfer under the same id, and a new client id sends again and can move the funds twice.`
+      : `Read it with candle transfer status ${id}, or check candle activity or the chain, before sending again: a new client id sends again and can move the funds twice.`
   if (code === "TRANSFER_FAILED")
     return new TradingError(
       code,
       `Candle could not confirm the embedded transfer, so it may have landed on chain. ${named}${signature ? ` Signature: ${signature}.` : ""}`,
-      { exitCode: 3, suggestion: `candle transfer status ${id}`, details },
+      { exitCode: 3, suggestion: readBack(id, via), details },
     )
   return new TradingError(
     code,
     `${result.message} The request was sent, so the embedded transfer may have landed on chain (client id ${id}). ${named}`,
-    { exitCode: 3, suggestion: `candle transfer status ${id}`, details },
+    { exitCode: 3, suggestion: readBack(id, via), details },
   )
 }
 
-async function confirmTransfer(ctx: CommandContext, lines: string[], yes: boolean): Promise<boolean> {
+const candleRefusal = (raw: unknown): boolean =>
+  typeof raw === "object" && raw !== null && typeof (raw as { error?: unknown }).error === "object"
+
+/** How a caller reads a may-have-landed embedded transfer back: the status read with a key, or the same id again. */
+function readBack(id: string, via: EmbeddedCredential["via"]): string {
+  return via === "owner" ? `the same candle transfer command with --client-id ${id}` : `candle transfer status ${id}`
+}
+
+/** Who moves the embedded wallet on this run: the profile's key, or (D3) the owner over the browser confirm. */
+type EmbeddedCredential = { via: "key"; key: string } | { via: "owner"; deviceToken: string }
+
+/** A key that cannot move funds: none on this profile, or one without transfer:write. */
+const NO_WITHDRAW_KEY = new Set(["API_KEY_REQUIRED", "SCOPE_MISSING"])
+
+/**
+ * The payer as the key chooses it, unchanged; or, when this profile holds no key that may move funds and
+ * the run names no wallet but the embedded one, the owner's sign-in (D3). The owner path moves only the
+ * embedded wallet, so a named TEE wallet keeps the key's own refusal, and so does a profile with no sign-in.
+ */
+async function payerOrOwner(
+  ctx: CommandContext,
+  walletName: string | undefined,
+  chain: TradeChain,
+): Promise<{ via: "key"; key: string; payer: SwapPayer } | { via: "owner"; deviceToken: string }> {
+  try {
+    const key = await tradingKey(ctx)
+    return { via: "key", key, payer: await tradingPayer(ctx, key, walletName, "transfer:write", chain) }
+  } catch (error) {
+    if (!(error instanceof TradingError) || !NO_WITHDRAW_KEY.has(error.code)) throw error
+    if (walletName !== undefined && walletName.toLowerCase() !== "embedded") throw error
+    const deviceToken = await resolveDeviceToken(ctx.deps, ctx.profile)
+    if (!deviceToken) throw error
+    return { via: "owner", deviceToken }
+  }
+}
+
+function writeTransferLines(ctx: CommandContext, lines: string[]): void {
   const output = ctx.json ? ctx.deps.stderr : ctx.deps.stdout
   for (const line of lines) output.write(`${safeText(line)}\n`)
+}
+
+async function confirmTransfer(ctx: CommandContext, lines: string[], yes: boolean): Promise<boolean> {
+  writeTransferLines(ctx, lines)
   if (yes) return true
   if (!ctx.deps.isTTY.stdin)
     throw new TradingError(
@@ -466,23 +538,24 @@ export async function transfer(args: string[], ctx: CommandContext): Promise<num
     if (chain === "hood") return await hoodTransfer(ctx, { flags, asset, to, isMax, yes: parsed.booleans.has("--yes") })
     // Syntax before network access; the mint's own precision is checked after its RPC read.
     if (!isMax) rawAmount(flags["--amount"], 18)
-    const key = await tradingKey(ctx)
-    const payer = await tradingPayer(ctx, key, flags["--wallet"], "transfer:write")
-    if (payer.kind === "embedded")
-      return await embeddedTransfer(ctx, key, {
-        chain: "solana",
-        asset,
-        token: flags["--mint"],
-        to,
-        isMax,
-        amount: flags["--amount"],
-        clientId: flags["--client-id"],
-        yes: parsed.booleans.has("--yes"),
-        decimals: async () =>
-          asset
-            ? (BASES[asset]?.decimals ?? 9)
-            : await decimalsFor(ctx, flags["--mint"] as string, lazySolanaClient(ctx, flags["--rpc-url"])),
-      })
+    const embedded = {
+      chain: "solana" as const,
+      asset,
+      token: flags["--mint"],
+      to,
+      isMax,
+      amount: flags["--amount"],
+      clientId: flags["--client-id"],
+      yes: parsed.booleans.has("--yes"),
+      decimals: async () =>
+        asset
+          ? (BASES[asset]?.decimals ?? 9)
+          : await decimalsFor(ctx, flags["--mint"] as string, lazySolanaClient(ctx, flags["--rpc-url"])),
+    }
+    const spend = await payerOrOwner(ctx, flags["--wallet"], "solana")
+    if (spend.via === "owner") return await embeddedTransfer(ctx, spend, embedded)
+    const { key, payer } = spend
+    if (payer.kind === "embedded") return await embeddedTransfer(ctx, { via: "key", key }, embedded)
     if (!payer.scopes.includes("transfer:bound"))
       throw new TradingError(
         "SCOPE_MISSING",
@@ -629,23 +702,24 @@ async function hoodTransfer(
   const label = asset ?? (tokenAddress as string)
   // Syntax before network access; a token's own precision is checked after its RPC read.
   if (!isMax) rawAmount(flags["--amount"] as string, 18)
-  const key = await tradingKey(ctx)
-  const payer = await tradingPayer(ctx, key, flags["--wallet"], "transfer:write", "hood")
-  if (payer.kind === "embedded")
-    return await embeddedTransfer(ctx, key, {
-      chain: "hood",
-      asset,
-      token: tokenAddress ?? undefined,
-      to,
-      isMax,
-      amount: flags["--amount"] as string,
-      clientId: flags["--client-id"],
-      yes,
-      decimals: async () =>
-        asset
-          ? (HOOD_BASES[asset]?.decimals ?? 18)
-          : await hoodDecimals({ chain: "hood", asset: tokenAddress as string }, lazyEvmRpc(ctx, flags["--rpc-url"])),
-    })
+  const embedded = {
+    chain: "hood" as const,
+    asset,
+    token: tokenAddress ?? undefined,
+    to,
+    isMax,
+    amount: flags["--amount"] as string,
+    clientId: flags["--client-id"],
+    yes,
+    decimals: async () =>
+      asset
+        ? (HOOD_BASES[asset]?.decimals ?? 18)
+        : await hoodDecimals({ chain: "hood", asset: tokenAddress as string }, lazyEvmRpc(ctx, flags["--rpc-url"])),
+  }
+  const spend = await payerOrOwner(ctx, flags["--wallet"], "hood")
+  if (spend.via === "owner") return await embeddedTransfer(ctx, spend, embedded)
+  const { key, payer } = spend
+  if (payer.kind === "embedded") return await embeddedTransfer(ctx, { via: "key", key }, embedded)
   if (!payer.scopes.includes("transfer:bound"))
     throw new TradingError(
       "SCOPE_MISSING",
