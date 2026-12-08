@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import {
   createHaccClient,
   HACC_BATCH_MAX,
+  HACC_FIRST_BUYERS_LIMIT_MAX,
   HACC_LEDGER_EXPORT_MAX_X_MAX,
   HACC_LEDGER_EXPORT_WALLETS_MAX,
   HACC_PIT_ADDRESS_MAX,
@@ -1054,5 +1055,262 @@ describe("createHaccClient: payment only on opt-in, ledger filters, dry-run coun
     ]
     for (const call of refused) expect(call).toThrow(HaccValidationError)
     expect(calls.length).toBe(3)
+  })
+})
+
+describe("createHaccClient: dataset day files and the first-buyer tape", () => {
+  const SOL = "So11111111111111111111111111111111111111112"
+  const HOOD = "0x1111111111111111111111111111111111111111"
+  const FILE = new TextEncoder().encode("PAR1 day file bytes PAR1")
+  const sha = (bytes: Uint8Array) => new Bun.CryptoHasher("sha256").update(bytes).digest("hex")
+  const SHA = sha(FILE)
+  const fileHeaders = (extra: Record<string, string> = {}) => ({
+    "content-type": "application/vnd.apache.parquet",
+    "x-dataset-sha256": SHA,
+    "x-dataset-rows": "1527",
+    "x-dataset-schema-version": "ledger.1",
+    ...extra,
+  })
+
+  const codeOf = async (call: () => Promise<unknown>) => {
+    try {
+      await call()
+      return "resolved"
+    } catch (e) {
+      return e instanceof HaccApiError || e instanceof HaccValidationError ? e.code : String(e)
+    }
+  }
+
+  test("pit.firstBuyers maps a launch read and a trader page to the route and returns the body unchanged", async () => {
+    const seen: string[] = []
+    const body = { chain: "hood", as_of: "2026-12-08T00:00:00.000Z", wallet: HOOD, entries: [], next_cursor: "abc" }
+    const client = createHaccClient({
+      apiKey: KEY,
+      fetch: asFetch(async (input) => {
+        const url = new URL(String(input))
+        seen.push(`${url.pathname}${url.search}`)
+        return Response.json(body)
+      }),
+    })
+    expect(await client.pit.firstBuyers({ wallet: HOOD, limit: 500, cursor: "abc", since: "2026-11-10" })).toEqual(body)
+    await client.pit.firstBuyers({ mint: SOL, chain: "solana", at: "2026-12-07T12:00:00Z", limit: 1 })
+    expect(seen).toEqual([
+      `/v1/pit/first-buyers?wallet=${HOOD}&since=2026-11-10&limit=500&cursor=abc`,
+      `/v1/pit/first-buyers?mint=${SOL}&chain=solana&as_of=2026-12-07T12%3A00%3A00Z&limit=1`,
+    ])
+  })
+
+  test("pit.firstBuyers refuses what the route refuses, before any request", () => {
+    let calls = 0
+    const client = createHaccClient({
+      apiKey: KEY,
+      fetch: asFetch(async () => {
+        calls++
+        return Response.json({})
+      }),
+    })
+    const refused: Array<[Parameters<typeof client.pit.firstBuyers>[0], string]> = [
+      [{}, "INVALID_FIRST_BUYERS"],
+      [{ mint: SOL, wallet: HOOD }, "INVALID_FIRST_BUYERS"],
+      [{ mint: SOL, since: "2026-11-01" }, "INVALID_FIRST_BUYERS"],
+      [{ mint: SOL, cursor: "abc" }, "INVALID_FIRST_BUYERS"],
+      [{ mint: "a".repeat(HACC_PIT_ADDRESS_MIN - 1) }, "INVALID_ADDRESS"],
+      [{ wallet: "a".repeat(HACC_PIT_ADDRESS_MAX + 1) }, "INVALID_ADDRESS"],
+      [{ wallet: HOOD, limit: 0 }, "INVALID_LIMIT"],
+      [{ wallet: HOOD, limit: HACC_FIRST_BUYERS_LIMIT_MAX + 1 }, "INVALID_LIMIT"],
+      [{ wallet: HOOD, limit: 2.5 }, "INVALID_LIMIT"],
+      [{ wallet: HOOD, at: "yesterday" }, "INVALID_AT"],
+      [{ wallet: HOOD, since: "1700000000" }, "INVALID_AT"],
+      [{ wallet: HOOD, cursor: "" }, "INVALID_CURSOR"],
+      [{ wallet: HOOD, chain: "base" as never }, "INVALID_CHAIN"],
+    ]
+    for (const [params, code] of refused) {
+      let caught: unknown
+      try {
+        void client.pit.firstBuyers(params)
+      } catch (e) {
+        caught = e
+      }
+      expect([params, caught instanceof HaccValidationError && caught.code]).toEqual([params, code])
+    }
+    expect(calls).toBe(0)
+  })
+
+  test("datasets.list maps its filters, returns the manifest unchanged, and refuses one without files", async () => {
+    const manifest = {
+      plan: "pro",
+      window_days: 30,
+      newest_settled_day: "2026-12-06",
+      export_pages_spent: 0,
+      datasets: [
+        {
+          dataset: "ledger",
+          schema_version: "ledger.1",
+          columns: [{ name: "key", type: "STRING", nullable: false, known_at: "emitted_at", feature: true }],
+          files: [
+            {
+              chain: "hood",
+              day: "2026-12-06",
+              schema_version: "ledger.1",
+              rows: 1527,
+              bytes: FILE.byteLength,
+              sha256: SHA,
+              published_at: "2026-12-08T00:40:00.000Z",
+              url: "/v1/datasets/ledger/hood/2026-12-06?schema_version=ledger.1",
+            },
+          ],
+        },
+      ],
+    }
+    let answer: unknown = manifest
+    const seen: string[] = []
+    const client = createHaccClient({
+      apiKey: KEY,
+      fetch: asFetch(async (input) => {
+        const url = new URL(String(input))
+        seen.push(`${url.pathname}${url.search}`)
+        return Response.json(answer)
+      }),
+    })
+    expect(await client.datasets.list({ dataset: "ledger", chain: "hood" })).toEqual(manifest as never)
+    await client.datasets.list()
+    expect(seen).toEqual(["/v1/datasets?dataset=ledger&chain=hood", "/v1/datasets"])
+    answer = { datasets: [{ dataset: "ledger", files: [{ day: "2026-12-06" }] }] }
+    expect(await codeOf(() => client.datasets.list())).toBe("BAD_RESPONSE")
+    expect(await codeOf(() => client.datasets.list({ dataset: "../ledger" }))).toBe("INVALID_DATASET")
+    expect(seen.length).toBe(3)
+  })
+
+  test("datasets.download returns the file only when it hashes to the manifest's sha256", async () => {
+    let body: () => BodyInit = () => FILE
+    let headers = fileHeaders()
+    const seen: string[] = []
+    const client = createHaccClient({
+      apiKey: KEY,
+      fetch: asFetch(async (input, init) => {
+        const url = new URL(String(input))
+        seen.push(`${init?.redirect} ${url.pathname}${url.search}`)
+        return new Response(body(), { status: 200, headers })
+      }),
+    })
+    const got = await client.datasets.download({
+      dataset: "ledger",
+      chain: "hood",
+      day: "2026-12-06",
+      schema_version: "ledger.1",
+      sha256: SHA,
+    })
+    expect([got.sha256, got.rows, got.schema_version, [...got.data]]).toEqual([SHA, 1527, "ledger.1", [...FILE]])
+    expect(seen).toEqual(["manual /v1/datasets/ledger/hood/2026-12-06?schema_version=ledger.1"])
+
+    const flipped = FILE.slice()
+    flipped[3] = (flipped[3] as number) ^ 1
+    body = () => flipped
+    expect(await codeOf(() => client.datasets.download({ dataset: "ledger", chain: "hood", day: "2026-12-06" }))).toBe(
+      "DATASET_SHA256_MISMATCH",
+    )
+    headers = fileHeaders({ "x-dataset-sha256": sha(flipped) })
+    expect(
+      await codeOf(() =>
+        client.datasets.download({ dataset: "ledger", chain: "hood", day: "2026-12-06", sha256: SHA }),
+      ),
+    ).toBe("DATASET_SHA256_MISMATCH")
+
+    headers = fileHeaders({ "content-length": String(FILE.byteLength) })
+    body = () => FILE.slice(0, 10)
+    expect(await codeOf(() => client.datasets.download({ dataset: "ledger", chain: "hood", day: "2026-12-06" }))).toBe(
+      "DOWNLOAD_INTERRUPTED",
+    )
+    headers = fileHeaders()
+    body = () =>
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(FILE.slice(0, 8))
+          controller.error(new Error("socket hang up"))
+        },
+      })
+    expect(await codeOf(() => client.datasets.download({ dataset: "ledger", chain: "hood", day: "2026-12-06" }))).toBe(
+      "DOWNLOAD_INTERRUPTED",
+    )
+  })
+
+  test("datasets.download gives up on a body that stops sending", async () => {
+    const client = createHaccClient({
+      apiKey: KEY,
+      callTimeoutMs: 50,
+      fetch: asFetch(
+        async () =>
+          new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(FILE.slice(0, 8))
+              },
+            }),
+            { status: 200, headers: fileHeaders() },
+          ),
+      ),
+    })
+    expect(await codeOf(() => client.datasets.download({ dataset: "ledger", chain: "hood", day: "2026-12-06" }))).toBe(
+      "DOWNLOAD_STALLED",
+    )
+  })
+
+  test("datasets.download follows a redirect to an https download without the key, and refuses any other", async () => {
+    let location = "https://bucket.example/ledger.parquet?sig=1"
+    const seen: Array<[string, string | null]> = []
+    const client = createHaccClient({
+      apiKey: KEY,
+      fetch: asFetch(async (input, init) => {
+        const url = new URL(String(input))
+        seen.push([url.host, new Headers(init?.headers).get("authorization")])
+        if (url.host === "api.hacc.fun")
+          return new Response(null, { status: 302, headers: { ...fileHeaders(), location } })
+        return new Response(FILE, { status: 200, headers: { "content-type": "application/octet-stream" } })
+      }),
+    })
+    const got = await client.datasets.download({ dataset: "ledger", chain: "hood", day: "2026-12-06", sha256: SHA })
+    expect(got.rows).toBe(1527)
+    expect(seen).toEqual([
+      ["api.hacc.fun", `Bearer ${KEY}`],
+      ["bucket.example", null],
+    ])
+    location = "http://bucket.example/ledger.parquet"
+    expect(await codeOf(() => client.datasets.download({ dataset: "ledger", chain: "hood", day: "2026-12-06" }))).toBe(
+      "BAD_REDIRECT",
+    )
+  })
+
+  test("datasets.download passes hacc's refusals through and refuses a bad name or day before any request", async () => {
+    let calls = 0
+    const refusal = { error: "already issued 3 times", code: "dataset_issue_limit", limit: 3, used: 3 }
+    const client = createHaccClient({
+      apiKey: KEY,
+      fetch: asFetch(async () => {
+        calls++
+        return Response.json(refusal, { status: 429 })
+      }),
+    })
+    let caught: unknown
+    try {
+      await client.datasets.download({ dataset: "ledger", chain: "hood", day: "2026-12-06" })
+    } catch (e) {
+      caught = e
+    }
+    expect(caught instanceof HaccApiError && [caught.status, caught.code, caught.body]).toEqual([
+      429,
+      "dataset_issue_limit",
+      refusal,
+    ])
+    const bad: Array<[Record<string, string>, string]> = [
+      [{ dataset: "ledger", chain: "hood", day: "2026-02-30" }, "INVALID_DAY"],
+      [{ dataset: "ledger", chain: "hood", day: "2026-12-6" }, "INVALID_DAY"],
+      [{ dataset: "Ledger", chain: "hood", day: "2026-12-06" }, "INVALID_DATASET"],
+      [{ dataset: "ledger", chain: "base", day: "2026-12-06" }, "INVALID_CHAIN"],
+      [{ dataset: "ledger", chain: "hood", day: "2026-12-06", sha256: "abc" }, "INVALID_SHA256"],
+      [{ dataset: "ledger", chain: "hood", day: "2026-12-06", schema_version: "a/b" }, "INVALID_SCHEMA_VERSION"],
+    ]
+    for (const [params, code] of bad)
+      expect([params, await codeOf(() => client.datasets.download(params as never))]).toEqual([params, code])
+    expect(calls).toBe(1)
   })
 })

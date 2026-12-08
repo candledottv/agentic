@@ -101,7 +101,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 
 // src/version.ts
-var SERVER_VERSION = "0.10.63";
+var SERVER_VERSION = "0.10.64";
 
 // src/client.ts
 var DEFAULT_API_URL = "https://api.alpha.candle.tv";
@@ -5567,6 +5567,10 @@ var HACC_HOOD_VENUE_HOURS_MAX = 720;
 var HACC_NAME_MAX = 80;
 var HACC_PIT_ADDRESS_MIN = 20;
 var HACC_PIT_ADDRESS_MAX = 80;
+var HACC_FIRST_BUYERS_LIMIT_MAX = 500;
+var HACC_DATASETS = ["ledger", "alpha", "launch_marks", "first_buyers"];
+var DATASET_NAME = /^[a-z][a-z0-9_]{0,31}$/;
+var SHA256_HEX = /^[0-9a-f]{64}$/;
 
 class PaymentRequiredError extends Error {
   status = 402;
@@ -5746,6 +5750,84 @@ function assertIsoDay(value, label) {
     throw new HaccValidationError("INVALID_DAY", `${label} must be YYYY-MM-DD.`);
   }
 }
+function assertPitAddress(value, label) {
+  const clean = assertNonEmptyString(value, "INVALID_ADDRESS", label);
+  if (clean.length < HACC_PIT_ADDRESS_MIN || clean.length > HACC_PIT_ADDRESS_MAX) {
+    throw new HaccValidationError("INVALID_ADDRESS", `${label} must be ${HACC_PIT_ADDRESS_MIN} to ${HACC_PIT_ADDRESS_MAX} characters.`);
+  }
+  return clean;
+}
+function assertDatasetName(value) {
+  if (typeof value !== "string" || !DATASET_NAME.test(value)) {
+    throw new HaccValidationError("INVALID_DATASET", `dataset must be a dataset name such as ${HACC_DATASETS.join(", ")}.`);
+  }
+  return value;
+}
+function assertUtcDay(value) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    throw new HaccValidationError("INVALID_DAY", "day must be a UTC day, YYYY-MM-DD.");
+  }
+  const ms = Date.parse(`${value}T00:00:00.000Z`);
+  if (!Number.isFinite(ms) || new Date(ms).toISOString().slice(0, 10) !== value) {
+    throw new HaccValidationError("INVALID_DAY", "day must be a UTC day, YYYY-MM-DD.");
+  }
+  return value;
+}
+var isDatasetFile = (f) => isRecord2(f) && isHaccChain(f.chain) && typeof f.day === "string" && typeof f.schema_version === "string" && typeof f.sha256 === "string" && SHA256_HEX.test(f.sha256) && Number.isSafeInteger(f.rows) && Number.isSafeInteger(f.bytes) && typeof f.url === "string";
+function asManifest(body) {
+  if (!Array.isArray(body.datasets))
+    return null;
+  for (const d of body.datasets) {
+    if (!isRecord2(d) || typeof d.dataset !== "string" || !Array.isArray(d.files) || !d.files.every(isDatasetFile)) {
+      return null;
+    }
+  }
+  return body;
+}
+async function sha256Hex(data) {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", data));
+  return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+async function readWhole(response, idleMs, route) {
+  if (!response.body)
+    return new Uint8Array(await response.arrayBuffer());
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    for (;; ) {
+      let timer;
+      const stalled = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new HaccApiError(`hacc ${route} sent nothing for ${formatSeconds(idleMs)}.`, response.status, "DOWNLOAD_STALLED", undefined, route)), idleMs);
+      });
+      let next;
+      try {
+        next = await Promise.race([reader.read(), stalled]);
+      } catch (err) {
+        if (err instanceof HaccApiError)
+          throw err;
+        throw new HaccApiError(`hacc ${route} was cut off after ${total} bytes${err instanceof Error && err.message ? `: ${err.message}` : ""}.`, response.status, "DOWNLOAD_INTERRUPTED", undefined, route);
+      } finally {
+        clearTimeout(timer);
+      }
+      if (next.done)
+        break;
+      chunks.push(next.value);
+      total += next.value.byteLength;
+    }
+  } catch (err) {
+    await reader.cancel().catch(() => {});
+    throw err;
+  }
+  const out = new Uint8Array(total);
+  let at2 = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, at2);
+    at2 += chunk.byteLength;
+  }
+  return out;
+}
+var REDIRECTS = new Set([301, 302, 303, 307, 308]);
 function buildSearch(entries2) {
   const search = new URLSearchParams;
   for (const [key, value] of Object.entries(entries2)) {
@@ -6102,7 +6184,7 @@ function createHaccClient(options) {
       try {
         return await doFetch(url, {
           method,
-          redirect: "error",
+          redirect: opts.redirect ?? "error",
           signal: controller.signal,
           headers: {
             ...authHeaders(),
@@ -6146,6 +6228,17 @@ function createHaccClient(options) {
       }
     }
     return response;
+  }
+  async function fetchPresigned(url, accept, route) {
+    const controller = new AbortController;
+    const timer = setTimeout(() => controller.abort(), callMs);
+    try {
+      return await doFetch(url, { method: "GET", redirect: "error", signal: controller.signal, headers: { accept } });
+    } catch (err) {
+      throw new HaccApiError(controller.signal.aborted ? `The download hacc ${route} redirected to timed out after ${formatSeconds(callMs)}.` : `Could not reach the download hacc ${route} redirected to${err instanceof Error && err.message ? `: ${err.message}` : "."}`, 0, controller.signal.aborted ? "TIMEOUT" : "NETWORK_ERROR", undefined, route);
+    } finally {
+      clearTimeout(timer);
+    }
   }
   async function callJson(method, path, body) {
     const route = routeOf(method, path);
@@ -6596,14 +6689,107 @@ function createHaccClient(options) {
         return callJson("GET", "/v1/pit/attributes");
       },
       wallet(address2, opts = {}) {
-        const clean = assertNonEmptyString(address2, "INVALID_ADDRESS", "address");
-        if (clean.length < HACC_PIT_ADDRESS_MIN || clean.length > HACC_PIT_ADDRESS_MAX) {
-          throw new HaccValidationError("INVALID_ADDRESS", `address must be ${HACC_PIT_ADDRESS_MIN} to ${HACC_PIT_ADDRESS_MAX} characters.`);
-        }
+        const clean = assertPitAddress(address2, "address");
         if (opts.chain !== undefined)
           assertChain(opts.chain);
         assertMoment(opts.at, "at");
         return callJson("GET", `/v1/pit/wallets/${encodeURIComponent(clean)}${buildSearch({ chain: opts.chain, as_of: opts.at })}`);
+      },
+      firstBuyers(params) {
+        if (params.mint === undefined === (params.wallet === undefined)) {
+          throw new HaccValidationError("INVALID_FIRST_BUYERS", "first buyers take exactly one of mint or wallet.");
+        }
+        const mint = params.mint === undefined ? undefined : assertPitAddress(params.mint, "mint");
+        const wallet3 = params.wallet === undefined ? undefined : assertPitAddress(params.wallet, "wallet");
+        if (mint !== undefined && (params.since !== undefined || params.cursor !== undefined)) {
+          throw new HaccValidationError("INVALID_FIRST_BUYERS", "since and cursor page a wallet's entries; a launch has at most 20 buyers.");
+        }
+        if (params.chain !== undefined)
+          assertChain(params.chain);
+        assertMoment(params.at, "at");
+        assertMoment(params.since, "since");
+        assertRangeNumber(params.limit, 1, HACC_FIRST_BUYERS_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
+        if (params.cursor !== undefined && (params.cursor.length < 1 || params.cursor.length > 1024)) {
+          throw new HaccValidationError("INVALID_CURSOR", "cursor must be 1 to 1024 characters.");
+        }
+        return callJson("GET", `/v1/pit/first-buyers${buildSearch({
+          mint,
+          wallet: wallet3,
+          chain: params.chain,
+          as_of: params.at,
+          since: params.since,
+          limit: params.limit,
+          cursor: params.cursor
+        })}`);
+      }
+    },
+    datasets: {
+      async list(params = {}) {
+        const dataset = params.dataset === undefined ? undefined : assertDatasetName(params.dataset);
+        if (params.chain !== undefined)
+          assertChain(params.chain);
+        const path = `/v1/datasets${buildSearch({ dataset, chain: params.chain })}`;
+        const body = await callJson("GET", path);
+        const manifest = asManifest(body);
+        if (!manifest) {
+          throw new HaccApiError("hacc GET /v1/datasets returned a manifest without datasets and their files.", 200, "BAD_RESPONSE", body, "GET /v1/datasets");
+        }
+        return manifest;
+      },
+      async download(params) {
+        const dataset = assertDatasetName(params.dataset);
+        assertChain(params.chain);
+        const day = assertUtcDay(params.day);
+        if (params.schema_version !== undefined && !/^[\w.-]{1,64}$/.test(params.schema_version)) {
+          throw new HaccValidationError("INVALID_SCHEMA_VERSION", "schema_version must be 1 to 64 characters.");
+        }
+        const expected = params.sha256?.toLowerCase();
+        if (expected !== undefined && !SHA256_HEX.test(expected)) {
+          throw new HaccValidationError("INVALID_SHA256", "sha256 must be 64 hex characters.");
+        }
+        const path = `/v1/datasets/${dataset}/${params.chain}/${day}${buildSearch({
+          schema_version: params.schema_version
+        })}`;
+        const route = routeOf("GET", path);
+        const accept = "application/vnd.apache.parquet, application/octet-stream, application/json";
+        let response = await fetchWithX402("GET", path, { accept, timeoutMs: callMs, redirect: "manual" });
+        const headers = response.headers;
+        if (REDIRECTS.has(response.status)) {
+          const location = headers.get("location");
+          const target = location ? new URL(location, `${root}${path}`) : null;
+          if (target?.protocol !== "https:") {
+            throw new HaccApiError(`hacc ${route} redirected to a download that is not https.`, response.status, "BAD_REDIRECT", undefined, route);
+          }
+          response = await fetchPresigned(target.toString(), accept, route);
+        }
+        if (!response.ok) {
+          const received = await response.json().catch(() => {
+            return;
+          });
+          const code = isRecord2(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
+          const message = isRecord2(received) && typeof received.error === "string" ? received.error : `hacc ${route} failed (${response.status}).`;
+          throw new HaccApiError(message, response.status, code, received, route);
+        }
+        const data = await readWhole(response, callMs, route);
+        const length = Number(response.headers.get("content-length") ?? Number.NaN);
+        if (Number.isSafeInteger(length) && length !== data.byteLength) {
+          throw new HaccApiError(`hacc ${route} was cut off at ${data.byteLength} of ${length} bytes.`, response.status, "DOWNLOAD_INTERRUPTED", undefined, route);
+        }
+        const sha256 = await sha256Hex(data);
+        const want = expected ?? headers.get("x-dataset-sha256")?.toLowerCase() ?? undefined;
+        if (want !== undefined && sha256 !== want) {
+          throw new HaccApiError(`hacc ${route} sent a file whose sha256 is ${sha256}, not ${want}.`, response.status, "DATASET_SHA256_MISMATCH", { expected: want, received: sha256, bytes: data.byteLength }, route);
+        }
+        const rows = Number(headers.get("x-dataset-rows") ?? Number.NaN);
+        return {
+          dataset,
+          chain: params.chain,
+          day,
+          schema_version: headers.get("x-dataset-schema-version") ?? params.schema_version ?? null,
+          rows: Number.isSafeInteger(rows) ? rows : null,
+          sha256,
+          data
+        };
       }
     },
     preflight: {
@@ -7054,7 +7240,8 @@ var HACC_MARKET_INTEL_KINDS = [
   "group",
   "my_groups",
   "pit_attributes",
-  "pit_wallet"
+  "pit_wallet",
+  "first_buyers"
 ];
 var HACC_SLICE_ACTIONS = [
   "create",
@@ -7116,13 +7303,13 @@ var haccShapes = {
     })).min(1).max(HACC_BATCH_MAX).optional().describe("Batch preflight list (1 to 50 items); mutually exclusive with chain + mint")
   },
   candle_market_intel: {
-    kind: z7.enum(HACC_MARKET_INTEL_KINDS).describe("Dataset to query: prices, tokens_batch, developer_trades, risk_report, trade_fee, clusters, leaderboard_pnl, token_pnl, regime, meta_clusters, hood_equities, hood_flows, hood_venues, hood_payer_bursts, launch_marks, holder_quality, regime_history, groups, group, my_groups, pit_attributes or pit_wallet"),
+    kind: z7.enum(HACC_MARKET_INTEL_KINDS).describe("Dataset to query: prices, tokens_batch, developer_trades, risk_report, trade_fee, clusters, leaderboard_pnl, token_pnl, regime, meta_clusters, hood_equities, hood_flows, hood_venues, hood_payer_bursts, launch_marks, holder_quality, regime_history, groups, group, my_groups, pit_attributes, pit_wallet or first_buyers"),
     chain: chainEnum.optional().describe("Chain: solana or hood (required for prices and tokens_batch)"),
-    mint: z7.string().min(1).optional().describe("Token mint/address (required for developer_trades, risk_report, trade_fee, token_pnl, holder_quality; optional for launch_marks, hood_flows, hood_venues, hood_payer_bursts)"),
+    mint: z7.string().min(1).optional().describe("Token mint/address (required for developer_trades, risk_report, trade_fee, token_pnl, holder_quality; optional for launch_marks, hood_flows, hood_venues, hood_payer_bursts; first_buyers: the launch whose first 20 buyers to read, instead of wallet)"),
     addresses: z7.array(z7.string().min(1)).min(1).max(HACC_BATCH_MAX).optional().describe("1 to 50 token addresses (required for prices and tokens_batch; optional filter for leaderboard_pnl)"),
     wallets: z7.array(z7.string().min(1)).min(1).max(HACC_BATCH_MAX).optional().describe("1 to 50 wallet addresses (required for token_pnl)"),
-    wallet: z7.string().min(1).optional().describe(`Wallet address: the funding clusters involving it (clusters), or the wallet to read (pit_wallet, ${HACC_PIT_ADDRESS_MIN} to ${HACC_PIT_ADDRESS_MAX} characters; chain defaults to hood for 0x, else solana)`),
-    at: z7.string().min(1).optional().describe("The moment to read pit_wallet as of: an ISO date or date-time; default now, and a moment after now reads as now"),
+    wallet: z7.string().min(1).optional().describe(`Wallet address: the funding clusters involving it (clusters), the wallet to read (pit_wallet), or the trader whose first-20 entries to page (first_buyers, instead of mint); ${HACC_PIT_ADDRESS_MIN} to ${HACC_PIT_ADDRESS_MAX} characters for pit_wallet and first_buyers, whose chain defaults to hood for 0x, else solana`),
+    at: z7.string().min(1).optional().describe("The moment to read pit_wallet or first_buyers as of: an ISO date or date-time; default now, and a moment after now reads as now"),
     days: z7.number().int().min(1).max(HACC_EXPORT_MAX_DAYS).optional().describe("Look-back window in days (7, 14 or 30 for leaderboard_pnl; 1 to 90 for hood_payer_bursts)"),
     sort: leaderboardSortEnum.optional().describe("Sort metric for leaderboard_pnl (pnl, return_pct, win_rate, win_rate_lb, all_in)"),
     min_size: z7.number().int().min(1).max(1000).optional().describe("Minimum cluster size (clusters: 1-1000; meta_clusters: 2-50)"),
@@ -7139,17 +7326,19 @@ var haccShapes = {
     offset_s: z7.union([z7.literal(60), z7.literal(300), z7.literal(900), z7.literal(3600)]).optional().describe("Solana launch mark offset in seconds (launch_marks: 60, 300, 900 or 3600)"),
     pool: z7.string().min(1).max(64).optional().describe("Launch pool filter (launch_marks)"),
     coverage: z7.enum(["full", "partial"]).optional().describe("Launch mark coverage filter (launch_marks)"),
-    since: isoTime.optional().describe("Window start (regime_history)"),
+    since: z7.string().min(1).optional().describe("Window start: an ISO date-time for regime_history; for first_buyers with wallet, an ISO date or date-time at most 90 days before at (default 30 days)"),
     until: isoTime.optional().describe("Window end (regime_history)"),
     q: z7.string().min(1).max(80).optional().describe("Group name search (groups)"),
     group_sort: enumOf(HACC_GROUP_SORTS).optional().describe("Group order: name or recent (groups)"),
     group_id: z7.number().int().positive().optional().describe("Group id (group)"),
     offset: z7.number().int().min(0).optional().describe("Rows to skip (groups)"),
-    limit: z7.number().int().min(1).max(200).optional().describe("Maximum rows to return (groups default 50)"),
+    limit: z7.number().int().min(1).max(200).optional().describe("Maximum rows to return (groups default 50; first_buyers with wallet default 100)"),
+    cursor: z7.string().min(1).max(1024).optional().describe("first_buyers with wallet: the next_cursor of the previous page"),
     fresh: z7.boolean().optional().describe("Request fresh risk report when permitted (risk_report)")
   },
   candle_lab_export: {
-    mode: z7.enum(["ledger", "alpha", "launch_marks"]).optional().describe("Export mode: ledger (paged forward-return ledger, default), alpha (point-in-time feature rows) or launch_marks (launch marks with outcomes, cursor after_at + after_mint)"),
+    mode: z7.enum(["ledger", "alpha", "launch_marks", "datasets"]).optional().describe("Export mode: ledger (paged forward-return ledger, default), alpha (point-in-time feature rows), launch_marks (launch marks with outcomes, cursor after_at + after_mint) or datasets (the manifest of settled Parquet day files: each file's rows, sha256 and download route, never its bytes; takes only dataset and chain)"),
+    dataset: enumOf(HACC_DATASETS).optional().describe(`datasets mode: one dataset (${HACC_DATASETS.join(", ")}), with its columns and when each was known`),
     days: z7.number().int().min(1).max(HACC_EXPORT_MAX_DAYS).optional().describe("Look-back days (1 to 90)"),
     chain: chainEnum.optional().describe("Chain filter: solana or hood"),
     pattern: signalPatternEnum.optional().describe("Signal pattern filter"),
@@ -7200,11 +7389,24 @@ var HACC_TOOL_DESCRIPTIONS = {
   candle_signals: "Query hacc signals on Solana and Hood Chain: list (every pattern, with exclude_flags, after_id, and rank_by wallets_effective for tokens ranked by effective wallets), risk (negative/abstain risk signals), scores (calibrated ML scores with 14d percentiles/quintiles), trade_signals (curated analyst calls), health (each pattern's rows, mints, tradeable and scored shares, and the red invariants), and scorecard (the cube: each pattern's lift by wallet group, age and market-cap band, chain, horizon and entry, selected on a discovery week over every counted trial and proven only when the next week confirms it; risk and exit cells score only tokens priced when the signal fired that have a trade to sell into by the entry, counting the rest per window in excluded, and a cell under the row floors is listed in suppressed with its n per week, suppressed_count in all, never dropped). Facts about what wallets did, not advice." + KEY_NOTE,
   candle_signal_catalog: "What each hacc signal pattern means and how it measures: status (measured from data, with its reasons), definition, inputs, delay, coverage and what its record shows. Read it before choosing a pattern to follow, backtest or explain." + KEY_NOTE,
   candle_preflight: "Single-call (chain + mint) or batch (items, up to 50) execution and safety preflight on hacc: two-sided executable quote and round-trip impact, trade fees, launch forensics, holder quality and freshness." + KEY_NOTE,
-  candle_market_intel: "Query hacc market, Hood alpha and wallet intelligence datasets: batch token prices (<= 50), batch token summaries (<= 50), developer trades, cached RugCheck risk reports, multi-DEX trade fees, funding clusters, snapshot leaderboard PnL (/v1/leaderboard/pnl), per-token wallet PnL (<= 50 wallets), rolling market regime, launch meta-clusters, Hood tokenized equity spreads, Solana/Hood cross-chain bridge flows, Hood launchpad venue mix and v4 hook safety, Hood payer-burst days, Solana launch marks, token holder quality, stored market regime history, wallet groups (groups lists hacc's shared groups, group reads one by id, my_groups lists your own user groups with their wallets, a live slice's among them), and point-in-time wallet data (pit_attributes: the attribute catalogue a slice predicate is written against, the quantile slice settings and how far back each history reaches; pit_wallet: one wallet's attributes and quantile slices as of a moment, from the latest daily cut at or before it). my_groups, pit_attributes and pit_wallet need Pro or Max; each returns the route's body unchanged." + KEY_NOTE,
-  candle_lab_export: "Export filtered strategy lab datasets from hacc: paged forward-return ledger rows (mode: ledger, default), 90-day point-in-time alpha-mining feature rows (mode: alpha, NDJSON bounded by limit), or launch marks with outcomes (mode: launch_marks, paged by after_at + after_mint). Ledger rows name their wallet_address and filter by wallet_ids, addresses, group, slice_id or min_max_x. Export pages have their own daily allowance, the size of the replay one (candle_lab_status shows both); past it hacc answers 429 lab_quota with resets_at, and nothing is charged. Backtests and historical datasets model the past and never trade." + KEY_NOTE,
+  candle_market_intel: "Query hacc market, Hood alpha and wallet intelligence datasets: batch token prices (<= 50), batch token summaries (<= 50), developer trades, cached RugCheck risk reports, multi-DEX trade fees, funding clusters, snapshot leaderboard PnL (/v1/leaderboard/pnl), per-token wallet PnL (<= 50 wallets), rolling market regime, launch meta-clusters, Hood tokenized equity spreads, Solana/Hood cross-chain bridge flows, Hood launchpad venue mix and v4 hook safety, Hood payer-burst days, Solana launch marks, token holder quality, stored market regime history, wallet groups (groups lists hacc's shared groups, group reads one by id, my_groups lists your own user groups with their wallets, a live slice's among them), and point-in-time wallet data (pit_attributes: the attribute catalogue a slice predicate is written against, among them first20_hit_rate_2x_30d and first20_hit_rate_5x_30d, Wilson 95% lower bounds on the share of a wallet's first-20 entries that reached 2x or 5x, the quantile slice settings and how far back each history reaches; pit_wallet: one wallet's attributes and quantile slices as of a moment, from the latest daily cut at or before it; first_buyers: the first-buyer tape as of a moment, a launch's first 20 buyers by mint or a trader's first-20 entries by wallet, paged by cursor, each with its entry, 2x and 5x times and, once the launch settles, its 24-hour peak; a launch live before 2026-12-08 01:33 UTC has no peak, by design). my_groups, pit_attributes, pit_wallet and first_buyers need Pro or Max; each returns the route's body unchanged." + KEY_NOTE,
+  candle_lab_export: "Export filtered strategy lab datasets from hacc: paged forward-return ledger rows (mode: ledger, default), 90-day point-in-time alpha-mining feature rows (mode: alpha, NDJSON bounded by limit), launch marks with outcomes (mode: launch_marks, paged by after_at + after_mint), or the datasets manifest (mode: datasets): hacc's settled history as one Parquet file per dataset (ledger, alpha, launch_marks on Solana, first_buyers), chain and UTC day, Max 90 days and Pro 30, day D published at D+2 00:40 UTC or later and never rewritten, each file listed with its rows, sha256, download route and every column's known_at. This tool never returns a file's bytes: download and verify the files with `candle data pull`, which spends no export pages, and split train and test by time, never at random. Ledger rows name their wallet_address and filter by wallet_ids, addresses, group, slice_id or min_max_x. Export pages have their own daily allowance, the size of the replay one (candle_lab_status shows both); past it hacc answers 429 lab_quota with resets_at, and nothing is charged. Backtests and historical datasets model the past and never trade." + KEY_NOTE,
   candle_slices: "Custom wallet slices on hacc: a list of up to 1,000 addresses or a typed predicate over point-in-time wallet attributes. create (returns members now and how many hacc does not track), count (the same members as a dry run, optionally as of a moment, against the 1,000-member cap; stores nothing, counts no trial), list, get (members, optionally as of a moment), coverage (per-day ingest share, so no signals can be told from no data), scorecard (the slice on the scorecard cube with the trial count it adds), backtest (the slice's entry rule as a lab replay, sized by sizing; returns a job_id for candle_lab_replay_result, whose result carries the slice coverage and each trade's held and 24-hour peaks), live (saves the slice as your user group and follows its members, listing in refused each member not followed and why: known_infra, exchange or plumbing; its signals then arrive on candle_signals with group set to that name) and delete. Never trades." + KEY_NOTE.replace("read-only and ", "")
 };
 var LEDGER_FILTERS = ["wallet_ids", "addresses", "group", "slice_id", "min_max_x"];
+var DATASETS_REFUSES = [
+  ...LEDGER_FILTERS,
+  "days",
+  "pattern",
+  "source_kind",
+  "min_score_1h",
+  "limit",
+  "after_at",
+  "after_key",
+  "since",
+  "until",
+  "after_mint"
+];
 function refusal(code, error, extra) {
   return { text: JSON.stringify({ error, code, ...extra ?? {} }), isError: true };
 }
@@ -7479,6 +7681,8 @@ async function executeHaccTool(name, args, cfg, env, doFetch) {
             return { text: JSON.stringify(body), isError: false };
           }
           case "regime_history": {
+            if (a.since !== undefined && !isoTime.safeParse(a.since).success)
+              return refusal("INVALID_ARGUMENTS", "kind=regime_history takes since as an ISO date-time.");
             const body = await hacc.market.regimeHistory({
               chain: a.chain,
               since: a.since,
@@ -7506,11 +7710,36 @@ async function executeHaccTool(name, args, cfg, env, doFetch) {
             const body = await hacc.pit.wallet(a.wallet, { chain: a.chain, at: a.at });
             return { text: JSON.stringify(body), isError: false };
           }
+          case "first_buyers": {
+            if (a.mint === undefined === (a.wallet === undefined))
+              return refusal("INVALID_ARGUMENTS", "kind=first_buyers takes exactly one of mint or wallet.");
+            const body = await hacc.pit.firstBuyers({
+              mint: a.mint,
+              wallet: a.wallet,
+              chain: a.chain,
+              at: a.at,
+              since: a.since,
+              limit: a.limit,
+              cursor: a.cursor
+            });
+            return { text: JSON.stringify(body), isError: false };
+          }
         }
         return refusal("INVALID_ARGUMENTS", `Unknown kind: ${String(a.kind)}`);
       }
       case "candle_lab_export": {
         const a = args;
+        if (a.mode === "datasets") {
+          const others = DATASETS_REFUSES.filter((key) => a[key] !== undefined);
+          if (others.length)
+            return refusal("INVALID_ARGUMENTS", `mode=datasets takes only dataset and chain, not ${others.join(", ")}.`);
+          return {
+            text: JSON.stringify(await hacc.datasets.list({ dataset: a.dataset, chain: a.chain })),
+            isError: false
+          };
+        }
+        if (a.dataset !== undefined)
+          return refusal("INVALID_ARGUMENTS", "dataset is for mode=datasets.");
         const ledgerOnly = LEDGER_FILTERS.filter((key) => a[key] !== undefined);
         if (a.mode && a.mode !== "ledger" && ledgerOnly.length)
           return refusal("INVALID_ARGUMENTS", `${ledgerOnly.join(", ")} filter ledger exports only.`);
@@ -13527,7 +13756,7 @@ STRATEGY LAB (a production key, cndl_live_): candle_lab_status first, then candl
 
 SIGNAL RECORDS (a production key, cndl_live_; read-only): candle_signal_scorecard reads hacc's daily scorecard, candle_signal_records a page of per-signal measured records (page with before = next_before), candle_signal_record one signal's record. Every result carries measure: "Measured record, not a forecast." Quote that line with any figure from it; never say a signal will win.
 
-HACC SIGNALS, PREFLIGHT, INTEL & EXPORT (a production key, cndl_live_; read-only): candle_signals lists filtered tracked-wallet signals (mode health reads each pattern's health, mode scorecard the scorecard cube with its trial counts), candle_signal_catalog explains each pattern's measured status, definition and coverage, candle_preflight runs single-call or batch (<= 50) execution and safety preflight, candle_market_intel queries batch prices/tokens, dev trades, risk reports, trade fees, funding clusters, leaderboard PnL, per-token wallet PnL, regime history, wallet groups (my_groups: your own user groups) and point-in-time wallet data (pit_attributes, pit_wallet as of a moment), candle_lab_export pulls filtered ledger (by wallet, group, slice or min_max_x; each row names its wallet_address), 90-day alpha-mining or launch-marks dataset rows, and candle_slices builds custom wallet slices (a list or a typed predicate), counts one as a dry run, and reads their coverage, scorecard, sized backtest (a replay job for candle_lab_replay_result) and live group with its refusals. Past a daily lab allowance hacc answers 429 lab_quota with resets_at; nothing here ever pays.
+HACC SIGNALS, PREFLIGHT, INTEL & EXPORT (a production key, cndl_live_; read-only): candle_signals lists filtered tracked-wallet signals (mode health reads each pattern's health, mode scorecard the scorecard cube with its trial counts), candle_signal_catalog explains each pattern's measured status, definition and coverage, candle_preflight runs single-call or batch (<= 50) execution and safety preflight, candle_market_intel queries batch prices/tokens, dev trades, risk reports, trade fees, funding clusters, leaderboard PnL, per-token wallet PnL, regime history, wallet groups (my_groups: your own user groups) and point-in-time wallet data (pit_attributes, pit_wallet as of a moment, first_buyers: the first-buyer tape by launch or trader), candle_lab_export pulls filtered ledger (by wallet, group, slice or min_max_x; each row names its wallet_address), 90-day alpha-mining or launch-marks dataset rows, or the datasets manifest of settled Parquet day files (download them with \`candle data pull\`; split train and test by time, never at random), and candle_slices builds custom wallet slices (a list or a typed predicate), counts one as a dry run, and reads their coverage, scorecard, sized backtest (a replay job for candle_lab_replay_result) and live group with its refusals. Past a daily lab allowance hacc answers 429 lab_quota with resets_at; nothing here ever pays.
 
 WRITING (trade, launch, transfer, sweep, swap) needs a key. If a call returns an auth error, the fix is on the human's side: they run \`candle auth login\`, which authorizes a device in the browser and stores the credentials. Do not ask them to paste a key into a config file, and do not retry the call until they confirm.
 

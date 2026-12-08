@@ -22,6 +22,7 @@
 import {
   HACC_BATCH_MAX,
   HACC_CHAINS,
+  HACC_DATASETS,
   HACC_EXPORT_MAX_DAYS,
   HACC_LAUNCH_MARK_OFFSETS,
   HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX,
@@ -1618,31 +1619,83 @@ export const HELP: Record<string, Topic> = {
   },
   pit: {
     group: "Account",
-    intro: "hacc's point-in-time wallet data",
-    summary: "Read a wallet's attributes and quantile slices as hacc knew them at a past moment",
-    description: `Reads hacc's point-in-time wallet data with this profile's production agent key (Pro or Max). attributes is the catalogue a slices create --where predicate is written against: each attribute's type, unit, window and resolution, the quantile slice settings, and how far back each history reaches. wallet is one wallet's attributes and quantile slices as of --at, read from the latest daily cut at or before it, so a backtest sees only what was known then. The chain defaults from the address (0x is hood). --json prints the route's body unchanged. Read-only.`,
-    usage: ["candle pit <attributes|wallet> [flags]"],
+    intro: "hacc's point-in-time wallet data and first-buyer tape",
+    summary: "Read a wallet's attributes as hacc knew them at a past moment, and the first-buyer tape",
+    description: `Reads hacc's point-in-time wallet data with this profile's production agent key (Pro or Max). attributes is the catalogue a slices create --where predicate is written against: each attribute's type, unit, window and resolution, the quantile slice settings, and how far back each history reaches. Among them first20_hit_rate_2x_30d and first20_hit_rate_5x_30d, a Wilson 95% lower bound on the share of a wallet's first-20 entries that reached 2x or 5x, so many entries with few hits rank below fewer entries with more. wallet is one wallet's attributes and quantile slices as of --at, read from the latest daily cut at or before it, so a backtest sees only what was known then. first-buyers is the tape those attributes count: a launch's first 20 buyers by rank, or a trader's first-20 entries newest first, a page at a time (--cursor takes the previous page's next cursor). A peak shows once its launch settles, 24 hours after launch; launches live before 2026-12-08 01:33 UTC have no peak, by design, and their 2x and 5x times stand. The chain defaults from the address (0x is hood). --json prints the route's body unchanged. Read-only.`,
+    usage: ["candle pit <attributes|wallet|first-buyers> [flags]"],
     rows: [
       { invocation: "attributes", description: "The attribute catalogue, slice settings and history reach" },
       {
         invocation: `wallet <address> [--chain ${HACC_CHAINS.join("|")}] [--at <iso>]`,
         description: `One wallet as of a moment (an address of ${HACC_PIT_ADDRESS_MIN} to ${HACC_PIT_ADDRESS_MAX} characters)`,
       },
+      {
+        invocation:
+          "first-buyers (--mint <mint> | --trader <address>) [--at <iso>] [--since <iso>] [--limit n] [--cursor <c>]",
+        description: "A launch's first 20 buyers, or a trader's first-20 entries, as of a moment",
+      },
     ],
     flags: [
       {
         invocation: `--chain <${HACC_CHAINS.join("|")}>`,
-        description: "wallet: the address's chain (default hood for 0x, else solana)",
+        description: "The address's chain (default hood for 0x, else solana)",
       },
       {
         invocation: "--at <iso>",
-        description: "wallet: an ISO date or date-time (default now; a later moment reads as now)",
+        description: "An ISO date or date-time to read as of (default now; a later moment reads as now)",
       },
+      { invocation: "--mint <mint>", description: "first-buyers: the launch to read" },
+      { invocation: "--trader <address>", description: "first-buyers: the trader whose entries to page" },
+      {
+        invocation: "--since <iso>",
+        description: "first-buyers --trader: window start, at most 90 days before --at (default 30 days)",
+      },
+      {
+        invocation: "--limit <n>",
+        description: `first-buyers --trader: entries a page, ${haccFlagRanges("pit", "--limit")} (default 100)`,
+      },
+      { invocation: "--cursor <c>", description: "first-buyers --trader: the next page, from the previous page" },
     ],
     examples: [
       "candle pit attributes",
       "candle pit wallet <address> --at 2026-11-01",
       "candle pit wallet 0x1111111111111111111111111111111111111111 --at 2026-11-01T12:00:00Z --json",
+      "candle pit first-buyers --mint <mint>",
+      "candle pit first-buyers --trader <address> --since 2026-12-01 --limit 50",
+      `candle slices count --chain solana --where '[">=","first20_hit_rate_5x_30d",0.2]'`,
+    ],
+    env: [...ENV_API, "CANDLE_HACC_URL"],
+  },
+  data: {
+    group: "Account",
+    intro: "hacc's settled history as Parquet day files",
+    summary: "List and pull hacc's history files (ledger, alpha, launch marks, first buyers) to train on",
+    description: `Reads hacc's settled history as one Parquet file per dataset, chain and UTC day, with this profile's production agent key (Pro or Max). list is the manifest for your plan's window (Max 90 days, Pro 30): every file's rows, size and sha256, and with --dataset each column's known_at, when its value first existed. Only a column known at the event itself is safe as a model feature; the rest are outcomes or provenance. Day D publishes at D+2 00:40 UTC or later and is never rewritten. pull downloads the --days newest settled days of one dataset and chain into <out>/<dataset>/<schema version>/<chain>/<day>.parquet, with the columns in schema.json beside them. It hashes the files already there and asks only for the days that are missing or do not match the manifest, so a rerun on a complete folder sends no file request; every download is checked against the manifest's sha256 and fetched once more if it fails. Downloads spend no export pages; hacc issues each file to an account at most 3 times a UTC day. Split train and test by time, never at random. --json prints list's route body unchanged.`,
+    usage: ["candle data <list|pull> [flags]"],
+    rows: [
+      {
+        invocation: `list [--dataset <d>] [--chain ${HACC_CHAINS.join("|")}]`,
+        description: "The manifest for your plan's window; with --dataset, its columns and known_at",
+      },
+      {
+        invocation: `pull --dataset <d> --chain ${HACC_CHAINS.join("|")} --days n --out <dir>`,
+        description: "Download one dataset's newest days, resuming by sha256",
+      },
+    ],
+    flags: [
+      { invocation: "--dataset <d>", description: `The dataset: ${HACC_DATASETS.join(", ")}` },
+      { invocation: `--chain <${HACC_CHAINS.join("|")}>`, description: "The chain (launch_marks is Solana only)" },
+      {
+        invocation: "--days <n>",
+        description: `pull: the newest settled days to hold, ${haccFlagRanges("data", "--days")}; your plan's window caps it`,
+      },
+      { invocation: "--out <dir>", description: "pull: the folder to write into; reruns reuse it" },
+    ],
+    examples: [
+      "candle data list",
+      "candle data list --dataset first_buyers --chain hood",
+      "candle data pull --dataset ledger --chain hood --days 2 --out ./hacc-data",
+      "candle data pull --dataset alpha --chain solana --days 30 --out ./hacc-data --json",
     ],
     env: [...ENV_API, "CANDLE_HACC_URL"],
   },

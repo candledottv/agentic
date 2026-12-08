@@ -32,6 +32,12 @@
  *   90-day alpha-mining export (`GET /v1/strategy-lab/alpha-export`, NDJSON or Parquet, with
  *   a streaming line iterator helper), and launch marks with outcomes
  *   (`GET /v1/strategy-lab/launch-marks-export`, cursor-paged NDJSON).
+ * - Datasets: settled history as one Parquet file per dataset, chain and UTC day, the manifest for
+ *   the caller's plan window (`GET /v1/datasets`) and one file, checked against its sha256
+ *   (`GET /v1/datasets/:dataset/:chain/:day`). Downloads spend no export pages.
+ * - Point-in-time wallet data: the attribute catalogue (`GET /v1/pit/attributes`), one wallet as of
+ *   a moment (`GET /v1/pit/wallets/:address`) and the first-buyer tape by launch or by trader
+ *   (`GET /v1/pit/first-buyers`).
  * - x402 overflow, opt-in only: a caller on a plan past a daily cap gets hacc's 429 `lab_quota`
  *   (`isHaccLabQuota`) and no offer unless the client is built with `pay: "x402"`, which sends
  *   `X-Hacc-Pay: x402`. A 402 offer goes to the optional `onPaymentRequired` callback, which may
@@ -123,6 +129,15 @@ export declare const HACC_NAME_MAX = 80;
 /** A point-in-time wallet read's address length, Solana or Hood. */
 export declare const HACC_PIT_ADDRESS_MIN = 20;
 export declare const HACC_PIT_ADDRESS_MAX = 80;
+/** Rows on one page of a trader's first-20 entries; a launch has at most 20 buyers. */
+export declare const HACC_FIRST_BUYERS_LIMIT_MAX = 500;
+/** The first-buyer tape's retention: a trader's entries reach back at most this many days. */
+export declare const HACC_FIRST_BUYERS_MAX_DAYS = 90;
+/** The datasets hacc publishes as settled day files. hacc may add one; any name of this shape is passed through. */
+export declare const HACC_DATASETS: readonly ["ledger", "alpha", "launch_marks", "first_buyers"];
+export type HaccDataset = (typeof HACC_DATASETS)[number];
+/** The widest plan window on day files (Max; Pro reads 30). */
+export declare const HACC_DATASET_MAX_DAYS = 90;
 export type HaccRecord = Record<string, unknown>;
 export interface X402Offer {
     status: 402;
@@ -550,6 +565,90 @@ export interface HaccPitWalletOptions {
     /** An ISO date or date-time. A moment after now reads as now. */
     at?: string;
 }
+/**
+ * The first-buyer tape as rows: exactly one of `mint` (that launch's first 20 buyers by rank) or
+ * `wallet` (that trader's first-20 entries, newest first, paged by `cursor`). `chain` defaults from
+ * the address (0x is hood); `at` reads the tape as of a past moment.
+ */
+export interface HaccFirstBuyersParams {
+    mint?: string;
+    wallet?: string;
+    chain?: HaccChain;
+    /** An ISO date or date-time. A moment after now reads as now. */
+    at?: string;
+    /** wallet only: the window's start, at most 90 days before `at` (default 30 days). */
+    since?: string;
+    /** wallet only: rows a page, 1 to 500 (default 100). */
+    limit?: number;
+    /** wallet only: the previous page's `next_cursor`, with the same wallet, chain, at and since. */
+    cursor?: string;
+}
+export interface HaccDatasetsListParams {
+    /** One dataset's entry only (`ledger`, `alpha`, `launch_marks`, `first_buyers`, or a newer one). */
+    dataset?: string;
+    chain?: HaccChain;
+}
+export interface HaccDatasetColumn {
+    name: string;
+    type: string;
+    nullable: boolean;
+    /** When the value first existed against the row's event, e.g. `emitted_at + 24h`. */
+    known_at: string;
+    /** True only for a column known at the event itself: the only kind safe as a model feature. */
+    feature: boolean;
+}
+export interface HaccDatasetFile {
+    chain: HaccChain;
+    day: string;
+    schema_version: string;
+    rows: number;
+    bytes: number;
+    sha256: string;
+    published_at: string;
+    /** The download route, relative to the hacc URL. */
+    url: string;
+}
+export interface HaccDatasetEntry {
+    dataset: string;
+    schema_version: string;
+    source: HaccRecord;
+    event_column: string;
+    chains: HaccChain[];
+    columns: HaccDatasetColumn[];
+    files: HaccDatasetFile[];
+}
+/** `GET /v1/datasets`: every settled day file in the caller's plan window. */
+export interface HaccDatasetManifest {
+    plan: string;
+    window_days: number;
+    today: string;
+    oldest_day: string;
+    newest_settled_day: string;
+    issues_per_file_per_day: number;
+    export_pages_spent: number;
+    note: string;
+    datasets: HaccDatasetEntry[];
+}
+export interface HaccDatasetDownloadParams {
+    dataset: string;
+    chain: HaccChain;
+    /** The UTC day, `YYYY-MM-DD`. */
+    day: string;
+    /** A schema version the manifest lists; default the newest one that has the day. */
+    schema_version?: string;
+    /** The manifest's sha256 for the file. A body that hashes to anything else is refused. */
+    sha256?: string;
+}
+/** One verified day file: `data` hashes to `sha256`, which matched the manifest's (or the response's) sha256. */
+export interface HaccDatasetDownload {
+    dataset: string;
+    chain: HaccChain;
+    day: string;
+    schema_version: string | null;
+    rows: number | null;
+    sha256: string;
+    data: Uint8Array;
+}
 export interface HaccClient {
     signals: {
         list(params?: HaccSignalsListParams): Promise<HaccRecord>;
@@ -600,6 +699,23 @@ export interface HaccClient {
         attributes(): Promise<HaccRecord>;
         /** One wallet's attributes and quantile slices as of `at` (default now); `chain` defaults from the address. */
         wallet(address: string, opts?: HaccPitWalletOptions): Promise<HaccRecord>;
+        /**
+         * A launch's first 20 buyers, or a trader's first-20 entries a page at a time:
+         * `{ chain, as_of, mint | wallet, since?, entries, next_cursor, tape }`. A peak shows once its
+         * launch settles (24 h), and stays null for launches live before 2026-12-08.
+         */
+        firstBuyers(params: HaccFirstBuyersParams): Promise<HaccRecord>;
+    };
+    /**
+     * Settled history as files: one Parquet file per dataset, chain and UTC day. Day D publishes at
+     * D+2 00:40 UTC or later and is never rewritten. Downloads spend no export pages; hacc issues one
+     * file to an account at most `issues_per_file_per_day` times a UTC day.
+     */
+    datasets: {
+        /** The manifest for your plan's window (Max 90 days, Pro 30), with each column's `known_at`. */
+        list(params?: HaccDatasetsListParams): Promise<HaccDatasetManifest>;
+        /** One day file, read whole and checked against its sha256; a mismatch or a cut-off body throws. */
+        download(params: HaccDatasetDownloadParams): Promise<HaccDatasetDownload>;
     };
     preflight: {
         get(chain: HaccChain, mint: string, opts?: HaccPreflightOptions): Promise<HaccRecord>;

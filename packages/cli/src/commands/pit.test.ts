@@ -90,3 +90,65 @@ describe("candle pit and candle groups mine", () => {
     }
   })
 })
+
+const ENTRY = (launchedAt: string, peak: string) =>
+  `{"mint":"${SOL}","chain":"solana","launched_at":"${launchedAt}","coverage":"full","rank":1,"wallet":"${HOOD}","bought_at":"2026-12-08T03:00:02.000Z","entry_s":2,"quote_usd":125.5,"deployer":false,"price_unit":"sol","entry_price":0.0000021,"reached_2x_at":"2026-12-08T03:04:00.000Z","reached_5x_at":null,${peak}}`
+const TAPE = `"tape":{"retention_days":90,"from":"2026-12-04T00:00:00.000Z"}`
+const LAUNCH_BODY = `{"chain":"solana","as_of":"2026-12-09T12:00:00.000Z","mint":"${SOL}","entries":[${ENTRY("2026-12-08T03:00:00.000Z", '"peak_settled":true,"peak_multiple_24h":7.25')}],"next_cursor":null,${TAPE}}`
+const TRADER_BODY = `{"chain":"solana","as_of":"2026-12-09T12:00:00.000Z","since":"2026-11-09T12:00:00.000Z","wallet":"${HOOD}","entries":[${ENTRY("2026-12-09T03:00:00.000Z", '"peak_settled":false,"peak_multiple_24h":null')},${ENTRY("2026-12-06T03:00:00.000Z", '"peak_settled":true,"peak_multiple_24h":null')}],"next_cursor":"eyJ3YWxsZXQiOiJ4In0",${TAPE}}`
+
+describe("candle pit first-buyers", () => {
+  test("--json is the route's body byte for byte, for a launch and for a trader's page", async () => {
+    const cases: Array<[string[], string, string]> = [
+      [["pit", "first-buyers", "--mint", SOL], `/v1/pit/first-buyers?mint=${SOL}`, LAUNCH_BODY],
+      [
+        ["pit", "first-buyers", "--trader", HOOD, "--chain", "solana", "--since", "2026-11-09", "--limit", "500"],
+        `/v1/pit/first-buyers?wallet=${HOOD}&chain=solana&since=2026-11-09&limit=500`,
+        TRADER_BODY,
+      ],
+      [
+        ["pit", "first-buyers", "--trader", HOOD, "--at", "2026-12-09T12:00:00Z", "--cursor", "eyJ3YWxsZXQiOiJ4In0"],
+        `/v1/pit/first-buyers?wallet=${HOOD}&as_of=2026-12-09T12%3A00%3A00Z&cursor=eyJ3YWxsZXQiOiJ4In0`,
+        TRADER_BODY,
+      ],
+    ]
+    for (const [argv, path, body] of cases) {
+      const t = setup({ "/v1/pit/first-buyers": body })
+      expect([argv, await run([...argv, "--json"], t.deps)]).toEqual([argv, 0])
+      expect([argv, t.stdout.text]).toEqual([argv, `${body}\n`])
+      expect([argv, requested(t.calls)]).toEqual([argv, [path]])
+    }
+  })
+
+  test("the human view names each buyer, the peak once settled, the next page, and why an old peak is empty", async () => {
+    const launch = setup({ "/v1/pit/first-buyers": LAUNCH_BODY })
+    expect(await run(["pit", "first-buyers", "--mint", SOL], launch.deps)).toBe(0)
+    for (const text of [SOL, HOOD, "7.25x", "2026-12-08 03:04:00Z", "full"])
+      expect([text, launch.stdout.text.includes(text)]).toEqual([text, true])
+    expect(launch.stdout.text).not.toContain("untracked")
+
+    const trader = setup({ "/v1/pit/first-buyers": TRADER_BODY })
+    expect(await run(["pit", "first-buyers", "--trader", HOOD], trader.deps)).toBe(0)
+    for (const text of ["pending", "untracked", "--cursor eyJ3YWxsZXQiOiJ4In0", "2026-12-08 01:33 UTC"])
+      expect([text, trader.stdout.text.includes(text)]).toEqual([text, true])
+  })
+
+  test("a malformed read is a usage error before any request", async () => {
+    for (const argv of [
+      ["pit", "first-buyers"],
+      ["pit", "first-buyers", "--mint", SOL, "--trader", HOOD],
+      ["pit", "first-buyers", "--mint", SOL, "--since", "2026-11-01"],
+      ["pit", "first-buyers", "--mint", SOL, "--cursor", "abc"],
+      ["pit", "first-buyers", "--trader", HOOD, "--limit", "0"],
+      ["pit", "first-buyers", "--trader", HOOD, "--limit", "501"],
+      ["pit", "first-buyers", "--trader", HOOD, "--chain", "base"],
+      ["pit", "first-buyers", "--trader", HOOD, "--at", "yesterday"],
+      ["pit", "first-buyers", "--trader", "0x1234"],
+      ["pit", "first-buyers", "--trader", HOOD, SOL],
+    ]) {
+      const t = setup({})
+      expect([argv, await run(argv, t.deps)]).toEqual([argv, 2])
+      expect([argv, t.calls.length]).toEqual([argv, 0])
+    }
+  })
+})

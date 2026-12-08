@@ -266,6 +266,94 @@ describe("MCP hacc tools: signal truth, slices, groups, regime history and launc
   })
 })
 
+describe("MCP hacc tools: the first-buyer tape and the datasets manifest", () => {
+  const SHA = "ab".repeat(32)
+  const MANIFEST = `{"plan":"pro","window_days":30,"today":"2026-12-08","oldest_day":"2026-11-08","newest_settled_day":"2026-12-06","issues_per_file_per_day":3,"export_pages_spent":0,"note":"Settled history only.","datasets":[{"dataset":"first_buyers","schema_version":"first_buyers.1","source":{"route":"GET /v1/pit/first-buyers","schemaVersion":"first_buyers"},"event_column":"bought_at","chains":["solana","hood"],"columns":[{"name":"bought_at","type":"TIMESTAMP","nullable":false,"known_at":"bought_at","feature":true}],"files":[{"chain":"hood","day":"2026-12-06","schema_version":"first_buyers.1","rows":12,"bytes":2048,"sha256":"${SHA}","published_at":"2026-12-08T00:40:00.000Z","url":"/v1/datasets/first_buyers/hood/2026-12-06?schema_version=first_buyers.1"}]}]}`
+  const TAPE = `{"chain":"solana","as_of":"2026-12-09T00:00:00.000Z","wallet":"${SOL_WALLET}","since":"2026-11-09T00:00:00.000Z","entries":[],"next_cursor":null,"tape":{"retention_days":90,"from":"2026-12-04T00:00:00.000Z"}}`
+
+  function connectTo(bodies: Record<string, string>) {
+    return connect({
+      fetch: async (url) => {
+        const path = new URL(url).pathname
+        if (!(path in bodies)) return new Response("PAR1\u0000bytes", { status: 200 })
+        return new Response(bodies[path], { status: 200, headers: { "content-type": "application/json" } })
+      },
+    })
+  }
+
+  test("first_buyers and mode datasets map to their routes and return each body unchanged", async () => {
+    const sent: string[] = []
+    const t = await connect({
+      fetch: async (url) => {
+        const u = new URL(url)
+        sent.push(`${u.pathname}${u.search}`)
+        return new Response(u.pathname === "/v1/datasets" ? MANIFEST : TAPE, { status: 200 })
+      },
+    })
+    const tape = await t.call("candle_market_intel", {
+      kind: "first_buyers",
+      wallet: HOOD_WALLET,
+      chain: "solana",
+      at: "2026-12-09",
+      since: "2026-11-09",
+      limit: 200,
+      cursor: "eyJ3IjoxfQ",
+    })
+    expect([tape.isError, tape.text]).toEqual([false, TAPE])
+    expect((await t.call("candle_market_intel", { kind: "first_buyers", mint: SOL_WALLET })).text).toBe(TAPE)
+    const listed = await t.call("candle_lab_export", { mode: "datasets", dataset: "first_buyers", chain: "hood" })
+    expect([listed.isError, listed.text]).toEqual([false, MANIFEST])
+    expect((await t.call("candle_lab_export", { mode: "datasets" })).text).toBe(MANIFEST)
+    expect(sent).toEqual([
+      `/v1/pit/first-buyers?wallet=${HOOD_WALLET}&chain=solana&as_of=2026-12-09&since=2026-11-09&limit=200&cursor=eyJ3IjoxfQ`,
+      `/v1/pit/first-buyers?mint=${SOL_WALLET}`,
+      "/v1/datasets?dataset=first_buyers&chain=hood",
+      "/v1/datasets",
+    ])
+  })
+
+  test("the datasets mode never asks for a day file and never returns a file's bytes", async () => {
+    const t = await connectTo({ "/v1/datasets": MANIFEST })
+    const results = [
+      await t.call("candle_lab_export", { mode: "datasets" }),
+      await t.call("candle_lab_export", { mode: "datasets", dataset: "ledger", chain: "solana" }),
+    ]
+    for (const r of results) {
+      expect(r.text).not.toContain("PAR1")
+      expect(Object.keys(r.body)).toContain("datasets")
+    }
+    const tools = await t.list()
+    const exportTool = tools.find((tool) => tool.name === "candle_lab_export")
+    expect(JSON.stringify(exportTool?.inputSchema)).not.toMatch(/"(day|path|out|bytes)"/)
+  })
+
+  test("a first_buyers read or a datasets listing hacc would refuse is refused before any request", async () => {
+    const t = await connect()
+    const intel: Array<[Record<string, unknown>, string]> = [
+      [{ kind: "first_buyers" }, "INVALID_ARGUMENTS"],
+      [{ kind: "first_buyers", mint: SOL_WALLET, wallet: HOOD_WALLET }, "INVALID_ARGUMENTS"],
+      [{ kind: "first_buyers", mint: SOL_WALLET, since: "2026-11-01" }, "INVALID_FIRST_BUYERS"],
+      [{ kind: "first_buyers", mint: SOL_WALLET, cursor: "abc" }, "INVALID_FIRST_BUYERS"],
+      [{ kind: "first_buyers", wallet: "0x1234" }, "INVALID_ADDRESS"],
+      [{ kind: "first_buyers", wallet: SOL_WALLET, at: "yesterday" }, "INVALID_AT"],
+      [{ kind: "regime_history", since: "2026-11-01" }, "INVALID_ARGUMENTS"],
+    ]
+    for (const [args, code] of intel)
+      expect([args, (await t.call("candle_market_intel", args)).body.code]).toEqual([args, code])
+    for (const args of [
+      { mode: "datasets", days: 30 },
+      { mode: "datasets", limit: 10 },
+      { mode: "datasets", group: "kol" },
+      { mode: "ledger", dataset: "ledger" },
+      { dataset: "alpha" },
+    ])
+      expect([args, (await t.call("candle_lab_export", args)).body.code]).toEqual([args, "INVALID_ARGUMENTS"])
+    const bad = await t.call("candle_lab_export", { mode: "datasets", dataset: "clusters" })
+    expect(bad.isError).toBe(true)
+    expect(t.calls).toHaveLength(0)
+  })
+})
+
 describe("Wave 2 PR 4 MCP hacc tools: execution and validation", () => {
   test("refuses missing key, test key and non-HTTPS CANDLE_HACC_URL before network", async () => {
     for (const badKey of ["", "cndl_test_nope"]) {

@@ -32,6 +32,12 @@
  *   90-day alpha-mining export (`GET /v1/strategy-lab/alpha-export`, NDJSON or Parquet, with
  *   a streaming line iterator helper), and launch marks with outcomes
  *   (`GET /v1/strategy-lab/launch-marks-export`, cursor-paged NDJSON).
+ * - Datasets: settled history as one Parquet file per dataset, chain and UTC day, the manifest for
+ *   the caller's plan window (`GET /v1/datasets`) and one file, checked against its sha256
+ *   (`GET /v1/datasets/:dataset/:chain/:day`). Downloads spend no export pages.
+ * - Point-in-time wallet data: the attribute catalogue (`GET /v1/pit/attributes`), one wallet as of
+ *   a moment (`GET /v1/pit/wallets/:address`) and the first-buyer tape by launch or by trader
+ *   (`GET /v1/pit/first-buyers`).
  * - x402 overflow, opt-in only: a caller on a plan past a daily cap gets hacc's 429 `lab_quota`
  *   (`isHaccLabQuota`) and no offer unless the client is built with `pay: "x402"`, which sends
  *   `X-Hacc-Pay: x402`. A 402 offer goes to the optional `onPaymentRequired` callback, which may
@@ -183,6 +189,18 @@ export const HACC_NAME_MAX = 80
 /** A point-in-time wallet read's address length, Solana or Hood. */
 export const HACC_PIT_ADDRESS_MIN = 20
 export const HACC_PIT_ADDRESS_MAX = 80
+/** Rows on one page of a trader's first-20 entries; a launch has at most 20 buyers. */
+export const HACC_FIRST_BUYERS_LIMIT_MAX = 500
+/** The first-buyer tape's retention: a trader's entries reach back at most this many days. */
+export const HACC_FIRST_BUYERS_MAX_DAYS = 90
+
+/** The datasets hacc publishes as settled day files. hacc may add one; any name of this shape is passed through. */
+export const HACC_DATASETS = ["ledger", "alpha", "launch_marks", "first_buyers"] as const
+export type HaccDataset = (typeof HACC_DATASETS)[number]
+const DATASET_NAME = /^[a-z][a-z0-9_]{0,31}$/
+/** The widest plan window on day files (Max; Pro reads 30). */
+export const HACC_DATASET_MAX_DAYS = 90
+const SHA256_HEX = /^[0-9a-f]{64}$/
 
 export type HaccRecord = Record<string, unknown>
 
@@ -646,6 +664,98 @@ export interface HaccPitWalletOptions {
   at?: string
 }
 
+/**
+ * The first-buyer tape as rows: exactly one of `mint` (that launch's first 20 buyers by rank) or
+ * `wallet` (that trader's first-20 entries, newest first, paged by `cursor`). `chain` defaults from
+ * the address (0x is hood); `at` reads the tape as of a past moment.
+ */
+export interface HaccFirstBuyersParams {
+  mint?: string
+  wallet?: string
+  chain?: HaccChain
+  /** An ISO date or date-time. A moment after now reads as now. */
+  at?: string
+  /** wallet only: the window's start, at most 90 days before `at` (default 30 days). */
+  since?: string
+  /** wallet only: rows a page, 1 to 500 (default 100). */
+  limit?: number
+  /** wallet only: the previous page's `next_cursor`, with the same wallet, chain, at and since. */
+  cursor?: string
+}
+
+export interface HaccDatasetsListParams {
+  /** One dataset's entry only (`ledger`, `alpha`, `launch_marks`, `first_buyers`, or a newer one). */
+  dataset?: string
+  chain?: HaccChain
+}
+
+export interface HaccDatasetColumn {
+  name: string
+  type: string
+  nullable: boolean
+  /** When the value first existed against the row's event, e.g. `emitted_at + 24h`. */
+  known_at: string
+  /** True only for a column known at the event itself: the only kind safe as a model feature. */
+  feature: boolean
+}
+
+export interface HaccDatasetFile {
+  chain: HaccChain
+  day: string
+  schema_version: string
+  rows: number
+  bytes: number
+  sha256: string
+  published_at: string
+  /** The download route, relative to the hacc URL. */
+  url: string
+}
+
+export interface HaccDatasetEntry {
+  dataset: string
+  schema_version: string
+  source: HaccRecord
+  event_column: string
+  chains: HaccChain[]
+  columns: HaccDatasetColumn[]
+  files: HaccDatasetFile[]
+}
+
+/** `GET /v1/datasets`: every settled day file in the caller's plan window. */
+export interface HaccDatasetManifest {
+  plan: string
+  window_days: number
+  today: string
+  oldest_day: string
+  newest_settled_day: string
+  issues_per_file_per_day: number
+  export_pages_spent: number
+  note: string
+  datasets: HaccDatasetEntry[]
+}
+
+export interface HaccDatasetDownloadParams {
+  dataset: string
+  chain: HaccChain
+  /** The UTC day, `YYYY-MM-DD`. */
+  day: string
+  /** A schema version the manifest lists; default the newest one that has the day. */
+  schema_version?: string
+  /** The manifest's sha256 for the file. A body that hashes to anything else is refused. */
+  sha256?: string
+}
+
+/** One verified day file: `data` hashes to `sha256`, which matched the manifest's (or the response's) sha256. */
+export interface HaccDatasetDownload {
+  dataset: string
+  chain: HaccChain
+  day: string
+  schema_version: string | null
+  rows: number | null
+  sha256: string
+  data: Uint8Array
+}
+
 export interface HaccClient {
   signals: {
     list(params?: HaccSignalsListParams): Promise<HaccRecord>
@@ -689,6 +799,23 @@ export interface HaccClient {
     attributes(): Promise<HaccRecord>
     /** One wallet's attributes and quantile slices as of `at` (default now); `chain` defaults from the address. */
     wallet(address: string, opts?: HaccPitWalletOptions): Promise<HaccRecord>
+    /**
+     * A launch's first 20 buyers, or a trader's first-20 entries a page at a time:
+     * `{ chain, as_of, mint | wallet, since?, entries, next_cursor, tape }`. A peak shows once its
+     * launch settles (24 h), and stays null for launches live before 2026-12-08.
+     */
+    firstBuyers(params: HaccFirstBuyersParams): Promise<HaccRecord>
+  }
+  /**
+   * Settled history as files: one Parquet file per dataset, chain and UTC day. Day D publishes at
+   * D+2 00:40 UTC or later and is never rewritten. Downloads spend no export pages; hacc issues one
+   * file to an account at most `issues_per_file_per_day` times a UTC day.
+   */
+  datasets: {
+    /** The manifest for your plan's window (Max 90 days, Pro 30), with each column's `known_at`. */
+    list(params?: HaccDatasetsListParams): Promise<HaccDatasetManifest>
+    /** One day file, read whole and checked against its sha256; a mismatch or a cut-off body throws. */
+    download(params: HaccDatasetDownloadParams): Promise<HaccDatasetDownload>
   }
   preflight: {
     get(chain: HaccChain, mint: string, opts?: HaccPreflightOptions): Promise<HaccRecord>
@@ -938,6 +1065,123 @@ function assertIsoDay(value: string | undefined, label: string): void {
     throw new HaccValidationError("INVALID_DAY", `${label} must be YYYY-MM-DD.`)
   }
 }
+
+function assertPitAddress(value: unknown, label: string): string {
+  const clean = assertNonEmptyString(value, "INVALID_ADDRESS", label)
+  if (clean.length < HACC_PIT_ADDRESS_MIN || clean.length > HACC_PIT_ADDRESS_MAX) {
+    throw new HaccValidationError(
+      "INVALID_ADDRESS",
+      `${label} must be ${HACC_PIT_ADDRESS_MIN} to ${HACC_PIT_ADDRESS_MAX} characters.`,
+    )
+  }
+  return clean
+}
+
+function assertDatasetName(value: unknown): string {
+  if (typeof value !== "string" || !DATASET_NAME.test(value)) {
+    throw new HaccValidationError(
+      "INVALID_DATASET",
+      `dataset must be a dataset name such as ${HACC_DATASETS.join(", ")}.`,
+    )
+  }
+  return value
+}
+
+function assertUtcDay(value: unknown): string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    throw new HaccValidationError("INVALID_DAY", "day must be a UTC day, YYYY-MM-DD.")
+  }
+  const ms = Date.parse(`${value}T00:00:00.000Z`)
+  if (!Number.isFinite(ms) || new Date(ms).toISOString().slice(0, 10) !== value) {
+    throw new HaccValidationError("INVALID_DAY", "day must be a UTC day, YYYY-MM-DD.")
+  }
+  return value
+}
+
+const isDatasetFile = (f: unknown): f is HaccDatasetFile =>
+  isRecord(f) &&
+  isHaccChain(f.chain) &&
+  typeof f.day === "string" &&
+  typeof f.schema_version === "string" &&
+  typeof f.sha256 === "string" &&
+  SHA256_HEX.test(f.sha256) &&
+  Number.isSafeInteger(f.rows) &&
+  Number.isSafeInteger(f.bytes) &&
+  typeof f.url === "string"
+
+/** The manifest as typed, or null when a file entry lacks what a download is checked against. */
+function asManifest(body: HaccRecord): HaccDatasetManifest | null {
+  if (!Array.isArray(body.datasets)) return null
+  for (const d of body.datasets) {
+    if (!isRecord(d) || typeof d.dataset !== "string" || !Array.isArray(d.files) || !d.files.every(isDatasetFile)) {
+      return null
+    }
+  }
+  return body as unknown as HaccDatasetManifest
+}
+
+async function sha256Hex(data: Uint8Array): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", data as Uint8Array<ArrayBuffer>))
+  return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("")
+}
+
+/** A whole body, or a throw when the connection drops or no byte arrives for `idleMs`. */
+async function readWhole(response: Response, idleMs: number, route: string): Promise<Uint8Array> {
+  if (!response.body) return new Uint8Array(await response.arrayBuffer())
+  const reader = response.body.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  try {
+    for (;;) {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const stalled = new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () =>
+            reject(
+              new HaccApiError(
+                `hacc ${route} sent nothing for ${formatSeconds(idleMs)}.`,
+                response.status,
+                "DOWNLOAD_STALLED",
+                undefined,
+                route,
+              ),
+            ),
+          idleMs,
+        )
+      })
+      let next: Awaited<ReturnType<typeof reader.read>>
+      try {
+        next = await Promise.race([reader.read(), stalled])
+      } catch (err) {
+        if (err instanceof HaccApiError) throw err
+        throw new HaccApiError(
+          `hacc ${route} was cut off after ${total} bytes${err instanceof Error && err.message ? `: ${err.message}` : ""}.`,
+          response.status,
+          "DOWNLOAD_INTERRUPTED",
+          undefined,
+          route,
+        )
+      } finally {
+        clearTimeout(timer)
+      }
+      if (next.done) break
+      chunks.push(next.value)
+      total += next.value.byteLength
+    }
+  } catch (err) {
+    await reader.cancel().catch(() => {})
+    throw err
+  }
+  const out = new Uint8Array(total)
+  let at = 0
+  for (const chunk of chunks) {
+    out.set(chunk, at)
+    at += chunk.byteLength
+  }
+  return out
+}
+
+const REDIRECTS = new Set([301, 302, 303, 307, 308])
 
 function buildSearch(entries: Record<string, string | number | boolean | readonly string[] | undefined>): string {
   const search = new URLSearchParams()
@@ -1331,6 +1575,8 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
       extraHeaders?: Record<string, string>
       timeoutMs?: number
       signal?: AbortSignal
+      /** "manual" hands a redirect back to the caller; hacc's routes never redirect otherwise. */
+      redirect?: "manual"
     },
   ): Promise<Response> {
     const url = `${root}${path}`
@@ -1352,7 +1598,7 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
       try {
         return await doFetch(url, {
           method,
-          redirect: "error",
+          redirect: opts.redirect ?? "error",
           signal: controller.signal,
           headers: {
             ...authHeaders(),
@@ -1408,6 +1654,27 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
       }
     }
     return response
+  }
+
+  /** A short-lived download URL hacc redirected to: fetched with no key, since it carries its own grant. */
+  async function fetchPresigned(url: string, accept: string, route: string): Promise<Response> {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), callMs)
+    try {
+      return await doFetch(url, { method: "GET", redirect: "error", signal: controller.signal, headers: { accept } })
+    } catch (err) {
+      throw new HaccApiError(
+        controller.signal.aborted
+          ? `The download hacc ${route} redirected to timed out after ${formatSeconds(callMs)}.`
+          : `Could not reach the download hacc ${route} redirected to${err instanceof Error && err.message ? `: ${err.message}` : "."}`,
+        0,
+        controller.signal.aborted ? "TIMEOUT" : "NETWORK_ERROR",
+        undefined,
+        route,
+      )
+    } finally {
+      clearTimeout(timer)
+    }
   }
 
   async function callJson(method: HttpMethod, path: string, body?: unknown): Promise<HaccRecord> {
@@ -1958,19 +2225,142 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
       },
 
       wallet(address, opts = {}) {
-        const clean = assertNonEmptyString(address, "INVALID_ADDRESS", "address")
-        if (clean.length < HACC_PIT_ADDRESS_MIN || clean.length > HACC_PIT_ADDRESS_MAX) {
-          throw new HaccValidationError(
-            "INVALID_ADDRESS",
-            `address must be ${HACC_PIT_ADDRESS_MIN} to ${HACC_PIT_ADDRESS_MAX} characters.`,
-          )
-        }
+        const clean = assertPitAddress(address, "address")
         if (opts.chain !== undefined) assertChain(opts.chain)
         assertMoment(opts.at, "at")
         return callJson(
           "GET",
           `/v1/pit/wallets/${encodeURIComponent(clean)}${buildSearch({ chain: opts.chain, as_of: opts.at })}`,
         )
+      },
+
+      firstBuyers(params) {
+        if ((params.mint === undefined) === (params.wallet === undefined)) {
+          throw new HaccValidationError("INVALID_FIRST_BUYERS", "first buyers take exactly one of mint or wallet.")
+        }
+        const mint = params.mint === undefined ? undefined : assertPitAddress(params.mint, "mint")
+        const wallet = params.wallet === undefined ? undefined : assertPitAddress(params.wallet, "wallet")
+        if (mint !== undefined && (params.since !== undefined || params.cursor !== undefined)) {
+          throw new HaccValidationError(
+            "INVALID_FIRST_BUYERS",
+            "since and cursor page a wallet's entries; a launch has at most 20 buyers.",
+          )
+        }
+        if (params.chain !== undefined) assertChain(params.chain)
+        assertMoment(params.at, "at")
+        assertMoment(params.since, "since")
+        assertRangeNumber(params.limit, 1, HACC_FIRST_BUYERS_LIMIT_MAX, "INVALID_LIMIT", "limit", true)
+        if (params.cursor !== undefined && (params.cursor.length < 1 || params.cursor.length > 1024)) {
+          throw new HaccValidationError("INVALID_CURSOR", "cursor must be 1 to 1024 characters.")
+        }
+        return callJson(
+          "GET",
+          `/v1/pit/first-buyers${buildSearch({
+            mint,
+            wallet,
+            chain: params.chain,
+            as_of: params.at,
+            since: params.since,
+            limit: params.limit,
+            cursor: params.cursor,
+          })}`,
+        )
+      },
+    },
+
+    datasets: {
+      async list(params = {}) {
+        const dataset = params.dataset === undefined ? undefined : assertDatasetName(params.dataset)
+        if (params.chain !== undefined) assertChain(params.chain)
+        const path = `/v1/datasets${buildSearch({ dataset, chain: params.chain })}`
+        const body = await callJson("GET", path)
+        const manifest = asManifest(body)
+        if (!manifest) {
+          throw new HaccApiError(
+            "hacc GET /v1/datasets returned a manifest without datasets and their files.",
+            200,
+            "BAD_RESPONSE",
+            body,
+            "GET /v1/datasets",
+          )
+        }
+        return manifest
+      },
+
+      async download(params) {
+        const dataset = assertDatasetName(params.dataset)
+        assertChain(params.chain)
+        const day = assertUtcDay(params.day)
+        if (params.schema_version !== undefined && !/^[\w.-]{1,64}$/.test(params.schema_version)) {
+          throw new HaccValidationError("INVALID_SCHEMA_VERSION", "schema_version must be 1 to 64 characters.")
+        }
+        const expected = params.sha256?.toLowerCase()
+        if (expected !== undefined && !SHA256_HEX.test(expected)) {
+          throw new HaccValidationError("INVALID_SHA256", "sha256 must be 64 hex characters.")
+        }
+        const path = `/v1/datasets/${dataset}/${params.chain}/${day}${buildSearch({
+          schema_version: params.schema_version,
+        })}`
+        const route = routeOf("GET", path)
+        const accept = "application/vnd.apache.parquet, application/octet-stream, application/json"
+        let response = await fetchWithX402("GET", path, { accept, timeoutMs: callMs, redirect: "manual" })
+        const headers = response.headers
+        if (REDIRECTS.has(response.status)) {
+          const location = headers.get("location")
+          const target = location ? new URL(location, `${root}${path}`) : null
+          if (target?.protocol !== "https:") {
+            throw new HaccApiError(
+              `hacc ${route} redirected to a download that is not https.`,
+              response.status,
+              "BAD_REDIRECT",
+              undefined,
+              route,
+            )
+          }
+          response = await fetchPresigned(target.toString(), accept, route)
+        }
+        if (!response.ok) {
+          const received: unknown = await response.json().catch(() => undefined)
+          const code =
+            isRecord(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`
+          const message =
+            isRecord(received) && typeof received.error === "string"
+              ? received.error
+              : `hacc ${route} failed (${response.status}).`
+          throw new HaccApiError(message, response.status, code, received, route)
+        }
+        const data = await readWhole(response, callMs, route)
+        const length = Number(response.headers.get("content-length") ?? Number.NaN)
+        if (Number.isSafeInteger(length) && length !== data.byteLength) {
+          throw new HaccApiError(
+            `hacc ${route} was cut off at ${data.byteLength} of ${length} bytes.`,
+            response.status,
+            "DOWNLOAD_INTERRUPTED",
+            undefined,
+            route,
+          )
+        }
+        const sha256 = await sha256Hex(data)
+        const want = expected ?? headers.get("x-dataset-sha256")?.toLowerCase() ?? undefined
+        if (want !== undefined && sha256 !== want) {
+          throw new HaccApiError(
+            `hacc ${route} sent a file whose sha256 is ${sha256}, not ${want}.`,
+            response.status,
+            "DATASET_SHA256_MISMATCH",
+            { expected: want, received: sha256, bytes: data.byteLength },
+            route,
+          )
+        }
+        const rows = Number(headers.get("x-dataset-rows") ?? Number.NaN)
+        return {
+          dataset,
+          chain: params.chain,
+          day,
+          schema_version: headers.get("x-dataset-schema-version") ?? params.schema_version ?? null,
+          rows: Number.isSafeInteger(rows) ? rows : null,
+          sha256,
+          data,
+        }
       },
     },
 
