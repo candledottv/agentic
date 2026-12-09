@@ -9042,7 +9042,7 @@ function generateClientLaunchId() {
 function generateClientTradeId() {
   return generateSdkId();
 }
-var SDK_VERSION = "0.6.56";
+var SDK_VERSION = "0.6.57";
 var sdkUpdateWarned = false;
 function noteLatestSdkVersion(value) {
   if (sdkUpdateWarned || !value || !/^\d+\.\d+\.\d+$/.test(value))
@@ -9105,13 +9105,29 @@ var HACC_CATALOG_PATTERNS = [
   "winner_promote"
 ];
 var HACC_RISK_SEVERITIES = ["medium", "high", "critical"];
-var HACC_STREAM_EXCLUDE_FLAGS = [
+var HACC_SIGNAL_FLAGS = [
   "serial_farm",
   "hood_payer_burst",
   "dev_dumped",
   "burst",
-  "sell_refused"
+  "sell_refused",
+  "dev_transferred_supply",
+  "sell_route_refused",
+  "farm_ring_detected",
+  "payer_burst_detected",
+  "pvp_leader_flipped",
+  "bundle_share_high",
+  "lp_draining"
 ];
+var HACC_STREAM_EXCLUDE_FLAGS = HACC_SIGNAL_FLAGS;
+var HACC_SIGNAL_CONTEXT_VALUES = ["mcap_usd", "liquidity_usd", "born_at", "age_minutes", "wallet"];
+var HACC_SIGNAL_BORN_SOURCES = ["launch", "first_seen"];
+function haccSignalFlagNotClear(row, flag) {
+  const context = row.context;
+  if (!context)
+    return true;
+  return context.flags.includes(flag) || context.unknown.includes(flag);
+}
 var HACC_SIGNAL_EVENT_KINDS = ["swap", "transfer", "deploy", "risk"];
 var HACC_SIGNAL_QUALITIES = ["curated", "all"];
 var HACC_SIGNAL_ORDERS = ["asc", "desc"];
@@ -9209,6 +9225,7 @@ var LIST_PARAMS = [
   "chain",
   "pattern",
   "group",
+  "slice",
   "asset",
   "min_score_1h",
   "exclude_flags",
@@ -9266,6 +9283,10 @@ var STREAM_FILTERS = [
   "exclude_flags",
   "event_kind",
   "quality",
+  "min_mcap_usd",
+  "max_mcap_usd",
+  "min_age_minutes",
+  "max_age_minutes",
   "after_id"
 ];
 var STREAM_CONTROLS = [
@@ -9403,6 +9424,12 @@ function assertPositiveNumber(value, code, label) {
   if (!Number.isFinite(value) || value <= 0) {
     throw new HaccValidationError(code, `${label} must be a positive finite number.`);
   }
+}
+function assertCapAndAge(params) {
+  for (const name of ["min_mcap_usd", "max_mcap_usd"])
+    assertPositiveNumber(params[name], "INVALID_MCAP", name);
+  for (const name of ["min_age_minutes", "max_age_minutes"])
+    assertRangeNumber(params[name], 0, Number.MAX_SAFE_INTEGER, "INVALID_AGE", name);
 }
 function normalizeExcludeFlags(value) {
   if (value === undefined)
@@ -10218,6 +10245,7 @@ function createHaccClient(options) {
     assertRangeNumber(opts.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
     assertRangeNumber(opts.maxEvents, 1, Number.MAX_SAFE_INTEGER, "INVALID_MAX_EVENTS", "maxEvents", true);
     assertOneOf(opts.quality, HACC_SIGNAL_QUALITIES, "INVALID_QUALITY", "quality");
+    assertCapAndAge(opts);
     if (opts.maxReconnects !== undefined && opts.maxReconnects !== Number.POSITIVE_INFINITY && !(Number.isSafeInteger(opts.maxReconnects) && opts.maxReconnects >= 0)) {
       throw new HaccValidationError("INVALID_MAX_RECONNECTS", "maxReconnects must be a whole number or Infinity.");
     }
@@ -10240,10 +10268,8 @@ function createHaccClient(options) {
         assertOneOf(params.order, HACC_SIGNAL_ORDERS, "INVALID_ORDER", "order");
         assertOneOf(params.age, HACC_SIGNAL_AGES, "INVALID_AGE", "age");
         assertOneOf(params.collapse, HACC_SIGNAL_COLLAPSES, "INVALID_COLLAPSE", "collapse");
-        for (const name of ["min_mcap_usd", "max_mcap_usd"])
-          assertPositiveNumber(params[name], "INVALID_MCAP", name);
-        for (const name of ["min_age_minutes", "max_age_minutes"])
-          assertRangeNumber(params[name], 0, Number.MAX_SAFE_INTEGER, "INVALID_AGE", name);
+        assertCapAndAge(params);
+        assertRangeNumber(params.slice, 1, Number.MAX_SAFE_INTEGER, "INVALID_SLICE", "slice", true);
         if (params.collapse !== undefined && (params.group_by !== undefined || params.after_id !== undefined)) {
           throw new HaccValidationError("INVALID_COLLAPSE", "collapse cannot be combined with group_by or after_id.");
         }
@@ -11737,8 +11763,11 @@ export {
   HACC_SIGNALS_STREAM_HOOKS,
   HACC_SIGNALS_STREAM_OPTIONS,
   HACC_SIGNAL_AGES,
+  HACC_SIGNAL_BORN_SOURCES,
   HACC_SIGNAL_COLLAPSES,
+  HACC_SIGNAL_CONTEXT_VALUES,
   HACC_SIGNAL_EVENT_KINDS,
+  HACC_SIGNAL_FLAGS,
   HACC_SIGNAL_ORDERS,
   HACC_SIGNAL_PATTERNS,
   HACC_SIGNAL_QUALITIES,
@@ -11801,6 +11830,7 @@ export {
   formatPlanBps,
   generateSignerKeypair,
   haccScaleOutProblem,
+  haccSignalFlagNotClear,
   holderExitErrorFromResponse,
   hyperliquidAccountMode,
   hyperliquidActionHash,

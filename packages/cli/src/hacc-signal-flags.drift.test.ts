@@ -34,9 +34,10 @@ const LIST_SAMPLES: Record<ListParam, [string | null, string]> = {
   chain: ["solana", "solana"],
   pattern: ["confluence", "confluence"],
   group: ["early", "early"],
+  slice: ["7", "7"],
   asset: [MINT, MINT],
   min_score_1h: ["0.5", "0.5"],
-  exclude_flags: ["serial_farm,burst", "serial_farm,burst"],
+  exclude_flags: ["serial_farm,lp_draining", "serial_farm,lp_draining"],
   event_kind: ["swap,transfer", "swap,transfer"],
   after_id: ["10", "10"],
   since: [AT, AT],
@@ -68,6 +69,10 @@ const STREAM_SAMPLES: Record<StreamFilter, [string, string]> = {
   exclude_flags: ["dev_dumped", "dev_dumped"],
   event_kind: ["deploy", "deploy"],
   quality: ["curated", "curated"],
+  min_mcap_usd: ["25000", "25000"],
+  max_mcap_usd: ["2000000", "2000000"],
+  min_age_minutes: ["0", "0"],
+  max_age_minutes: ["30", "30"],
   after_id: ["42", "42"],
 }
 

@@ -127,6 +127,17 @@ export async function dataList(args: string[], ctx: CommandContext): Promise<num
   ])
   if (dataset !== undefined) {
     for (const d of manifest.datasets) {
+      if (d.versions?.length) {
+        writeHeading(ctx.deps, "stdout", `${terminalText(d.dataset)} versions`)
+        for (const v of d.versions)
+          writeFields(ctx.deps, "stdout", [
+            ["Version", `${haccCell(v.schema_version)} (${haccCell(v.status)})`],
+            ["Published", haccCell(v.first_published_at)],
+            ...(v.superseded_at ? ([["Superseded", haccCell(v.superseded_at)]] as const) : []),
+            ...(v.removed_after ? ([["Removed after", haccCell(v.removed_after)]] as const) : []),
+            ...(v.reason ? ([["Why", haccCell(v.reason)]] as const) : []),
+          ])
+      }
       writeHeading(ctx.deps, "stdout", `${terminalText(d.dataset)} columns (event: ${haccCell(d.event_column)})`)
       writeTable(
         ctx.deps,

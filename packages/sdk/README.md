@@ -572,7 +572,7 @@ const pre = await hacc.preflight.get("solana", mint, { usd: 500 })
 
 | Group | Methods |
 | --- | --- |
-| `signals` | `list`, `catalog`, `stream` (SSE or WebSocket, `after_id` cursor resume, explicit `gap` frames, `me: true` for your own alert-rule signals) |
+| `signals` | `list` (with `collapse: "cluster"`, market-cap and age filters, `slice` for one of your own slices; rows carry `cluster_id` and `cluster_size`, and on Pro and Max `context`, typed `HaccSignalContext`), `catalog`, `stream` (SSE or WebSocket, the same market-cap and age filters, `after_id` cursor resume, explicit `gap` frames, `reconnect: true` to resume when the stream ends with no id yielded twice, `me: true` for your own alert-rule signals). `haccSignalFlagNotClear(row, flag)` reads a flag the strict way: not clear unless `context` shows it checked and false |
 | `preflight` | `get(chain, mint)`, `batch(items)` (1 to 50 items) |
 | `market` | `prices`, `tokensBatch` (up to 50 addresses), `developerTrades`, `riskReport`, `tradeFee`, `clusters` |
 | `wallet` | `leaderboardPnl`, `tokenPnl` (up to 50 wallets) |

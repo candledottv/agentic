@@ -24,6 +24,7 @@ import {
   HACC_SIGNAL_AGES,
   HACC_SIGNAL_COLLAPSES,
   HACC_SIGNAL_EVENT_KINDS,
+  HACC_SIGNAL_FLAGS,
   HACC_SIGNAL_ORDERS,
   HACC_SIGNAL_QUALITIES,
   HACC_SIGNALS_LIMIT_MAX,
@@ -58,7 +59,7 @@ import {
   isHaccTradeSignalStatus,
 } from "../hacc"
 import { haccFlag } from "../hacc-flags"
-import { writeFields, writeTable } from "../human-output"
+import { writeDataTable, writeFields } from "../human-output"
 import { type TableColumn, terminalText, writeUsageFailure } from "../render"
 import {
   createSignalRecordsClient,
@@ -227,7 +228,7 @@ export function scorecardTable(ctx: CommandContext, cells: Row[], bands: boolean
     "Confirm n": { priority: 1 },
     "Confirm lift": { signed: true, priority: 7 },
   }
-  writeTable(
+  writeDataTable(
     ctx.deps,
     "stdout",
     headers,
@@ -276,7 +277,7 @@ export function exclusionsTable(ctx: CommandContext, cells: Row[], bands: boolea
     "Scored n",
     ...EXCLUSIONS.map(([, label]) => label),
   ]
-  writeTable(
+  writeDataTable(
     ctx.deps,
     "stdout",
     headers,
@@ -294,7 +295,7 @@ function suppressedTable(ctx: CommandContext, body: Row): void {
     `\n${total} suppressed cell${total === 1 ? "" : "s"} under the row floors, listed, not scored${listed.length < total ? ` (first ${listed.length}; --limit lists more)` : ""}:\n`,
   )
   const headers = ["Pattern", "Group", "Age/Mcap", "Chain", "Horizon", "Entry", "Reason", "Discovery n", "Confirm n"]
-  writeTable(
+  writeDataTable(
     ctx.deps,
     "stdout",
     headers,
@@ -425,7 +426,7 @@ export async function signalsScorecard(args: string[], ctx: CommandContext): Pro
       ctx.deps.stdout.write("No scorecard rows for this day.\n")
       return
     }
-    writeTable(
+    writeDataTable(
       ctx.deps,
       "stdout",
       [
@@ -503,7 +504,7 @@ export async function signalsRecords(args: string[], ctx: CommandContext): Promi
     const records = Array.isArray(body.records) ? body.records.map(object) : []
     if (!records.length) ctx.deps.stdout.write("No signal records on this page.\n")
     else
-      writeTable(
+      writeDataTable(
         ctx.deps,
         "stdout",
         [
@@ -587,7 +588,7 @@ export async function signalsRecord(args: string[], ctx: CommandContext): Promis
     const conservative = object(record.net_return_conservative)
     const priced = object(record.net_return_priced)
     const baselineNet = object(baseline.net_return_conservative)
-    writeTable(
+    writeDataTable(
       ctx.deps,
       "stdout",
       ["Horizon", "Status", "Net (conservative)", "Net (priced)", "Baseline (conservative)"],
@@ -622,6 +623,7 @@ export const SIGNALS_LIST_FLAGS = {
   chain: "--chain",
   pattern: "--pattern",
   group: "--group",
+  slice: "--slice",
   asset: "--asset",
   min_score_1h: "--min-score",
   exclude_flags: "--exclude-flags",
@@ -657,6 +659,10 @@ export const SIGNALS_STREAM_FLAGS = {
   exclude_flags: "--exclude-flags",
   event_kind: "--event-kind",
   quality: "--quality",
+  min_mcap_usd: "--min-mcap",
+  max_mcap_usd: "--max-mcap",
+  min_age_minutes: "--min-age",
+  max_age_minutes: "--max-age",
   after_id: "--after-id",
   transport: "--transport",
   me: "--me",
@@ -673,7 +679,7 @@ const STREAM_BOOLEANS: readonly string[] = [SIGNALS_STREAM_FLAGS.me, SIGNALS_STR
 
 const LIST_USAGE =
   `Usage: candle signals list [--chain ${HACC_CHAINS.join("|")}] [--pattern <pattern>] ` +
-  `[--group <name>] [--asset <mint|id>] [--min-score <0-1>] [--exclude-flags ${HACC_STREAM_EXCLUDE_FLAGS.join(",")}] ` +
+  `[--group <name>] [--slice <id>] [--asset <mint|id>] [--min-score <0-1>] [--exclude-flags ${HACC_STREAM_EXCLUDE_FLAGS.join(",")}] ` +
   `[--event-kind ${HACC_SIGNAL_EVENT_KINDS.join(",")}] [--quality ${HACC_SIGNAL_QUALITIES.join("|")}] ` +
   "[--min-mcap <usd>] [--max-mcap <usd>] [--min-age <minutes>] [--max-age <minutes>] " +
   `[--age ${HACC_SIGNAL_AGES.join("|")}] [--venues <v1,v2> | --exclude-venues <v1,v2>] ` +
@@ -686,6 +692,7 @@ const STREAM_USAGE =
   `Usage: candle signals stream [--chain ${HACC_CHAINS.join("|")}] [--pattern <p1,p2>] ` +
   `[--group <name>] [--asset <mint|id>] [--min-score <0-1>] [--exclude-flags ${HACC_STREAM_EXCLUDE_FLAGS.join(",")}] ` +
   `[--event-kind ${HACC_SIGNAL_EVENT_KINDS.join(",")}] [--quality ${HACC_SIGNAL_QUALITIES.join("|")}] ` +
+  "[--min-mcap <usd>] [--max-mcap <usd>] [--min-age <minutes>] [--max-age <minutes>] " +
   "[--after-id <id>] [--me] [--max-events <n>] [--reconnect] [--max-reconnects <n>] [--transport sse|ws]"
 const RISK_USAGE =
   `Usage: candle signals risk [--chain ${HACC_CHAINS.join("|")}] [--pattern ${HACC_RISK_PATTERNS.join("|")}] ` +
@@ -745,6 +752,33 @@ function mcapCell(value: unknown): string {
   return typeof value === "number" && Number.isFinite(value) ? formatUsd(value, { compact: true }) : "-"
 }
 
+/** A row's `context` flags: the known-true ones, then `?` before each flag not known at the signal;
+ * `none` when every flag was checked and false, `-` for a caller that sees no context. */
+export function flagsCell(row: { context?: unknown }): string {
+  if (!row.context || typeof row.context !== "object") return "-"
+  const context = haccObject(row.context)
+  const names = (value: unknown) => (Array.isArray(value) ? value.map(String) : [])
+  const flags = HACC_SIGNAL_FLAGS as readonly string[]
+  const cells = [
+    ...names(context.flags),
+    ...names(context.unknown)
+      .filter((name) => flags.includes(name))
+      .map((name) => `?${name}`),
+  ]
+  return cells.length ? cells.join(",") : "none"
+}
+
+/** The stream line's context fields, empty for a caller that sees none. */
+function contextFields(row: { context?: unknown }): string {
+  if (!row.context || typeof row.context !== "object") return ""
+  const context = haccObject(row.context)
+  const age = typeof context.age_minutes === "number" ? `${Math.round(context.age_minutes)}m` : "-"
+  return (
+    ` mcap=${mcapCell(context.mcap_usd)} age=${age} born=${haccCell(context.born_source)} ` +
+    `flags=${flagsCell(row)} rank=${haccCell(haccObject(context.wallet).rank)}`
+  )
+}
+
 export async function signalsList(args: string[], ctx: CommandContext): Promise<number> {
   const parsed = parseArgs(args, {
     valueFlags: Object.values(SIGNALS_LIST_FLAGS).filter((f) => !LIST_BOOLEANS.includes(f)),
@@ -770,6 +804,7 @@ export async function signalsList(args: string[], ctx: CommandContext): Promise<
   const maxMcap = haccFlag("signals list --max-mcap", v[F.max_mcap_usd])
   const minAge = haccFlag("signals list --min-age", v[F.min_age_minutes])
   const maxAge = haccFlag("signals list --max-age", v[F.max_age_minutes])
+  const slice = haccFlag("signals list --slice", v[F.slice])
   const rankBy = v[F.rank_by]
   const groupBy = v[F.group_by] ?? (rankBy !== undefined ? "token" : undefined)
   if (
@@ -777,7 +812,7 @@ export async function signalsList(args: string[], ctx: CommandContext): Promise<
     (chain !== undefined && !isHaccChain(chain)) ||
     (pattern !== undefined && !isHaccSignalPattern(pattern)) ||
     [minScore, excludeFlags, eventKinds, quality, order, age, collapse, venues, excludeVenues].includes(null) ||
-    [limit, offset, minMcap, maxMcap, minAge, maxAge].includes(null) ||
+    [limit, offset, minMcap, maxMcap, minAge, maxAge, slice].includes(null) ||
     (venues !== undefined && excludeVenues !== undefined) ||
     (collapse !== undefined && (groupBy !== undefined || v[F.after_id] !== undefined)) ||
     (groupBy !== undefined && groupBy !== "token") ||
@@ -792,6 +827,7 @@ export async function signalsList(args: string[], ctx: CommandContext): Promise<
       ...(chain !== undefined ? { chain } : {}),
       ...(pattern !== undefined ? { pattern } : {}),
       ...(v[F.group] ? { group: v[F.group] } : {}),
+      ...(slice != null ? { slice } : {}),
       ...(v[F.asset] ? { asset: v[F.asset] } : {}),
       ...(minScore != null ? { min_score_1h: minScore } : {}),
       ...(excludeFlags ? { exclude_flags: excludeFlags } : {}),
@@ -822,7 +858,7 @@ export async function signalsList(args: string[], ctx: CommandContext): Promise<
       const tokens = Array.isArray(body.tokens) ? body.tokens.map(haccObject) : []
       if (tokens.length === 0) ctx.deps.stdout.write("No tokens matched.\n")
       else
-        writeTable(
+        writeDataTable(
           ctx.deps,
           "stdout",
           ["Rank", "Chain", "Symbol", "Address", "Signals", "Wallets", "Effective", "Patterns", "Last signal"],
@@ -858,10 +894,10 @@ export async function signalsList(args: string[], ctx: CommandContext): Promise<
       if (signals.length === 0) {
         ctx.deps.stdout.write("No signals matched.\n")
       } else {
-        writeTable(
+        writeDataTable(
           ctx.deps,
           "stdout",
-          ["Id", "Chain", "Pattern", "Symbol", "Asset", "Mcap", "Cluster", "Score 1h", "Emitted"],
+          ["Id", "Chain", "Pattern", "Symbol", "Asset", "Mcap", "Cluster", "Flags", "Score 1h", "Emitted"],
           signals.map((s) => [
             haccCell(s.id),
             haccCell(s.chain ?? s.asset_chain),
@@ -870,10 +906,22 @@ export async function signalsList(args: string[], ctx: CommandContext): Promise<
             haccCell(s.asset_address ?? s.mint ?? s.asset_id),
             mcapCell(s.mcap_at_signal_usd),
             clusterCell(s),
+            flagsCell(s),
             haccCell(s.score_1h),
             haccCell(s.created_at ?? s.emitted_at),
           ]),
-          [{ id: true }, { priority: 1 }, {}, {}, { id: true }, { priority: 2 }, { priority: 3 }, {}, {}],
+          [
+            { id: true },
+            { priority: 1 },
+            {},
+            {},
+            { id: true },
+            { priority: 2 },
+            { priority: 3 },
+            { priority: 0 },
+            {},
+            {},
+          ],
         )
       }
     }
@@ -923,7 +971,7 @@ export async function signalsRisk(args: string[], ctx: CommandContext): Promise<
       if (signals.length === 0) {
         ctx.deps.stdout.write("No risk signals matched.\n")
       } else {
-        writeTable(
+        writeDataTable(
           ctx.deps,
           "stdout",
           ["Id", "Chain", "Pattern", "Severity", "Symbol", "Asset", "Emitted"],
@@ -1014,7 +1062,7 @@ export async function signalsScores(args: string[], ctx: CommandContext): Promis
       if (scores.length === 0) {
         ctx.deps.stdout.write("No signal scores matched.\n")
       } else {
-        writeTable(
+        writeDataTable(
           ctx.deps,
           "stdout",
           ["Signal", "Chain", "Pattern", "Symbol", "Score 1h", "Quintile", "Percentile"],
@@ -1075,7 +1123,7 @@ export async function signalsTradeCalls(args: string[], ctx: CommandContext): Pr
       if (calls.length === 0) {
         ctx.deps.stdout.write("No trade calls matched.\n")
       } else {
-        writeTable(
+        writeDataTable(
           ctx.deps,
           "stdout",
           ["Id", "Chain", "Side", "Status", "Symbol", "Confidence", "Source", "Created"],
@@ -1123,7 +1171,7 @@ export async function signalsCatalog(args: string[], ctx: CommandContext): Promi
       if (entries.length === 0) {
         ctx.deps.stdout.write("No catalog entries returned.\n")
       } else {
-        writeTable(
+        writeDataTable(
           ctx.deps,
           "stdout",
           ["Pattern", "Kind", "Status", "Why", "Coverage", "Definition"],
@@ -1161,12 +1209,17 @@ export async function signalsStream(args: string[], ctx: CommandContext): Promis
   const quality = oneOf(v[F.quality], isHaccSignalQuality)
   const maxEvents = haccFlag("signals stream --max-events", v[F.maxEvents])
   const maxReconnects = haccFlag("signals stream --max-reconnects", v[F.maxReconnects])
+  const minMcap = haccFlag("signals stream --min-mcap", v[F.min_mcap_usd])
+  const maxMcap = haccFlag("signals stream --max-mcap", v[F.max_mcap_usd])
+  const minAge = haccFlag("signals stream --min-age", v[F.min_age_minutes])
+  const maxAge = haccFlag("signals stream --max-age", v[F.max_age_minutes])
   const reconnect = parsed.booleans.has(F.reconnect) || maxReconnects !== undefined
   const transport = v[F.transport]
   if (
     parsed.positionals.length > 0 ||
     (chain !== undefined && !isHaccChain(chain)) ||
     [patterns, minScore, excludeFlags, eventKinds, quality, maxEvents, maxReconnects].includes(null) ||
+    [minMcap, maxMcap, minAge, maxAge].includes(null) ||
     (transport !== undefined && transport !== "sse" && transport !== "ws")
   )
     return streamUsage(ctx, STREAM_USAGE)
@@ -1185,6 +1238,10 @@ export async function signalsStream(args: string[], ctx: CommandContext): Promis
       ...(excludeFlags ? { exclude_flags: excludeFlags } : {}),
       ...(eventKinds ? { event_kind: eventKinds } : {}),
       ...(quality ? { quality } : {}),
+      ...(minMcap != null ? { min_mcap_usd: minMcap } : {}),
+      ...(maxMcap != null ? { max_mcap_usd: maxMcap } : {}),
+      ...(minAge != null ? { min_age_minutes: minAge } : {}),
+      ...(maxAge != null ? { max_age_minutes: maxAge } : {}),
       ...(v[F.after_id] ? { after_id: v[F.after_id] } : {}),
       ...(maxEvents != null ? { maxEvents } : {}),
       ...(reconnect
@@ -1220,7 +1277,8 @@ export function writeStreamEvent(ctx: CommandContext, event: HaccSignalStreamEve
     ctx.deps.stdout.write(
       `[signal] id=${haccCell(event.id ?? s.id)} chain=${haccCell(s.chain ?? s.asset_chain)} pattern=${haccCell(s.pattern)} ` +
         `symbol=${haccCell(s.symbol ?? s.asset_symbol)} asset=${haccCell(s.asset_address ?? s.mint ?? s.asset_id)} ` +
-        `cluster=${haccCell(s.cluster_id)} cluster_size=${haccCell(s.cluster_size)} score_1h=${haccCell(s.score_1h)}\n`,
+        `cluster=${haccCell(s.cluster_id)} cluster_size=${haccCell(s.cluster_size)} score_1h=${haccCell(s.score_1h)}` +
+        `${contextFields(s)}\n`,
     )
   } else if (event.type === "score") {
     ctx.deps.stdout.write(
@@ -1272,7 +1330,7 @@ export async function signalsHealth(args: string[], ctx: CommandContext): Promis
   )
   if (failures.length) {
     ctx.deps.stdout.write("\n")
-    writeTable(
+    writeDataTable(
       ctx.deps,
       "stdout",
       ["Invariant", "Scope", "Value", "Limit"],
@@ -1283,7 +1341,7 @@ export async function signalsHealth(args: string[], ctx: CommandContext): Promis
   const patterns = Array.isArray(body.patterns) ? body.patterns.map(object) : []
   if (patterns.length) {
     ctx.deps.stdout.write("\n")
-    writeTable(
+    writeDataTable(
       ctx.deps,
       "stdout",
       ["Pattern", "Chain", "Kind", "Rows 24h", "Mints", "Rows/mint", "Tradeable", "Scored", "Newest s"],

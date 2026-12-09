@@ -80,8 +80,54 @@ export declare const HACC_CATALOG_PATTERNS: readonly ["confluence", "deployer", 
 export type HaccCatalogPattern = (typeof HACC_CATALOG_PATTERNS)[number];
 export declare const HACC_RISK_SEVERITIES: readonly ["medium", "high", "critical"];
 export type HaccRiskSeverity = (typeof HACC_RISK_SEVERITIES)[number];
-export declare const HACC_STREAM_EXCLUDE_FLAGS: readonly ["serial_farm", "hood_payer_burst", "dev_dumped", "burst", "sell_refused"];
-export type HaccStreamExcludeFlag = (typeof HACC_STREAM_EXCLUDE_FLAGS)[number];
+/**
+ * Every flag a signal's `context.flags` and `context.unknown` can name, and every name `exclude_flags`
+ * takes on the list and the stream: the five standing flags, then the risk patterns. Per-flag rules
+ * are in hacc's generated reference (Signal flags).
+ */
+export declare const HACC_SIGNAL_FLAGS: readonly ["serial_farm", "hood_payer_burst", "dev_dumped", "burst", "sell_refused", "dev_transferred_supply", "sell_route_refused", "farm_ring_detected", "payer_burst_detected", "pvp_leader_flipped", "bundle_share_high", "lp_draining"];
+export type HaccSignalFlag = (typeof HACC_SIGNAL_FLAGS)[number];
+/** The names `exclude_flags` accepts: every signal flag. */
+export declare const HACC_STREAM_EXCLUDE_FLAGS: typeof HACC_SIGNAL_FLAGS;
+export type HaccStreamExcludeFlag = HaccSignalFlag;
+/** The values `context.unknown` can name besides a flag. */
+export declare const HACC_SIGNAL_CONTEXT_VALUES: readonly ["mcap_usd", "liquidity_usd", "born_at", "age_minutes", "wallet"];
+export type HaccSignalContextUnknown = (typeof HACC_SIGNAL_CONTEXT_VALUES)[number] | HaccSignalFlag;
+export declare const HACC_SIGNAL_BORN_SOURCES: readonly ["launch", "first_seen"];
+export type HaccSignalBornSource = (typeof HACC_SIGNAL_BORN_SOURCES)[number];
+/**
+ * What a signal's token and wallet carried when it fired, from facts dated and stored by then, so a
+ * signal read live, replayed or later carries the same context. A value not known at the signal is
+ * null and named in `unknown`: unknown is not known, never safe.
+ */
+export interface HaccSignalContext {
+    /** The latest tick in the 5 minutes up to the signal that was stored by then. */
+    mcap_usd: number | null;
+    liquidity_usd: number | null;
+    born_at: string | null;
+    /** `launch` when the launch was on hacc's tape by the signal, else `first_seen`: never read `first_seen` as a launch. */
+    born_source: HaccSignalBornSource | null;
+    /** Minutes from `born_at` to the signal. */
+    age_minutes: number | null;
+    /** Flags known true at the signal. A flag absent here was known false, or is in `unknown`. */
+    flags: HaccSignalFlag[];
+    /** Values and flags that could not be known at the signal. */
+    unknown: HaccSignalContextUnknown[];
+    /** The wallet's runner standing on the latest score day current at the signal; all null when unknown. */
+    wallet: {
+        rank: number | null;
+        eligible: boolean | null;
+        early_wins: number | null;
+    };
+}
+/**
+ * The strict reading of a flag: true unless the context shows it was checked and false. A row is
+ * kept by the strict recipe only when this is false for every flag it cares about. A row with no
+ * `context` (a caller that does not see enrichment) is never shown clear.
+ */
+export declare function haccSignalFlagNotClear(row: {
+    context?: HaccSignalContext | null;
+}, flag: HaccSignalFlag): boolean;
 export declare const HACC_SIGNAL_EVENT_KINDS: readonly ["swap", "transfer", "deploy", "risk"];
 export type HaccSignalEventKind = (typeof HACC_SIGNAL_EVENT_KINDS)[number];
 export declare const HACC_SIGNAL_QUALITIES: readonly ["curated", "all"];
@@ -251,7 +297,10 @@ export interface HaccClientOptions {
 export interface HaccSignalsListParams {
     chain?: HaccChain;
     pattern?: HaccSignalPattern;
+    /** A wallet group the caller's tier can see; for a Candle principal, one of its own user groups. */
     group?: string;
+    /** One of the caller's own wallet slices (`POST /v1/slices`); without `since`, the last 24 hours. */
+    slice?: number;
     asset?: string;
     min_score_1h?: number;
     exclude_flags?: HaccStreamExcludeFlag | readonly HaccStreamExcludeFlag[];
@@ -278,7 +327,7 @@ export interface HaccSignalsListParams {
     collapse?: HaccSignalCollapse;
 }
 type Exhaustive<T, A extends readonly (keyof T)[]> = Exclude<keyof T, A[number]> extends never ? A : never;
-declare const LIST_PARAMS: readonly ["chain", "pattern", "group", "asset", "min_score_1h", "exclude_flags", "event_kind", "after_id", "since", "until", "after", "order", "group_by", "rank_by", "quality", "limit", "offset", "min_mcap_usd", "max_mcap_usd", "min_age_minutes", "max_age_minutes", "age", "venues", "exclude_venues", "with_scores", "collapse"];
+declare const LIST_PARAMS: readonly ["chain", "pattern", "group", "slice", "asset", "min_score_1h", "exclude_flags", "event_kind", "after_id", "since", "until", "after", "order", "group_by", "rank_by", "quality", "limit", "offset", "min_mcap_usd", "max_mcap_usd", "min_age_minutes", "max_age_minutes", "age", "venues", "exclude_venues", "with_scores", "collapse"];
 /** Every query parameter `signals.list` sends, one per option; the type fails to compile on a missing one. */
 export declare const HACC_SIGNALS_LIST_PARAMS: Exhaustive<HaccSignalsListParams, typeof LIST_PARAMS>;
 /** One signal as the list and the stream serve it. Fields hacc adds later pass through. */
@@ -301,6 +350,11 @@ export interface HaccSignalRow extends HaccRecord {
     /** Market cap when the signal fired; list rows only, null when no price preceded it. */
     mcap_at_signal_usd?: number | null;
     score_1h?: number | null;
+    score_24h?: number | null;
+    /** Stream frames for callers that see scores: the flags known true at the signal, as `context.flags`. */
+    flags?: HaccSignalFlag[];
+    /** Present only for callers that see enrichment (Pro, Max). */
+    context?: HaccSignalContext;
 }
 /** `GET /v1/signals`: `signals` rows, or `tokens` with `group_by: "token"`. */
 export interface HaccSignalsListResponse extends HaccRecord {
@@ -515,6 +569,14 @@ export interface HaccSignalsStreamOptions {
     exclude_flags?: HaccStreamExcludeFlag | readonly HaccStreamExcludeFlag[];
     event_kind?: HaccSignalEventKind | readonly HaccSignalEventKind[] | string | readonly string[];
     quality?: HaccSignalQuality;
+    /** Market cap at or above, by `context.mcap_usd`; drops every signal whose cap was not known yet. */
+    min_mcap_usd?: number;
+    /** Market cap strictly below, by `context.mcap_usd`; drops every signal whose cap was not known yet. */
+    max_mcap_usd?: number;
+    /** Token age at least, by `context.age_minutes`. */
+    min_age_minutes?: number;
+    /** Token age at most, by `context.age_minutes`. */
+    max_age_minutes?: number;
     /** Resume cursor; sent as `after_id` query param (and `Last-Event-ID` header on SSE). */
     after_id?: string | number;
     /** Stop cleanly after yielding this many events. */
@@ -550,10 +612,10 @@ export interface HaccStreamReconnect {
     delay_ms: number;
     error?: Error;
 }
-declare const STREAM_FILTERS: readonly ["chain", "pattern", "group", "asset", "min_score_1h", "exclude_flags", "event_kind", "quality", "after_id"];
+declare const STREAM_FILTERS: readonly ["chain", "pattern", "group", "asset", "min_score_1h", "exclude_flags", "event_kind", "quality", "min_mcap_usd", "max_mcap_usd", "min_age_minutes", "max_age_minutes", "after_id"];
 declare const STREAM_CONTROLS: readonly ["transport", "me", "maxEvents", "reconnect", "maxReconnects"];
 declare const STREAM_HOOKS: readonly ["signal", "onGap", "onReconnect", "webSocket"];
-declare const STREAM_OPTIONS: readonly ["chain", "pattern", "group", "asset", "min_score_1h", "exclude_flags", "event_kind", "quality", "after_id", "transport", "me", "maxEvents", "reconnect", "maxReconnects", "signal", "onGap", "onReconnect", "webSocket"];
+declare const STREAM_OPTIONS: readonly ["chain", "pattern", "group", "asset", "min_score_1h", "exclude_flags", "event_kind", "quality", "min_mcap_usd", "max_mcap_usd", "min_age_minutes", "max_age_minutes", "after_id", "transport", "me", "maxEvents", "reconnect", "maxReconnects", "signal", "onGap", "onReconnect", "webSocket"];
 /** The stream's server-side filters: every one is a query parameter on both transports. */
 export declare const HACC_SIGNALS_STREAM_FILTERS: typeof STREAM_FILTERS;
 /** Options that shape the connection rather than filter it. */
@@ -835,12 +897,25 @@ export interface HaccDatasetFile {
     /** The download route, relative to the hacc URL. */
     url: string;
 }
+/** One schema version of a dataset: the current one, or a superseded one with why and when its files leave. */
+export interface HaccDatasetVersion {
+    schema_version: string;
+    status: "current" | "superseded" | (string & {});
+    first_published_at: string;
+    superseded_at: string | null;
+    removed_after: string | null;
+    /** One line: what the next version changed. Null on the current one. */
+    reason: string | null;
+}
 export interface HaccDatasetEntry {
     dataset: string;
+    /** The current version, whose columns `columns` lists. */
     schema_version: string;
     source: HaccRecord;
     event_column: string;
     chains: HaccChain[];
+    /** The current version first, then each superseded one. */
+    versions?: HaccDatasetVersion[];
     columns: HaccDatasetColumn[];
     files: HaccDatasetFile[];
 }

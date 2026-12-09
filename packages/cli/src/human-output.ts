@@ -37,6 +37,21 @@ export function writeTable(
   deps[stream].write(`${renderHumanTable(headers, rows, style, columns)}\n`)
 }
 
+/** A table agents read through a pipe: with no terminal width (stdout piped or redirected) it has no
+ * width limit, so no column drops and no cell is cut; on a terminal it fits exactly as `writeTable`. */
+export function writeDataTable(
+  deps: Deps,
+  stream: "stdout" | "stderr",
+  headers: string[],
+  rows: string[][],
+  columns: readonly (TableColumn | undefined)[],
+): void {
+  const style = terminalStyle(deps, stream)
+  const width = deps.columns?.[stream]
+  const fit = width !== undefined && Number.isFinite(width) ? style : { ...style, width: Number.POSITIVE_INFINITY }
+  deps[stream].write(`${renderHumanTable(headers, rows, fit, columns)}\n`)
+}
+
 export function writeHeading(deps: Deps, stream: "stdout" | "stderr", text: string): void {
   deps[stream].write(`\n${heading(text, terminalStyle(deps, stream))}\n\n`)
 }

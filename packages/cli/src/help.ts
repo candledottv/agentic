@@ -36,6 +36,7 @@ import {
   HACC_SCALE_OUT_MAX_STEPS,
   HACC_SIGNAL_AGES,
   HACC_SIGNAL_EVENT_KINDS,
+  HACC_SIGNAL_FLAGS,
   HACC_SIGNAL_QUALITIES,
   HACC_SLICE_COVERAGE_MAX_DAYS,
   HACC_SLICE_WALLET_CAP,
@@ -1449,7 +1450,14 @@ export const HELP: Record<string, Topic> = {
         description: "Chain filter for list, risk, scores, trade-calls or stream",
       },
       { invocation: "--pattern <pattern>", description: "Signal pattern filter (comma-separated allowed on stream)" },
-      { invocation: "--group <name>", description: "Wallet group filter for list or stream" },
+      {
+        invocation: "--group <name>",
+        description: "Wallet group filter for list or stream; for a Candle account, one of its own user groups too",
+      },
+      {
+        invocation: "--slice <id>",
+        description: `list: signals from one of your own wallet slices (slices list), the last 24 hours unless --since, ${haccFlagRanges("signals", "--slice")}`,
+      },
       { invocation: "--asset <mint|id>", description: "Asset mint or id filter for list, risk, trade-calls or stream" },
       {
         invocation: "--min-score <n>",
@@ -1457,8 +1465,7 @@ export const HELP: Record<string, Topic> = {
       },
       {
         invocation: "--exclude-flags <f1,f2>",
-        description:
-          "Exclude flags on list, risk or stream: serial_farm, hood_payer_burst, dev_dumped, burst, sell_refused",
+        description: `list, risk or stream: drop a signal when a named flag was known true at it (${HACC_SIGNAL_FLAGS.join(", ")}). A flag not known then keeps the signal; read context.unknown`,
       },
       {
         invocation: `--event-kind <${HACC_SIGNAL_EVENT_KINDS.join(",")}>`,
@@ -1470,19 +1477,19 @@ export const HELP: Record<string, Topic> = {
       },
       {
         invocation: "--min-mcap <usd>",
-        description: `list: market cap at the signal at least this, ${haccFlagRanges("signals", "--min-mcap")}`,
+        description: `list or stream: market cap at the signal at least this; drops every signal whose cap was not known yet, ${haccFlagRanges("signals", "--min-mcap")}`,
       },
       {
         invocation: "--max-mcap <usd>",
-        description: `list: market cap at the signal at most this, ${haccFlagRanges("signals", "--max-mcap")}`,
+        description: `list or stream: market cap at the signal below this; drops every signal whose cap was not known yet, ${haccFlagRanges("signals", "--max-mcap")}`,
       },
       {
         invocation: "--min-age <minutes>",
-        description: `list: token age at the signal at least this, ${haccFlagRanges("signals", "--min-age")}`,
+        description: `list or stream: token age at the signal at least this, ${haccFlagRanges("signals", "--min-age")}`,
       },
       {
         invocation: "--max-age <minutes>",
-        description: `list: token age at the signal at most this, ${haccFlagRanges("signals", "--max-age")}`,
+        description: `list or stream: token age at the signal at most this, ${haccFlagRanges("signals", "--max-age")}`,
       },
       { invocation: `--age <${HACC_SIGNAL_AGES.join("|")}>`, description: "list: token age band at the signal" },
       { invocation: "--venues <v1,v2>", description: "list: only tokens launched on these venues" },
@@ -1541,6 +1548,8 @@ export const HELP: Record<string, Topic> = {
       "candle signals catalog --pattern confluence",
       "candle signals stream --chain solana --pattern confluence --exclude-flags serial_farm --max-events 10 --json",
       "candle signals stream --reconnect --quality curated --json",
+      "candle signals stream --max-age 30 --exclude-flags dev_dumped,sell_refused --json",
+      "candle signals list --slice 7 --limit 20",
     ],
     env: [...ENV_API, "CANDLE_HACC_URL"],
   },

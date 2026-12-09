@@ -119,14 +119,69 @@ export type HaccCatalogPattern = (typeof HACC_CATALOG_PATTERNS)[number]
 export const HACC_RISK_SEVERITIES = ["medium", "high", "critical"] as const
 export type HaccRiskSeverity = (typeof HACC_RISK_SEVERITIES)[number]
 
-export const HACC_STREAM_EXCLUDE_FLAGS = [
+/**
+ * Every flag a signal's `context.flags` and `context.unknown` can name, and every name `exclude_flags`
+ * takes on the list and the stream: the five standing flags, then the risk patterns. Per-flag rules
+ * are in hacc's generated reference (Signal flags).
+ */
+export const HACC_SIGNAL_FLAGS = [
   "serial_farm",
   "hood_payer_burst",
   "dev_dumped",
   "burst",
   "sell_refused",
+  "dev_transferred_supply",
+  "sell_route_refused",
+  "farm_ring_detected",
+  "payer_burst_detected",
+  "pvp_leader_flipped",
+  "bundle_share_high",
+  "lp_draining",
 ] as const
-export type HaccStreamExcludeFlag = (typeof HACC_STREAM_EXCLUDE_FLAGS)[number]
+export type HaccSignalFlag = (typeof HACC_SIGNAL_FLAGS)[number]
+/** The names `exclude_flags` accepts: every signal flag. */
+export const HACC_STREAM_EXCLUDE_FLAGS: typeof HACC_SIGNAL_FLAGS = HACC_SIGNAL_FLAGS
+export type HaccStreamExcludeFlag = HaccSignalFlag
+
+/** The values `context.unknown` can name besides a flag. */
+export const HACC_SIGNAL_CONTEXT_VALUES = ["mcap_usd", "liquidity_usd", "born_at", "age_minutes", "wallet"] as const
+export type HaccSignalContextUnknown = (typeof HACC_SIGNAL_CONTEXT_VALUES)[number] | HaccSignalFlag
+
+export const HACC_SIGNAL_BORN_SOURCES = ["launch", "first_seen"] as const
+export type HaccSignalBornSource = (typeof HACC_SIGNAL_BORN_SOURCES)[number]
+
+/**
+ * What a signal's token and wallet carried when it fired, from facts dated and stored by then, so a
+ * signal read live, replayed or later carries the same context. A value not known at the signal is
+ * null and named in `unknown`: unknown is not known, never safe.
+ */
+export interface HaccSignalContext {
+  /** The latest tick in the 5 minutes up to the signal that was stored by then. */
+  mcap_usd: number | null
+  liquidity_usd: number | null
+  born_at: string | null
+  /** `launch` when the launch was on hacc's tape by the signal, else `first_seen`: never read `first_seen` as a launch. */
+  born_source: HaccSignalBornSource | null
+  /** Minutes from `born_at` to the signal. */
+  age_minutes: number | null
+  /** Flags known true at the signal. A flag absent here was known false, or is in `unknown`. */
+  flags: HaccSignalFlag[]
+  /** Values and flags that could not be known at the signal. */
+  unknown: HaccSignalContextUnknown[]
+  /** The wallet's runner standing on the latest score day current at the signal; all null when unknown. */
+  wallet: { rank: number | null; eligible: boolean | null; early_wins: number | null }
+}
+
+/**
+ * The strict reading of a flag: true unless the context shows it was checked and false. A row is
+ * kept by the strict recipe only when this is false for every flag it cares about. A row with no
+ * `context` (a caller that does not see enrichment) is never shown clear.
+ */
+export function haccSignalFlagNotClear(row: { context?: HaccSignalContext | null }, flag: HaccSignalFlag): boolean {
+  const context = row.context
+  if (!context) return true
+  return context.flags.includes(flag) || context.unknown.includes(flag)
+}
 
 export const HACC_SIGNAL_EVENT_KINDS = ["swap", "transfer", "deploy", "risk"] as const
 export type HaccSignalEventKind = (typeof HACC_SIGNAL_EVENT_KINDS)[number]
@@ -355,7 +410,10 @@ export interface HaccClientOptions {
 export interface HaccSignalsListParams {
   chain?: HaccChain
   pattern?: HaccSignalPattern
+  /** A wallet group the caller's tier can see; for a Candle principal, one of its own user groups. */
   group?: string
+  /** One of the caller's own wallet slices (`POST /v1/slices`); without `since`, the last 24 hours. */
+  slice?: number
   asset?: string
   min_score_1h?: number
   exclude_flags?: HaccStreamExcludeFlag | readonly HaccStreamExcludeFlag[]
@@ -388,6 +446,7 @@ const LIST_PARAMS = [
   "chain",
   "pattern",
   "group",
+  "slice",
   "asset",
   "min_score_1h",
   "exclude_flags",
@@ -435,6 +494,11 @@ export interface HaccSignalRow extends HaccRecord {
   /** Market cap when the signal fired; list rows only, null when no price preceded it. */
   mcap_at_signal_usd?: number | null
   score_1h?: number | null
+  score_24h?: number | null
+  /** Stream frames for callers that see scores: the flags known true at the signal, as `context.flags`. */
+  flags?: HaccSignalFlag[]
+  /** Present only for callers that see enrichment (Pro, Max). */
+  context?: HaccSignalContext
 }
 
 /** `GET /v1/signals`: `signals` rows, or `tokens` with `group_by: "token"`. */
@@ -660,6 +724,14 @@ export interface HaccSignalsStreamOptions {
   exclude_flags?: HaccStreamExcludeFlag | readonly HaccStreamExcludeFlag[]
   event_kind?: HaccSignalEventKind | readonly HaccSignalEventKind[] | string | readonly string[]
   quality?: HaccSignalQuality
+  /** Market cap at or above, by `context.mcap_usd`; drops every signal whose cap was not known yet. */
+  min_mcap_usd?: number
+  /** Market cap strictly below, by `context.mcap_usd`; drops every signal whose cap was not known yet. */
+  max_mcap_usd?: number
+  /** Token age at least, by `context.age_minutes`. */
+  min_age_minutes?: number
+  /** Token age at most, by `context.age_minutes`. */
+  max_age_minutes?: number
   /** Resume cursor; sent as `after_id` query param (and `Last-Event-ID` header on SSE). */
   after_id?: string | number
   /** Stop cleanly after yielding this many events. */
@@ -704,6 +776,10 @@ const STREAM_FILTERS = [
   "exclude_flags",
   "event_kind",
   "quality",
+  "min_mcap_usd",
+  "max_mcap_usd",
+  "min_age_minutes",
+  "max_age_minutes",
   "after_id",
 ] as const satisfies readonly (keyof HaccSignalsStreamOptions)[]
 const STREAM_CONTROLS = [
@@ -1027,12 +1103,26 @@ export interface HaccDatasetFile {
   url: string
 }
 
+/** One schema version of a dataset: the current one, or a superseded one with why and when its files leave. */
+export interface HaccDatasetVersion {
+  schema_version: string
+  status: "current" | "superseded" | (string & {})
+  first_published_at: string
+  superseded_at: string | null
+  removed_after: string | null
+  /** One line: what the next version changed. Null on the current one. */
+  reason: string | null
+}
+
 export interface HaccDatasetEntry {
   dataset: string
+  /** The current version, whose columns `columns` lists. */
   schema_version: string
   source: HaccRecord
   event_column: string
   chains: HaccChain[]
+  /** The current version first, then each superseded one. */
+  versions?: HaccDatasetVersion[]
   columns: HaccDatasetColumn[]
   files: HaccDatasetFile[]
 }
@@ -1351,6 +1441,17 @@ function assertPositiveNumber(value: number | undefined, code: string, label: st
   if (!Number.isFinite(value) || value <= 0) {
     throw new HaccValidationError(code, `${label} must be a positive finite number.`)
   }
+}
+
+function assertCapAndAge(params: {
+  min_mcap_usd?: number
+  max_mcap_usd?: number
+  min_age_minutes?: number
+  max_age_minutes?: number
+}): void {
+  for (const name of ["min_mcap_usd", "max_mcap_usd"] as const) assertPositiveNumber(params[name], "INVALID_MCAP", name)
+  for (const name of ["min_age_minutes", "max_age_minutes"] as const)
+    assertRangeNumber(params[name], 0, Number.MAX_SAFE_INTEGER, "INVALID_AGE", name)
 }
 
 function normalizeExcludeFlags(
@@ -2329,6 +2430,7 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
     assertRangeNumber(opts.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h")
     assertRangeNumber(opts.maxEvents, 1, Number.MAX_SAFE_INTEGER, "INVALID_MAX_EVENTS", "maxEvents", true)
     assertOneOf(opts.quality, HACC_SIGNAL_QUALITIES, "INVALID_QUALITY", "quality")
+    assertCapAndAge(opts)
     if (
       opts.maxReconnects !== undefined &&
       opts.maxReconnects !== Number.POSITIVE_INFINITY &&
@@ -2361,10 +2463,8 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
         assertOneOf(params.order, HACC_SIGNAL_ORDERS, "INVALID_ORDER", "order")
         assertOneOf(params.age, HACC_SIGNAL_AGES, "INVALID_AGE", "age")
         assertOneOf(params.collapse, HACC_SIGNAL_COLLAPSES, "INVALID_COLLAPSE", "collapse")
-        for (const name of ["min_mcap_usd", "max_mcap_usd"] as const)
-          assertPositiveNumber(params[name], "INVALID_MCAP", name)
-        for (const name of ["min_age_minutes", "max_age_minutes"] as const)
-          assertRangeNumber(params[name], 0, Number.MAX_SAFE_INTEGER, "INVALID_AGE", name)
+        assertCapAndAge(params)
+        assertRangeNumber(params.slice, 1, Number.MAX_SAFE_INTEGER, "INVALID_SLICE", "slice", true)
         if (params.collapse !== undefined && (params.group_by !== undefined || params.after_id !== undefined)) {
           throw new HaccValidationError("INVALID_COLLAPSE", "collapse cannot be combined with group_by or after_id.")
         }

@@ -208,7 +208,7 @@ var init_api_key_file = __esm(() => {
 });
 
 // src/version.ts
-var CLI_VERSION = "0.13.80";
+var CLI_VERSION = "0.13.81";
 
 // src/client.ts
 function withCliClientSurface(doFetch) {
@@ -11040,7 +11040,7 @@ var init_chain_registry = __esm(() => {
 });
 
 // ../mcp/src/version.ts
-var SERVER_VERSION = "0.10.65";
+var SERVER_VERSION = "0.10.66";
 
 // ../mcp/src/client.ts
 function isLoopbackHost2(hostname) {
@@ -11465,6 +11465,12 @@ function assertPositiveNumber(value, code, label) {
   if (!Number.isFinite(value) || value <= 0) {
     throw new HaccValidationError(code, `${label} must be a positive finite number.`);
   }
+}
+function assertCapAndAge(params) {
+  for (const name of ["min_mcap_usd", "max_mcap_usd"])
+    assertPositiveNumber(params[name], "INVALID_MCAP", name);
+  for (const name of ["min_age_minutes", "max_age_minutes"])
+    assertRangeNumber(params[name], 0, Number.MAX_SAFE_INTEGER, "INVALID_AGE", name);
 }
 function normalizeExcludeFlags(value) {
   if (value === undefined)
@@ -12274,6 +12280,7 @@ function createHaccClient(options) {
     assertRangeNumber(opts.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
     assertRangeNumber(opts.maxEvents, 1, Number.MAX_SAFE_INTEGER, "INVALID_MAX_EVENTS", "maxEvents", true);
     assertOneOf(opts.quality, HACC_SIGNAL_QUALITIES, "INVALID_QUALITY", "quality");
+    assertCapAndAge(opts);
     if (opts.maxReconnects !== undefined && opts.maxReconnects !== Number.POSITIVE_INFINITY && !(Number.isSafeInteger(opts.maxReconnects) && opts.maxReconnects >= 0)) {
       throw new HaccValidationError("INVALID_MAX_RECONNECTS", "maxReconnects must be a whole number or Infinity.");
     }
@@ -12296,10 +12303,8 @@ function createHaccClient(options) {
         assertOneOf(params.order, HACC_SIGNAL_ORDERS, "INVALID_ORDER", "order");
         assertOneOf(params.age, HACC_SIGNAL_AGES, "INVALID_AGE", "age");
         assertOneOf(params.collapse, HACC_SIGNAL_COLLAPSES, "INVALID_COLLAPSE", "collapse");
-        for (const name of ["min_mcap_usd", "max_mcap_usd"])
-          assertPositiveNumber(params[name], "INVALID_MCAP", name);
-        for (const name of ["min_age_minutes", "max_age_minutes"])
-          assertRangeNumber(params[name], 0, Number.MAX_SAFE_INTEGER, "INVALID_AGE", name);
+        assertCapAndAge(params);
+        assertRangeNumber(params.slice, 1, Number.MAX_SAFE_INTEGER, "INVALID_SLICE", "slice", true);
         if (params.collapse !== undefined && (params.group_by !== undefined || params.after_id !== undefined)) {
           throw new HaccValidationError("INVALID_COLLAPSE", "collapse cannot be combined with group_by or after_id.");
         }
@@ -13084,7 +13089,7 @@ function createHaccClient(options) {
     }
   };
 }
-var HACC_DEFAULT_URL = "https://api.hacc.fun", HACC_CALL_TIMEOUT_MS = 15000, HACC_BATCH_MAX = 50, HACC_SIGNALS_LIMIT_MAX = 200, HACC_LEDGER_EXPORT_LIMIT_MAX = 500, HACC_EXPORT_MAX_DAYS = 90, HACC_LEDGER_EXPORT_WALLETS_MAX = 50, HACC_LEDGER_EXPORT_MAX_X_MAX = 1e6, HACC_PAY_HEADER = "X-Hacc-Pay", HACC_PAY_X402 = "x402", HACC_CHAINS, HACC_RISK_PATTERNS, HACC_SMART_MONEY_PATTERNS, HACC_SIGNAL_PATTERNS, HACC_CATALOG_PATTERNS, HACC_RISK_SEVERITIES, HACC_STREAM_EXCLUDE_FLAGS, HACC_SIGNAL_EVENT_KINDS, HACC_SIGNAL_QUALITIES, HACC_SIGNAL_ORDERS, HACC_SIGNAL_AGES, HACC_SIGNAL_COLLAPSES, HACC_RUNNER_RECALL_SETS, HACC_RUNNER_CHAINS, HACC_RUNNER_TOP_LIMIT_MAX = 1000, HACC_RUNNER_MAX_DAYS = 120, HACC_RUNNER_LIST_NAME_MAX = 40, HACC_STREAM_MAX_RECONNECTS = 10, HACC_SCALE_OUT_MAX_STEPS = 4, SCALE_OUT_SUM_EPSILON = 0.000000001, HACC_META_CLUSTER_WINDOWS, HACC_LAUNCH_MARK_OFFSETS, HACC_PAYER_BURST_STATES, HACC_HOOD_VENUES, HACC_LEADERBOARD_WINDOWS, HACC_LEADERBOARD_SORTS, HACC_TRADE_SIGNAL_STATUSES, HACC_TRADE_SIGNAL_SIDES, HACC_ALPHA_EXPORT_FORMATS, HACC_SCORECARD_STATUSES, HACC_SCORECARD_HORIZONS, HACC_SCORECARD_ENTRIES, HACC_SCORECARD_MEASURES, HACC_CUSTOMER_ROWS_MAX = 200, HACC_SCORECARD_LIMIT_MAX, HACC_SLICE_WALLET_CAP = 1000, HACC_SLICE_COVERAGE_MAX_DAYS = 90, HACC_GROUPS_LIMIT_MAX, HACC_GROUP_SORTS, HACC_REGIME_HISTORY_LIMIT_MAX, HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX, HACC_ALPHA_EXPORT_LIMIT_MAX, HACC_INTEL_LIMIT_MAX, HACC_INTEL_SHORT_LIMIT_MAX = 100, HACC_CLUSTER_MIN_SIZE_MAX = 1000, HACC_META_CLUSTER_SIZE_MIN = 2, HACC_META_CLUSTER_SIZE_MAX = 50, HACC_HOOD_HOURS_MAX = 168, HACC_HOOD_VENUE_HOURS_MAX = 720, HACC_NAME_MAX = 80, HACC_PIT_ADDRESS_MIN = 20, HACC_PIT_ADDRESS_MAX = 80, HACC_FIRST_BUYERS_LIMIT_MAX = 500, HACC_DATASETS, DATASET_NAME, SHA256_HEX, PaymentRequiredError, HaccApiError, HaccValidationError, LIST_PARAMS, HACC_SIGNALS_LIST_PARAMS, STREAM_FILTERS, STREAM_CONTROLS, STREAM_HOOKS, STREAM_OPTIONS, HACC_SIGNALS_STREAM_FILTERS, isDatasetFile = (f) => isRecord2(f) && isHaccChain(f.chain) && typeof f.day === "string" && typeof f.schema_version === "string" && typeof f.sha256 === "string" && SHA256_HEX.test(f.sha256) && Number.isSafeInteger(f.rows) && Number.isSafeInteger(f.bytes) && typeof f.url === "string", REDIRECTS, STREAM_SEEN_IDS = 20000, STREAM_BACKOFF_MAX_MS = 30000, STREAM_HEALTHY_MS = 60000, LEDGER_ADDRESS;
+var HACC_DEFAULT_URL = "https://api.hacc.fun", HACC_CALL_TIMEOUT_MS = 15000, HACC_BATCH_MAX = 50, HACC_SIGNALS_LIMIT_MAX = 200, HACC_LEDGER_EXPORT_LIMIT_MAX = 500, HACC_EXPORT_MAX_DAYS = 90, HACC_LEDGER_EXPORT_WALLETS_MAX = 50, HACC_LEDGER_EXPORT_MAX_X_MAX = 1e6, HACC_PAY_HEADER = "X-Hacc-Pay", HACC_PAY_X402 = "x402", HACC_CHAINS, HACC_RISK_PATTERNS, HACC_SMART_MONEY_PATTERNS, HACC_SIGNAL_PATTERNS, HACC_CATALOG_PATTERNS, HACC_RISK_SEVERITIES, HACC_SIGNAL_FLAGS, HACC_STREAM_EXCLUDE_FLAGS, HACC_SIGNAL_EVENT_KINDS, HACC_SIGNAL_QUALITIES, HACC_SIGNAL_ORDERS, HACC_SIGNAL_AGES, HACC_SIGNAL_COLLAPSES, HACC_RUNNER_RECALL_SETS, HACC_RUNNER_CHAINS, HACC_RUNNER_TOP_LIMIT_MAX = 1000, HACC_RUNNER_MAX_DAYS = 120, HACC_RUNNER_LIST_NAME_MAX = 40, HACC_STREAM_MAX_RECONNECTS = 10, HACC_SCALE_OUT_MAX_STEPS = 4, SCALE_OUT_SUM_EPSILON = 0.000000001, HACC_META_CLUSTER_WINDOWS, HACC_LAUNCH_MARK_OFFSETS, HACC_PAYER_BURST_STATES, HACC_HOOD_VENUES, HACC_LEADERBOARD_WINDOWS, HACC_LEADERBOARD_SORTS, HACC_TRADE_SIGNAL_STATUSES, HACC_TRADE_SIGNAL_SIDES, HACC_ALPHA_EXPORT_FORMATS, HACC_SCORECARD_STATUSES, HACC_SCORECARD_HORIZONS, HACC_SCORECARD_ENTRIES, HACC_SCORECARD_MEASURES, HACC_CUSTOMER_ROWS_MAX = 200, HACC_SCORECARD_LIMIT_MAX, HACC_SLICE_WALLET_CAP = 1000, HACC_SLICE_COVERAGE_MAX_DAYS = 90, HACC_GROUPS_LIMIT_MAX, HACC_GROUP_SORTS, HACC_REGIME_HISTORY_LIMIT_MAX, HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX, HACC_ALPHA_EXPORT_LIMIT_MAX, HACC_INTEL_LIMIT_MAX, HACC_INTEL_SHORT_LIMIT_MAX = 100, HACC_CLUSTER_MIN_SIZE_MAX = 1000, HACC_META_CLUSTER_SIZE_MIN = 2, HACC_META_CLUSTER_SIZE_MAX = 50, HACC_HOOD_HOURS_MAX = 168, HACC_HOOD_VENUE_HOURS_MAX = 720, HACC_NAME_MAX = 80, HACC_PIT_ADDRESS_MIN = 20, HACC_PIT_ADDRESS_MAX = 80, HACC_FIRST_BUYERS_LIMIT_MAX = 500, HACC_DATASETS, DATASET_NAME, SHA256_HEX, PaymentRequiredError, HaccApiError, HaccValidationError, LIST_PARAMS, HACC_SIGNALS_LIST_PARAMS, STREAM_FILTERS, STREAM_CONTROLS, STREAM_HOOKS, STREAM_OPTIONS, HACC_SIGNALS_STREAM_FILTERS, isDatasetFile = (f) => isRecord2(f) && isHaccChain(f.chain) && typeof f.day === "string" && typeof f.schema_version === "string" && typeof f.sha256 === "string" && SHA256_HEX.test(f.sha256) && Number.isSafeInteger(f.rows) && Number.isSafeInteger(f.bytes) && typeof f.url === "string", REDIRECTS, STREAM_SEEN_IDS = 20000, STREAM_BACKOFF_MAX_MS = 30000, STREAM_HEALTHY_MS = 60000, LEDGER_ADDRESS;
 var init_hacc = __esm(() => {
   HACC_CHAINS = ["solana", "hood"];
   HACC_RISK_PATTERNS = [
@@ -13123,13 +13128,21 @@ var init_hacc = __esm(() => {
     "winner_promote"
   ];
   HACC_RISK_SEVERITIES = ["medium", "high", "critical"];
-  HACC_STREAM_EXCLUDE_FLAGS = [
+  HACC_SIGNAL_FLAGS = [
     "serial_farm",
     "hood_payer_burst",
     "dev_dumped",
     "burst",
-    "sell_refused"
+    "sell_refused",
+    "dev_transferred_supply",
+    "sell_route_refused",
+    "farm_ring_detected",
+    "payer_burst_detected",
+    "pvp_leader_flipped",
+    "bundle_share_high",
+    "lp_draining"
   ];
+  HACC_STREAM_EXCLUDE_FLAGS = HACC_SIGNAL_FLAGS;
   HACC_SIGNAL_EVENT_KINDS = ["swap", "transfer", "deploy", "risk"];
   HACC_SIGNAL_QUALITIES = ["curated", "all"];
   HACC_SIGNAL_ORDERS = ["asc", "desc"];
@@ -13200,6 +13213,7 @@ var init_hacc = __esm(() => {
     "chain",
     "pattern",
     "group",
+    "slice",
     "asset",
     "min_score_1h",
     "exclude_flags",
@@ -13234,6 +13248,10 @@ var init_hacc = __esm(() => {
     "exclude_flags",
     "event_kind",
     "quality",
+    "min_mcap_usd",
+    "max_mcap_usd",
+    "min_age_minutes",
+    "max_age_minutes",
     "after_id"
   ];
   STREAM_CONTROLS = [
@@ -13787,10 +13805,11 @@ var init_hacc_tools = __esm(() => {
       mode: exports_external.enum(HACC_SIGNALS_MODES).optional().describe("Query mode: list (default, /v1/signals), risk (negative/abstain risk signals, /v1/signals/risk), scores (calibrated ML scores, /v1/signals/scores), trade_signals (curated analyst calls, /v1/trade-signals), health (each pattern's health and the red invariants, /v1/signals/health), or scorecard (the scorecard cube: run, trial counts and cells, /v1/signals/scorecard)"),
       pattern: signalPatternEnum.optional().describe("Signal pattern filter (supports all 21 Wave 2 + Wave 3 patterns; risk mode takes the 8 risk patterns)"),
       chain: chainEnum.optional().describe("Chain filter: solana or hood"),
-      group: exports_external.string().min(1).max(80).optional().describe("Wallet group filter (mode=list)"),
+      group: exports_external.string().min(1).max(80).optional().describe("Wallet group filter (mode=list); for a Candle account, one of its own user groups too"),
+      slice: exports_external.number().int().positive().optional().describe("mode=list: signals from one of your own wallet slices (candle_slices), the last 24 hours unless since"),
       asset: exports_external.string().min(1).optional().describe("Asset id or mint (mode=list, risk or trade_signals)"),
       min_score_1h: exports_external.number().min(0).max(1).optional().describe("Minimum 1h scorer probability 0 to 1 (mode=list or scores)"),
-      exclude_flags: exports_external.array(streamExcludeFlagEnum).min(1).optional().describe("Exclude flags for mode=list or risk (serial_farm, hood_payer_burst, dev_dumped, burst, sell_refused)"),
+      exclude_flags: exports_external.array(streamExcludeFlagEnum).min(1).optional().describe("mode=list or risk: drop a signal when a named flag was known true at it. A flag not known then keeps the signal and is named in its context.unknown; to drop those too, keep a row only when the flag is in neither context.flags nor context.unknown"),
       severity: riskSeverityEnum.optional().describe("Risk severity filter for mode=risk (medium, high, critical)"),
       signal_id: exports_external.number().int().positive().optional().describe("Specific signal id for mode=scores"),
       model_version: exports_external.string().min(1).max(80).optional().describe("ML model version filter for mode=scores"),
@@ -13928,7 +13947,7 @@ var init_hacc_tools = __esm(() => {
     candle_slices: "hacc custom wallet slices"
   };
   HACC_TOOL_DESCRIPTIONS = {
-    candle_signals: "Query hacc signals on Solana and Hood Chain: list (every pattern, with exclude_flags, after_id, market cap and token age at the signal, venues, event kinds, collapse cluster for the first signal per token per wallet cluster, and rank_by wallets_effective for tokens ranked by effective wallets; every row names its wallet's cluster_id and cluster_size), risk (negative/abstain risk signals), scores (calibrated ML scores with 14d percentiles/quintiles), trade_signals (curated analyst calls), health (each pattern's rows, mints, tradeable and scored shares, and the red invariants), and scorecard (the cube: each pattern's lift by wallet group, age and market-cap band, chain, horizon and entry, selected on a discovery week over every counted trial and proven only when the next week confirms it; risk and exit cells score only tokens priced when the signal fired that have a trade to sell into by the entry, counting the rest per window in excluded, and a cell under the row floors is listed in suppressed with its n per week, suppressed_count in all, never dropped). Facts about what wallets did, not advice." + KEY_NOTE,
+    candle_signals: "Query hacc signals on Solana and Hood Chain: list (every pattern, with exclude_flags, after_id, market cap and token age at the signal, a slice or user group of your own, venues, event kinds, collapse cluster for the first signal per token per wallet cluster, and rank_by wallets_effective for tokens ranked by effective wallets; every row names its wallet's cluster_id and cluster_size, and for Pro and Max carries context: mcap_usd, liquidity_usd, born_at, born_source, age_minutes, flags known true at the signal, unknown naming what could not be known then (never read as safe) and the wallet's runner rank), risk (negative/abstain risk signals), scores (calibrated ML scores with 14d percentiles/quintiles), trade_signals (curated analyst calls), health (each pattern's rows, mints, tradeable and scored shares, and the red invariants), and scorecard (the cube: each pattern's lift by wallet group, age and market-cap band, chain, horizon and entry, selected on a discovery week over every counted trial and proven only when the next week confirms it; risk and exit cells score only tokens priced when the signal fired that have a trade to sell into by the entry, counting the rest per window in excluded, and a cell under the row floors is listed in suppressed with its n per week, suppressed_count in all, never dropped). Facts about what wallets did, not advice." + KEY_NOTE,
     candle_signal_catalog: "What each hacc signal pattern means and how it measures: status (measured from data, with its reasons), definition, inputs, delay, coverage and what its record shows. Read it before choosing a pattern to follow, backtest or explain." + KEY_NOTE,
     candle_preflight: "Single-call (chain + mint) or batch (items, up to 50) execution and safety preflight on hacc: two-sided executable quote and round-trip impact, trade fees, launch forensics, holder quality and freshness." + KEY_NOTE,
     candle_market_intel: "Query hacc market, Hood alpha and wallet intelligence datasets: batch token prices (<= 50), batch token summaries (<= 50), developer trades, cached RugCheck risk reports, multi-DEX trade fees, funding clusters, snapshot leaderboard PnL (/v1/leaderboard/pnl), per-token wallet PnL (<= 50 wallets), rolling market regime, launch meta-clusters, Hood tokenized equity spreads, Solana/Hood cross-chain bridge flows, Hood launchpad venue mix and v4 hook safety, Hood payer-burst days, Solana launch marks, token holder quality, stored market regime history, wallet groups (groups lists hacc's shared groups, group reads one by id, my_groups lists your own user groups with their wallets, a live slice's among them), and point-in-time wallet data (pit_attributes: the attribute catalogue a slice predicate is written against, among them first20_hit_rate_2x_30d and first20_hit_rate_5x_30d, Wilson 95% lower bounds on the share of a wallet's first-20 entries that reached 2x or 5x, the quantile slice settings and how far back each history reaches; pit_wallet: one wallet's attributes and quantile slices as of a moment, from the latest daily cut at or before it; first_buyers: the first-buyer tape as of a moment, a launch's first 20 buyers by mint or a trader's first-20 entries by wallet, paged by cursor, each with its entry, 2x and 5x times and, once the launch settles, its 24-hour peak; a launch live before 2026-12-08 01:33 UTC has no peak, by design), wallet_clusters (one day's clusters of wallets that share a first funder, co-buy within 60 s or share an entity, largest first, or the one holding wallet), and runner scores (runner_scores: one day's ranking of who is early to launches that ran; runner_wallet: one wallet's daily rank, early buys and early wins; runner_recall: how many low-start runners hacc flagged by 60 s, 5 minutes and 1 hour; runner_rerank: what following each ranked list paid against the book, with the stored score-basis decision). my_groups, pit_attributes, pit_wallet, first_buyers and the runner kinds need Pro or Max; each returns the route's body unchanged." + KEY_NOTE,
@@ -31293,6 +31312,13 @@ function writeSuccess(deps, stream, text) {
 function writeTable(deps, stream, headers2, rows, columns) {
   const style = terminalStyle(deps, stream);
   deps[stream].write(`${renderHumanTable(headers2, rows, style, columns)}
+`);
+}
+function writeDataTable(deps, stream, headers2, rows, columns) {
+  const style = terminalStyle(deps, stream);
+  const width = deps.columns?.[stream];
+  const fit = width !== undefined && Number.isFinite(width) ? style : { ...style, width: Number.POSITIVE_INFINITY };
+  deps[stream].write(`${renderHumanTable(headers2, rows, fit, columns)}
 `);
 }
 function writeHeading(deps, stream, text) {
@@ -83481,13 +83507,21 @@ var HACC_CATALOG_PATTERNS2 = [
   "winner_promote"
 ];
 var HACC_RISK_SEVERITIES2 = ["medium", "high", "critical"];
-var HACC_STREAM_EXCLUDE_FLAGS2 = [
+var HACC_SIGNAL_FLAGS2 = [
   "serial_farm",
   "hood_payer_burst",
   "dev_dumped",
   "burst",
-  "sell_refused"
+  "sell_refused",
+  "dev_transferred_supply",
+  "sell_route_refused",
+  "farm_ring_detected",
+  "payer_burst_detected",
+  "pvp_leader_flipped",
+  "bundle_share_high",
+  "lp_draining"
 ];
+var HACC_STREAM_EXCLUDE_FLAGS2 = HACC_SIGNAL_FLAGS2;
 var HACC_SIGNAL_EVENT_KINDS2 = ["swap", "transfer", "deploy", "risk"];
 var HACC_SIGNAL_QUALITIES2 = ["curated", "all"];
 var HACC_SIGNAL_ORDERS2 = ["asc", "desc"];
@@ -83584,6 +83618,7 @@ var LIST_PARAMS2 = [
   "chain",
   "pattern",
   "group",
+  "slice",
   "asset",
   "min_score_1h",
   "exclude_flags",
@@ -83641,6 +83676,10 @@ var STREAM_FILTERS2 = [
   "exclude_flags",
   "event_kind",
   "quality",
+  "min_mcap_usd",
+  "max_mcap_usd",
+  "min_age_minutes",
+  "max_age_minutes",
   "after_id"
 ];
 var STREAM_CONTROLS2 = [
@@ -83775,6 +83814,12 @@ function assertPositiveNumber2(value, code, label) {
   if (!Number.isFinite(value) || value <= 0) {
     throw new HaccValidationError2(code, `${label} must be a positive finite number.`);
   }
+}
+function assertCapAndAge2(params) {
+  for (const name of ["min_mcap_usd", "max_mcap_usd"])
+    assertPositiveNumber2(params[name], "INVALID_MCAP", name);
+  for (const name of ["min_age_minutes", "max_age_minutes"])
+    assertRangeNumber2(params[name], 0, Number.MAX_SAFE_INTEGER, "INVALID_AGE", name);
 }
 function normalizeExcludeFlags2(value) {
   if (value === undefined)
@@ -84590,6 +84635,7 @@ function createHaccClient2(options) {
     assertRangeNumber2(opts.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
     assertRangeNumber2(opts.maxEvents, 1, Number.MAX_SAFE_INTEGER, "INVALID_MAX_EVENTS", "maxEvents", true);
     assertOneOf2(opts.quality, HACC_SIGNAL_QUALITIES2, "INVALID_QUALITY", "quality");
+    assertCapAndAge2(opts);
     if (opts.maxReconnects !== undefined && opts.maxReconnects !== Number.POSITIVE_INFINITY && !(Number.isSafeInteger(opts.maxReconnects) && opts.maxReconnects >= 0)) {
       throw new HaccValidationError2("INVALID_MAX_RECONNECTS", "maxReconnects must be a whole number or Infinity.");
     }
@@ -84612,10 +84658,8 @@ function createHaccClient2(options) {
         assertOneOf2(params.order, HACC_SIGNAL_ORDERS2, "INVALID_ORDER", "order");
         assertOneOf2(params.age, HACC_SIGNAL_AGES2, "INVALID_AGE", "age");
         assertOneOf2(params.collapse, HACC_SIGNAL_COLLAPSES2, "INVALID_COLLAPSE", "collapse");
-        for (const name of ["min_mcap_usd", "max_mcap_usd"])
-          assertPositiveNumber2(params[name], "INVALID_MCAP", name);
-        for (const name of ["min_age_minutes", "max_age_minutes"])
-          assertRangeNumber2(params[name], 0, Number.MAX_SAFE_INTEGER, "INVALID_AGE", name);
+        assertCapAndAge2(params);
+        assertRangeNumber2(params.slice, 1, Number.MAX_SAFE_INTEGER, "INVALID_SLICE", "slice", true);
         if (params.collapse !== undefined && (params.group_by !== undefined || params.after_id !== undefined)) {
           throw new HaccValidationError2("INVALID_COLLAPSE", "collapse cannot be combined with group_by or after_id.");
         }
@@ -85551,6 +85595,7 @@ var HACC_FLAGS = {
   "signals list --max-mcap": above(0, 1000000000000),
   "signals list --min-age": real(0, ANY),
   "signals list --max-age": real(0, ANY),
+  "signals list --slice": int(1, ANY),
   "signals risk --limit": int(1, HACC_SIGNALS_LIMIT_MAX2),
   "signals scores --min-score": real(0, 1),
   "signals scores --signal-id": int(1, ANY),
@@ -85559,6 +85604,10 @@ var HACC_FLAGS = {
   "signals stream --min-score": real(0, 1),
   "signals stream --max-events": int(1, ANY),
   "signals stream --max-reconnects": int(0, 1000),
+  "signals stream --min-mcap": above(0, 1000000000000),
+  "signals stream --max-mcap": above(0, 1000000000000),
+  "signals stream --min-age": real(0, ANY),
+  "signals stream --max-age": real(0, ANY),
   "runners top --limit": int(1, HACC_RUNNER_TOP_LIMIT_MAX2),
   "intel wallet-clusters --min-size": int(1, ANY),
   "intel wallet-clusters --limit": int(1, HACC_INTEL_LIMIT_MAX2),
@@ -88461,7 +88510,14 @@ var HELP = {
         description: "Chain filter for list, risk, scores, trade-calls or stream"
       },
       { invocation: "--pattern <pattern>", description: "Signal pattern filter (comma-separated allowed on stream)" },
-      { invocation: "--group <name>", description: "Wallet group filter for list or stream" },
+      {
+        invocation: "--group <name>",
+        description: "Wallet group filter for list or stream; for a Candle account, one of its own user groups too"
+      },
+      {
+        invocation: "--slice <id>",
+        description: `list: signals from one of your own wallet slices (slices list), the last 24 hours unless --since, ${haccFlagRanges("signals", "--slice")}`
+      },
       { invocation: "--asset <mint|id>", description: "Asset mint or id filter for list, risk, trade-calls or stream" },
       {
         invocation: "--min-score <n>",
@@ -88469,7 +88525,7 @@ var HELP = {
       },
       {
         invocation: "--exclude-flags <f1,f2>",
-        description: "Exclude flags on list, risk or stream: serial_farm, hood_payer_burst, dev_dumped, burst, sell_refused"
+        description: `list, risk or stream: drop a signal when a named flag was known true at it (${HACC_SIGNAL_FLAGS2.join(", ")}). A flag not known then keeps the signal; read context.unknown`
       },
       {
         invocation: `--event-kind <${HACC_SIGNAL_EVENT_KINDS2.join(",")}>`,
@@ -88481,19 +88537,19 @@ var HELP = {
       },
       {
         invocation: "--min-mcap <usd>",
-        description: `list: market cap at the signal at least this, ${haccFlagRanges("signals", "--min-mcap")}`
+        description: `list or stream: market cap at the signal at least this; drops every signal whose cap was not known yet, ${haccFlagRanges("signals", "--min-mcap")}`
       },
       {
         invocation: "--max-mcap <usd>",
-        description: `list: market cap at the signal at most this, ${haccFlagRanges("signals", "--max-mcap")}`
+        description: `list or stream: market cap at the signal below this; drops every signal whose cap was not known yet, ${haccFlagRanges("signals", "--max-mcap")}`
       },
       {
         invocation: "--min-age <minutes>",
-        description: `list: token age at the signal at least this, ${haccFlagRanges("signals", "--min-age")}`
+        description: `list or stream: token age at the signal at least this, ${haccFlagRanges("signals", "--min-age")}`
       },
       {
         invocation: "--max-age <minutes>",
-        description: `list: token age at the signal at most this, ${haccFlagRanges("signals", "--max-age")}`
+        description: `list or stream: token age at the signal at most this, ${haccFlagRanges("signals", "--max-age")}`
       },
       { invocation: `--age <${HACC_SIGNAL_AGES2.join("|")}>`, description: "list: token age band at the signal" },
       { invocation: "--venues <v1,v2>", description: "list: only tokens launched on these venues" },
@@ -88549,7 +88605,9 @@ var HELP = {
       "candle signals trade-calls --status open --chain solana --json",
       "candle signals catalog --pattern confluence",
       "candle signals stream --chain solana --pattern confluence --exclude-flags serial_farm --max-events 10 --json",
-      "candle signals stream --reconnect --quality curated --json"
+      "candle signals stream --reconnect --quality curated --json",
+      "candle signals stream --max-age 30 --exclude-flags dev_dumped,sell_refused --json",
+      "candle signals list --slice 7 --limit 20"
     ],
     env: [...ENV_API, "CANDLE_HACC_URL"]
   },
@@ -96761,6 +96819,17 @@ ${DATA_USAGE.list}`);
   ]);
   if (dataset !== undefined) {
     for (const d of manifest.datasets) {
+      if (d.versions?.length) {
+        writeHeading(ctx.deps, "stdout", `${terminalText(d.dataset)} versions`);
+        for (const v of d.versions)
+          writeFields(ctx.deps, "stdout", [
+            ["Version", `${haccCell(v.schema_version)} (${haccCell(v.status)})`],
+            ["Published", haccCell(v.first_published_at)],
+            ...v.superseded_at ? [["Superseded", haccCell(v.superseded_at)]] : [],
+            ...v.removed_after ? [["Removed after", haccCell(v.removed_after)]] : [],
+            ...v.reason ? [["Why", haccCell(v.reason)]] : []
+          ]);
+      }
       writeHeading(ctx.deps, "stdout", `${terminalText(d.dataset)} columns (event: ${haccCell(d.event_column)})`);
       writeTable(ctx.deps, "stdout", ["Column", "Type", "Known at", "Feature"], d.columns.map((c) => [haccCell(c.name), haccCell(c.type), haccCell(c.known_at), c.feature ? "yes" : "no"]), [{ id: true }, { priority: 1 }, {}, {}]);
     }
@@ -122289,7 +122358,7 @@ function scorecardTable(ctx, cells, bands) {
     "Confirm n": { priority: 1 },
     "Confirm lift": { signed: true, priority: 7 }
   };
-  writeTable(ctx.deps, "stdout", headers2, rows2, headers2.map((h) => drop[h] ?? {}));
+  writeDataTable(ctx.deps, "stdout", headers2, rows2, headers2.map((h) => drop[h] ?? {}));
 }
 var EXCLUSIONS = [
   ["unpriced_at_emission", "Unpriced at signal"],
@@ -122331,7 +122400,7 @@ Risk and exit cells score only tokens priced when the signal fired that have a t
     "Scored n",
     ...EXCLUSIONS.map(([, label]) => label)
   ];
-  writeTable(ctx.deps, "stdout", headers2, rows2, headers2.map((h) => h === "Pattern" ? { id: true } : {}));
+  writeDataTable(ctx.deps, "stdout", headers2, rows2, headers2.map((h) => h === "Pattern" ? { id: true } : {}));
 }
 function suppressedTable(ctx, body) {
   const listed = Array.isArray(body.suppressed) ? body.suppressed.map(object6) : [];
@@ -122342,7 +122411,7 @@ function suppressedTable(ctx, body) {
 ${total} suppressed cell${total === 1 ? "" : "s"} under the row floors, listed, not scored${listed.length < total ? ` (first ${listed.length}; --limit lists more)` : ""}:
 `);
   const headers2 = ["Pattern", "Group", "Age/Mcap", "Chain", "Horizon", "Entry", "Reason", "Discovery n", "Confirm n"];
-  writeTable(ctx.deps, "stdout", headers2, listed.map((cell) => [
+  writeDataTable(ctx.deps, "stdout", headers2, listed.map((cell) => [
     text4(cell.pattern),
     text4(cell.wallet_group),
     `${text4(cell.age_band)}/${text4(cell.mcap_band)}`,
@@ -122466,7 +122535,7 @@ ${SCORECARD_USAGE}`);
 `);
       return;
     }
-    writeTable(ctx.deps, "stdout", [
+    writeDataTable(ctx.deps, "stdout", [
       "Source",
       "Rule",
       "Variant",
@@ -122536,7 +122605,7 @@ ${RECORDS_USAGE}`);
       ctx.deps.stdout.write(`No signal records on this page.
 `);
     else
-      writeTable(ctx.deps, "stdout", [
+      writeDataTable(ctx.deps, "stdout", [
         "Source",
         "Id",
         "Variant",
@@ -122612,7 +122681,7 @@ ${RECORD_USAGE}`);
     const conservative = object6(record6.net_return_conservative);
     const priced = object6(record6.net_return_priced);
     const baselineNet = object6(baseline.net_return_conservative);
-    writeTable(ctx.deps, "stdout", ["Horizon", "Status", "Net (conservative)", "Net (priced)", "Baseline (conservative)"], HORIZONS.map((h) => [
+    writeDataTable(ctx.deps, "stdout", ["Horizon", "Status", "Net (conservative)", "Net (priced)", "Baseline (conservative)"], HORIZONS.map((h) => [
       h,
       text4(status[h]),
       percent2(conservative[h], true),
@@ -122637,6 +122706,7 @@ var SIGNALS_LIST_FLAGS = {
   chain: "--chain",
   pattern: "--pattern",
   group: "--group",
+  slice: "--slice",
   asset: "--asset",
   min_score_1h: "--min-score",
   exclude_flags: "--exclude-flags",
@@ -122670,6 +122740,10 @@ var SIGNALS_STREAM_FLAGS = {
   exclude_flags: "--exclude-flags",
   event_kind: "--event-kind",
   quality: "--quality",
+  min_mcap_usd: "--min-mcap",
+  max_mcap_usd: "--max-mcap",
+  min_age_minutes: "--min-age",
+  max_age_minutes: "--max-age",
   after_id: "--after-id",
   transport: "--transport",
   me: "--me",
@@ -122679,10 +122753,10 @@ var SIGNALS_STREAM_FLAGS = {
 };
 var LIST_BOOLEANS = [SIGNALS_LIST_FLAGS.with_scores];
 var STREAM_BOOLEANS = [SIGNALS_STREAM_FLAGS.me, SIGNALS_STREAM_FLAGS.reconnect];
-var LIST_USAGE2 = `Usage: candle signals list [--chain ${HACC_CHAINS2.join("|")}] [--pattern <pattern>] ` + `[--group <name>] [--asset <mint|id>] [--min-score <0-1>] [--exclude-flags ${HACC_STREAM_EXCLUDE_FLAGS2.join(",")}] ` + `[--event-kind ${HACC_SIGNAL_EVENT_KINDS2.join(",")}] [--quality ${HACC_SIGNAL_QUALITIES2.join("|")}] ` + "[--min-mcap <usd>] [--max-mcap <usd>] [--min-age <minutes>] [--max-age <minutes>] " + `[--age ${HACC_SIGNAL_AGES2.join("|")}] [--venues <v1,v2> | --exclude-venues <v1,v2>] ` + `[--collapse ${HACC_SIGNAL_COLLAPSES2.join("|")}] [--after-id <id>] [--since <iso>] [--until <iso>] [--after <iso>] ` + `[--order ${HACC_SIGNAL_ORDERS2.join("|")}] [--group-by token] [--rank-by wallets_effective] [--with-scores] ` + `[--limit 1-${HACC_SIGNALS_LIMIT_MAX2}] [--offset <n>]`;
+var LIST_USAGE2 = `Usage: candle signals list [--chain ${HACC_CHAINS2.join("|")}] [--pattern <pattern>] ` + `[--group <name>] [--slice <id>] [--asset <mint|id>] [--min-score <0-1>] [--exclude-flags ${HACC_STREAM_EXCLUDE_FLAGS2.join(",")}] ` + `[--event-kind ${HACC_SIGNAL_EVENT_KINDS2.join(",")}] [--quality ${HACC_SIGNAL_QUALITIES2.join("|")}] ` + "[--min-mcap <usd>] [--max-mcap <usd>] [--min-age <minutes>] [--max-age <minutes>] " + `[--age ${HACC_SIGNAL_AGES2.join("|")}] [--venues <v1,v2> | --exclude-venues <v1,v2>] ` + `[--collapse ${HACC_SIGNAL_COLLAPSES2.join("|")}] [--after-id <id>] [--since <iso>] [--until <iso>] [--after <iso>] ` + `[--order ${HACC_SIGNAL_ORDERS2.join("|")}] [--group-by token] [--rank-by wallets_effective] [--with-scores] ` + `[--limit 1-${HACC_SIGNALS_LIMIT_MAX2}] [--offset <n>]`;
 var HEALTH_USAGE = "Usage: candle signals health";
 var CATALOG_USAGE = `Usage: candle signals catalog [--pattern ${HACC_CATALOG_PATTERNS2.join("|")}]`;
-var STREAM_USAGE = `Usage: candle signals stream [--chain ${HACC_CHAINS2.join("|")}] [--pattern <p1,p2>] ` + `[--group <name>] [--asset <mint|id>] [--min-score <0-1>] [--exclude-flags ${HACC_STREAM_EXCLUDE_FLAGS2.join(",")}] ` + `[--event-kind ${HACC_SIGNAL_EVENT_KINDS2.join(",")}] [--quality ${HACC_SIGNAL_QUALITIES2.join("|")}] ` + "[--after-id <id>] [--me] [--max-events <n>] [--reconnect] [--max-reconnects <n>] [--transport sse|ws]";
+var STREAM_USAGE = `Usage: candle signals stream [--chain ${HACC_CHAINS2.join("|")}] [--pattern <p1,p2>] ` + `[--group <name>] [--asset <mint|id>] [--min-score <0-1>] [--exclude-flags ${HACC_STREAM_EXCLUDE_FLAGS2.join(",")}] ` + `[--event-kind ${HACC_SIGNAL_EVENT_KINDS2.join(",")}] [--quality ${HACC_SIGNAL_QUALITIES2.join("|")}] ` + "[--min-mcap <usd>] [--max-mcap <usd>] [--min-age <minutes>] [--max-age <minutes>] " + "[--after-id <id>] [--me] [--max-events <n>] [--reconnect] [--max-reconnects <n>] [--transport sse|ws]";
 var RISK_USAGE2 = `Usage: candle signals risk [--chain ${HACC_CHAINS2.join("|")}] [--pattern ${HACC_RISK_PATTERNS2.join("|")}] ` + `[--asset <mint|id>] [--severity ${HACC_RISK_SEVERITIES2.join("|")}] [--exclude-flags ${HACC_STREAM_EXCLUDE_FLAGS2.join(",")}] ` + `[--after-id <id>] [--limit 1-${HACC_SIGNALS_LIMIT_MAX2}]`;
 var SCORES_USAGE = `Usage: candle signals scores [--chain ${HACC_CHAINS2.join("|")}] [--pattern <pattern>] ` + `[--min-score <0-1>] [--signal-id <id>] [--model-version <v>] [--since <iso>] [--until <iso>] [--limit 1-${HACC_SIGNALS_LIMIT_MAX2}]`;
 var TRADE_CALLS_USAGE = `Usage: candle signals trade-calls [--chain ${HACC_CHAINS2.join("|")}] [--status ${HACC_TRADE_SIGNAL_STATUSES2.join("|")}] ` + `[--side ${HACC_TRADE_SIGNAL_SIDES2.join("|")}] [--source-agent <name>] [--asset <addr>] [--since <iso>] [--limit 1-${HACC_SIGNALS_LIMIT_MAX2}]`;
@@ -122733,6 +122807,25 @@ function clusterCell(row2) {
 function mcapCell(value) {
   return typeof value === "number" && Number.isFinite(value) ? formatUsd(value, { compact: true }) : "-";
 }
+function flagsCell(row2) {
+  if (!row2.context || typeof row2.context !== "object")
+    return "-";
+  const context = haccObject(row2.context);
+  const names = (value) => Array.isArray(value) ? value.map(String) : [];
+  const flags2 = HACC_SIGNAL_FLAGS2;
+  const cells = [
+    ...names(context.flags),
+    ...names(context.unknown).filter((name2) => flags2.includes(name2)).map((name2) => `?${name2}`)
+  ];
+  return cells.length ? cells.join(",") : "none";
+}
+function contextFields(row2) {
+  if (!row2.context || typeof row2.context !== "object")
+    return "";
+  const context = haccObject(row2.context);
+  const age = typeof context.age_minutes === "number" ? `${Math.round(context.age_minutes)}m` : "-";
+  return ` mcap=${mcapCell(context.mcap_usd)} age=${age} born=${haccCell(context.born_source)} ` + `flags=${flagsCell(row2)} rank=${haccCell(haccObject(context.wallet).rank)}`;
+}
 async function signalsList(args, ctx) {
   const parsed = parseArgs(args, {
     valueFlags: Object.values(SIGNALS_LIST_FLAGS).filter((f) => !LIST_BOOLEANS.includes(f)),
@@ -122760,9 +122853,10 @@ ${LIST_USAGE2}`);
   const maxMcap = haccFlag("signals list --max-mcap", v[F.max_mcap_usd]);
   const minAge = haccFlag("signals list --min-age", v[F.min_age_minutes]);
   const maxAge = haccFlag("signals list --max-age", v[F.max_age_minutes]);
+  const slice = haccFlag("signals list --slice", v[F.slice]);
   const rankBy = v[F.rank_by];
   const groupBy = v[F.group_by] ?? (rankBy !== undefined ? "token" : undefined);
-  if (parsed.positionals.length > 0 || chain2 !== undefined && !isHaccChain2(chain2) || pattern !== undefined && !isHaccSignalPattern2(pattern) || [minScore, excludeFlags, eventKinds, quality, order, age, collapse, venues, excludeVenues].includes(null) || [limit, offset, minMcap, maxMcap, minAge, maxAge].includes(null) || venues !== undefined && excludeVenues !== undefined || collapse !== undefined && (groupBy !== undefined || v[F.after_id] !== undefined) || groupBy !== undefined && groupBy !== "token" || rankBy !== undefined && rankBy !== "wallets_effective")
+  if (parsed.positionals.length > 0 || chain2 !== undefined && !isHaccChain2(chain2) || pattern !== undefined && !isHaccSignalPattern2(pattern) || [minScore, excludeFlags, eventKinds, quality, order, age, collapse, venues, excludeVenues].includes(null) || [limit, offset, minMcap, maxMcap, minAge, maxAge, slice].includes(null) || venues !== undefined && excludeVenues !== undefined || collapse !== undefined && (groupBy !== undefined || v[F.after_id] !== undefined) || groupBy !== undefined && groupBy !== "token" || rankBy !== undefined && rankBy !== "wallets_effective")
     return streamUsage(ctx, LIST_USAGE2);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
@@ -122772,6 +122866,7 @@ ${LIST_USAGE2}`);
       ...chain2 !== undefined ? { chain: chain2 } : {},
       ...pattern !== undefined ? { pattern } : {},
       ...v[F.group] ? { group: v[F.group] } : {},
+      ...slice != null ? { slice } : {},
       ...v[F.asset] ? { asset: v[F.asset] } : {},
       ...minScore != null ? { min_score_1h: minScore } : {},
       ...excludeFlags ? { exclude_flags: excludeFlags } : {},
@@ -122805,7 +122900,7 @@ ${LIST_USAGE2}`);
         ctx.deps.stdout.write(`No tokens matched.
 `);
       else
-        writeTable(ctx.deps, "stdout", ["Rank", "Chain", "Symbol", "Address", "Signals", "Wallets", "Effective", "Patterns", "Last signal"], tokens.map((t, i) => [
+        writeDataTable(ctx.deps, "stdout", ["Rank", "Chain", "Symbol", "Address", "Signals", "Wallets", "Effective", "Patterns", "Last signal"], tokens.map((t, i) => [
           String(i + 1),
           haccCell(t.chain),
           haccCell(t.symbol),
@@ -122832,7 +122927,7 @@ ${LIST_USAGE2}`);
         ctx.deps.stdout.write(`No signals matched.
 `);
       } else {
-        writeTable(ctx.deps, "stdout", ["Id", "Chain", "Pattern", "Symbol", "Asset", "Mcap", "Cluster", "Score 1h", "Emitted"], signals.map((s) => [
+        writeDataTable(ctx.deps, "stdout", ["Id", "Chain", "Pattern", "Symbol", "Asset", "Mcap", "Cluster", "Flags", "Score 1h", "Emitted"], signals.map((s) => [
           haccCell(s.id),
           haccCell(s.chain ?? s.asset_chain),
           haccCell(s.pattern),
@@ -122840,9 +122935,21 @@ ${LIST_USAGE2}`);
           haccCell(s.asset_address ?? s.mint ?? s.asset_id),
           mcapCell(s.mcap_at_signal_usd),
           clusterCell(s),
+          flagsCell(s),
           haccCell(s.score_1h),
           haccCell(s.created_at ?? s.emitted_at)
-        ]), [{ id: true }, { priority: 1 }, {}, {}, { id: true }, { priority: 2 }, { priority: 3 }, {}, {}]);
+        ]), [
+          { id: true },
+          { priority: 1 },
+          {},
+          {},
+          { id: true },
+          { priority: 2 },
+          { priority: 3 },
+          { priority: 0 },
+          {},
+          {}
+        ]);
       }
     }
     return 0;
@@ -122887,7 +122994,7 @@ ${RISK_USAGE2}`);
         ctx.deps.stdout.write(`No risk signals matched.
 `);
       } else {
-        writeTable(ctx.deps, "stdout", ["Id", "Chain", "Pattern", "Severity", "Symbol", "Asset", "Emitted"], signals.map((s) => {
+        writeDataTable(ctx.deps, "stdout", ["Id", "Chain", "Pattern", "Severity", "Symbol", "Asset", "Emitted"], signals.map((s) => {
           const payload = haccObject(s.payload);
           return [
             haccCell(s.id),
@@ -122964,7 +123071,7 @@ ${SCORES_USAGE}`);
         ctx.deps.stdout.write(`No signal scores matched.
 `);
       } else {
-        writeTable(ctx.deps, "stdout", ["Signal", "Chain", "Pattern", "Symbol", "Score 1h", "Quintile", "Percentile"], scores.map((s) => [
+        writeDataTable(ctx.deps, "stdout", ["Signal", "Chain", "Pattern", "Symbol", "Score 1h", "Quintile", "Percentile"], scores.map((s) => [
           haccCell(s.signal_id),
           haccCell(s.chain),
           haccCell(s.pattern),
@@ -123016,7 +123123,7 @@ ${TRADE_CALLS_USAGE}`);
         ctx.deps.stdout.write(`No trade calls matched.
 `);
       } else {
-        writeTable(ctx.deps, "stdout", ["Id", "Chain", "Side", "Status", "Symbol", "Confidence", "Source", "Created"], calls.map((c) => [
+        writeDataTable(ctx.deps, "stdout", ["Id", "Chain", "Side", "Status", "Symbol", "Confidence", "Source", "Created"], calls.map((c) => [
           haccCell(c.id),
           haccCell(c.chain),
           haccCell(c.side),
@@ -123056,7 +123163,7 @@ ${CATALOG_USAGE}`);
         ctx.deps.stdout.write(`No catalog entries returned.
 `);
       } else {
-        writeTable(ctx.deps, "stdout", ["Pattern", "Kind", "Status", "Why", "Coverage", "Definition"], entries3.map((entry2) => [
+        writeDataTable(ctx.deps, "stdout", ["Pattern", "Kind", "Status", "Why", "Coverage", "Definition"], entries3.map((entry2) => [
           haccCell(entry2.pattern),
           haccCell(entry2.kind),
           haccCell(entry2.status),
@@ -123089,9 +123196,13 @@ ${STREAM_USAGE}`);
   const quality = oneOf(v[F.quality], isHaccSignalQuality);
   const maxEvents = haccFlag("signals stream --max-events", v[F.maxEvents]);
   const maxReconnects = haccFlag("signals stream --max-reconnects", v[F.maxReconnects]);
+  const minMcap = haccFlag("signals stream --min-mcap", v[F.min_mcap_usd]);
+  const maxMcap = haccFlag("signals stream --max-mcap", v[F.max_mcap_usd]);
+  const minAge = haccFlag("signals stream --min-age", v[F.min_age_minutes]);
+  const maxAge = haccFlag("signals stream --max-age", v[F.max_age_minutes]);
   const reconnect = parsed.booleans.has(F.reconnect) || maxReconnects !== undefined;
   const transport = v[F.transport];
-  if (parsed.positionals.length > 0 || chain2 !== undefined && !isHaccChain2(chain2) || [patterns, minScore, excludeFlags, eventKinds, quality, maxEvents, maxReconnects].includes(null) || transport !== undefined && transport !== "sse" && transport !== "ws")
+  if (parsed.positionals.length > 0 || chain2 !== undefined && !isHaccChain2(chain2) || [patterns, minScore, excludeFlags, eventKinds, quality, maxEvents, maxReconnects].includes(null) || [minMcap, maxMcap, minAge, maxAge].includes(null) || transport !== undefined && transport !== "sse" && transport !== "ws")
     return streamUsage(ctx, STREAM_USAGE);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
@@ -123108,6 +123219,10 @@ ${STREAM_USAGE}`);
       ...excludeFlags ? { exclude_flags: excludeFlags } : {},
       ...eventKinds ? { event_kind: eventKinds } : {},
       ...quality ? { quality } : {},
+      ...minMcap != null ? { min_mcap_usd: minMcap } : {},
+      ...maxMcap != null ? { max_mcap_usd: maxMcap } : {},
+      ...minAge != null ? { min_age_minutes: minAge } : {},
+      ...maxAge != null ? { max_age_minutes: maxAge } : {},
       ...v[F.after_id] ? { after_id: v[F.after_id] } : {},
       ...maxEvents != null ? { maxEvents } : {},
       ...reconnect ? {
@@ -123134,7 +123249,7 @@ function writeStreamEvent(ctx, event) {
 `);
   } else if (event.type === "signal") {
     const s = event.signal;
-    ctx.deps.stdout.write(`[signal] id=${haccCell(event.id ?? s.id)} chain=${haccCell(s.chain ?? s.asset_chain)} pattern=${haccCell(s.pattern)} ` + `symbol=${haccCell(s.symbol ?? s.asset_symbol)} asset=${haccCell(s.asset_address ?? s.mint ?? s.asset_id)} ` + `cluster=${haccCell(s.cluster_id)} cluster_size=${haccCell(s.cluster_size)} score_1h=${haccCell(s.score_1h)}
+    ctx.deps.stdout.write(`[signal] id=${haccCell(event.id ?? s.id)} chain=${haccCell(s.chain ?? s.asset_chain)} pattern=${haccCell(s.pattern)} ` + `symbol=${haccCell(s.symbol ?? s.asset_symbol)} asset=${haccCell(s.asset_address ?? s.mint ?? s.asset_id)} ` + `cluster=${haccCell(s.cluster_id)} cluster_size=${haccCell(s.cluster_size)} score_1h=${haccCell(s.score_1h)}` + `${contextFields(s)}
 `);
   } else if (event.type === "score") {
     ctx.deps.stdout.write(`[score] signal=${haccCell(event.signal_id)} score_1h=${haccCell(event.score_1h)} score_24h=${haccCell(event.score_24h)}
@@ -123185,13 +123300,13 @@ ${HEALTH_USAGE}`);
   if (failures.length) {
     ctx.deps.stdout.write(`
 `);
-    writeTable(ctx.deps, "stdout", ["Invariant", "Scope", "Value", "Limit"], failures.map((f) => [text4(f.invariant), text4(f.scope), haccCell(f.value), haccCell(f.threshold)]), [{}, {}, {}, {}]);
+    writeDataTable(ctx.deps, "stdout", ["Invariant", "Scope", "Value", "Limit"], failures.map((f) => [text4(f.invariant), text4(f.scope), haccCell(f.value), haccCell(f.threshold)]), [{}, {}, {}, {}]);
   }
   const patterns = Array.isArray(body.patterns) ? body.patterns.map(object6) : [];
   if (patterns.length) {
     ctx.deps.stdout.write(`
 `);
-    writeTable(ctx.deps, "stdout", ["Pattern", "Chain", "Kind", "Rows 24h", "Mints", "Rows/mint", "Tradeable", "Scored", "Newest s"], patterns.map((r) => [
+    writeDataTable(ctx.deps, "stdout", ["Pattern", "Chain", "Kind", "Rows 24h", "Mints", "Rows/mint", "Tradeable", "Scored", "Newest s"], patterns.map((r) => [
       text4(r.pattern),
       text4(r.chain),
       text4(r.kind),

@@ -53,6 +53,39 @@ describe("candle data", () => {
       "never at random",
     ])
       expect([text, t.stdout.text.includes(text)]).toEqual([text, true])
+    expect(t.stdout.text).not.toContain("versions")
+  })
+
+  test("list for one dataset prints each version, why a superseded one was replaced and when its files leave", async () => {
+    const manifest = JSON.parse(MANIFEST)
+    manifest.datasets[0].versions = [
+      {
+        schema_version: "ledger.2",
+        status: "current",
+        first_published_at: "2026-12-09T09:14:52.998Z",
+        superseded_at: null,
+        removed_after: null,
+        reason: null,
+      },
+      {
+        schema_version: "ledger.1",
+        status: "superseded",
+        first_published_at: "2026-12-08T02:04:12.244Z",
+        superseded_at: "2026-12-09T09:14:52.998Z",
+        removed_after: "2027-01-08T09:14:52.998Z",
+        reason: "ledger.1 read a payer state decided after the signal.",
+      },
+    ]
+    const t = setup({ "/v1/datasets": json(JSON.stringify(manifest)) })
+    expect(await run(["data", "list", "--dataset", "ledger"], t.deps)).toBe(0)
+    for (const text of [
+      "ledger versions",
+      "ledger.2 (current)",
+      "ledger.1 (superseded)",
+      "2027-01-08T09:14:52.998Z",
+      "ledger.1 read a payer state decided after the signal.",
+    ])
+      expect([text, t.stdout.text.includes(text)]).toEqual([text, true])
   })
 
   test("pull writes the day under dataset, version and chain, with its columns beside it, and a rerun asks only for the manifest", async () => {

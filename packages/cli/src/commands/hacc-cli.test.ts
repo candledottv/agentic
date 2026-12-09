@@ -235,6 +235,74 @@ describe("candle signals list|catalog|stream", () => {
     expect(await signalsTradeCalls(["--status", "bogus"], bad.ctx)).toBe(2)
     expect(bad.calls).toHaveLength(0)
   })
+
+  const WIDE_ROW = {
+    id: 9001,
+    chain: "solana",
+    pattern: "confluence",
+    symbol: "WIDE",
+    asset_address: "So11111111111111111111111111111111111111112",
+    mcap_at_signal_usd: 125_000,
+    cluster_id: 42,
+    cluster_size: 7,
+    score_1h: 0.81,
+    created_at: "2026-12-09T17:00:00Z",
+    context: {
+      mcap_usd: 125_000,
+      liquidity_usd: 30_000,
+      born_at: "2026-12-09T16:48:00Z",
+      born_source: "launch",
+      age_minutes: 12,
+      flags: ["dev_dumped"],
+      unknown: ["sell_refused", "wallet"],
+      wallet: { rank: null, eligible: null, early_wins: null },
+    },
+  }
+
+  test("a piped list has no width limit and keeps every column; a terminal list still fits its width", async () => {
+    const headers = ["Chain", "Mcap", "Cluster", "Flags"]
+    const piped = setup({ "/v1/signals": () => jsonResponse(200, { signals: [WIDE_ROW] }) }, { columns: {} })
+    expect(await signalsList([], piped.ctx)).toBe(0)
+    for (const header of headers) expect(piped.stdout.text).toContain(header)
+    expect(piped.stdout.text).toContain("dev_dumped,?sell_refused")
+    expect(piped.stdout.text).toContain("42 (7)")
+
+    const narrow = setup(
+      { "/v1/signals": () => jsonResponse(200, { signals: [WIDE_ROW] }) },
+      { columns: { stdout: 120 } },
+    )
+    expect(await signalsList([], narrow.ctx)).toBe(0)
+    expect(narrow.stdout.text).toContain("Score 1h")
+    expect(narrow.stdout.text).not.toContain("Flags")
+    expect(Math.max(...narrow.stdout.text.split("\n").map((line) => line.length))).toBeLessThanOrEqual(120)
+  })
+
+  test("a human stream line carries the row's context; a row without context prints none of it", async () => {
+    const t = setup({
+      "/v1/signals/events": () =>
+        sseResponse(
+          `id: 9001\nevent: signal\ndata: ${JSON.stringify(WIDE_ROW)}\n\n` +
+            'id: 9002\nevent: signal\ndata: {"id":9002,"chain":"solana","pattern":"confluence"}\n\n',
+        ),
+    })
+    expect(
+      await signalsStream(
+        ["--min-mcap", "50000", "--max-mcap", "2000000", "--min-age", "0", "--max-age", "30", "--max-events", "2"],
+        t.ctx,
+      ),
+    ).toBe(0)
+    const url = new URL(t.calls[0]?.url ?? "")
+    expect(url.searchParams.get("min_mcap_usd")).toBe("50000")
+    expect(url.searchParams.get("max_age_minutes")).toBe("30")
+    const [withContext, without] = t.stdout.text.trim().split("\n")
+    expect(withContext).toContain(" mcap=$125,000.00 age=12m born=launch flags=dev_dumped,?sell_refused rank=-")
+    expect(without).not.toContain("flags=")
+
+    const bad = setup({})
+    expect(await signalsStream(["--max-mcap", "0"], bad.ctx)).toBe(2)
+    expect(await signalsList(["--slice", "0"], bad.ctx)).toBe(2)
+    expect(bad.calls).toHaveLength(0)
+  })
 })
 
 describe("candle preflight", () => {

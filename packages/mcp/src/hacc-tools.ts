@@ -187,7 +187,20 @@ export const haccShapes = {
         "Signal pattern filter (supports all 21 Wave 2 + Wave 3 patterns; risk mode takes the 8 risk patterns)",
       ),
     chain: chainEnum.optional().describe("Chain filter: solana or hood"),
-    group: z.string().min(1).max(80).optional().describe("Wallet group filter (mode=list)"),
+    group: z
+      .string()
+      .min(1)
+      .max(80)
+      .optional()
+      .describe("Wallet group filter (mode=list); for a Candle account, one of its own user groups too"),
+    slice: z
+      .number()
+      .int()
+      .positive()
+      .optional()
+      .describe(
+        "mode=list: signals from one of your own wallet slices (candle_slices), the last 24 hours unless since",
+      ),
     asset: z.string().min(1).optional().describe("Asset id or mint (mode=list, risk or trade_signals)"),
     min_score_1h: z
       .number()
@@ -199,7 +212,9 @@ export const haccShapes = {
       .array(streamExcludeFlagEnum)
       .min(1)
       .optional()
-      .describe("Exclude flags for mode=list or risk (serial_farm, hood_payer_burst, dev_dumped, burst, sell_refused)"),
+      .describe(
+        "mode=list or risk: drop a signal when a named flag was known true at it. A flag not known then keeps the signal and is named in its context.unknown; to drop those too, keep a row only when the flag is in neither context.flags nor context.unknown",
+      ),
     severity: riskSeverityEnum.optional().describe("Risk severity filter for mode=risk (medium, high, critical)"),
     signal_id: z.number().int().positive().optional().describe("Specific signal id for mode=scores"),
     model_version: z.string().min(1).max(80).optional().describe("ML model version filter for mode=scores"),
@@ -542,7 +557,7 @@ export const HACC_TOOL_TITLES: Record<HaccToolName, string> = {
 
 export const HACC_TOOL_DESCRIPTIONS: Record<HaccToolName, string> = {
   candle_signals:
-    "Query hacc signals on Solana and Hood Chain: list (every pattern, with exclude_flags, after_id, market cap and token age at the signal, venues, event kinds, collapse cluster for the first signal per token per wallet cluster, and rank_by wallets_effective for tokens ranked by effective wallets; every row names its wallet's cluster_id and cluster_size), risk (negative/abstain risk signals), scores (calibrated ML scores with 14d percentiles/quintiles), trade_signals (curated analyst calls), health (each pattern's rows, mints, tradeable and scored shares, and the red invariants), and scorecard (the cube: each pattern's lift by wallet group, age and market-cap band, chain, horizon and entry, selected on a discovery week over every counted trial and proven only when the next week confirms it; risk and exit cells score only tokens priced when the signal fired that have a trade to sell into by the entry, counting the rest per window in excluded, and a cell under the row floors is listed in suppressed with its n per week, suppressed_count in all, never dropped). Facts about what wallets did, not advice." +
+    "Query hacc signals on Solana and Hood Chain: list (every pattern, with exclude_flags, after_id, market cap and token age at the signal, a slice or user group of your own, venues, event kinds, collapse cluster for the first signal per token per wallet cluster, and rank_by wallets_effective for tokens ranked by effective wallets; every row names its wallet's cluster_id and cluster_size, and for Pro and Max carries context: mcap_usd, liquidity_usd, born_at, born_source, age_minutes, flags known true at the signal, unknown naming what could not be known then (never read as safe) and the wallet's runner rank), risk (negative/abstain risk signals), scores (calibrated ML scores with 14d percentiles/quintiles), trade_signals (curated analyst calls), health (each pattern's rows, mints, tradeable and scored shares, and the red invariants), and scorecard (the cube: each pattern's lift by wallet group, age and market-cap band, chain, horizon and entry, selected on a discovery week over every counted trial and proven only when the next week confirms it; risk and exit cells score only tokens priced when the signal fired that have a trade to sell into by the entry, counting the rest per window in excluded, and a cell under the row floors is listed in suppressed with its n per week, suppressed_count in all, never dropped). Facts about what wallets did, not advice." +
     KEY_NOTE,
   candle_signal_catalog:
     "What each hacc signal pattern means and how it measures: status (measured from data, with its reasons), definition, inputs, delay, coverage and what its record shows. Read it before choosing a pattern to follow, backtest or explain." +

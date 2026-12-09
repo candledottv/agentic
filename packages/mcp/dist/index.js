@@ -101,7 +101,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 
 // src/version.ts
-var SERVER_VERSION = "0.10.65";
+var SERVER_VERSION = "0.10.66";
 
 // src/client.ts
 var DEFAULT_API_URL = "https://api.alpha.candle.tv";
@@ -5528,13 +5528,21 @@ var HACC_CATALOG_PATTERNS = [
   "winner_promote"
 ];
 var HACC_RISK_SEVERITIES = ["medium", "high", "critical"];
-var HACC_STREAM_EXCLUDE_FLAGS = [
+var HACC_SIGNAL_FLAGS = [
   "serial_farm",
   "hood_payer_burst",
   "dev_dumped",
   "burst",
-  "sell_refused"
+  "sell_refused",
+  "dev_transferred_supply",
+  "sell_route_refused",
+  "farm_ring_detected",
+  "payer_burst_detected",
+  "pvp_leader_flipped",
+  "bundle_share_high",
+  "lp_draining"
 ];
+var HACC_STREAM_EXCLUDE_FLAGS = HACC_SIGNAL_FLAGS;
 var HACC_SIGNAL_EVENT_KINDS = ["swap", "transfer", "deploy", "risk"];
 var HACC_SIGNAL_QUALITIES = ["curated", "all"];
 var HACC_SIGNAL_ORDERS = ["asc", "desc"];
@@ -5626,6 +5634,7 @@ var LIST_PARAMS = [
   "chain",
   "pattern",
   "group",
+  "slice",
   "asset",
   "min_score_1h",
   "exclude_flags",
@@ -5683,6 +5692,10 @@ var STREAM_FILTERS = [
   "exclude_flags",
   "event_kind",
   "quality",
+  "min_mcap_usd",
+  "max_mcap_usd",
+  "min_age_minutes",
+  "max_age_minutes",
   "after_id"
 ];
 var STREAM_CONTROLS = [
@@ -5784,6 +5797,12 @@ function assertPositiveNumber(value, code, label) {
   if (!Number.isFinite(value) || value <= 0) {
     throw new HaccValidationError(code, `${label} must be a positive finite number.`);
   }
+}
+function assertCapAndAge(params) {
+  for (const name of ["min_mcap_usd", "max_mcap_usd"])
+    assertPositiveNumber(params[name], "INVALID_MCAP", name);
+  for (const name of ["min_age_minutes", "max_age_minutes"])
+    assertRangeNumber(params[name], 0, Number.MAX_SAFE_INTEGER, "INVALID_AGE", name);
 }
 function normalizeExcludeFlags(value) {
   if (value === undefined)
@@ -6599,6 +6618,7 @@ function createHaccClient(options) {
     assertRangeNumber(opts.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
     assertRangeNumber(opts.maxEvents, 1, Number.MAX_SAFE_INTEGER, "INVALID_MAX_EVENTS", "maxEvents", true);
     assertOneOf(opts.quality, HACC_SIGNAL_QUALITIES, "INVALID_QUALITY", "quality");
+    assertCapAndAge(opts);
     if (opts.maxReconnects !== undefined && opts.maxReconnects !== Number.POSITIVE_INFINITY && !(Number.isSafeInteger(opts.maxReconnects) && opts.maxReconnects >= 0)) {
       throw new HaccValidationError("INVALID_MAX_RECONNECTS", "maxReconnects must be a whole number or Infinity.");
     }
@@ -6621,10 +6641,8 @@ function createHaccClient(options) {
         assertOneOf(params.order, HACC_SIGNAL_ORDERS, "INVALID_ORDER", "order");
         assertOneOf(params.age, HACC_SIGNAL_AGES, "INVALID_AGE", "age");
         assertOneOf(params.collapse, HACC_SIGNAL_COLLAPSES, "INVALID_COLLAPSE", "collapse");
-        for (const name of ["min_mcap_usd", "max_mcap_usd"])
-          assertPositiveNumber(params[name], "INVALID_MCAP", name);
-        for (const name of ["min_age_minutes", "max_age_minutes"])
-          assertRangeNumber(params[name], 0, Number.MAX_SAFE_INTEGER, "INVALID_AGE", name);
+        assertCapAndAge(params);
+        assertRangeNumber(params.slice, 1, Number.MAX_SAFE_INTEGER, "INVALID_SLICE", "slice", true);
         if (params.collapse !== undefined && (params.group_by !== undefined || params.after_id !== undefined)) {
           throw new HaccValidationError("INVALID_COLLAPSE", "collapse cannot be combined with group_by or after_id.");
         }
@@ -7473,10 +7491,11 @@ var haccShapes = {
     mode: z7.enum(HACC_SIGNALS_MODES).optional().describe("Query mode: list (default, /v1/signals), risk (negative/abstain risk signals, /v1/signals/risk), scores (calibrated ML scores, /v1/signals/scores), trade_signals (curated analyst calls, /v1/trade-signals), health (each pattern's health and the red invariants, /v1/signals/health), or scorecard (the scorecard cube: run, trial counts and cells, /v1/signals/scorecard)"),
     pattern: signalPatternEnum.optional().describe("Signal pattern filter (supports all 21 Wave 2 + Wave 3 patterns; risk mode takes the 8 risk patterns)"),
     chain: chainEnum.optional().describe("Chain filter: solana or hood"),
-    group: z7.string().min(1).max(80).optional().describe("Wallet group filter (mode=list)"),
+    group: z7.string().min(1).max(80).optional().describe("Wallet group filter (mode=list); for a Candle account, one of its own user groups too"),
+    slice: z7.number().int().positive().optional().describe("mode=list: signals from one of your own wallet slices (candle_slices), the last 24 hours unless since"),
     asset: z7.string().min(1).optional().describe("Asset id or mint (mode=list, risk or trade_signals)"),
     min_score_1h: z7.number().min(0).max(1).optional().describe("Minimum 1h scorer probability 0 to 1 (mode=list or scores)"),
-    exclude_flags: z7.array(streamExcludeFlagEnum).min(1).optional().describe("Exclude flags for mode=list or risk (serial_farm, hood_payer_burst, dev_dumped, burst, sell_refused)"),
+    exclude_flags: z7.array(streamExcludeFlagEnum).min(1).optional().describe("mode=list or risk: drop a signal when a named flag was known true at it. A flag not known then keeps the signal and is named in its context.unknown; to drop those too, keep a row only when the flag is in neither context.flags nor context.unknown"),
     severity: riskSeverityEnum.optional().describe("Risk severity filter for mode=risk (medium, high, critical)"),
     signal_id: z7.number().int().positive().optional().describe("Specific signal id for mode=scores"),
     model_version: z7.string().min(1).max(80).optional().describe("ML model version filter for mode=scores"),
@@ -7614,7 +7633,7 @@ var HACC_TOOL_TITLES = {
   candle_slices: "hacc custom wallet slices"
 };
 var HACC_TOOL_DESCRIPTIONS = {
-  candle_signals: "Query hacc signals on Solana and Hood Chain: list (every pattern, with exclude_flags, after_id, market cap and token age at the signal, venues, event kinds, collapse cluster for the first signal per token per wallet cluster, and rank_by wallets_effective for tokens ranked by effective wallets; every row names its wallet's cluster_id and cluster_size), risk (negative/abstain risk signals), scores (calibrated ML scores with 14d percentiles/quintiles), trade_signals (curated analyst calls), health (each pattern's rows, mints, tradeable and scored shares, and the red invariants), and scorecard (the cube: each pattern's lift by wallet group, age and market-cap band, chain, horizon and entry, selected on a discovery week over every counted trial and proven only when the next week confirms it; risk and exit cells score only tokens priced when the signal fired that have a trade to sell into by the entry, counting the rest per window in excluded, and a cell under the row floors is listed in suppressed with its n per week, suppressed_count in all, never dropped). Facts about what wallets did, not advice." + KEY_NOTE,
+  candle_signals: "Query hacc signals on Solana and Hood Chain: list (every pattern, with exclude_flags, after_id, market cap and token age at the signal, a slice or user group of your own, venues, event kinds, collapse cluster for the first signal per token per wallet cluster, and rank_by wallets_effective for tokens ranked by effective wallets; every row names its wallet's cluster_id and cluster_size, and for Pro and Max carries context: mcap_usd, liquidity_usd, born_at, born_source, age_minutes, flags known true at the signal, unknown naming what could not be known then (never read as safe) and the wallet's runner rank), risk (negative/abstain risk signals), scores (calibrated ML scores with 14d percentiles/quintiles), trade_signals (curated analyst calls), health (each pattern's rows, mints, tradeable and scored shares, and the red invariants), and scorecard (the cube: each pattern's lift by wallet group, age and market-cap band, chain, horizon and entry, selected on a discovery week over every counted trial and proven only when the next week confirms it; risk and exit cells score only tokens priced when the signal fired that have a trade to sell into by the entry, counting the rest per window in excluded, and a cell under the row floors is listed in suppressed with its n per week, suppressed_count in all, never dropped). Facts about what wallets did, not advice." + KEY_NOTE,
   candle_signal_catalog: "What each hacc signal pattern means and how it measures: status (measured from data, with its reasons), definition, inputs, delay, coverage and what its record shows. Read it before choosing a pattern to follow, backtest or explain." + KEY_NOTE,
   candle_preflight: "Single-call (chain + mint) or batch (items, up to 50) execution and safety preflight on hacc: two-sided executable quote and round-trip impact, trade fees, launch forensics, holder quality and freshness." + KEY_NOTE,
   candle_market_intel: "Query hacc market, Hood alpha and wallet intelligence datasets: batch token prices (<= 50), batch token summaries (<= 50), developer trades, cached RugCheck risk reports, multi-DEX trade fees, funding clusters, snapshot leaderboard PnL (/v1/leaderboard/pnl), per-token wallet PnL (<= 50 wallets), rolling market regime, launch meta-clusters, Hood tokenized equity spreads, Solana/Hood cross-chain bridge flows, Hood launchpad venue mix and v4 hook safety, Hood payer-burst days, Solana launch marks, token holder quality, stored market regime history, wallet groups (groups lists hacc's shared groups, group reads one by id, my_groups lists your own user groups with their wallets, a live slice's among them), and point-in-time wallet data (pit_attributes: the attribute catalogue a slice predicate is written against, among them first20_hit_rate_2x_30d and first20_hit_rate_5x_30d, Wilson 95% lower bounds on the share of a wallet's first-20 entries that reached 2x or 5x, the quantile slice settings and how far back each history reaches; pit_wallet: one wallet's attributes and quantile slices as of a moment, from the latest daily cut at or before it; first_buyers: the first-buyer tape as of a moment, a launch's first 20 buyers by mint or a trader's first-20 entries by wallet, paged by cursor, each with its entry, 2x and 5x times and, once the launch settles, its 24-hour peak; a launch live before 2026-12-08 01:33 UTC has no peak, by design), wallet_clusters (one day's clusters of wallets that share a first funder, co-buy within 60 s or share an entity, largest first, or the one holding wallet), and runner scores (runner_scores: one day's ranking of who is early to launches that ran; runner_wallet: one wallet's daily rank, early buys and early wins; runner_recall: how many low-start runners hacc flagged by 60 s, 5 minutes and 1 hour; runner_rerank: what following each ranked list paid against the book, with the stored score-basis decision). my_groups, pit_attributes, pit_wallet, first_buyers and the runner kinds need Pro or Max; each returns the route's body unchanged." + KEY_NOTE,
