@@ -8,8 +8,15 @@
  *   (`GET /v1/signals/catalog`), and live streaming over SSE (`GET /v1/signals/events` or
  *   `me: true` -> `GET /v1/me/signals/events`) or WebSocket (`GET /v1/signals/stream` or
  *   `me: true` -> `GET /v1/me/signals/stream`), with server-side filters (`pattern`, `group`,
- *   `asset`, `min_score_1h`, `exclude_flags`), `after_id` cursor resume, `gap` frames and
- *   `score` frames (a score landing on a signal already sent).
+ *   `asset`, `min_score_1h`, `exclude_flags`, `event_kind`, `quality`), `after_id` cursor resume,
+ *   `gap` frames and `score` frames (a score landing on a signal already sent). With `reconnect`
+ *   the stream resumes from the last id it yielded after the server ends it (every deploy does) or a
+ *   reconnect fails, and never yields a signal id twice. Each row carries the wallet's `cluster_id`
+ *   and `cluster_size`; the list's `collapse: "cluster"` keeps the first signal per token per cluster.
+ * - Runner scores: a day's top wallets (`GET /v1/runner-scores`), one wallet's daily scores
+ *   (`GET /v1/runner-scores/wallets/:address`), recall of low-start runners
+ *   (`GET /v1/runner-scores/recall`) and the stored weekly re-rank (`GET /v1/runner-scores/rerank`);
+ *   wallet clusters (`GET /v1/wallet-clusters`).
  * - Signal truth: per-signal health (`GET /v1/signals/health`) and the scorecard cube with trial
  *   counts (`GET /v1/signals/scorecard`).
  * - Slices: wallet slices from a list or a typed predicate (`POST /v1/slices`, `GET /v1/slices`,
@@ -77,6 +84,30 @@ export declare const HACC_STREAM_EXCLUDE_FLAGS: readonly ["serial_farm", "hood_p
 export type HaccStreamExcludeFlag = (typeof HACC_STREAM_EXCLUDE_FLAGS)[number];
 export declare const HACC_SIGNAL_EVENT_KINDS: readonly ["swap", "transfer", "deploy", "risk"];
 export type HaccSignalEventKind = (typeof HACC_SIGNAL_EVENT_KINDS)[number];
+export declare const HACC_SIGNAL_QUALITIES: readonly ["curated", "all"];
+export type HaccSignalQuality = (typeof HACC_SIGNAL_QUALITIES)[number];
+export declare const HACC_SIGNAL_ORDERS: readonly ["asc", "desc"];
+export type HaccSignalOrder = (typeof HACC_SIGNAL_ORDERS)[number];
+export declare const HACC_SIGNAL_AGES: readonly ["<1h", "1-24h", ">24h"];
+export type HaccSignalAge = (typeof HACC_SIGNAL_AGES)[number];
+/** `collapse=cluster`: the first signal per token per wallet cluster, over the window (default 24 h). */
+export declare const HACC_SIGNAL_COLLAPSES: readonly ["cluster"];
+export type HaccSignalCollapse = (typeof HACC_SIGNAL_COLLAPSES)[number];
+/** The runner census's recall sets: launches under $50k at 60 s that ended the hour at $100k or more, at 1x, 5x and 10x. */
+export declare const HACC_RUNNER_RECALL_SETS: readonly ["low_start", "low_start_5x", "low_start_10x"];
+export type HaccRunnerRecallSet = (typeof HACC_RUNNER_RECALL_SETS)[number];
+/** Runner scores are Solana only. */
+export declare const HACC_RUNNER_CHAINS: readonly ["solana"];
+export type HaccRunnerChain = (typeof HACC_RUNNER_CHAINS)[number];
+/** Wallets one `GET /v1/runner-scores` read may return. */
+export declare const HACC_RUNNER_TOP_LIMIT_MAX = 1000;
+/** The longest `from`..`to` span a runner read accepts, in days. */
+export declare const HACC_RUNNER_MAX_DAYS = 120;
+export declare const HACC_RUNNER_LIST_NAME_MAX = 40;
+/** A reconnecting stream's default limit of reconnects in a row without progress. */
+export declare const HACC_STREAM_MAX_RECONNECTS = 10;
+/** Steps in a strategy exit's `scale_out`, and how far below 1 their fractions must stop. */
+export declare const HACC_SCALE_OUT_MAX_STEPS = 4;
 export declare const HACC_META_CLUSTER_WINDOWS: readonly ["15m", "1h", "6h"];
 export type HaccMetaClusterWindow = (typeof HACC_META_CLUSTER_WINDOWS)[number];
 export declare const HACC_LAUNCH_MARK_OFFSETS: readonly [60, 300, 900, 3600];
@@ -200,6 +231,10 @@ export interface HaccClientOptions {
     /** Optional custom WebSocket factory (primarily for tests or custom Node/Bun WS clients). */
     webSocket?: HaccWebSocketFactory;
     callTimeoutMs?: number;
+    /** Waits between stream reconnects (primarily for tests); default a timer. */
+    sleep?: (ms: number) => Promise<void>;
+    /** The clock a stream measures a healthy connection by (primarily for tests); default `Date.now`. */
+    now?: () => number;
     /**
      * `"x402"` asks hacc for a payment offer past a plan's daily cap: every request carries
      * `X-Hacc-Pay: x402`. Without it a caller on a plan gets the 429 `lab_quota` and is never offered
@@ -225,20 +260,52 @@ export interface HaccSignalsListParams {
     since?: string;
     until?: string;
     after?: string;
-    order?: "asc" | "desc";
+    order?: HaccSignalOrder;
     group_by?: "token";
     rank_by?: "wallets_effective";
-    quality?: "curated" | "all";
+    quality?: HaccSignalQuality;
     limit?: number;
     offset?: number;
     min_mcap_usd?: number;
     max_mcap_usd?: number;
     min_age_minutes?: number;
     max_age_minutes?: number;
-    age?: "<1h" | "1-24h" | ">24h";
+    age?: HaccSignalAge;
     venues?: string | readonly string[];
     exclude_venues?: string | readonly string[];
     with_scores?: boolean;
+    /** The first signal per token per wallet cluster; not with `group_by` or `after_id`. */
+    collapse?: HaccSignalCollapse;
+}
+type Exhaustive<T, A extends readonly (keyof T)[]> = Exclude<keyof T, A[number]> extends never ? A : never;
+declare const LIST_PARAMS: readonly ["chain", "pattern", "group", "asset", "min_score_1h", "exclude_flags", "event_kind", "after_id", "since", "until", "after", "order", "group_by", "rank_by", "quality", "limit", "offset", "min_mcap_usd", "max_mcap_usd", "min_age_minutes", "max_age_minutes", "age", "venues", "exclude_venues", "with_scores", "collapse"];
+/** Every query parameter `signals.list` sends, one per option; the type fails to compile on a missing one. */
+export declare const HACC_SIGNALS_LIST_PARAMS: Exhaustive<HaccSignalsListParams, typeof LIST_PARAMS>;
+/** One signal as the list and the stream serve it. Fields hacc adds later pass through. */
+export interface HaccSignalRow extends HaccRecord {
+    id?: number | string;
+    pattern?: string;
+    event_kind?: string;
+    summary?: string;
+    created_at?: string;
+    wallet_address?: string;
+    wallet_chain?: string;
+    wallet_groups?: string[];
+    asset_address?: string;
+    asset_symbol?: string;
+    asset_chain?: string;
+    /** The wallet's cluster in that day's build (shared first funder, co-buying within 60 s, or a shared entity); null when unbuilt. */
+    cluster_id?: number | null;
+    /** Wallets in that cluster; 1 is a wallet alone. */
+    cluster_size?: number | null;
+    /** Market cap when the signal fired; list rows only, null when no price preceded it. */
+    mcap_at_signal_usd?: number | null;
+    score_1h?: number | null;
+}
+/** `GET /v1/signals`: `signals` rows, or `tokens` with `group_by: "token"`. */
+export interface HaccSignalsListResponse extends HaccRecord {
+    signals?: HaccSignalRow[];
+    tokens?: HaccRecord[];
 }
 export interface HaccSignalsRiskParams {
     chain?: HaccChain;
@@ -308,12 +375,40 @@ export type HaccSliceSizing = {
     max_concurrent?: number;
     usd_per_trade?: number;
 } & HaccRecord;
+/**
+ * One partial exit: sell `fraction` of everything bought the first time a fresh mark reaches
+ * `at_multiple` times the entry. The rest rides the other exit rules.
+ */
+export interface HaccScaleOutStep {
+    at_multiple: number;
+    fraction: number;
+}
+/**
+ * A strategy's exit, as hacc's strategy schema takes it (the authority; other fields pass through).
+ * At least one of take_profit_pct, stop_loss_pct, max_hold_hours, exit_on_signal or trailing must
+ * close the position: `scale_out` never sells the remainder. It takes 1 to 4 steps with rising
+ * multiples above 1, each fraction above 0 and below 1, their sum below 1, every multiple below the
+ * take-profit multiple, and only on a pattern, slice_pattern or conviction entry.
+ */
+export interface HaccStrategyExit extends HaccRecord {
+    take_profit_pct?: number;
+    stop_loss_pct?: number;
+    max_hold_hours?: number;
+    exit_on_signal?: boolean;
+    trailing?: {
+        arm_multiple: number;
+        drop_pct: number;
+    };
+    scale_out?: HaccScaleOutStep[];
+}
+/** Why `scale_out` breaks hacc's strategy schema, or undefined when it holds. */
+export declare function haccScaleOutProblem(steps: unknown, takeProfitPct?: unknown): string | undefined;
 export interface HaccSliceBacktestInput {
     from: string;
     to: string;
     /** Default `{ source: "slice_pattern", pattern: "confluence" }`; a `pattern` entry is gated to the slice. */
     entry?: HaccRecord;
-    exit: HaccRecord;
+    exit: HaccStrategyExit;
     sizing?: HaccSliceSizing;
     cost?: {
         fee_bps_per_side?: number;
@@ -377,11 +472,11 @@ export interface HaccSignalsCatalogParams {
 export type HaccSignalStreamEvent = {
     type: "signal";
     id?: string;
-    signal: HaccRecord;
+    signal: HaccSignalRow;
 } | {
     type: "snapshot";
     id?: string;
-    signals: HaccRecord[];
+    signals: HaccSignalRow[];
 } | {
     type: "gap";
     id?: string;
@@ -419,7 +514,7 @@ export interface HaccSignalsStreamOptions {
     min_score_1h?: number;
     exclude_flags?: HaccStreamExcludeFlag | readonly HaccStreamExcludeFlag[];
     event_kind?: HaccSignalEventKind | readonly HaccSignalEventKind[] | string | readonly string[];
-    quality?: "curated" | "all";
+    quality?: HaccSignalQuality;
     /** Resume cursor; sent as `after_id` query param (and `Last-Event-ID` header on SSE). */
     after_id?: string | number;
     /** Stop cleanly after yielding this many events. */
@@ -430,16 +525,148 @@ export interface HaccSignalsStreamOptions {
     onGap?: (event: Extract<HaccSignalStreamEvent, {
         type: "gap";
     }>) => void;
-    /** When true, reconnect using the last seen event id as `after_id` after EOF. Default false. */
+    /**
+     * When true, a stream the server ends (every deploy does), a dropped connection, or a connect that
+     * fails with a network error, 429 or 5xx is reopened with the last event id yielded as `after_id`,
+     * and a signal id already yielded is never yielded again. Default false: the iterator ends with
+     * the stream and throws the failure.
+     */
     reconnect?: boolean;
-    /** Maximum reconnect attempts when `reconnect: true`. Default 3. */
+    /**
+     * With `reconnect`, the most reconnects in a row with no progress between them: no event yielded
+     * and no connection open a minute or more. Default 10 (about three minutes of backoff), and
+     * `Infinity` never gives up. The first reconnect after an ended stream is immediate; otherwise
+     * reconnect n of a run waits 2^(n-1) seconds, at most 30.
+     */
     maxReconnects?: number;
+    /** Invoked before each reconnect with its attempt number in the run, the cursor and the failure, if any. */
+    onReconnect?: (info: HaccStreamReconnect) => void;
     /** Override WebSocket factory for this stream call. */
     webSocket?: HaccWebSocketFactory;
 }
+export interface HaccStreamReconnect {
+    attempt: number;
+    after_id?: string | number;
+    delay_ms: number;
+    error?: Error;
+}
+declare const STREAM_FILTERS: readonly ["chain", "pattern", "group", "asset", "min_score_1h", "exclude_flags", "event_kind", "quality", "after_id"];
+declare const STREAM_CONTROLS: readonly ["transport", "me", "maxEvents", "reconnect", "maxReconnects"];
+declare const STREAM_HOOKS: readonly ["signal", "onGap", "onReconnect", "webSocket"];
+declare const STREAM_OPTIONS: readonly ["chain", "pattern", "group", "asset", "min_score_1h", "exclude_flags", "event_kind", "quality", "after_id", "transport", "me", "maxEvents", "reconnect", "maxReconnects", "signal", "onGap", "onReconnect", "webSocket"];
+/** The stream's server-side filters: every one is a query parameter on both transports. */
+export declare const HACC_SIGNALS_STREAM_FILTERS: typeof STREAM_FILTERS;
+/** Options that shape the connection rather than filter it. */
+export declare const HACC_SIGNALS_STREAM_CONTROLS: typeof STREAM_CONTROLS;
+/** Callbacks and handles only a program can pass. */
+export declare const HACC_SIGNALS_STREAM_HOOKS: typeof STREAM_HOOKS;
+/** The three lists together, every stream option; the type fails to compile on a missing one. */
+export declare const HACC_SIGNALS_STREAM_OPTIONS: Exhaustive<HaccSignalsStreamOptions, typeof STREAM_OPTIONS>;
 export interface HaccPreflightOptions {
     usd?: number;
     fresh?: boolean;
+}
+/** `GET /v1/runner-scores`: the top of one day's ranking (default the newest day). */
+export interface HaccRunnerScoresParams {
+    chain?: HaccRunnerChain;
+    as_of?: string;
+    limit?: number;
+}
+/** A runner read's window of UTC days, at most 120 long. */
+export interface HaccRunnerWindowParams {
+    chain?: HaccRunnerChain;
+    from?: string;
+    to?: string;
+}
+export interface HaccRunnerRecallParams extends HaccRunnerWindowParams {
+    set?: HaccRunnerRecallSet;
+}
+export interface HaccRunnerRerankParams extends HaccRunnerWindowParams {
+    /** One list, e.g. `top_100`, `all`, `bottom_30pct_lift_5x` or `group:<name>`; absent reads every list. */
+    list?: string;
+}
+/** One wallet's runner score on one UTC day. `rank` counts eligible wallets only, 1 is best. */
+export interface HaccRunnerScore extends HaccRecord {
+    as_of: string;
+    rank: number | null;
+    eligible: boolean;
+    score: number | null;
+    score_basis: string;
+    window_days: number;
+    n_signals: number;
+    n_priced: number;
+    hits_5x: number;
+    hits_10x: number;
+    hits_20x: number;
+    hits_50x: number;
+    lift_5x: number | null;
+    lift_5x_lo: number | null;
+    lift_5x_hi: number | null;
+    early_buys: number;
+    early_wins: number;
+    early_win_lift: number | null;
+    payoff_mean: number | null;
+    payoff_lo: number | null;
+}
+export interface HaccRunnerScoresResponse extends HaccRecord {
+    chain: string;
+    as_of: string;
+    cut_at: string;
+    score_basis: string;
+    window_days: number;
+    book: HaccRecord;
+    wallets: Array<HaccRunnerScore & {
+        wallet: string;
+    }>;
+}
+export interface HaccRunnerWalletResponse extends HaccRecord {
+    chain: string;
+    wallet: string;
+    from: string;
+    to: string;
+    days: HaccRunnerScore[];
+}
+export interface HaccRunnerRecallResponse extends HaccRecord {
+    chain: string;
+    from: string;
+    to: string;
+    sets: Record<string, HaccRecord>;
+    days: HaccRecord[];
+}
+export interface HaccRunnerRerankResponse extends HaccRecord {
+    chain: string;
+    from: string;
+    to: string;
+    pooled: HaccRecord[];
+    measured: HaccRecord[];
+    /** The stored score-basis decision (`winner`, `qualified`, `effective_from`, its pooled lists), null before one is made. */
+    basis_decision: HaccRecord | null;
+}
+/** `GET /v1/wallet-clusters`: one day's clusters, largest first, or the one holding `wallet`. */
+export interface HaccWalletClustersParams {
+    chain?: HaccChain;
+    as_of?: string;
+    wallet?: string;
+    min_size?: number;
+    limit?: number;
+    offset?: number;
+}
+export interface HaccWalletCluster extends HaccRecord {
+    cluster_id: number;
+    size: number;
+    basis: string[];
+    members: Array<{
+        wallet_id: number;
+        address: string;
+        basis: string[];
+    }>;
+}
+export interface HaccWalletClustersResponse extends HaccRecord {
+    chain: string;
+    as_of: string;
+    build: HaccRecord;
+    clusters: HaccWalletCluster[];
+    next_offset: number | null;
 }
 export interface HaccPreflightBatchItem {
     chain: HaccChain;
@@ -651,7 +878,7 @@ export interface HaccDatasetDownload {
 }
 export interface HaccClient {
     signals: {
-        list(params?: HaccSignalsListParams): Promise<HaccRecord>;
+        list(params?: HaccSignalsListParams): Promise<HaccSignalsListResponse>;
         risk(params?: HaccSignalsRiskParams): Promise<HaccRecord>;
         scores(params?: HaccSignalsScoresParams): Promise<HaccRecord>;
         tradeSignals(params?: HaccTradeSignalsParams): Promise<HaccRecord>;
@@ -754,6 +981,22 @@ export interface HaccClient {
         tokenPnl(address: string, wallets: readonly string[], opts?: {
             chain?: HaccChain;
         }): Promise<HaccRecord>;
+        /**
+         * One day's wallet clusters, largest first, or with `wallet` the one cluster holding it (404
+         * when the wallet is in no cluster that day). A signal's `cluster_id` names one of these.
+         */
+        clusters(params?: HaccWalletClustersParams): Promise<HaccWalletClustersResponse>;
+    };
+    /** Runner scores (Pro and Max, Solana): who is early to launches that ran, and what following them paid. */
+    runners: {
+        /** The top of one day's ranking (default the newest day), eligible wallets by rank, with the day's book. */
+        scores(params?: HaccRunnerScoresParams): Promise<HaccRunnerScoresResponse>;
+        /** One wallet's daily scores over a window (default the last 30 days): its rank, early buys and early wins. */
+        wallet(address: string, params?: HaccRunnerWindowParams): Promise<HaccRunnerWalletResponse>;
+        /** Recall of low-start runners by launch day, and pooled over the window (default the last 7 days). */
+        recall(params?: HaccRunnerRecallParams): Promise<HaccRunnerRecallResponse>;
+        /** The stored weekly re-rank by list, pooled, with the stored score-basis decision (default the newest week). */
+        rerank(params?: HaccRunnerRerankParams): Promise<HaccRunnerRerankResponse>;
     };
     lab: {
         ledgerExport(params?: HaccLedgerExportParams): Promise<HaccRecord>;
@@ -787,6 +1030,12 @@ export declare function isHaccScorecardHorizon(value: unknown): value is HaccSco
 export declare function isHaccScorecardEntry(value: unknown): value is HaccScorecardEntry;
 export declare function isHaccScorecardMeasure(value: unknown): value is HaccScorecardMeasure;
 export declare function isHaccGroupSort(value: unknown): value is HaccGroupSort;
+export declare function isHaccSignalEventKind(value: unknown): value is HaccSignalEventKind;
+export declare function isHaccSignalQuality(value: unknown): value is HaccSignalQuality;
+export declare function isHaccSignalOrder(value: unknown): value is HaccSignalOrder;
+export declare function isHaccSignalAge(value: unknown): value is HaccSignalAge;
+export declare function isHaccSignalCollapse(value: unknown): value is HaccSignalCollapse;
+export declare function isHaccRunnerRecallSet(value: unknown): value is HaccRunnerRecallSet;
 /** Resolves the hacc base URL override from environment variables (CANDLE_HACC_URL first, then HACC_API_URL). */
 export declare function resolveHaccApiUrl(env: Record<string, string | undefined>): string | undefined;
 /** Parses one SSE or WS payload into a typed `HaccSignalStreamEvent`. */
@@ -796,4 +1045,5 @@ export declare function parseSseStream(body: ReadableStream<Uint8Array>, signal?
 /** Incremental NDJSON line parser over a ReadableStream<Uint8Array>. */
 export declare function parseNdjsonStream(body: ReadableStream<Uint8Array>): AsyncIterable<HaccRecord>;
 export declare function createHaccClient(options: HaccClientOptions): HaccClient;
+export {};
 //# sourceMappingURL=hacc.d.ts.map

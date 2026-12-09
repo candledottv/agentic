@@ -8,8 +8,15 @@
  *   (`GET /v1/signals/catalog`), and live streaming over SSE (`GET /v1/signals/events` or
  *   `me: true` -> `GET /v1/me/signals/events`) or WebSocket (`GET /v1/signals/stream` or
  *   `me: true` -> `GET /v1/me/signals/stream`), with server-side filters (`pattern`, `group`,
- *   `asset`, `min_score_1h`, `exclude_flags`), `after_id` cursor resume, `gap` frames and
- *   `score` frames (a score landing on a signal already sent).
+ *   `asset`, `min_score_1h`, `exclude_flags`, `event_kind`, `quality`), `after_id` cursor resume,
+ *   `gap` frames and `score` frames (a score landing on a signal already sent). With `reconnect`
+ *   the stream resumes from the last id it yielded after the server ends it (every deploy does) or a
+ *   reconnect fails, and never yields a signal id twice. Each row carries the wallet's `cluster_id`
+ *   and `cluster_size`; the list's `collapse: "cluster"` keeps the first signal per token per cluster.
+ * - Runner scores: a day's top wallets (`GET /v1/runner-scores`), one wallet's daily scores
+ *   (`GET /v1/runner-scores/wallets/:address`), recall of low-start runners
+ *   (`GET /v1/runner-scores/recall`) and the stored weekly re-rank (`GET /v1/runner-scores/rerank`);
+ *   wallet clusters (`GET /v1/wallet-clusters`).
  * - Signal truth: per-signal health (`GET /v1/signals/health`) and the scorecard cube with trial
  *   counts (`GET /v1/signals/scorecard`).
  * - Slices: wallet slices from a list or a typed predicate (`POST /v1/slices`, `GET /v1/slices`,
@@ -123,6 +130,38 @@ export type HaccStreamExcludeFlag = (typeof HACC_STREAM_EXCLUDE_FLAGS)[number]
 
 export const HACC_SIGNAL_EVENT_KINDS = ["swap", "transfer", "deploy", "risk"] as const
 export type HaccSignalEventKind = (typeof HACC_SIGNAL_EVENT_KINDS)[number]
+
+export const HACC_SIGNAL_QUALITIES = ["curated", "all"] as const
+export type HaccSignalQuality = (typeof HACC_SIGNAL_QUALITIES)[number]
+
+export const HACC_SIGNAL_ORDERS = ["asc", "desc"] as const
+export type HaccSignalOrder = (typeof HACC_SIGNAL_ORDERS)[number]
+
+export const HACC_SIGNAL_AGES = ["<1h", "1-24h", ">24h"] as const
+export type HaccSignalAge = (typeof HACC_SIGNAL_AGES)[number]
+
+/** `collapse=cluster`: the first signal per token per wallet cluster, over the window (default 24 h). */
+export const HACC_SIGNAL_COLLAPSES = ["cluster"] as const
+export type HaccSignalCollapse = (typeof HACC_SIGNAL_COLLAPSES)[number]
+
+/** The runner census's recall sets: launches under $50k at 60 s that ended the hour at $100k or more, at 1x, 5x and 10x. */
+export const HACC_RUNNER_RECALL_SETS = ["low_start", "low_start_5x", "low_start_10x"] as const
+export type HaccRunnerRecallSet = (typeof HACC_RUNNER_RECALL_SETS)[number]
+/** Runner scores are Solana only. */
+export const HACC_RUNNER_CHAINS = ["solana"] as const
+export type HaccRunnerChain = (typeof HACC_RUNNER_CHAINS)[number]
+/** Wallets one `GET /v1/runner-scores` read may return. */
+export const HACC_RUNNER_TOP_LIMIT_MAX = 1_000
+/** The longest `from`..`to` span a runner read accepts, in days. */
+export const HACC_RUNNER_MAX_DAYS = 120
+export const HACC_RUNNER_LIST_NAME_MAX = 40
+
+/** A reconnecting stream's default limit of reconnects in a row without progress. */
+export const HACC_STREAM_MAX_RECONNECTS = 10
+
+/** Steps in a strategy exit's `scale_out`, and how far below 1 their fractions must stop. */
+export const HACC_SCALE_OUT_MAX_STEPS = 4
+const SCALE_OUT_SUM_EPSILON = 1e-9
 
 export const HACC_META_CLUSTER_WINDOWS = ["15m", "1h", "6h"] as const
 export type HaccMetaClusterWindow = (typeof HACC_META_CLUSTER_WINDOWS)[number]
@@ -295,6 +334,10 @@ export interface HaccClientOptions {
   /** Optional custom WebSocket factory (primarily for tests or custom Node/Bun WS clients). */
   webSocket?: HaccWebSocketFactory
   callTimeoutMs?: number
+  /** Waits between stream reconnects (primarily for tests); default a timer. */
+  sleep?: (ms: number) => Promise<void>
+  /** The clock a stream measures a healthy connection by (primarily for tests); default `Date.now`. */
+  now?: () => number
   /**
    * `"x402"` asks hacc for a payment offer past a plan's daily cap: every request carries
    * `X-Hacc-Pay: x402`. Without it a caller on a plan gets the 429 `lab_quota` and is never offered
@@ -321,20 +364,83 @@ export interface HaccSignalsListParams {
   since?: string
   until?: string
   after?: string
-  order?: "asc" | "desc"
+  order?: HaccSignalOrder
   group_by?: "token"
   rank_by?: "wallets_effective"
-  quality?: "curated" | "all"
+  quality?: HaccSignalQuality
   limit?: number
   offset?: number
   min_mcap_usd?: number
   max_mcap_usd?: number
   min_age_minutes?: number
   max_age_minutes?: number
-  age?: "<1h" | "1-24h" | ">24h"
+  age?: HaccSignalAge
   venues?: string | readonly string[]
   exclude_venues?: string | readonly string[]
   with_scores?: boolean
+  /** The first signal per token per wallet cluster; not with `group_by` or `after_id`. */
+  collapse?: HaccSignalCollapse
+}
+
+type Exhaustive<T, A extends readonly (keyof T)[]> = Exclude<keyof T, A[number]> extends never ? A : never
+
+const LIST_PARAMS = [
+  "chain",
+  "pattern",
+  "group",
+  "asset",
+  "min_score_1h",
+  "exclude_flags",
+  "event_kind",
+  "after_id",
+  "since",
+  "until",
+  "after",
+  "order",
+  "group_by",
+  "rank_by",
+  "quality",
+  "limit",
+  "offset",
+  "min_mcap_usd",
+  "max_mcap_usd",
+  "min_age_minutes",
+  "max_age_minutes",
+  "age",
+  "venues",
+  "exclude_venues",
+  "with_scores",
+  "collapse",
+] as const satisfies readonly (keyof HaccSignalsListParams)[]
+/** Every query parameter `signals.list` sends, one per option; the type fails to compile on a missing one. */
+export const HACC_SIGNALS_LIST_PARAMS: Exhaustive<HaccSignalsListParams, typeof LIST_PARAMS> = LIST_PARAMS
+
+/** One signal as the list and the stream serve it. Fields hacc adds later pass through. */
+export interface HaccSignalRow extends HaccRecord {
+  id?: number | string
+  pattern?: string
+  event_kind?: string
+  summary?: string
+  created_at?: string
+  wallet_address?: string
+  wallet_chain?: string
+  wallet_groups?: string[]
+  asset_address?: string
+  asset_symbol?: string
+  asset_chain?: string
+  /** The wallet's cluster in that day's build (shared first funder, co-buying within 60 s, or a shared entity); null when unbuilt. */
+  cluster_id?: number | null
+  /** Wallets in that cluster; 1 is a wallet alone. */
+  cluster_size?: number | null
+  /** Market cap when the signal fired; list rows only, null when no price preceded it. */
+  mcap_at_signal_usd?: number | null
+  score_1h?: number | null
+}
+
+/** `GET /v1/signals`: `signals` rows, or `tokens` with `group_by: "token"`. */
+export interface HaccSignalsListResponse extends HaccRecord {
+  signals?: HaccSignalRow[]
+  tokens?: HaccRecord[]
 }
 
 export interface HaccSignalsRiskParams {
@@ -396,12 +502,61 @@ export interface HaccSliceCount extends HaccRecord {
 /** Positions open at once (default 5) and dollars a trade (default 100), each defaulting on its own. */
 export type HaccSliceSizing = { max_concurrent?: number; usd_per_trade?: number } & HaccRecord
 
+/**
+ * One partial exit: sell `fraction` of everything bought the first time a fresh mark reaches
+ * `at_multiple` times the entry. The rest rides the other exit rules.
+ */
+export interface HaccScaleOutStep {
+  at_multiple: number
+  fraction: number
+}
+
+/**
+ * A strategy's exit, as hacc's strategy schema takes it (the authority; other fields pass through).
+ * At least one of take_profit_pct, stop_loss_pct, max_hold_hours, exit_on_signal or trailing must
+ * close the position: `scale_out` never sells the remainder. It takes 1 to 4 steps with rising
+ * multiples above 1, each fraction above 0 and below 1, their sum below 1, every multiple below the
+ * take-profit multiple, and only on a pattern, slice_pattern or conviction entry.
+ */
+export interface HaccStrategyExit extends HaccRecord {
+  take_profit_pct?: number
+  stop_loss_pct?: number
+  max_hold_hours?: number
+  exit_on_signal?: boolean
+  trailing?: { arm_multiple: number; drop_pct: number }
+  scale_out?: HaccScaleOutStep[]
+}
+
+/** Why `scale_out` breaks hacc's strategy schema, or undefined when it holds. */
+export function haccScaleOutProblem(steps: unknown, takeProfitPct?: unknown): string | undefined {
+  if (!Array.isArray(steps) || steps.length < 1 || steps.length > HACC_SCALE_OUT_MAX_STEPS)
+    return `scale_out takes 1 to ${HACC_SCALE_OUT_MAX_STEPS} steps.`
+  let sold = 0
+  for (const [i, step] of steps.entries()) {
+    if (!isRecord(step) || Object.keys(step).some((k) => k !== "at_multiple" && k !== "fraction"))
+      return "each scale_out step is { at_multiple, fraction } and nothing else."
+    const { at_multiple: at, fraction } = step
+    if (typeof at !== "number" || !Number.isFinite(at) || at <= 1)
+      return "each scale_out at_multiple must be a number above 1."
+    if (typeof fraction !== "number" || !Number.isFinite(fraction) || fraction <= 0 || fraction >= 1)
+      return "each scale_out fraction must be above 0 and below 1."
+    const prev = steps[i - 1] as HaccScaleOutStep | undefined
+    if (prev && !(at > prev.at_multiple)) return "scale_out multiples must rise strictly."
+    if (typeof takeProfitPct === "number" && !(at < 1 + takeProfitPct / 100))
+      return "every scale_out at_multiple must be below the take-profit multiple."
+    sold += fraction
+  }
+  if (!(sold < 1 - SCALE_OUT_SUM_EPSILON))
+    return "scale_out fractions must sum below 1, so part of the position rides the other exit rules."
+  return undefined
+}
+
 export interface HaccSliceBacktestInput {
   from: string
   to: string
   /** Default `{ source: "slice_pattern", pattern: "confluence" }`; a `pattern` entry is gated to the slice. */
   entry?: HaccRecord
-  exit: HaccRecord
+  exit: HaccStrategyExit
   sizing?: HaccSliceSizing
   cost?: { fee_bps_per_side?: number; slippage_bps_per_side?: number }
 }
@@ -470,8 +625,8 @@ export interface HaccSignalsCatalogParams {
 }
 
 export type HaccSignalStreamEvent =
-  | { type: "signal"; id?: string; signal: HaccRecord }
-  | { type: "snapshot"; id?: string; signals: HaccRecord[] }
+  | { type: "signal"; id?: string; signal: HaccSignalRow }
+  | { type: "snapshot"; id?: string; signals: HaccSignalRow[] }
   | {
       type: "gap"
       id?: string
@@ -504,7 +659,7 @@ export interface HaccSignalsStreamOptions {
   min_score_1h?: number
   exclude_flags?: HaccStreamExcludeFlag | readonly HaccStreamExcludeFlag[]
   event_kind?: HaccSignalEventKind | readonly HaccSignalEventKind[] | string | readonly string[]
-  quality?: "curated" | "all"
+  quality?: HaccSignalQuality
   /** Resume cursor; sent as `after_id` query param (and `Last-Event-ID` header on SSE). */
   after_id?: string | number
   /** Stop cleanly after yielding this many events. */
@@ -513,17 +668,178 @@ export interface HaccSignalsStreamOptions {
   signal?: AbortSignal
   /** Invoked whenever a `gap` frame is received (in addition to yielding the `gap` event). */
   onGap?: (event: Extract<HaccSignalStreamEvent, { type: "gap" }>) => void
-  /** When true, reconnect using the last seen event id as `after_id` after EOF. Default false. */
+  /**
+   * When true, a stream the server ends (every deploy does), a dropped connection, or a connect that
+   * fails with a network error, 429 or 5xx is reopened with the last event id yielded as `after_id`,
+   * and a signal id already yielded is never yielded again. Default false: the iterator ends with
+   * the stream and throws the failure.
+   */
   reconnect?: boolean
-  /** Maximum reconnect attempts when `reconnect: true`. Default 3. */
+  /**
+   * With `reconnect`, the most reconnects in a row with no progress between them: no event yielded
+   * and no connection open a minute or more. Default 10 (about three minutes of backoff), and
+   * `Infinity` never gives up. The first reconnect after an ended stream is immediate; otherwise
+   * reconnect n of a run waits 2^(n-1) seconds, at most 30.
+   */
   maxReconnects?: number
+  /** Invoked before each reconnect with its attempt number in the run, the cursor and the failure, if any. */
+  onReconnect?: (info: HaccStreamReconnect) => void
   /** Override WebSocket factory for this stream call. */
   webSocket?: HaccWebSocketFactory
 }
 
+export interface HaccStreamReconnect {
+  attempt: number
+  after_id?: string | number
+  delay_ms: number
+  error?: Error
+}
+
+const STREAM_FILTERS = [
+  "chain",
+  "pattern",
+  "group",
+  "asset",
+  "min_score_1h",
+  "exclude_flags",
+  "event_kind",
+  "quality",
+  "after_id",
+] as const satisfies readonly (keyof HaccSignalsStreamOptions)[]
+const STREAM_CONTROLS = [
+  "transport",
+  "me",
+  "maxEvents",
+  "reconnect",
+  "maxReconnects",
+] as const satisfies readonly (keyof HaccSignalsStreamOptions)[]
+const STREAM_HOOKS = [
+  "signal",
+  "onGap",
+  "onReconnect",
+  "webSocket",
+] as const satisfies readonly (keyof HaccSignalsStreamOptions)[]
+const STREAM_OPTIONS = [...STREAM_FILTERS, ...STREAM_CONTROLS, ...STREAM_HOOKS] as const
+/** The stream's server-side filters: every one is a query parameter on both transports. */
+export const HACC_SIGNALS_STREAM_FILTERS: typeof STREAM_FILTERS = STREAM_FILTERS
+/** Options that shape the connection rather than filter it. */
+export const HACC_SIGNALS_STREAM_CONTROLS: typeof STREAM_CONTROLS = STREAM_CONTROLS
+/** Callbacks and handles only a program can pass. */
+export const HACC_SIGNALS_STREAM_HOOKS: typeof STREAM_HOOKS = STREAM_HOOKS
+/** The three lists together, every stream option; the type fails to compile on a missing one. */
+export const HACC_SIGNALS_STREAM_OPTIONS: Exhaustive<HaccSignalsStreamOptions, typeof STREAM_OPTIONS> = STREAM_OPTIONS
+
 export interface HaccPreflightOptions {
   usd?: number
   fresh?: boolean
+}
+
+/** `GET /v1/runner-scores`: the top of one day's ranking (default the newest day). */
+export interface HaccRunnerScoresParams {
+  chain?: HaccRunnerChain
+  as_of?: string
+  limit?: number
+}
+
+/** A runner read's window of UTC days, at most 120 long. */
+export interface HaccRunnerWindowParams {
+  chain?: HaccRunnerChain
+  from?: string
+  to?: string
+}
+
+export interface HaccRunnerRecallParams extends HaccRunnerWindowParams {
+  set?: HaccRunnerRecallSet
+}
+
+export interface HaccRunnerRerankParams extends HaccRunnerWindowParams {
+  /** One list, e.g. `top_100`, `all`, `bottom_30pct_lift_5x` or `group:<name>`; absent reads every list. */
+  list?: string
+}
+
+/** One wallet's runner score on one UTC day. `rank` counts eligible wallets only, 1 is best. */
+export interface HaccRunnerScore extends HaccRecord {
+  as_of: string
+  rank: number | null
+  eligible: boolean
+  score: number | null
+  score_basis: string
+  window_days: number
+  n_signals: number
+  n_priced: number
+  hits_5x: number
+  hits_10x: number
+  hits_20x: number
+  hits_50x: number
+  lift_5x: number | null
+  lift_5x_lo: number | null
+  lift_5x_hi: number | null
+  early_buys: number
+  early_wins: number
+  early_win_lift: number | null
+  payoff_mean: number | null
+  payoff_lo: number | null
+}
+
+export interface HaccRunnerScoresResponse extends HaccRecord {
+  chain: string
+  as_of: string
+  cut_at: string
+  score_basis: string
+  window_days: number
+  book: HaccRecord
+  wallets: Array<HaccRunnerScore & { wallet: string }>
+}
+
+export interface HaccRunnerWalletResponse extends HaccRecord {
+  chain: string
+  wallet: string
+  from: string
+  to: string
+  days: HaccRunnerScore[]
+}
+
+export interface HaccRunnerRecallResponse extends HaccRecord {
+  chain: string
+  from: string
+  to: string
+  sets: Record<string, HaccRecord>
+  days: HaccRecord[]
+}
+
+export interface HaccRunnerRerankResponse extends HaccRecord {
+  chain: string
+  from: string
+  to: string
+  pooled: HaccRecord[]
+  measured: HaccRecord[]
+  /** The stored score-basis decision (`winner`, `qualified`, `effective_from`, its pooled lists), null before one is made. */
+  basis_decision: HaccRecord | null
+}
+
+/** `GET /v1/wallet-clusters`: one day's clusters, largest first, or the one holding `wallet`. */
+export interface HaccWalletClustersParams {
+  chain?: HaccChain
+  as_of?: string
+  wallet?: string
+  min_size?: number
+  limit?: number
+  offset?: number
+}
+
+export interface HaccWalletCluster extends HaccRecord {
+  cluster_id: number
+  size: number
+  basis: string[]
+  members: Array<{ wallet_id: number; address: string; basis: string[] }>
+}
+
+export interface HaccWalletClustersResponse extends HaccRecord {
+  chain: string
+  as_of: string
+  build: HaccRecord
+  clusters: HaccWalletCluster[]
+  next_offset: number | null
 }
 
 export interface HaccPreflightBatchItem {
@@ -758,7 +1074,7 @@ export interface HaccDatasetDownload {
 
 export interface HaccClient {
   signals: {
-    list(params?: HaccSignalsListParams): Promise<HaccRecord>
+    list(params?: HaccSignalsListParams): Promise<HaccSignalsListResponse>
     risk(params?: HaccSignalsRiskParams): Promise<HaccRecord>
     scores(params?: HaccSignalsScoresParams): Promise<HaccRecord>
     tradeSignals(params?: HaccTradeSignalsParams): Promise<HaccRecord>
@@ -844,6 +1160,22 @@ export interface HaccClient {
   wallet: {
     leaderboardPnl(params?: HaccLeaderboardPnlParams): Promise<HaccRecord>
     tokenPnl(address: string, wallets: readonly string[], opts?: { chain?: HaccChain }): Promise<HaccRecord>
+    /**
+     * One day's wallet clusters, largest first, or with `wallet` the one cluster holding it (404
+     * when the wallet is in no cluster that day). A signal's `cluster_id` names one of these.
+     */
+    clusters(params?: HaccWalletClustersParams): Promise<HaccWalletClustersResponse>
+  }
+  /** Runner scores (Pro and Max, Solana): who is early to launches that ran, and what following them paid. */
+  runners: {
+    /** The top of one day's ranking (default the newest day), eligible wallets by rank, with the day's book. */
+    scores(params?: HaccRunnerScoresParams): Promise<HaccRunnerScoresResponse>
+    /** One wallet's daily scores over a window (default the last 30 days): its rank, early buys and early wins. */
+    wallet(address: string, params?: HaccRunnerWindowParams): Promise<HaccRunnerWalletResponse>
+    /** Recall of low-start runners by launch day, and pooled over the window (default the last 7 days). */
+    recall(params?: HaccRunnerRecallParams): Promise<HaccRunnerRecallResponse>
+    /** The stored weekly re-rank by list, pooled, with the stored score-basis decision (default the newest week). */
+    rerank(params?: HaccRunnerRerankParams): Promise<HaccRunnerRerankResponse>
   }
   lab: {
     ledgerExport(params?: HaccLedgerExportParams): Promise<HaccRecord>
@@ -936,6 +1268,30 @@ export function isHaccScorecardMeasure(value: unknown): value is HaccScorecardMe
 
 export function isHaccGroupSort(value: unknown): value is HaccGroupSort {
   return typeof value === "string" && (HACC_GROUP_SORTS as readonly string[]).includes(value)
+}
+
+export function isHaccSignalEventKind(value: unknown): value is HaccSignalEventKind {
+  return typeof value === "string" && (HACC_SIGNAL_EVENT_KINDS as readonly string[]).includes(value)
+}
+
+export function isHaccSignalQuality(value: unknown): value is HaccSignalQuality {
+  return typeof value === "string" && (HACC_SIGNAL_QUALITIES as readonly string[]).includes(value)
+}
+
+export function isHaccSignalOrder(value: unknown): value is HaccSignalOrder {
+  return typeof value === "string" && (HACC_SIGNAL_ORDERS as readonly string[]).includes(value)
+}
+
+export function isHaccSignalAge(value: unknown): value is HaccSignalAge {
+  return typeof value === "string" && (HACC_SIGNAL_AGES as readonly string[]).includes(value)
+}
+
+export function isHaccSignalCollapse(value: unknown): value is HaccSignalCollapse {
+  return typeof value === "string" && (HACC_SIGNAL_COLLAPSES as readonly string[]).includes(value)
+}
+
+export function isHaccRunnerRecallSet(value: unknown): value is HaccRunnerRecallSet {
+  return typeof value === "string" && (HACC_RUNNER_RECALL_SETS as readonly string[]).includes(value)
 }
 
 /** Resolves the hacc base URL override from environment variables (CANDLE_HACC_URL first, then HACC_API_URL). */
@@ -1087,15 +1443,35 @@ function assertDatasetName(value: unknown): string {
   return value
 }
 
-function assertUtcDay(value: unknown): string {
+function assertUtcDay(value: unknown, label = "day"): string {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-    throw new HaccValidationError("INVALID_DAY", "day must be a UTC day, YYYY-MM-DD.")
+    throw new HaccValidationError("INVALID_DAY", `${label} must be a UTC day, YYYY-MM-DD.`)
   }
   const ms = Date.parse(`${value}T00:00:00.000Z`)
   if (!Number.isFinite(ms) || new Date(ms).toISOString().slice(0, 10) !== value) {
-    throw new HaccValidationError("INVALID_DAY", "day must be a UTC day, YYYY-MM-DD.")
+    throw new HaccValidationError("INVALID_DAY", `${label} must be a UTC day, YYYY-MM-DD.`)
   }
   return value
+}
+
+function assertRunnerChain(chain: unknown): void {
+  if (chain !== undefined && !(HACC_RUNNER_CHAINS as readonly unknown[]).includes(chain)) {
+    throw new HaccValidationError("INVALID_CHAIN", `runner scores are on ${HACC_RUNNER_CHAINS.join(", ")} only.`)
+  }
+}
+
+/** A runner read's chain and `from`..`to` window of UTC days, with the read's own filters after them. */
+function runnerWindow(params: HaccRunnerWindowParams, extra: Record<string, string | undefined> = {}): string {
+  assertRunnerChain(params.chain)
+  const from = params.from !== undefined ? assertUtcDay(params.from, "from") : undefined
+  const to = params.to !== undefined ? assertUtcDay(params.to, "to") : undefined
+  if (from !== undefined && to !== undefined) {
+    if (from > to) throw new HaccValidationError("INVALID_WINDOW", "from must not be after to.")
+    if (Date.parse(to) - Date.parse(from) >= HACC_RUNNER_MAX_DAYS * 86_400_000) {
+      throw new HaccValidationError("INVALID_WINDOW", `a runner window is at most ${HACC_RUNNER_MAX_DAYS} days.`)
+    }
+  }
+  return buildSearch({ chain: params.chain, from, to, ...extra })
 }
 
 const isDatasetFile = (f: unknown): f is HaccDatasetFile =>
@@ -1291,6 +1667,64 @@ function extractEventId(event: HaccSignalStreamEvent): string | undefined {
     return String(event.to_id)
   }
   return undefined
+}
+
+/** Signal ids a reconnecting stream remembers, to drop a replayed one; far above the server's 1,000-row replay. */
+const STREAM_SEEN_IDS = 20_000
+const STREAM_BACKOFF_MAX_MS = 30_000
+/** A connection open this long was healthy: the reconnect after it starts a new run of attempts. */
+const STREAM_HEALTHY_MS = 60_000
+
+/** The last `cap` ids, in arrival order. */
+class RecentIds {
+  private readonly ids = new Set<string>()
+  constructor(private readonly cap: number) {}
+  has(id: string): boolean {
+    return this.ids.has(id)
+  }
+  add(id: string): void {
+    if (this.ids.has(id)) return
+    this.ids.add(id)
+    if (this.ids.size > this.cap) this.ids.delete(this.ids.values().next().value as string)
+  }
+}
+
+function signalIdOf(signal: HaccRecord): string | undefined {
+  return typeof signal.id === "number" || typeof signal.id === "string" ? String(signal.id) : undefined
+}
+
+/** The event without signals already yielded, recording the new ones; null when nothing new is left. */
+function unseen(event: HaccSignalStreamEvent, seen: RecentIds): HaccSignalStreamEvent | null {
+  if (event.type === "signal") {
+    const id = signalIdOf(event.signal) ?? event.id
+    if (id === undefined) return event
+    if (seen.has(id)) return null
+    seen.add(id)
+    return event
+  }
+  if (event.type === "snapshot") {
+    const fresh = event.signals.filter((s) => {
+      const id = signalIdOf(s)
+      return id === undefined || !seen.has(id)
+    })
+    for (const s of fresh) {
+      const id = signalIdOf(s)
+      if (id !== undefined) seen.add(id)
+    }
+    if (fresh.length === event.signals.length) return event
+    return fresh.length ? { ...event, signals: fresh } : null
+  }
+  return event
+}
+
+/** A failure a reconnect can outlast: the network, a timeout, a dropped socket, 429 or 5xx. */
+function retryableStreamError(err: unknown): boolean {
+  if (err instanceof HaccValidationError || err instanceof PaymentRequiredError) return false
+  if (err instanceof HaccApiError) {
+    if (err.status === 429 || err.status >= 500) return true
+    return err.status === 0 && ["NETWORK_ERROR", "TIMEOUT", "WEBSOCKET_ERROR"].includes(err.code)
+  }
+  return true
 }
 
 /** Parses one SSE or WS payload into a typed `HaccSignalStreamEvent`. */
@@ -1708,20 +2142,18 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
   }
 
   function streamQuery(opts: HaccSignalsStreamOptions, cursor: string | number | undefined): string {
-    return buildSearch({
-      chain: opts.chain,
-      pattern: opts.pattern,
-      group: opts.group,
-      asset: opts.asset,
-      min_score_1h: opts.min_score_1h,
-      exclude_flags: opts.exclude_flags,
-      event_kind: opts.event_kind,
-      quality: opts.quality,
-      after_id: cursor,
-    })
+    const query: Record<string, string | number | boolean | readonly string[] | undefined> = {}
+    for (const name of HACC_SIGNALS_STREAM_FILTERS) {
+      query[name] = name === "after_id" ? cursor : (opts[name] as string | number | readonly string[] | undefined)
+    }
+    return buildSearch(query)
   }
 
-  async function* streamWs(opts: HaccSignalsStreamOptions): AsyncIterable<HaccSignalStreamEvent> {
+  /** One WebSocket connection's events; ends when the socket closes and throws its error. */
+  async function* wsConnection(
+    opts: HaccSignalsStreamOptions,
+    cursor: string | number | undefined,
+  ): AsyncIterable<HaccSignalStreamEvent> {
     const factory =
       opts.webSocket ??
       options.webSocket ??
@@ -1735,151 +2167,159 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
         }
         return new WsCtor(url, { headers })
       })
+    const path = opts.me ? "/v1/me/signals/stream" : "/v1/signals/stream"
+    const ws = factory(`${wsRoot}${path}${streamQuery(opts, cursor)}`, authHeaders())
 
-    const maxEvents = opts.maxEvents
-    const maxReconnects = opts.reconnect ? (opts.maxReconnects ?? 3) : 0
-    let emitted = 0
-    let reconnects = 0
-    let cursor: string | number | undefined = opts.after_id
-
-    while (true) {
-      if (opts.signal?.aborted) return
-      if (maxEvents !== undefined && emitted >= maxEvents) return
-
-      const path = opts.me ? "/v1/me/signals/stream" : "/v1/signals/stream"
-      const wsUrl = `${wsRoot}${path}${streamQuery(opts, cursor)}`
-      const ws = factory(wsUrl, authHeaders())
-
-      const queue: Array<HaccSignalStreamEvent | { __done: true; error?: Error }> = []
-      let wake: (() => void) | null = null
-      const push = (item: HaccSignalStreamEvent | { __done: true; error?: Error }) => {
-        queue.push(item)
-        const fn = wake
-        wake = null
-        fn?.()
-      }
-
-      const onMessage = (rawEvent: unknown) => {
-        const data = isRecord(rawEvent) && "data" in rawEvent ? rawEvent.data : rawEvent
-        const text =
-          typeof data === "string"
-            ? data
-            : data instanceof Uint8Array
-              ? new TextDecoder().decode(data)
-              : String(data ?? "")
-        const parsed = parseSignalStreamPayload(undefined, text)
-        if (parsed) push(parsed)
-      }
-      const onError = (err: unknown) => {
-        const message =
-          isRecord(err) && typeof err.message === "string" ? err.message : "Signal WebSocket connection error."
-        push({ __done: true, error: new HaccApiError(message, 0, "WEBSOCKET_ERROR") })
-      }
-      const onClose = () => {
-        push({ __done: true })
-      }
-      const onAbort = () => {
-        ws.close(1000, "aborted")
-        push({ __done: true })
-      }
-
-      ws.addEventListener("message", onMessage)
-      ws.addEventListener("error", onError)
-      ws.addEventListener("close", onClose)
-      opts.signal?.addEventListener("abort", onAbort, { once: true })
-
-      let streamErr: Error | undefined
-      try {
-        while (true) {
-          if (queue.length === 0) {
-            await new Promise<void>((resolve) => {
-              wake = resolve
-            })
-          }
-          const next = queue.shift()
-          if (!next) continue
-          if ("__done" in next) {
-            streamErr = next.error
-            break
-          }
-          const nextId = extractEventId(next)
-          if (nextId !== undefined) cursor = nextId
-          if (next.type === "gap") opts.onGap?.(next)
-          yield next
-          emitted++
-          if (maxEvents !== undefined && emitted >= maxEvents) {
-            ws.close(1000, "max_events")
-            return
-          }
+    const queue: Array<HaccSignalStreamEvent | { __done: true; error?: Error }> = []
+    let wake: (() => void) | null = null
+    const push = (item: HaccSignalStreamEvent | { __done: true; error?: Error }) => {
+      queue.push(item)
+      const fn = wake
+      wake = null
+      fn?.()
+    }
+    const onMessage = (rawEvent: unknown) => {
+      const data = isRecord(rawEvent) && "data" in rawEvent ? rawEvent.data : rawEvent
+      const text =
+        typeof data === "string"
+          ? data
+          : data instanceof Uint8Array
+            ? new TextDecoder().decode(data)
+            : String(data ?? "")
+      const parsed = parseSignalStreamPayload(undefined, text)
+      if (parsed) push(parsed)
+    }
+    const onError = (err: unknown) => {
+      const message =
+        isRecord(err) && typeof err.message === "string" ? err.message : "Signal WebSocket connection error."
+      push({ __done: true, error: new HaccApiError(message, 0, "WEBSOCKET_ERROR") })
+    }
+    const onClose = () => push({ __done: true })
+    const onAbort = () => {
+      ws.close(1000, "aborted")
+      push({ __done: true })
+    }
+    ws.addEventListener("message", onMessage)
+    ws.addEventListener("error", onError)
+    ws.addEventListener("close", onClose)
+    opts.signal?.addEventListener("abort", onAbort, { once: true })
+    try {
+      while (true) {
+        if (queue.length === 0) {
+          await new Promise<void>((resolve) => {
+            wake = resolve
+          })
         }
-      } finally {
-        opts.signal?.removeEventListener("abort", onAbort)
-        ws.removeEventListener?.("message", onMessage)
-        ws.removeEventListener?.("error", onError)
-        ws.removeEventListener?.("close", onClose)
-        ws.close(1000, "done")
+        const next = queue.shift()
+        if (!next) continue
+        if ("__done" in next) {
+          if (next.error) throw next.error
+          return
+        }
+        yield next
       }
-
-      if (opts.signal?.aborted) return
-      if (maxEvents !== undefined && emitted >= maxEvents) return
-      if (reconnects < maxReconnects) {
-        reconnects++
-        continue
-      }
-      if (streamErr) throw streamErr
-      return
+    } finally {
+      opts.signal?.removeEventListener("abort", onAbort)
+      ws.removeEventListener?.("message", onMessage)
+      ws.removeEventListener?.("error", onError)
+      ws.removeEventListener?.("close", onClose)
+      ws.close(1000, "done")
     }
   }
 
-  async function* streamSse(opts: HaccSignalsStreamOptions): AsyncIterable<HaccSignalStreamEvent> {
+  /** One SSE connection's events; ends when the server ends the body. */
+  async function* sseConnection(
+    opts: HaccSignalsStreamOptions,
+    cursor: string | number | undefined,
+  ): AsyncIterable<HaccSignalStreamEvent> {
+    const path = opts.me ? "/v1/me/signals/events" : "/v1/signals/events"
+    const response = await fetchWithX402("GET", `${path}${streamQuery(opts, cursor)}`, {
+      accept: "text/event-stream",
+      extraHeaders: cursor !== undefined ? { "last-event-id": String(cursor) } : undefined,
+      signal: opts.signal,
+    })
+    if (!response.ok) {
+      const received: unknown = await response.json().catch(() => undefined)
+      const code = isRecord(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`
+      const message =
+        isRecord(received) && typeof received.error === "string"
+          ? received.error
+          : `hacc GET ${path} failed (${response.status}).`
+      throw new HaccApiError(message, response.status, code, received, `GET ${path}`)
+    }
+    if (!response.body) {
+      throw new HaccApiError("Signal stream response had no body.", response.status, "BAD_RESPONSE")
+    }
+    yield* parseSseStream(response.body, opts.signal)
+  }
+
+  /**
+   * Opens connections until the caller stops: with `reconnect`, each ended or failed connection is
+   * reopened after the last event id yielded, and a signal id yielded once is dropped after that.
+   */
+  async function* streamResumable(
+    opts: HaccSignalsStreamOptions,
+    connect: (cursor: string | number | undefined) => AsyncIterable<HaccSignalStreamEvent>,
+  ): AsyncIterable<HaccSignalStreamEvent> {
     const maxEvents = opts.maxEvents
-    const maxReconnects = opts.reconnect ? (opts.maxReconnects ?? 3) : 0
+    const maxReconnects = opts.reconnect ? (opts.maxReconnects ?? HACC_STREAM_MAX_RECONNECTS) : 0
+    const seen = opts.reconnect ? new RecentIds(STREAM_SEEN_IDS) : undefined
+    const now = options.now ?? Date.now
     let emitted = 0
-    let reconnects = 0
+    let attempt = 0
     let cursor: string | number | undefined = opts.after_id
 
     while (true) {
       if (opts.signal?.aborted) return
       if (maxEvents !== undefined && emitted >= maxEvents) return
-
-      const path = opts.me ? "/v1/me/signals/events" : "/v1/signals/events"
-      const response = await fetchWithX402("GET", `${path}${streamQuery(opts, cursor)}`, {
-        accept: "text/event-stream",
-        extraHeaders: cursor !== undefined ? { "last-event-id": String(cursor) } : undefined,
-        signal: opts.signal,
-      })
-
-      if (!response.ok) {
-        const received: unknown = await response.json().catch(() => undefined)
-        const code = isRecord(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`
-        const message =
-          isRecord(received) && typeof received.error === "string"
-            ? received.error
-            : `hacc GET ${path} failed (${response.status}).`
-        throw new HaccApiError(message, response.status, code, received, `GET ${path}`)
+      let failure: Error | undefined
+      const openedAt = now()
+      try {
+        for await (const raw of connect(cursor)) {
+          const ev = seen ? unseen(raw, seen) : raw
+          if (!ev) continue
+          const nextId = extractEventId(ev)
+          if (nextId !== undefined) cursor = nextId
+          attempt = 0
+          if (ev.type === "gap") opts.onGap?.(ev)
+          yield ev
+          emitted++
+          if (maxEvents !== undefined && emitted >= maxEvents) return
+        }
+      } catch (err) {
+        if (opts.signal?.aborted) return
+        if (!opts.reconnect || !retryableStreamError(err)) throw err
+        failure = err instanceof Error ? err : new Error(String(err))
       }
-
-      if (!response.body) {
-        throw new HaccApiError("Signal stream response had no body.", response.status, "BAD_RESPONSE")
-      }
-
-      for await (const ev of parseSseStream(response.body, opts.signal)) {
-        const nextId = extractEventId(ev)
-        if (nextId !== undefined) cursor = nextId
-        if (ev.type === "gap") opts.onGap?.(ev)
-        yield ev
-        emitted++
-        if (maxEvents !== undefined && emitted >= maxEvents) return
-      }
-
       if (opts.signal?.aborted) return
-      if (maxEvents !== undefined && emitted >= maxEvents) return
-      if (reconnects < maxReconnects) {
-        reconnects++
-        continue
+      if (now() - openedAt >= STREAM_HEALTHY_MS) attempt = 0
+      if (attempt >= maxReconnects) {
+        if (failure) throw failure
+        return
       }
-      return
+      attempt++
+      const delayMs = attempt === 1 && !failure ? 0 : Math.min(STREAM_BACKOFF_MAX_MS, 1_000 * 2 ** (attempt - 1))
+      opts.onReconnect?.({
+        attempt,
+        ...(cursor !== undefined ? { after_id: cursor } : {}),
+        delay_ms: delayMs,
+        ...(failure ? { error: failure } : {}),
+      })
+      if (delayMs > 0) await sleep(delayMs, opts.signal)
     }
+  }
+
+  async function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+    if (options.sleep) return options.sleep(ms)
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(done, ms)
+      function done() {
+        clearTimeout(timer)
+        signal?.removeEventListener("abort", done)
+        resolve()
+      }
+      signal?.addEventListener("abort", done, { once: true })
+    })
   }
 
   function streamFor(opts: HaccSignalsStreamOptions): AsyncIterable<HaccSignalStreamEvent> {
@@ -1888,9 +2328,19 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
     const excludeFlags = normalizeExcludeFlags(opts.exclude_flags)
     assertRangeNumber(opts.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h")
     assertRangeNumber(opts.maxEvents, 1, Number.MAX_SAFE_INTEGER, "INVALID_MAX_EVENTS", "maxEvents", true)
+    assertOneOf(opts.quality, HACC_SIGNAL_QUALITIES, "INVALID_QUALITY", "quality")
+    if (
+      opts.maxReconnects !== undefined &&
+      opts.maxReconnects !== Number.POSITIVE_INFINITY &&
+      !(Number.isSafeInteger(opts.maxReconnects) && opts.maxReconnects >= 0)
+    ) {
+      throw new HaccValidationError("INVALID_MAX_RECONNECTS", "maxReconnects must be a whole number or Infinity.")
+    }
     const normalizedOpts: HaccSignalsStreamOptions =
       excludeFlags !== undefined ? { ...opts, exclude_flags: excludeFlags as readonly HaccStreamExcludeFlag[] } : opts
-    return normalizedOpts.transport === "ws" ? streamWs(normalizedOpts) : streamSse(normalizedOpts)
+    return streamResumable(normalizedOpts, (cursor) =>
+      normalizedOpts.transport === "ws" ? wsConnection(normalizedOpts, cursor) : sseConnection(normalizedOpts, cursor),
+    )
   }
 
   return {
@@ -1907,36 +2357,27 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
         assertRangeNumber(params.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h")
         assertRangeNumber(params.limit, 1, HACC_SIGNALS_LIMIT_MAX, "INVALID_LIMIT", "limit", true)
         assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true)
-        return callJson(
-          "GET",
-          `/v1/signals${buildSearch({
-            chain: params.chain,
-            pattern: params.pattern,
-            group: params.group,
-            asset: params.asset,
-            min_score_1h: params.min_score_1h,
-            exclude_flags: excludeFlags,
-            event_kind: params.event_kind,
-            after_id: params.after_id,
-            since: params.since,
-            until: params.until,
-            after: params.after,
-            order: params.order,
-            group_by: params.group_by,
-            rank_by: params.rank_by,
-            quality: params.quality,
-            limit: params.limit,
-            offset: params.offset,
-            min_mcap_usd: params.min_mcap_usd,
-            max_mcap_usd: params.max_mcap_usd,
-            min_age_minutes: params.min_age_minutes,
-            max_age_minutes: params.max_age_minutes,
-            age: params.age,
-            venues: params.venues,
-            exclude_venues: params.exclude_venues,
-            with_scores: params.with_scores,
-          })}`,
-        )
+        assertOneOf(params.quality, HACC_SIGNAL_QUALITIES, "INVALID_QUALITY", "quality")
+        assertOneOf(params.order, HACC_SIGNAL_ORDERS, "INVALID_ORDER", "order")
+        assertOneOf(params.age, HACC_SIGNAL_AGES, "INVALID_AGE", "age")
+        assertOneOf(params.collapse, HACC_SIGNAL_COLLAPSES, "INVALID_COLLAPSE", "collapse")
+        for (const name of ["min_mcap_usd", "max_mcap_usd"] as const)
+          assertPositiveNumber(params[name], "INVALID_MCAP", name)
+        for (const name of ["min_age_minutes", "max_age_minutes"] as const)
+          assertRangeNumber(params[name], 0, Number.MAX_SAFE_INTEGER, "INVALID_AGE", name)
+        if (params.collapse !== undefined && (params.group_by !== undefined || params.after_id !== undefined)) {
+          throw new HaccValidationError("INVALID_COLLAPSE", "collapse cannot be combined with group_by or after_id.")
+        }
+        const query: Record<string, string | number | boolean | readonly string[] | undefined> = {}
+        for (const name of HACC_SIGNALS_LIST_PARAMS) {
+          query[name] =
+            name === "exclude_flags"
+              ? excludeFlags
+              : name === "with_scores"
+                ? params.with_scores || undefined
+                : (params[name] as string | number | boolean | readonly string[] | undefined)
+        }
+        return callJson("GET", `/v1/signals${buildSearch(query)}`) as Promise<HaccSignalsListResponse>
       },
 
       risk(params = {}) {
@@ -2127,6 +2568,10 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
         const from = assertNonEmptyString(input?.from, "INVALID_WINDOW", "from")
         const to = assertNonEmptyString(input?.to, "INVALID_WINDOW", "to")
         if (!isRecord(input.exit)) throw new HaccValidationError("INVALID_EXIT", "exit must be an object.")
+        if (input.exit.scale_out !== undefined) {
+          const problem = haccScaleOutProblem(input.exit.scale_out, input.exit.take_profit_pct)
+          if (problem) throw new HaccValidationError("INVALID_SCALE_OUT", problem)
+        }
         if (input.sizing !== undefined) {
           if (!isRecord(input.sizing)) throw new HaccValidationError("INVALID_SIZING", "sizing must be an object.")
           assertRangeNumber(
@@ -2682,6 +3127,64 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
             wallets: list,
           })}`,
         )
+      },
+
+      clusters(params = {}) {
+        if (params.chain !== undefined) assertChain(params.chain)
+        assertIsoDay(params.as_of, "as_of")
+        const wallet = params.wallet !== undefined ? assertPitAddress(params.wallet, "wallet") : undefined
+        assertRangeNumber(params.min_size, 1, Number.MAX_SAFE_INTEGER, "INVALID_MIN_SIZE", "min_size", true)
+        assertRangeNumber(params.limit, 1, HACC_INTEL_LIMIT_MAX, "INVALID_LIMIT", "limit", true)
+        assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true)
+        return callJson(
+          "GET",
+          `/v1/wallet-clusters${buildSearch({
+            chain: params.chain,
+            as_of: params.as_of,
+            wallet,
+            min_size: params.min_size,
+            limit: params.limit,
+            offset: params.offset,
+          })}`,
+        ) as Promise<HaccWalletClustersResponse>
+      },
+    },
+
+    runners: {
+      scores(params = {}) {
+        assertRunnerChain(params.chain)
+        assertIsoDay(params.as_of, "as_of")
+        assertRangeNumber(params.limit, 1, HACC_RUNNER_TOP_LIMIT_MAX, "INVALID_LIMIT", "limit", true)
+        return callJson(
+          "GET",
+          `/v1/runner-scores${buildSearch({ chain: params.chain, as_of: params.as_of, limit: params.limit })}`,
+        ) as Promise<HaccRunnerScoresResponse>
+      },
+
+      wallet(address, params = {}) {
+        const clean = assertPitAddress(address, "address")
+        return callJson(
+          "GET",
+          `/v1/runner-scores/wallets/${encodeURIComponent(clean)}${runnerWindow(params)}`,
+        ) as Promise<HaccRunnerWalletResponse>
+      },
+
+      recall(params = {}) {
+        assertOneOf(params.set, HACC_RUNNER_RECALL_SETS, "INVALID_SET", "set")
+        return callJson(
+          "GET",
+          `/v1/runner-scores/recall${runnerWindow(params, { set: params.set })}`,
+        ) as Promise<HaccRunnerRecallResponse>
+      },
+
+      rerank(params = {}) {
+        if (params.list !== undefined && (params.list.length < 1 || params.list.length > HACC_RUNNER_LIST_NAME_MAX)) {
+          throw new HaccValidationError("INVALID_LIST", `list must be 1 to ${HACC_RUNNER_LIST_NAME_MAX} characters.`)
+        }
+        return callJson(
+          "GET",
+          `/v1/runner-scores/rerank${runnerWindow(params, { list: params.list })}`,
+        ) as Promise<HaccRunnerRerankResponse>
       },
     },
 

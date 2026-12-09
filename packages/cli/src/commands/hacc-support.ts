@@ -113,6 +113,8 @@ export function haccClientFor(ctx: CommandContext, apiKey: string, opts: HaccPay
       apiKey,
       apiUrl: resolveHaccApiUrl(ctx.deps.env),
       fetch: ctx.deps.fetch,
+      sleep: ctx.deps.sleep,
+      now: ctx.deps.now,
       ...(opts.pay ? { pay: opts.pay } : {}),
     })
   } catch {

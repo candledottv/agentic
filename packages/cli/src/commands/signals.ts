@@ -21,14 +21,24 @@ import {
   HACC_SCORECARD_LIMIT_MAX,
   HACC_SCORECARD_MEASURES,
   HACC_SCORECARD_STATUSES,
+  HACC_SIGNAL_AGES,
+  HACC_SIGNAL_COLLAPSES,
+  HACC_SIGNAL_EVENT_KINDS,
+  HACC_SIGNAL_ORDERS,
+  HACC_SIGNAL_QUALITIES,
   HACC_SIGNALS_LIMIT_MAX,
+  type HACC_SIGNALS_LIST_PARAMS,
+  type HACC_SIGNALS_STREAM_CONTROLS,
+  type HACC_SIGNALS_STREAM_FILTERS,
   HACC_STREAM_EXCLUDE_FLAGS,
   HACC_TRADE_SIGNAL_SIDES,
   HACC_TRADE_SIGNAL_STATUSES,
   type HaccScorecardParams,
+  type HaccSignalEventKind,
   type HaccSignalPattern,
   type HaccSignalStreamEvent,
   type HaccStreamExcludeFlag,
+  type HaccStreamReconnect,
   isHaccCatalogPattern,
   isHaccChain,
   isHaccRiskPattern,
@@ -37,7 +47,12 @@ import {
   isHaccScorecardHorizon,
   isHaccScorecardMeasure,
   isHaccScorecardStatus,
+  isHaccSignalAge,
+  isHaccSignalCollapse,
+  isHaccSignalEventKind,
+  isHaccSignalOrder,
   isHaccSignalPattern,
+  isHaccSignalQuality,
   isHaccStreamExcludeFlag,
   isHaccTradeSignalSide,
   isHaccTradeSignalStatus,
@@ -57,6 +72,7 @@ import {
   type SignalRecordsClient,
 } from "../signal-records"
 import { terminalLines } from "../terminal-text"
+import { formatUsd } from "../usd"
 import { haccCell, haccObject, handleHaccFailure, parseCsvList, resolveHaccClient } from "./hacc-support"
 
 const PRODUCTION_KEY_MESSAGE = "Signal records need a production agent key. Create one with `candle keys create`."
@@ -598,17 +614,79 @@ export async function signalsRecord(args: string[], ctx: CommandContext): Promis
   })
 }
 
+/**
+ * The flag for each `signals.list` parameter. Typed over the SDK's parameter list, so a parameter
+ * the SDK gains does not compile here until the command takes it.
+ */
+export const SIGNALS_LIST_FLAGS = {
+  chain: "--chain",
+  pattern: "--pattern",
+  group: "--group",
+  asset: "--asset",
+  min_score_1h: "--min-score",
+  exclude_flags: "--exclude-flags",
+  event_kind: "--event-kind",
+  after_id: "--after-id",
+  since: "--since",
+  until: "--until",
+  after: "--after",
+  order: "--order",
+  group_by: "--group-by",
+  rank_by: "--rank-by",
+  quality: "--quality",
+  limit: "--limit",
+  offset: "--offset",
+  min_mcap_usd: "--min-mcap",
+  max_mcap_usd: "--max-mcap",
+  min_age_minutes: "--min-age",
+  max_age_minutes: "--max-age",
+  age: "--age",
+  venues: "--venues",
+  exclude_venues: "--exclude-venues",
+  with_scores: "--with-scores",
+  collapse: "--collapse",
+} as const satisfies Record<(typeof HACC_SIGNALS_LIST_PARAMS)[number], `--${string}`>
+
+/** The flag for each stream filter and control the SDK takes; its callbacks are for programs only. */
+export const SIGNALS_STREAM_FLAGS = {
+  chain: "--chain",
+  pattern: "--pattern",
+  group: "--group",
+  asset: "--asset",
+  min_score_1h: "--min-score",
+  exclude_flags: "--exclude-flags",
+  event_kind: "--event-kind",
+  quality: "--quality",
+  after_id: "--after-id",
+  transport: "--transport",
+  me: "--me",
+  maxEvents: "--max-events",
+  reconnect: "--reconnect",
+  maxReconnects: "--max-reconnects",
+} as const satisfies Record<
+  (typeof HACC_SIGNALS_STREAM_FILTERS)[number] | (typeof HACC_SIGNALS_STREAM_CONTROLS)[number],
+  `--${string}`
+>
+
+const LIST_BOOLEANS: readonly string[] = [SIGNALS_LIST_FLAGS.with_scores]
+const STREAM_BOOLEANS: readonly string[] = [SIGNALS_STREAM_FLAGS.me, SIGNALS_STREAM_FLAGS.reconnect]
+
 const LIST_USAGE =
   `Usage: candle signals list [--chain ${HACC_CHAINS.join("|")}] [--pattern <pattern>] ` +
   `[--group <name>] [--asset <mint|id>] [--min-score <0-1>] [--exclude-flags ${HACC_STREAM_EXCLUDE_FLAGS.join(",")}] ` +
-  `[--after-id <id>] [--since <iso>] [--until <iso>] [--group-by token] [--rank-by wallets_effective] ` +
-  `[--limit 1-${HACC_SIGNALS_LIMIT_MAX}]`
+  `[--event-kind ${HACC_SIGNAL_EVENT_KINDS.join(",")}] [--quality ${HACC_SIGNAL_QUALITIES.join("|")}] ` +
+  "[--min-mcap <usd>] [--max-mcap <usd>] [--min-age <minutes>] [--max-age <minutes>] " +
+  `[--age ${HACC_SIGNAL_AGES.join("|")}] [--venues <v1,v2> | --exclude-venues <v1,v2>] ` +
+  `[--collapse ${HACC_SIGNAL_COLLAPSES.join("|")}] [--after-id <id>] [--since <iso>] [--until <iso>] [--after <iso>] ` +
+  `[--order ${HACC_SIGNAL_ORDERS.join("|")}] [--group-by token] [--rank-by wallets_effective] [--with-scores] ` +
+  `[--limit 1-${HACC_SIGNALS_LIMIT_MAX}] [--offset <n>]`
 const HEALTH_USAGE = "Usage: candle signals health"
 const CATALOG_USAGE = `Usage: candle signals catalog [--pattern ${HACC_CATALOG_PATTERNS.join("|")}]`
 const STREAM_USAGE =
   `Usage: candle signals stream [--chain ${HACC_CHAINS.join("|")}] [--pattern <p1,p2>] ` +
   `[--group <name>] [--asset <mint|id>] [--min-score <0-1>] [--exclude-flags ${HACC_STREAM_EXCLUDE_FLAGS.join(",")}] ` +
-  "[--after-id <id>] [--me] [--max-events <n>] [--transport sse|ws]"
+  `[--event-kind ${HACC_SIGNAL_EVENT_KINDS.join(",")}] [--quality ${HACC_SIGNAL_QUALITIES.join("|")}] ` +
+  "[--after-id <id>] [--me] [--max-events <n>] [--reconnect] [--max-reconnects <n>] [--transport sse|ws]"
 const RISK_USAGE =
   `Usage: candle signals risk [--chain ${HACC_CHAINS.join("|")}] [--pattern ${HACC_RISK_PATTERNS.join("|")}] ` +
   `[--asset <mint|id>] [--severity ${HACC_RISK_SEVERITIES.join("|")}] [--exclude-flags ${HACC_STREAM_EXCLUDE_FLAGS.join(",")}] ` +
@@ -639,39 +717,69 @@ function parseStreamPatternsFlag(raw: string | undefined): HaccSignalPattern[] |
   return list as HaccSignalPattern[]
 }
 
+function parseEventKindsFlag(raw: string | undefined): HaccSignalEventKind[] | undefined | null {
+  if (raw === undefined) return undefined
+  const list = parseCsvList(raw)
+  if (list.length === 0 || !list.every((k) => isHaccSignalEventKind(k))) return null
+  return list as HaccSignalEventKind[]
+}
+
+function parseNameListFlag(raw: string | undefined): string[] | undefined | null {
+  if (raw === undefined) return undefined
+  const list = parseCsvList(raw)
+  return list.length === 0 ? null : list
+}
+
+function oneOf<T extends string>(raw: string | undefined, is: (v: unknown) => v is T): T | undefined | null {
+  if (raw === undefined) return undefined
+  return is(raw) ? raw : null
+}
+
+/** The wallet's cluster as `id (size)`, `-` before the day's build has one. */
+export function clusterCell(row: Record<string, unknown>): string {
+  if (typeof row.cluster_id !== "number") return "-"
+  return typeof row.cluster_size === "number" ? `${row.cluster_id} (${row.cluster_size})` : String(row.cluster_id)
+}
+
+function mcapCell(value: unknown): string {
+  return typeof value === "number" && Number.isFinite(value) ? formatUsd(value, { compact: true }) : "-"
+}
+
 export async function signalsList(args: string[], ctx: CommandContext): Promise<number> {
   const parsed = parseArgs(args, {
-    valueFlags: [
-      "--chain",
-      "--pattern",
-      "--group",
-      "--asset",
-      "--min-score",
-      "--exclude-flags",
-      "--after-id",
-      "--since",
-      "--until",
-      "--group-by",
-      "--rank-by",
-      "--limit",
-    ],
+    valueFlags: Object.values(SIGNALS_LIST_FLAGS).filter((f) => !LIST_BOOLEANS.includes(f)),
+    booleanFlags: [...LIST_BOOLEANS],
   })
   if ("error" in parsed) return streamUsage(ctx, `${parsed.error}\n${LIST_USAGE}`)
   const v = parsed.values
-  const chain = v["--chain"]
-  const pattern = v["--pattern"]
-  const minScore = haccFlag("signals list --min-score", v["--min-score"])
-  const excludeFlags = parseExcludeFlagsFlag(v["--exclude-flags"])
-  const limit = haccFlag("signals list --limit", v["--limit"])
-  const rankBy = v["--rank-by"]
-  const groupBy = v["--group-by"] ?? (rankBy !== undefined ? "token" : undefined)
+  const F = SIGNALS_LIST_FLAGS
+  const chain = v[F.chain]
+  const pattern = v[F.pattern]
+  const minScore = haccFlag("signals list --min-score", v[F.min_score_1h])
+  const excludeFlags = parseExcludeFlagsFlag(v[F.exclude_flags])
+  const eventKinds = parseEventKindsFlag(v[F.event_kind])
+  const quality = oneOf(v[F.quality], isHaccSignalQuality)
+  const order = oneOf(v[F.order], isHaccSignalOrder)
+  const age = oneOf(v[F.age], isHaccSignalAge)
+  const collapse = oneOf(v[F.collapse], isHaccSignalCollapse)
+  const venues = parseNameListFlag(v[F.venues])
+  const excludeVenues = parseNameListFlag(v[F.exclude_venues])
+  const limit = haccFlag("signals list --limit", v[F.limit])
+  const offset = haccFlag("signals list --offset", v[F.offset])
+  const minMcap = haccFlag("signals list --min-mcap", v[F.min_mcap_usd])
+  const maxMcap = haccFlag("signals list --max-mcap", v[F.max_mcap_usd])
+  const minAge = haccFlag("signals list --min-age", v[F.min_age_minutes])
+  const maxAge = haccFlag("signals list --max-age", v[F.max_age_minutes])
+  const rankBy = v[F.rank_by]
+  const groupBy = v[F.group_by] ?? (rankBy !== undefined ? "token" : undefined)
   if (
     parsed.positionals.length > 0 ||
     (chain !== undefined && !isHaccChain(chain)) ||
     (pattern !== undefined && !isHaccSignalPattern(pattern)) ||
-    minScore === null ||
-    excludeFlags === null ||
-    limit === null ||
+    [minScore, excludeFlags, eventKinds, quality, order, age, collapse, venues, excludeVenues].includes(null) ||
+    [limit, offset, minMcap, maxMcap, minAge, maxAge].includes(null) ||
+    (venues !== undefined && excludeVenues !== undefined) ||
+    (collapse !== undefined && (groupBy !== undefined || v[F.after_id] !== undefined)) ||
     (groupBy !== undefined && groupBy !== "token") ||
     (rankBy !== undefined && rankBy !== "wallets_effective")
   )
@@ -683,16 +791,30 @@ export async function signalsList(args: string[], ctx: CommandContext): Promise<
     const body = await hacc.signals.list({
       ...(chain !== undefined ? { chain } : {}),
       ...(pattern !== undefined ? { pattern } : {}),
-      ...(v["--group"] ? { group: v["--group"] } : {}),
-      ...(v["--asset"] ? { asset: v["--asset"] } : {}),
-      ...(minScore !== undefined ? { min_score_1h: minScore } : {}),
-      ...(excludeFlags !== undefined ? { exclude_flags: excludeFlags } : {}),
-      ...(v["--after-id"] ? { after_id: v["--after-id"] } : {}),
-      ...(v["--since"] ? { since: v["--since"] } : {}),
-      ...(v["--until"] ? { until: v["--until"] } : {}),
+      ...(v[F.group] ? { group: v[F.group] } : {}),
+      ...(v[F.asset] ? { asset: v[F.asset] } : {}),
+      ...(minScore != null ? { min_score_1h: minScore } : {}),
+      ...(excludeFlags ? { exclude_flags: excludeFlags } : {}),
+      ...(eventKinds ? { event_kind: eventKinds } : {}),
+      ...(quality ? { quality } : {}),
+      ...(v[F.after_id] ? { after_id: v[F.after_id] } : {}),
+      ...(v[F.since] ? { since: v[F.since] } : {}),
+      ...(v[F.until] ? { until: v[F.until] } : {}),
+      ...(v[F.after] ? { after: v[F.after] } : {}),
+      ...(order ? { order } : {}),
       ...(groupBy === "token" ? { group_by: groupBy } : {}),
       ...(rankBy === "wallets_effective" ? { rank_by: rankBy } : {}),
-      ...(limit !== undefined ? { limit } : {}),
+      ...(limit != null ? { limit } : {}),
+      ...(offset != null ? { offset } : {}),
+      ...(minMcap != null ? { min_mcap_usd: minMcap } : {}),
+      ...(maxMcap != null ? { max_mcap_usd: maxMcap } : {}),
+      ...(minAge != null ? { min_age_minutes: minAge } : {}),
+      ...(maxAge != null ? { max_age_minutes: maxAge } : {}),
+      ...(age ? { age } : {}),
+      ...(venues ? { venues } : {}),
+      ...(excludeVenues ? { exclude_venues: excludeVenues } : {}),
+      ...(parsed.booleans.has(F.with_scores) ? { with_scores: true } : {}),
+      ...(collapse ? { collapse } : {}),
     })
     if (ctx.json) {
       ctx.deps.stdout.write(`${JSON.stringify(body)}\n`)
@@ -739,17 +861,19 @@ export async function signalsList(args: string[], ctx: CommandContext): Promise<
         writeTable(
           ctx.deps,
           "stdout",
-          ["Id", "Chain", "Pattern", "Symbol", "Asset", "Score 1h", "Emitted"],
+          ["Id", "Chain", "Pattern", "Symbol", "Asset", "Mcap", "Cluster", "Score 1h", "Emitted"],
           signals.map((s) => [
             haccCell(s.id),
-            haccCell(s.chain),
+            haccCell(s.chain ?? s.asset_chain),
             haccCell(s.pattern),
-            haccCell(s.symbol ?? haccObject(s.asset).symbol),
+            haccCell(s.symbol ?? s.asset_symbol ?? haccObject(s.asset).symbol),
             haccCell(s.asset_address ?? s.mint ?? s.asset_id),
+            mcapCell(s.mcap_at_signal_usd),
+            clusterCell(s),
             haccCell(s.score_1h),
             haccCell(s.created_at ?? s.emitted_at),
           ]),
-          [{ id: true }, {}, {}, {}, { id: true }, {}, {}],
+          [{ id: true }, { priority: 1 }, {}, {}, { id: true }, { priority: 2 }, { priority: 3 }, {}, {}],
         )
       }
     }
@@ -1023,34 +1147,26 @@ export async function signalsCatalog(args: string[], ctx: CommandContext): Promi
 
 export async function signalsStream(args: string[], ctx: CommandContext): Promise<number> {
   const parsed = parseArgs(args, {
-    valueFlags: [
-      "--chain",
-      "--pattern",
-      "--group",
-      "--asset",
-      "--min-score",
-      "--exclude-flags",
-      "--after-id",
-      "--max-events",
-      "--transport",
-    ],
-    booleanFlags: ["--me"],
+    valueFlags: Object.values(SIGNALS_STREAM_FLAGS).filter((f) => !STREAM_BOOLEANS.includes(f)),
+    booleanFlags: [...STREAM_BOOLEANS],
   })
   if ("error" in parsed) return streamUsage(ctx, `${parsed.error}\n${STREAM_USAGE}`)
   const v = parsed.values
-  const chain = v["--chain"]
-  const patterns = parseStreamPatternsFlag(v["--pattern"])
-  const minScore = haccFlag("signals stream --min-score", v["--min-score"])
-  const excludeFlags = parseExcludeFlagsFlag(v["--exclude-flags"])
-  const maxEvents = haccFlag("signals stream --max-events", v["--max-events"])
-  const transport = v["--transport"]
+  const F = SIGNALS_STREAM_FLAGS
+  const chain = v[F.chain]
+  const patterns = parseStreamPatternsFlag(v[F.pattern])
+  const minScore = haccFlag("signals stream --min-score", v[F.min_score_1h])
+  const excludeFlags = parseExcludeFlagsFlag(v[F.exclude_flags])
+  const eventKinds = parseEventKindsFlag(v[F.event_kind])
+  const quality = oneOf(v[F.quality], isHaccSignalQuality)
+  const maxEvents = haccFlag("signals stream --max-events", v[F.maxEvents])
+  const maxReconnects = haccFlag("signals stream --max-reconnects", v[F.maxReconnects])
+  const reconnect = parsed.booleans.has(F.reconnect) || maxReconnects !== undefined
+  const transport = v[F.transport]
   if (
     parsed.positionals.length > 0 ||
     (chain !== undefined && !isHaccChain(chain)) ||
-    patterns === null ||
-    minScore === null ||
-    excludeFlags === null ||
-    maxEvents === null ||
+    [patterns, minScore, excludeFlags, eventKinds, quality, maxEvents, maxReconnects].includes(null) ||
     (transport !== undefined && transport !== "sse" && transport !== "ws")
   )
     return streamUsage(ctx, STREAM_USAGE)
@@ -1059,16 +1175,25 @@ export async function signalsStream(args: string[], ctx: CommandContext): Promis
   if (!hacc) return 1
   try {
     for await (const event of hacc.signals.stream({
-      transport: transport ?? "sse",
-      me: parsed.booleans.has("--me"),
+      transport: transport === "ws" ? "ws" : "sse",
+      me: parsed.booleans.has(F.me),
       ...(chain !== undefined ? { chain } : {}),
-      ...(patterns !== undefined ? { pattern: patterns.length === 1 ? patterns[0] : patterns } : {}),
-      ...(v["--group"] ? { group: v["--group"] } : {}),
-      ...(v["--asset"] ? { asset: v["--asset"] } : {}),
-      ...(minScore !== undefined ? { min_score_1h: minScore } : {}),
-      ...(excludeFlags !== undefined ? { exclude_flags: excludeFlags } : {}),
-      ...(v["--after-id"] ? { after_id: v["--after-id"] } : {}),
-      ...(maxEvents !== undefined ? { maxEvents } : {}),
+      ...(patterns ? { pattern: patterns.length === 1 ? patterns[0] : patterns } : {}),
+      ...(v[F.group] ? { group: v[F.group] } : {}),
+      ...(v[F.asset] ? { asset: v[F.asset] } : {}),
+      ...(minScore != null ? { min_score_1h: minScore } : {}),
+      ...(excludeFlags ? { exclude_flags: excludeFlags } : {}),
+      ...(eventKinds ? { event_kind: eventKinds } : {}),
+      ...(quality ? { quality } : {}),
+      ...(v[F.after_id] ? { after_id: v[F.after_id] } : {}),
+      ...(maxEvents != null ? { maxEvents } : {}),
+      ...(reconnect
+        ? {
+            reconnect,
+            ...(maxReconnects != null ? { maxReconnects } : {}),
+            onReconnect: (info: HaccStreamReconnect) => writeReconnect(ctx, info),
+          }
+        : {}),
     })) {
       writeStreamEvent(ctx, event)
     }
@@ -1078,6 +1203,14 @@ export async function signalsStream(args: string[], ctx: CommandContext): Promis
   }
 }
 
+/** A reconnect, on stderr so stdout stays one event per line. */
+function writeReconnect(ctx: CommandContext, info: HaccStreamReconnect): void {
+  const why = info.error ? terminalText(info.error.message) : "stream ended"
+  ctx.deps.stderr.write(
+    `[reconnect] attempt=${info.attempt} after_id=${haccCell(info.after_id)} wait=${info.delay_ms / 1000}s reason=${why}\n`,
+  )
+}
+
 /** One stream event: a JSON line under --json, else a tagged line (errors on stderr). */
 export function writeStreamEvent(ctx: CommandContext, event: HaccSignalStreamEvent): void {
   if (ctx.json) {
@@ -1085,8 +1218,9 @@ export function writeStreamEvent(ctx: CommandContext, event: HaccSignalStreamEve
   } else if (event.type === "signal") {
     const s = event.signal
     ctx.deps.stdout.write(
-      `[signal] id=${haccCell(event.id ?? s.id)} chain=${haccCell(s.chain)} pattern=${haccCell(s.pattern)} ` +
-        `symbol=${haccCell(s.symbol)} asset=${haccCell(s.asset_address ?? s.mint ?? s.asset_id)} score_1h=${haccCell(s.score_1h)}\n`,
+      `[signal] id=${haccCell(event.id ?? s.id)} chain=${haccCell(s.chain ?? s.asset_chain)} pattern=${haccCell(s.pattern)} ` +
+        `symbol=${haccCell(s.symbol ?? s.asset_symbol)} asset=${haccCell(s.asset_address ?? s.mint ?? s.asset_id)} ` +
+        `cluster=${haccCell(s.cluster_id)} cluster_size=${haccCell(s.cluster_size)} score_1h=${haccCell(s.score_1h)}\n`,
     )
   } else if (event.type === "score") {
     ctx.deps.stdout.write(

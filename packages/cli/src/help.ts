@@ -31,8 +31,15 @@ import {
   HACC_NAME_MAX,
   HACC_PIT_ADDRESS_MAX,
   HACC_PIT_ADDRESS_MIN,
+  HACC_RUNNER_MAX_DAYS,
+  HACC_RUNNER_RECALL_SETS,
+  HACC_SCALE_OUT_MAX_STEPS,
+  HACC_SIGNAL_AGES,
+  HACC_SIGNAL_EVENT_KINDS,
+  HACC_SIGNAL_QUALITIES,
   HACC_SLICE_COVERAGE_MAX_DAYS,
   HACC_SLICE_WALLET_CAP,
+  HACC_STREAM_MAX_RECONNECTS,
 } from "./hacc"
 import { HACC_REPLAY_ASSET_IDS_MAX, haccFlagRanges } from "./hacc-flags"
 import { LAB_REPLAY_INTERVAL_MS, LAB_REPLAY_TIMEOUT_MS } from "./lab"
@@ -1362,7 +1369,7 @@ export const HELP: Record<string, Topic> = {
     intro: "hacc's signal health, scorecard, tape and records",
     summary: "hacc's signal health, scorecard cube, live list/risk/scores/trade-calls/stream/catalog and records",
     description:
-      "Reads hacc's signal tape and public signal records with this profile's production agent key: health (each pattern's rows, mints, tradeable and scored shares, and the invariants that are red), the scorecard cube (each pattern's lift by wallet group, age and market-cap band, chain, horizon and entry, selected on a discovery week with Benjamini-Hochberg over every counted trial and proven only when the following week confirms it), live signals (list, ranked by effective wallets per token with --rank-by, risk abstain triggers, calibrated ML scores, curated trade calls, the catalog with each pattern's measured status, SSE/WS stream with server-side filters, --exclude-flags, --after-id cursor resume, --me personal stream, and score frames as a signal's scores land), plus the daily scorecard (--daily) (signal lift against the matched baseline, and per source, rule and horizon the count, coverage, conservative and priced mean net returns, tail counts and delay), a page of per-signal records newest first, or one signal's record (entry and per-horizon statuses, conservative and priced net returns, the 24 h path and the matched baseline). Returns on records are fractions on the wire and shown here as percents; the conservative figure counts a horizon with no print as a total loss, and a priced figure is blank unless the entry and that horizon were both priced. Backfilled rows are history recorded after the fact. Read-only: nothing written, traded or moved. Every scorecard/records/record output ends with, and every --json value carries as measure, the fixed line \"Measured record, not a forecast.\", on errors, empty pages and 404s too. A record is a fact about the past, never a forecast or advice. --json preserves hacc's body. A device token or test key cannot read them.",
+      "Reads hacc's signal tape and public signal records with this profile's production agent key: health (each pattern's rows, mints, tradeable and scored shares, and the invariants that are red), the scorecard cube (each pattern's lift by wallet group, age and market-cap band, chain, horizon and entry, selected on a discovery week with Benjamini-Hochberg over every counted trial and proven only when the following week confirms it), live signals (list, each row with its wallet's cluster and market cap at the signal, filtered by market cap, token age, venue, event kind and quality, collapsed to the first signal per token per wallet cluster with --collapse cluster, or ranked by effective wallets per token with --rank-by, risk abstain triggers, calibrated ML scores, curated trade calls, the catalog with each pattern's measured status, SSE/WS stream with server-side filters, --exclude-flags, --after-id cursor resume, --reconnect to resume from the last id printed when the server ends the stream (every hacc deploy does), --me personal stream, and score frames as a signal's scores land), plus the daily scorecard (--daily) (signal lift against the matched baseline, and per source, rule and horizon the count, coverage, conservative and priced mean net returns, tail counts and delay), a page of per-signal records newest first, or one signal's record (entry and per-horizon statuses, conservative and priced net returns, the 24 h path and the matched baseline). Returns on records are fractions on the wire and shown here as percents; the conservative figure counts a horizon with no print as a total loss, and a priced figure is blank unless the entry and that horizon were both priced. Backfilled rows are history recorded after the fact. Read-only: nothing written, traded or moved. Every scorecard/records/record output ends with, and every --json value carries as measure, the fixed line \"Measured record, not a forecast.\", on errors, empty pages and 404s too. A record is a fact about the past, never a forecast or advice. --json preserves hacc's body. A device token or test key cannot read them.",
     usage: ["candle signals <health|scorecard|records|record|list|risk|scores|trade-calls|catalog|stream> [flags]"],
     rows: [
       { invocation: "health", description: "Each pattern's health and the red invariants" },
@@ -1380,8 +1387,9 @@ export const HELP: Record<string, Topic> = {
       },
       {
         invocation:
-          "list [--chain solana|hood] [--pattern <p>] [--min-score n] [--exclude-flags <f>] [--rank-by wallets_effective] [--limit n]",
-        description: "Recent signals with server-side filters, or tokens ranked by effective wallets",
+          "list [--chain solana|hood] [--pattern <p>] [--min-mcap n] [--max-age n] [--collapse cluster] [--rank-by wallets_effective] [--limit n]",
+        description:
+          "Recent signals with server-side filters and each wallet's cluster, or tokens ranked by effective wallets",
       },
       {
         invocation:
@@ -1402,8 +1410,8 @@ export const HELP: Record<string, Topic> = {
       },
       {
         invocation:
-          "stream [--chain solana|hood] [--pattern <p>] [--min-score n] [--exclude-flags <f>] [--after-id <id>] [--me] [--max-events n]",
-        description: "Stream live hacc signals over SSE or WebSocket with cursor resume and gap events",
+          "stream [--chain solana|hood] [--pattern <p>] [--event-kind <k>] [--quality <q>] [--after-id <id>] [--reconnect] [--me] [--max-events n]",
+        description: "Stream live hacc signals over SSE or WebSocket with cursor resume, reconnect and gap events",
       },
     ],
     flags: [
@@ -1432,7 +1440,10 @@ export const HELP: Record<string, Topic> = {
         description: `Ledger id cursor: the previous page's next_before (${haccFlagRanges("signals", "--before")})`,
       },
       { invocation: "--limit <n>", description: `Page size: ${haccFlagRanges("signals", "--limit")}` },
-      { invocation: "--offset <n>", description: `scorecard: cells to skip, ${haccFlagRanges("signals", "--offset")}` },
+      {
+        invocation: "--offset <n>",
+        description: `scorecard cells or list rows to skip, ${haccFlagRanges("signals", "--offset")}`,
+      },
       {
         invocation: "--chain <solana|hood>",
         description: "Chain filter for list, risk, scores, trade-calls or stream",
@@ -1449,6 +1460,41 @@ export const HELP: Record<string, Topic> = {
         description:
           "Exclude flags on list, risk or stream: serial_farm, hood_payer_burst, dev_dumped, burst, sell_refused",
       },
+      {
+        invocation: `--event-kind <${HACC_SIGNAL_EVENT_KINDS.join(",")}>`,
+        description: "list or stream: only signals fired by these event kinds",
+      },
+      {
+        invocation: `--quality <${HACC_SIGNAL_QUALITIES.join("|")}>`,
+        description: "list or stream: the curated feed or all of it (public keys default to curated)",
+      },
+      {
+        invocation: "--min-mcap <usd>",
+        description: `list: market cap at the signal at least this, ${haccFlagRanges("signals", "--min-mcap")}`,
+      },
+      {
+        invocation: "--max-mcap <usd>",
+        description: `list: market cap at the signal at most this, ${haccFlagRanges("signals", "--max-mcap")}`,
+      },
+      {
+        invocation: "--min-age <minutes>",
+        description: `list: token age at the signal at least this, ${haccFlagRanges("signals", "--min-age")}`,
+      },
+      {
+        invocation: "--max-age <minutes>",
+        description: `list: token age at the signal at most this, ${haccFlagRanges("signals", "--max-age")}`,
+      },
+      { invocation: `--age <${HACC_SIGNAL_AGES.join("|")}>`, description: "list: token age band at the signal" },
+      { invocation: "--venues <v1,v2>", description: "list: only tokens launched on these venues" },
+      { invocation: "--exclude-venues <v1,v2>", description: "list: drop tokens launched on these venues" },
+      {
+        invocation: "--collapse cluster",
+        description:
+          "list: the first signal per token per wallet cluster, over the last 24 hours unless --since or --after; not with --group-by or --after-id",
+      },
+      { invocation: "--after <iso>", description: "list: signals after this time" },
+      { invocation: "--order <asc|desc>", description: "list: oldest or newest first" },
+      { invocation: "--with-scores", description: "list: attach each signal's latest 1h score" },
       { invocation: "--severity <medium|high|critical>", description: "Severity filter for signals risk" },
       {
         invocation: "--signal-id <id>",
@@ -1468,6 +1514,15 @@ export const HELP: Record<string, Topic> = {
         invocation: "--max-events <n>",
         description: `Stop streaming cleanly after receiving n events, ${haccFlagRanges("signals", "--max-events")}`,
       },
+      {
+        invocation: "--reconnect",
+        description:
+          "stream: when the server ends the stream or a connection fails, reopen it after the last id printed; no signal id prints twice",
+      },
+      {
+        invocation: "--max-reconnects <n>",
+        description: `stream: implies --reconnect; reconnects in a row without an event or a connection that lasted a minute before giving up, ${haccFlagRanges("signals", "--max-reconnects")} (default ${HACC_STREAM_MAX_RECONNECTS}, about three minutes)`,
+      },
       { invocation: "--transport <sse|ws>", description: "Stream transport: sse (default) or ws" },
     ],
     examples: [
@@ -1479,11 +1534,13 @@ export const HELP: Record<string, Topic> = {
       "candle signals record launch_read solana:<mint> --json",
       "candle signals list --chain solana --pattern exit_confluence --min-score 0.6 --limit 20",
       "candle signals list --rank-by wallets_effective --exclude-flags serial_farm --limit 20",
+      "candle signals list --collapse cluster --min-mcap 50000 --max-age 60 --limit 20",
       "candle signals risk --chain solana --pattern dev_dumped --exclude-flags burst --limit 20",
       "candle signals scores --chain solana --min-score 0.7 --limit 20",
       "candle signals trade-calls --status open --chain solana --json",
       "candle signals catalog --pattern confluence",
       "candle signals stream --chain solana --pattern confluence --exclude-flags serial_farm --max-events 10 --json",
+      "candle signals stream --reconnect --quality curated --json",
     ],
     env: [...ENV_API, "CANDLE_HACC_URL"],
   },
@@ -1544,6 +1601,10 @@ export const HELP: Record<string, Topic> = {
         invocation: "--max-hold-hours <n>",
         description: `backtest exit: longest hold in hours, ${haccFlagRanges("slices", "--max-hold-hours")}`,
       },
+      {
+        invocation: "--scale-out <multiple:fraction,...>",
+        description: `backtest exit: sell part at each multiple, e.g. 2:0.25,5:0.25; 1 to ${HACC_SCALE_OUT_MAX_STEPS} steps, rising multiples above 1 and below the take-profit, fractions summing below 1, with another exit flag to close the rest`,
+      },
       { invocation: "--exit <json>", description: "backtest exit as one JSON object, instead of the exit flags" },
       { invocation: "--entry <json>", description: "backtest entry; default the slice's confluence" },
       {
@@ -1589,6 +1650,7 @@ export const HELP: Record<string, Topic> = {
       "candle slices score 12 --json",
       "candle slices backtest 12 --from 2026-11-27T00:00:00Z --to 2026-12-04T00:00:00Z --take-profit-pct 100 --stop-loss-pct 40 --max-hold-hours 24",
       "candle slices backtest 12 --from 2026-11-27T00:00:00Z --to 2026-12-04T00:00:00Z --max-hold-hours 24 --max-concurrent 50 --usd-per-trade 25",
+      "candle slices backtest 12 --from 2026-11-27T00:00:00Z --to 2026-12-04T00:00:00Z --scale-out 2:0.25,5:0.25 --take-profit-pct 900 --max-hold-hours 24",
       "candle slices live 12 --group-name lb60",
       "candle slices stream 12 --max-events 10 --json",
     ],
@@ -1736,13 +1798,56 @@ export const HELP: Record<string, Topic> = {
     ],
     env: [...ENV_API, "CANDLE_HACC_URL"],
   },
+  runners: {
+    group: "Account",
+    intro: "hacc's runner scores: who is early to launches that ran",
+    summary: "A day's runner ranking, one wallet's daily rank, recall of low-start runners, and the weekly re-rank",
+    description: `Reads hacc's runner scores (Pro and Max, Solana) with this profile's production agent key. top is one day's ranking (default the newest), eligible wallets by rank with the day's book; each wallet's score, signals, 5x hits and their lift over the book, early buys and early wins. wallet is one wallet's daily scores over a window. recall is how many low-start runners (launches under $50k at 60 s that ended the hour at $100k or more, at 1x, 5x and 10x) hacc flagged by 60 s, 5 minutes and 1 hour, pooled and by day. rerank is the stored weekly re-rank: what following each ranked list paid against the book, pooled by list, with the stored score-basis decision. Windows are UTC days, at most ${HACC_RUNNER_MAX_DAYS} long. Read-only. --json preserves hacc's body. A device token or test key cannot read them.`,
+    usage: ["candle runners <top|wallet|recall|rerank> [args] [flags]"],
+    rows: [
+      {
+        invocation: `top [--as-of <YYYY-MM-DD>] [--limit n]`,
+        description: "One day's ranking, best first, with the day's book",
+      },
+      {
+        invocation: "wallet <address> [--from <YYYY-MM-DD>] [--to <YYYY-MM-DD>]",
+        description: "One wallet's daily rank, score, early buys and early wins (default the last 30 days)",
+      },
+      {
+        invocation: `recall [--set ${HACC_RUNNER_RECALL_SETS.join("|")}] [--from <d>] [--to <d>]`,
+        description: "Low-start runners hacc flagged in time, pooled and by day (default the last 7 days)",
+      },
+      {
+        invocation: "rerank [--list <name>] [--from <d>] [--to <d>]",
+        description: "What following each ranked list paid, pooled, with the score-basis decision",
+      },
+    ],
+    flags: [
+      { invocation: "--as-of <YYYY-MM-DD>", description: "top: the ranking day (default the newest)" },
+      { invocation: "--limit <n>", description: `top: wallets to return, ${haccFlagRanges("runners", "--limit")}` },
+      { invocation: "--from <YYYY-MM-DD>", description: "Window start, a UTC day" },
+      { invocation: "--to <YYYY-MM-DD>", description: "Window end, a UTC day (default the newest)" },
+      { invocation: `--set <${HACC_RUNNER_RECALL_SETS.join("|")}>`, description: "recall: one runner set" },
+      {
+        invocation: "--list <name>",
+        description: "rerank: one list, such as top_100, top_300, all, bottom_30pct_lift_5x or group:<name>",
+      },
+    ],
+    examples: [
+      "candle runners top --limit 20",
+      "candle runners wallet <address> --from 2026-11-09",
+      "candle runners recall --set low_start_5x",
+      "candle runners rerank --list top_100 --json",
+    ],
+    env: [...ENV_API, "CANDLE_HACC_URL"],
+  },
   intel: {
     group: "Account",
     intro: "hacc market, Hood alpha and wallet intelligence reads",
     summary: "Direct hacc market, regime, meta-clusters, Hood alpha, launch marks, holder quality and wallet PnL",
-    description: `Reads hacc's market, Hood alpha, and wallet intelligence endpoints with this profile's production agent key: batch prices and token summaries (up to ${HACC_BATCH_MAX} addresses), developer trades, cached RugCheck risk reports, multi-DEX trade fees, funding clusters, leaderboard PnL, per-token wallet PnL (up to ${HACC_BATCH_MAX} wallets), rolling market regime, launch meta-clusters, Hood tokenized equity spreads, Solana/Hood cross-chain bridge flows, Hood launchpad venue mix and Uniswap v4 hook safety, Hood payer-burst days, Solana launch marks, and token holder quality. Read-only; never signs or moves funds.`,
+    description: `Reads hacc's market, Hood alpha, and wallet intelligence endpoints with this profile's production agent key: batch prices and token summaries (up to ${HACC_BATCH_MAX} addresses), developer trades, cached RugCheck risk reports, multi-DEX trade fees, funding clusters, the day's wallet clusters (shared first funder, co-buying within 60 s, or a shared entity; a signal's cluster_id names one), leaderboard PnL, per-token wallet PnL (up to ${HACC_BATCH_MAX} wallets), rolling market regime, launch meta-clusters, Hood tokenized equity spreads, Solana/Hood cross-chain bridge flows, Hood launchpad venue mix and Uniswap v4 hook safety, Hood payer-burst days, Solana launch marks, and token holder quality. Read-only; never signs or moves funds.`,
     usage: [
-      "candle intel <prices|tokens|dev-trades|risk|trade-fee|clusters|leaderboard|token-pnl> [args] [flags]",
+      "candle intel <prices|tokens|dev-trades|risk|trade-fee|clusters|wallet-clusters|leaderboard|token-pnl> [args] [flags]",
       "candle intel <regime|meta-clusters|hood-equities|hood-flows|hood-venues|hood-payer-bursts|launch-marks|holder-quality> [args] [flags]",
     ],
     rows: [
@@ -1766,6 +1871,11 @@ export const HELP: Record<string, Topic> = {
       {
         invocation: "clusters [--chain solana|hood] [--wallet <addr>] [--min-size n] [--limit n]",
         description: "Wallet funding-link clusters",
+      },
+      {
+        invocation:
+          "wallet-clusters [--chain solana|hood] [--as-of <YYYY-MM-DD>] [--wallet <addr>] [--min-size n] [--limit n] [--offset n]",
+        description: "One day's wallet clusters, largest first, or the one holding --wallet",
       },
       {
         invocation: `leaderboard [--chain solana|hood] [--days ${HACC_LEADERBOARD_WINDOWS.join("|")}] [--sort <key>] [--limit n]`,
@@ -1811,7 +1921,15 @@ export const HELP: Record<string, Topic> = {
     ],
     flags: [
       { invocation: "--chain <solana|hood>", description: "Chain selector (solana or hood)" },
-      { invocation: "--wallet <addr>", description: "Filter funding clusters involving a wallet" },
+      {
+        invocation: "--wallet <addr>",
+        description: "clusters: funding clusters involving a wallet; wallet-clusters: the one cluster holding it",
+      },
+      { invocation: "--as-of <YYYY-MM-DD>", description: "wallet-clusters: the build day (default the newest)" },
+      {
+        invocation: "--offset <n>",
+        description: `wallet-clusters: clusters to skip, ${haccFlagRanges("intel", "--offset")}`,
+      },
       { invocation: "--min-size <n>", description: `Minimum cluster size: ${haccFlagRanges("intel", "--min-size")}` },
       { invocation: "--days <n>", description: `Look-back window in days: ${haccFlagRanges("intel", "--days")}` },
       { invocation: "--sort <key>", description: "Leaderboard sort: pnl, return_pct, win_rate, win_rate_lb, all_in" },
@@ -1847,6 +1965,8 @@ export const HELP: Record<string, Topic> = {
       "candle intel risk <mint> --json",
       "candle intel trade-fee <mint>",
       "candle intel clusters --chain solana --min-size 3",
+      "candle intel wallet-clusters --min-size 3 --limit 10",
+      "candle intel wallet-clusters --wallet <address> --json",
       "candle intel leaderboard --chain solana --days 14 --limit 25",
       "candle intel token-pnl <mint> <wallet1>,<wallet2>",
       "candle intel regime --chain solana",

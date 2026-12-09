@@ -101,7 +101,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 
 // src/version.ts
-var SERVER_VERSION = "0.10.64";
+var SERVER_VERSION = "0.10.65";
 
 // src/client.ts
 var DEFAULT_API_URL = "https://api.alpha.candle.tv";
@@ -5535,6 +5535,19 @@ var HACC_STREAM_EXCLUDE_FLAGS = [
   "burst",
   "sell_refused"
 ];
+var HACC_SIGNAL_EVENT_KINDS = ["swap", "transfer", "deploy", "risk"];
+var HACC_SIGNAL_QUALITIES = ["curated", "all"];
+var HACC_SIGNAL_ORDERS = ["asc", "desc"];
+var HACC_SIGNAL_AGES = ["<1h", "1-24h", ">24h"];
+var HACC_SIGNAL_COLLAPSES = ["cluster"];
+var HACC_RUNNER_RECALL_SETS = ["low_start", "low_start_5x", "low_start_10x"];
+var HACC_RUNNER_CHAINS = ["solana"];
+var HACC_RUNNER_TOP_LIMIT_MAX = 1000;
+var HACC_RUNNER_MAX_DAYS = 120;
+var HACC_RUNNER_LIST_NAME_MAX = 40;
+var HACC_STREAM_MAX_RECONNECTS = 10;
+var HACC_SCALE_OUT_MAX_STEPS = 4;
+var SCALE_OUT_SUM_EPSILON = 0.000000001;
 var HACC_META_CLUSTER_WINDOWS = ["15m", "1h", "6h"];
 var HACC_LAUNCH_MARK_OFFSETS = [60, 300, 900, 3600];
 var HACC_PAYER_BURST_STATES = ["pending", "burst", "clear", "unread"];
@@ -5609,6 +5622,84 @@ class HaccValidationError extends Error {
     this.code = code;
   }
 }
+var LIST_PARAMS = [
+  "chain",
+  "pattern",
+  "group",
+  "asset",
+  "min_score_1h",
+  "exclude_flags",
+  "event_kind",
+  "after_id",
+  "since",
+  "until",
+  "after",
+  "order",
+  "group_by",
+  "rank_by",
+  "quality",
+  "limit",
+  "offset",
+  "min_mcap_usd",
+  "max_mcap_usd",
+  "min_age_minutes",
+  "max_age_minutes",
+  "age",
+  "venues",
+  "exclude_venues",
+  "with_scores",
+  "collapse"
+];
+var HACC_SIGNALS_LIST_PARAMS = LIST_PARAMS;
+function haccScaleOutProblem(steps, takeProfitPct) {
+  if (!Array.isArray(steps) || steps.length < 1 || steps.length > HACC_SCALE_OUT_MAX_STEPS)
+    return `scale_out takes 1 to ${HACC_SCALE_OUT_MAX_STEPS} steps.`;
+  let sold = 0;
+  for (const [i, step] of steps.entries()) {
+    if (!isRecord2(step) || Object.keys(step).some((k) => k !== "at_multiple" && k !== "fraction"))
+      return "each scale_out step is { at_multiple, fraction } and nothing else.";
+    const { at_multiple: at2, fraction } = step;
+    if (typeof at2 !== "number" || !Number.isFinite(at2) || at2 <= 1)
+      return "each scale_out at_multiple must be a number above 1.";
+    if (typeof fraction !== "number" || !Number.isFinite(fraction) || fraction <= 0 || fraction >= 1)
+      return "each scale_out fraction must be above 0 and below 1.";
+    const prev = steps[i - 1];
+    if (prev && !(at2 > prev.at_multiple))
+      return "scale_out multiples must rise strictly.";
+    if (typeof takeProfitPct === "number" && !(at2 < 1 + takeProfitPct / 100))
+      return "every scale_out at_multiple must be below the take-profit multiple.";
+    sold += fraction;
+  }
+  if (!(sold < 1 - SCALE_OUT_SUM_EPSILON))
+    return "scale_out fractions must sum below 1, so part of the position rides the other exit rules.";
+  return;
+}
+var STREAM_FILTERS = [
+  "chain",
+  "pattern",
+  "group",
+  "asset",
+  "min_score_1h",
+  "exclude_flags",
+  "event_kind",
+  "quality",
+  "after_id"
+];
+var STREAM_CONTROLS = [
+  "transport",
+  "me",
+  "maxEvents",
+  "reconnect",
+  "maxReconnects"
+];
+var STREAM_HOOKS = [
+  "signal",
+  "onGap",
+  "onReconnect",
+  "webSocket"
+];
+var STREAM_OPTIONS = [...STREAM_FILTERS, ...STREAM_CONTROLS, ...STREAM_HOOKS];
+var HACC_SIGNALS_STREAM_FILTERS = STREAM_FILTERS;
 function isHaccChain(value) {
   return typeof value === "string" && HACC_CHAINS.includes(value);
 }
@@ -5763,15 +5854,33 @@ function assertDatasetName(value) {
   }
   return value;
 }
-function assertUtcDay(value) {
+function assertUtcDay(value, label = "day") {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-    throw new HaccValidationError("INVALID_DAY", "day must be a UTC day, YYYY-MM-DD.");
+    throw new HaccValidationError("INVALID_DAY", `${label} must be a UTC day, YYYY-MM-DD.`);
   }
   const ms = Date.parse(`${value}T00:00:00.000Z`);
   if (!Number.isFinite(ms) || new Date(ms).toISOString().slice(0, 10) !== value) {
-    throw new HaccValidationError("INVALID_DAY", "day must be a UTC day, YYYY-MM-DD.");
+    throw new HaccValidationError("INVALID_DAY", `${label} must be a UTC day, YYYY-MM-DD.`);
   }
   return value;
+}
+function assertRunnerChain(chain) {
+  if (chain !== undefined && !HACC_RUNNER_CHAINS.includes(chain)) {
+    throw new HaccValidationError("INVALID_CHAIN", `runner scores are on ${HACC_RUNNER_CHAINS.join(", ")} only.`);
+  }
+}
+function runnerWindow(params, extra = {}) {
+  assertRunnerChain(params.chain);
+  const from = params.from !== undefined ? assertUtcDay(params.from, "from") : undefined;
+  const to = params.to !== undefined ? assertUtcDay(params.to, "to") : undefined;
+  if (from !== undefined && to !== undefined) {
+    if (from > to)
+      throw new HaccValidationError("INVALID_WINDOW", "from must not be after to.");
+    if (Date.parse(to) - Date.parse(from) >= HACC_RUNNER_MAX_DAYS * 86400000) {
+      throw new HaccValidationError("INVALID_WINDOW", `a runner window is at most ${HACC_RUNNER_MAX_DAYS} days.`);
+    }
+  }
+  return buildSearch({ chain: params.chain, from, to, ...extra });
 }
 var isDatasetFile = (f) => isRecord2(f) && isHaccChain(f.chain) && typeof f.day === "string" && typeof f.schema_version === "string" && typeof f.sha256 === "string" && SHA256_HEX.test(f.sha256) && Number.isSafeInteger(f.rows) && Number.isSafeInteger(f.bytes) && typeof f.url === "string";
 function asManifest(body) {
@@ -5923,6 +6032,66 @@ function extractEventId(event) {
     return String(event.to_id);
   }
   return;
+}
+var STREAM_SEEN_IDS = 20000;
+var STREAM_BACKOFF_MAX_MS = 30000;
+var STREAM_HEALTHY_MS = 60000;
+
+class RecentIds {
+  cap;
+  ids = new Set;
+  constructor(cap) {
+    this.cap = cap;
+  }
+  has(id) {
+    return this.ids.has(id);
+  }
+  add(id) {
+    if (this.ids.has(id))
+      return;
+    this.ids.add(id);
+    if (this.ids.size > this.cap)
+      this.ids.delete(this.ids.values().next().value);
+  }
+}
+function signalIdOf(signal) {
+  return typeof signal.id === "number" || typeof signal.id === "string" ? String(signal.id) : undefined;
+}
+function unseen(event, seen) {
+  if (event.type === "signal") {
+    const id = signalIdOf(event.signal) ?? event.id;
+    if (id === undefined)
+      return event;
+    if (seen.has(id))
+      return null;
+    seen.add(id);
+    return event;
+  }
+  if (event.type === "snapshot") {
+    const fresh = event.signals.filter((s) => {
+      const id = signalIdOf(s);
+      return id === undefined || !seen.has(id);
+    });
+    for (const s of fresh) {
+      const id = signalIdOf(s);
+      if (id !== undefined)
+        seen.add(id);
+    }
+    if (fresh.length === event.signals.length)
+      return event;
+    return fresh.length ? { ...event, signals: fresh } : null;
+  }
+  return event;
+}
+function retryableStreamError(err) {
+  if (err instanceof HaccValidationError || err instanceof PaymentRequiredError)
+    return false;
+  if (err instanceof HaccApiError) {
+    if (err.status === 429 || err.status >= 500)
+      return true;
+    return err.status === 0 && ["NETWORK_ERROR", "TIMEOUT", "WEBSOCKET_ERROR"].includes(err.code);
+  }
+  return true;
 }
 function parseSignalStreamPayload(eventName, rawData, eventId) {
   const trimmed = rawData.trim();
@@ -6261,19 +6430,13 @@ function createHaccClient(options) {
     return received;
   }
   function streamQuery(opts, cursor) {
-    return buildSearch({
-      chain: opts.chain,
-      pattern: opts.pattern,
-      group: opts.group,
-      asset: opts.asset,
-      min_score_1h: opts.min_score_1h,
-      exclude_flags: opts.exclude_flags,
-      event_kind: opts.event_kind,
-      quality: opts.quality,
-      after_id: cursor
-    });
+    const query = {};
+    for (const name of HACC_SIGNALS_STREAM_FILTERS) {
+      query[name] = name === "after_id" ? cursor : opts[name];
+    }
+    return buildSearch(query);
   }
-  async function* streamWs(opts) {
+  async function* wsConnection(opts, cursor) {
     const factory = opts.webSocket ?? options.webSocket ?? ((url, headers) => {
       const WsCtor = globalThis.WebSocket;
       if (typeof WsCtor !== "function") {
@@ -6281,145 +6444,152 @@ function createHaccClient(options) {
       }
       return new WsCtor(url, { headers });
     });
-    const maxEvents = opts.maxEvents;
-    const maxReconnects = opts.reconnect ? opts.maxReconnects ?? 3 : 0;
-    let emitted = 0;
-    let reconnects = 0;
-    let cursor = opts.after_id;
-    while (true) {
-      if (opts.signal?.aborted)
-        return;
-      if (maxEvents !== undefined && emitted >= maxEvents)
-        return;
-      const path = opts.me ? "/v1/me/signals/stream" : "/v1/signals/stream";
-      const wsUrl = `${wsRoot}${path}${streamQuery(opts, cursor)}`;
-      const ws = factory(wsUrl, authHeaders());
-      const queue = [];
-      let wake = null;
-      const push = (item) => {
-        queue.push(item);
-        const fn = wake;
-        wake = null;
-        fn?.();
-      };
-      const onMessage = (rawEvent) => {
-        const data = isRecord2(rawEvent) && "data" in rawEvent ? rawEvent.data : rawEvent;
-        const text = typeof data === "string" ? data : data instanceof Uint8Array ? new TextDecoder().decode(data) : String(data ?? "");
-        const parsed = parseSignalStreamPayload(undefined, text);
-        if (parsed)
-          push(parsed);
-      };
-      const onError = (err) => {
-        const message = isRecord2(err) && typeof err.message === "string" ? err.message : "Signal WebSocket connection error.";
-        push({ __done: true, error: new HaccApiError(message, 0, "WEBSOCKET_ERROR") });
-      };
-      const onClose = () => {
-        push({ __done: true });
-      };
-      const onAbort = () => {
-        ws.close(1000, "aborted");
-        push({ __done: true });
-      };
-      ws.addEventListener("message", onMessage);
-      ws.addEventListener("error", onError);
-      ws.addEventListener("close", onClose);
-      opts.signal?.addEventListener("abort", onAbort, { once: true });
-      let streamErr;
-      try {
-        while (true) {
-          if (queue.length === 0) {
-            await new Promise((resolve2) => {
-              wake = resolve2;
-            });
-          }
-          const next = queue.shift();
-          if (!next)
-            continue;
-          if ("__done" in next) {
-            streamErr = next.error;
-            break;
-          }
-          const nextId = extractEventId(next);
-          if (nextId !== undefined)
-            cursor = nextId;
-          if (next.type === "gap")
-            opts.onGap?.(next);
-          yield next;
-          emitted++;
-          if (maxEvents !== undefined && emitted >= maxEvents) {
-            ws.close(1000, "max_events");
-            return;
-          }
+    const path = opts.me ? "/v1/me/signals/stream" : "/v1/signals/stream";
+    const ws = factory(`${wsRoot}${path}${streamQuery(opts, cursor)}`, authHeaders());
+    const queue = [];
+    let wake = null;
+    const push = (item) => {
+      queue.push(item);
+      const fn = wake;
+      wake = null;
+      fn?.();
+    };
+    const onMessage = (rawEvent) => {
+      const data = isRecord2(rawEvent) && "data" in rawEvent ? rawEvent.data : rawEvent;
+      const text = typeof data === "string" ? data : data instanceof Uint8Array ? new TextDecoder().decode(data) : String(data ?? "");
+      const parsed = parseSignalStreamPayload(undefined, text);
+      if (parsed)
+        push(parsed);
+    };
+    const onError = (err) => {
+      const message = isRecord2(err) && typeof err.message === "string" ? err.message : "Signal WebSocket connection error.";
+      push({ __done: true, error: new HaccApiError(message, 0, "WEBSOCKET_ERROR") });
+    };
+    const onClose = () => push({ __done: true });
+    const onAbort = () => {
+      ws.close(1000, "aborted");
+      push({ __done: true });
+    };
+    ws.addEventListener("message", onMessage);
+    ws.addEventListener("error", onError);
+    ws.addEventListener("close", onClose);
+    opts.signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      while (true) {
+        if (queue.length === 0) {
+          await new Promise((resolve2) => {
+            wake = resolve2;
+          });
         }
-      } finally {
-        opts.signal?.removeEventListener("abort", onAbort);
-        ws.removeEventListener?.("message", onMessage);
-        ws.removeEventListener?.("error", onError);
-        ws.removeEventListener?.("close", onClose);
-        ws.close(1000, "done");
+        const next = queue.shift();
+        if (!next)
+          continue;
+        if ("__done" in next) {
+          if (next.error)
+            throw next.error;
+          return;
+        }
+        yield next;
       }
-      if (opts.signal?.aborted)
-        return;
-      if (maxEvents !== undefined && emitted >= maxEvents)
-        return;
-      if (reconnects < maxReconnects) {
-        reconnects++;
-        continue;
-      }
-      if (streamErr)
-        throw streamErr;
-      return;
+    } finally {
+      opts.signal?.removeEventListener("abort", onAbort);
+      ws.removeEventListener?.("message", onMessage);
+      ws.removeEventListener?.("error", onError);
+      ws.removeEventListener?.("close", onClose);
+      ws.close(1000, "done");
     }
   }
-  async function* streamSse(opts) {
+  async function* sseConnection(opts, cursor) {
+    const path = opts.me ? "/v1/me/signals/events" : "/v1/signals/events";
+    const response = await fetchWithX402("GET", `${path}${streamQuery(opts, cursor)}`, {
+      accept: "text/event-stream",
+      extraHeaders: cursor !== undefined ? { "last-event-id": String(cursor) } : undefined,
+      signal: opts.signal
+    });
+    if (!response.ok) {
+      const received = await response.json().catch(() => {
+        return;
+      });
+      const code = isRecord2(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
+      const message = isRecord2(received) && typeof received.error === "string" ? received.error : `hacc GET ${path} failed (${response.status}).`;
+      throw new HaccApiError(message, response.status, code, received, `GET ${path}`);
+    }
+    if (!response.body) {
+      throw new HaccApiError("Signal stream response had no body.", response.status, "BAD_RESPONSE");
+    }
+    yield* parseSseStream(response.body, opts.signal);
+  }
+  async function* streamResumable(opts, connect) {
     const maxEvents = opts.maxEvents;
-    const maxReconnects = opts.reconnect ? opts.maxReconnects ?? 3 : 0;
+    const maxReconnects = opts.reconnect ? opts.maxReconnects ?? HACC_STREAM_MAX_RECONNECTS : 0;
+    const seen = opts.reconnect ? new RecentIds(STREAM_SEEN_IDS) : undefined;
+    const now = options.now ?? Date.now;
     let emitted = 0;
-    let reconnects = 0;
+    let attempt = 0;
     let cursor = opts.after_id;
     while (true) {
       if (opts.signal?.aborted)
         return;
       if (maxEvents !== undefined && emitted >= maxEvents)
         return;
-      const path = opts.me ? "/v1/me/signals/events" : "/v1/signals/events";
-      const response = await fetchWithX402("GET", `${path}${streamQuery(opts, cursor)}`, {
-        accept: "text/event-stream",
-        extraHeaders: cursor !== undefined ? { "last-event-id": String(cursor) } : undefined,
-        signal: opts.signal
-      });
-      if (!response.ok) {
-        const received = await response.json().catch(() => {
+      let failure;
+      const openedAt = now();
+      try {
+        for await (const raw of connect(cursor)) {
+          const ev = seen ? unseen(raw, seen) : raw;
+          if (!ev)
+            continue;
+          const nextId = extractEventId(ev);
+          if (nextId !== undefined)
+            cursor = nextId;
+          attempt = 0;
+          if (ev.type === "gap")
+            opts.onGap?.(ev);
+          yield ev;
+          emitted++;
+          if (maxEvents !== undefined && emitted >= maxEvents)
+            return;
+        }
+      } catch (err) {
+        if (opts.signal?.aborted)
           return;
-        });
-        const code = isRecord2(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
-        const message = isRecord2(received) && typeof received.error === "string" ? received.error : `hacc GET ${path} failed (${response.status}).`;
-        throw new HaccApiError(message, response.status, code, received, `GET ${path}`);
-      }
-      if (!response.body) {
-        throw new HaccApiError("Signal stream response had no body.", response.status, "BAD_RESPONSE");
-      }
-      for await (const ev of parseSseStream(response.body, opts.signal)) {
-        const nextId = extractEventId(ev);
-        if (nextId !== undefined)
-          cursor = nextId;
-        if (ev.type === "gap")
-          opts.onGap?.(ev);
-        yield ev;
-        emitted++;
-        if (maxEvents !== undefined && emitted >= maxEvents)
-          return;
+        if (!opts.reconnect || !retryableStreamError(err))
+          throw err;
+        failure = err instanceof Error ? err : new Error(String(err));
       }
       if (opts.signal?.aborted)
         return;
-      if (maxEvents !== undefined && emitted >= maxEvents)
+      if (now() - openedAt >= STREAM_HEALTHY_MS)
+        attempt = 0;
+      if (attempt >= maxReconnects) {
+        if (failure)
+          throw failure;
         return;
-      if (reconnects < maxReconnects) {
-        reconnects++;
-        continue;
       }
-      return;
+      attempt++;
+      const delayMs = attempt === 1 && !failure ? 0 : Math.min(STREAM_BACKOFF_MAX_MS, 1000 * 2 ** (attempt - 1));
+      opts.onReconnect?.({
+        attempt,
+        ...cursor !== undefined ? { after_id: cursor } : {},
+        delay_ms: delayMs,
+        ...failure ? { error: failure } : {}
+      });
+      if (delayMs > 0)
+        await sleep(delayMs, opts.signal);
     }
+  }
+  async function sleep(ms, signal) {
+    if (options.sleep)
+      return options.sleep(ms);
+    await new Promise((resolve2) => {
+      const timer = setTimeout(done, ms);
+      function done() {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", done);
+        resolve2();
+      }
+      signal?.addEventListener("abort", done, { once: true });
+    });
   }
   function streamFor(opts) {
     if (opts.chain !== undefined)
@@ -6428,8 +6598,12 @@ function createHaccClient(options) {
     const excludeFlags = normalizeExcludeFlags(opts.exclude_flags);
     assertRangeNumber(opts.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
     assertRangeNumber(opts.maxEvents, 1, Number.MAX_SAFE_INTEGER, "INVALID_MAX_EVENTS", "maxEvents", true);
+    assertOneOf(opts.quality, HACC_SIGNAL_QUALITIES, "INVALID_QUALITY", "quality");
+    if (opts.maxReconnects !== undefined && opts.maxReconnects !== Number.POSITIVE_INFINITY && !(Number.isSafeInteger(opts.maxReconnects) && opts.maxReconnects >= 0)) {
+      throw new HaccValidationError("INVALID_MAX_RECONNECTS", "maxReconnects must be a whole number or Infinity.");
+    }
     const normalizedOpts = excludeFlags !== undefined ? { ...opts, exclude_flags: excludeFlags } : opts;
-    return normalizedOpts.transport === "ws" ? streamWs(normalizedOpts) : streamSse(normalizedOpts);
+    return streamResumable(normalizedOpts, (cursor) => normalizedOpts.transport === "ws" ? wsConnection(normalizedOpts, cursor) : sseConnection(normalizedOpts, cursor));
   }
   return {
     signals: {
@@ -6443,33 +6617,22 @@ function createHaccClient(options) {
         assertRangeNumber(params.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
         assertRangeNumber(params.limit, 1, HACC_SIGNALS_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
         assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
-        return callJson("GET", `/v1/signals${buildSearch({
-          chain: params.chain,
-          pattern: params.pattern,
-          group: params.group,
-          asset: params.asset,
-          min_score_1h: params.min_score_1h,
-          exclude_flags: excludeFlags,
-          event_kind: params.event_kind,
-          after_id: params.after_id,
-          since: params.since,
-          until: params.until,
-          after: params.after,
-          order: params.order,
-          group_by: params.group_by,
-          rank_by: params.rank_by,
-          quality: params.quality,
-          limit: params.limit,
-          offset: params.offset,
-          min_mcap_usd: params.min_mcap_usd,
-          max_mcap_usd: params.max_mcap_usd,
-          min_age_minutes: params.min_age_minutes,
-          max_age_minutes: params.max_age_minutes,
-          age: params.age,
-          venues: params.venues,
-          exclude_venues: params.exclude_venues,
-          with_scores: params.with_scores
-        })}`);
+        assertOneOf(params.quality, HACC_SIGNAL_QUALITIES, "INVALID_QUALITY", "quality");
+        assertOneOf(params.order, HACC_SIGNAL_ORDERS, "INVALID_ORDER", "order");
+        assertOneOf(params.age, HACC_SIGNAL_AGES, "INVALID_AGE", "age");
+        assertOneOf(params.collapse, HACC_SIGNAL_COLLAPSES, "INVALID_COLLAPSE", "collapse");
+        for (const name of ["min_mcap_usd", "max_mcap_usd"])
+          assertPositiveNumber(params[name], "INVALID_MCAP", name);
+        for (const name of ["min_age_minutes", "max_age_minutes"])
+          assertRangeNumber(params[name], 0, Number.MAX_SAFE_INTEGER, "INVALID_AGE", name);
+        if (params.collapse !== undefined && (params.group_by !== undefined || params.after_id !== undefined)) {
+          throw new HaccValidationError("INVALID_COLLAPSE", "collapse cannot be combined with group_by or after_id.");
+        }
+        const query = {};
+        for (const name of HACC_SIGNALS_LIST_PARAMS) {
+          query[name] = name === "exclude_flags" ? excludeFlags : name === "with_scores" ? params.with_scores || undefined : params[name];
+        }
+        return callJson("GET", `/v1/signals${buildSearch(query)}`);
       },
       risk(params = {}) {
         if (params.chain !== undefined)
@@ -6620,6 +6783,11 @@ function createHaccClient(options) {
         const to = assertNonEmptyString(input?.to, "INVALID_WINDOW", "to");
         if (!isRecord2(input.exit))
           throw new HaccValidationError("INVALID_EXIT", "exit must be an object.");
+        if (input.exit.scale_out !== undefined) {
+          const problem = haccScaleOutProblem(input.exit.scale_out, input.exit.take_profit_pct);
+          if (problem)
+            throw new HaccValidationError("INVALID_SCALE_OUT", problem);
+        }
         if (input.sizing !== undefined) {
           if (!isRecord2(input.sizing))
             throw new HaccValidationError("INVALID_SIZING", "sizing must be an object.");
@@ -7035,6 +7203,45 @@ function createHaccClient(options) {
           chain: opts.chain,
           wallets: list
         })}`);
+      },
+      clusters(params = {}) {
+        if (params.chain !== undefined)
+          assertChain(params.chain);
+        assertIsoDay(params.as_of, "as_of");
+        const wallet3 = params.wallet !== undefined ? assertPitAddress(params.wallet, "wallet") : undefined;
+        assertRangeNumber(params.min_size, 1, Number.MAX_SAFE_INTEGER, "INVALID_MIN_SIZE", "min_size", true);
+        assertRangeNumber(params.limit, 1, HACC_INTEL_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
+        return callJson("GET", `/v1/wallet-clusters${buildSearch({
+          chain: params.chain,
+          as_of: params.as_of,
+          wallet: wallet3,
+          min_size: params.min_size,
+          limit: params.limit,
+          offset: params.offset
+        })}`);
+      }
+    },
+    runners: {
+      scores(params = {}) {
+        assertRunnerChain(params.chain);
+        assertIsoDay(params.as_of, "as_of");
+        assertRangeNumber(params.limit, 1, HACC_RUNNER_TOP_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
+        return callJson("GET", `/v1/runner-scores${buildSearch({ chain: params.chain, as_of: params.as_of, limit: params.limit })}`);
+      },
+      wallet(address2, params = {}) {
+        const clean = assertPitAddress(address2, "address");
+        return callJson("GET", `/v1/runner-scores/wallets/${encodeURIComponent(clean)}${runnerWindow(params)}`);
+      },
+      recall(params = {}) {
+        assertOneOf(params.set, HACC_RUNNER_RECALL_SETS, "INVALID_SET", "set");
+        return callJson("GET", `/v1/runner-scores/recall${runnerWindow(params, { set: params.set })}`);
+      },
+      rerank(params = {}) {
+        if (params.list !== undefined && (params.list.length < 1 || params.list.length > HACC_RUNNER_LIST_NAME_MAX)) {
+          throw new HaccValidationError("INVALID_LIST", `list must be 1 to ${HACC_RUNNER_LIST_NAME_MAX} characters.`);
+        }
+        return callJson("GET", `/v1/runner-scores/rerank${runnerWindow(params, { list: params.list })}`);
       }
     },
     lab: {
@@ -7241,7 +7448,12 @@ var HACC_MARKET_INTEL_KINDS = [
   "my_groups",
   "pit_attributes",
   "pit_wallet",
-  "first_buyers"
+  "first_buyers",
+  "wallet_clusters",
+  "runner_scores",
+  "runner_wallet",
+  "runner_recall",
+  "runner_rerank"
 ];
 var HACC_SLICE_ACTIONS = [
   "create",
@@ -7284,8 +7496,20 @@ var haccShapes = {
     entry: enumOf(HACC_SCORECARD_ENTRIES).optional().describe("Scorecard cube entry delay (mode=scorecard)"),
     measure: enumOf(HACC_SCORECARD_MEASURES).optional().describe("Scorecard cube measure (mode=scorecard)"),
     cell_status: enumOf(HACC_SCORECARD_STATUSES).optional().describe("Scorecard cube cell status: proven, candidate, failed_confirmation, unproven or untested"),
-    offset: z7.number().int().min(0).optional().describe("Rows to skip (mode=scorecard)"),
-    quality: z7.enum(["curated", "all"]).optional().describe("Signal feed quality tier (mode=list)"),
+    offset: z7.number().int().min(0).optional().describe("Rows to skip (mode=list or scorecard)"),
+    quality: enumOf(HACC_SIGNAL_QUALITIES).optional().describe("Signal feed quality tier (mode=list): curated, the default for public keys, or all"),
+    event_kind: z7.array(enumOf(HACC_SIGNAL_EVENT_KINDS)).min(1).optional().describe(`Only signals fired by these event kinds (mode=list): ${HACC_SIGNAL_EVENT_KINDS.join(", ")}`),
+    after: z7.string().min(1).optional().describe("Signals after this ISO time (mode=list)"),
+    order: enumOf(HACC_SIGNAL_ORDERS).optional().describe("asc or desc by time (mode=list)"),
+    min_mcap_usd: z7.number().positive().optional().describe("Market cap at the signal at least this, USD (mode=list)"),
+    max_mcap_usd: z7.number().positive().optional().describe("Market cap at the signal at most this, USD (mode=list)"),
+    min_age_minutes: z7.number().min(0).optional().describe("Token age at the signal at least this, minutes (mode=list)"),
+    max_age_minutes: z7.number().min(0).optional().describe("Token age at the signal at most this, minutes (mode=list)"),
+    age: enumOf(HACC_SIGNAL_AGES).optional().describe("Token age band at the signal (mode=list)"),
+    venues: z7.array(z7.string().min(1)).min(1).optional().describe("Only tokens launched on these venues (mode=list)"),
+    exclude_venues: z7.array(z7.string().min(1)).min(1).optional().describe("Drop tokens launched on these venues (mode=list; not with venues)"),
+    with_scores: z7.boolean().optional().describe("Attach each signal's latest score_1h (mode=list)"),
+    collapse: enumOf(HACC_SIGNAL_COLLAPSES).optional().describe("cluster: the first signal per token per wallet cluster, over the last 24 hours unless since or after (mode=list; not with group_by, rank_by or after_id). Every row carries cluster_id and cluster_size"),
     limit: z7.number().int().min(1).max(HACC_SIGNALS_LIMIT_MAX).optional().describe("Maximum rows (1 to 200)")
   },
   candle_signal_catalog: {
@@ -7303,16 +7527,16 @@ var haccShapes = {
     })).min(1).max(HACC_BATCH_MAX).optional().describe("Batch preflight list (1 to 50 items); mutually exclusive with chain + mint")
   },
   candle_market_intel: {
-    kind: z7.enum(HACC_MARKET_INTEL_KINDS).describe("Dataset to query: prices, tokens_batch, developer_trades, risk_report, trade_fee, clusters, leaderboard_pnl, token_pnl, regime, meta_clusters, hood_equities, hood_flows, hood_venues, hood_payer_bursts, launch_marks, holder_quality, regime_history, groups, group, my_groups, pit_attributes, pit_wallet or first_buyers"),
+    kind: z7.enum(HACC_MARKET_INTEL_KINDS).describe("Dataset to query: prices, tokens_batch, developer_trades, risk_report, trade_fee, clusters, leaderboard_pnl, token_pnl, regime, meta_clusters, hood_equities, hood_flows, hood_venues, hood_payer_bursts, launch_marks, holder_quality, regime_history, groups, group, my_groups, pit_attributes, pit_wallet, first_buyers, wallet_clusters (one day's wallet clusters, largest first, or the one holding wallet; a signal's cluster_id names one), runner_scores (one day's runner ranking, Pro and Max), runner_wallet (one wallet's daily runner scores), runner_recall (low-start runners flagged in time) or runner_rerank (what following each ranked list paid, with the score-basis decision)"),
     chain: chainEnum.optional().describe("Chain: solana or hood (required for prices and tokens_batch)"),
     mint: z7.string().min(1).optional().describe("Token mint/address (required for developer_trades, risk_report, trade_fee, token_pnl, holder_quality; optional for launch_marks, hood_flows, hood_venues, hood_payer_bursts; first_buyers: the launch whose first 20 buyers to read, instead of wallet)"),
     addresses: z7.array(z7.string().min(1)).min(1).max(HACC_BATCH_MAX).optional().describe("1 to 50 token addresses (required for prices and tokens_batch; optional filter for leaderboard_pnl)"),
     wallets: z7.array(z7.string().min(1)).min(1).max(HACC_BATCH_MAX).optional().describe("1 to 50 wallet addresses (required for token_pnl)"),
-    wallet: z7.string().min(1).optional().describe(`Wallet address: the funding clusters involving it (clusters), the wallet to read (pit_wallet), or the trader whose first-20 entries to page (first_buyers, instead of mint); ${HACC_PIT_ADDRESS_MIN} to ${HACC_PIT_ADDRESS_MAX} characters for pit_wallet and first_buyers, whose chain defaults to hood for 0x, else solana`),
+    wallet: z7.string().min(1).optional().describe(`Wallet address: the funding clusters involving it (clusters), the one wallet cluster holding it (wallet_clusters), the wallet to read (pit_wallet, runner_wallet), or the trader whose first-20 entries to page (first_buyers, instead of mint); ${HACC_PIT_ADDRESS_MIN} to ${HACC_PIT_ADDRESS_MAX} characters for pit_wallet and first_buyers, whose chain defaults to hood for 0x, else solana`),
     at: z7.string().min(1).optional().describe("The moment to read pit_wallet or first_buyers as of: an ISO date or date-time; default now, and a moment after now reads as now"),
     days: z7.number().int().min(1).max(HACC_EXPORT_MAX_DAYS).optional().describe("Look-back window in days (7, 14 or 30 for leaderboard_pnl; 1 to 90 for hood_payer_bursts)"),
     sort: leaderboardSortEnum.optional().describe("Sort metric for leaderboard_pnl (pnl, return_pct, win_rate, win_rate_lb, all_in)"),
-    min_size: z7.number().int().min(1).max(1000).optional().describe("Minimum cluster size (clusters: 1-1000; meta_clusters: 2-50)"),
+    min_size: z7.number().int().min(1).max(1000).optional().describe("Minimum cluster size (clusters and wallet_clusters: 1-1000; meta_clusters: 2-50)"),
     window: metaClusterWindowEnum.optional().describe("Rolling window for meta_clusters (15m, 1h, 6h)"),
     symbol: z7.string().min(1).max(20).optional().describe("Equity ticker filter for hood_equities (e.g. NVDA, TSLA)"),
     dislocated_only: z7.boolean().optional().describe("Return only dislocated equities (hood_equities)"),
@@ -7321,18 +7545,21 @@ var haccShapes = {
     exclude_payer_burst: z7.boolean().optional().describe("Exclude sybil payer-burst fills in hood_flows (default true)"),
     venue: hoodVenueEnum.optional().describe("Hood launchpad venue filter for hood_venues (pons, candle, bankr, pools-trade, other)"),
     state: payerBurstStateEnum.optional().describe("Payer-burst state filter for hood_payer_bursts (pending, burst, clear, unread)"),
-    from_day: z7.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("Start UTC day YYYY-MM-DD (hood_payer_bursts)"),
-    to_day: z7.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("End UTC day YYYY-MM-DD (hood_payer_bursts)"),
+    from_day: z7.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("Start UTC day YYYY-MM-DD (hood_payer_bursts; runner_wallet, runner_recall and runner_rerank, at most 120 days)"),
+    to_day: z7.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("End UTC day YYYY-MM-DD (hood_payer_bursts, runner_wallet, runner_recall, runner_rerank)"),
     offset_s: z7.union([z7.literal(60), z7.literal(300), z7.literal(900), z7.literal(3600)]).optional().describe("Solana launch mark offset in seconds (launch_marks: 60, 300, 900 or 3600)"),
     pool: z7.string().min(1).max(64).optional().describe("Launch pool filter (launch_marks)"),
     coverage: z7.enum(["full", "partial"]).optional().describe("Launch mark coverage filter (launch_marks)"),
     since: z7.string().min(1).optional().describe("Window start: an ISO date-time for regime_history; for first_buyers with wallet, an ISO date or date-time at most 90 days before at (default 30 days)"),
     until: isoTime.optional().describe("Window end (regime_history)"),
+    as_of: z7.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("UTC day YYYY-MM-DD (runner_scores, wallet_clusters; default the newest)"),
+    set: enumOf(HACC_RUNNER_RECALL_SETS).optional().describe("One runner set (runner_recall)"),
+    list: z7.string().min(1).max(HACC_RUNNER_LIST_NAME_MAX).optional().describe("One ranked list, e.g. top_100, all, bottom_30pct_lift_5x or group:<name> (runner_rerank)"),
     q: z7.string().min(1).max(80).optional().describe("Group name search (groups)"),
     group_sort: enumOf(HACC_GROUP_SORTS).optional().describe("Group order: name or recent (groups)"),
     group_id: z7.number().int().positive().optional().describe("Group id (group)"),
-    offset: z7.number().int().min(0).optional().describe("Rows to skip (groups)"),
-    limit: z7.number().int().min(1).max(200).optional().describe("Maximum rows to return (groups default 50; first_buyers with wallet default 100)"),
+    offset: z7.number().int().min(0).optional().describe("Rows to skip (groups, wallet_clusters)"),
+    limit: z7.number().int().min(1).max(HACC_RUNNER_TOP_LIMIT_MAX).optional().describe(`Maximum rows to return, 1 to 200 (groups default 50; first_buyers with wallet default 100); runner_scores 1 to ${HACC_RUNNER_TOP_LIMIT_MAX}, default 100`),
     cursor: z7.string().min(1).max(1024).optional().describe("first_buyers with wallet: the next_cursor of the previous page"),
     fresh: z7.boolean().optional().describe("Request fresh risk report when permitted (risk_report)")
   },
@@ -7367,7 +7594,7 @@ var haccShapes = {
     from: isoTime.optional().describe(`Window start (coverage, at most ${HACC_SLICE_COVERAGE_MAX_DAYS} days; backtest, required)`),
     to: isoTime.optional().describe("Window end (coverage; backtest, required)"),
     entry: z7.record(z7.unknown()).optional().describe('Backtest entry; default {"source":"slice_pattern","pattern":"confluence"}'),
-    exit: z7.record(z7.unknown()).optional().describe("Backtest exit (required): take_profit_pct, stop_loss_pct, max_hold_hours, exit_on_signal, trailing"),
+    exit: z7.record(z7.unknown()).optional().describe(`Backtest exit (required): take_profit_pct, stop_loss_pct, max_hold_hours, exit_on_signal, trailing, and scale_out: 1 to ${HACC_SCALE_OUT_MAX_STEPS} partial sells [{at_multiple, fraction}], multiples rising above 1 and below the take-profit multiple, fractions above 0 summing below 1; scale_out never sells the rest, so another exit rule must close it`),
     sizing: z7.object({
       max_concurrent: z7.number().int().min(1).optional().describe("Positions open at once (default 5)"),
       usd_per_trade: z7.number().positive().optional().describe("Dollars a trade (default 100)")
@@ -7377,6 +7604,7 @@ var haccShapes = {
     group_name: z7.string().min(1).max(80).optional().describe("User group name (live; default the slice's name)")
   }
 };
+var SIGNALS_LIST_ARGS = HACC_SIGNALS_LIST_PARAMS;
 var HACC_TOOL_TITLES = {
   candle_signals: "hacc signals",
   candle_signal_catalog: "hacc signal catalog",
@@ -7386,12 +7614,12 @@ var HACC_TOOL_TITLES = {
   candle_slices: "hacc custom wallet slices"
 };
 var HACC_TOOL_DESCRIPTIONS = {
-  candle_signals: "Query hacc signals on Solana and Hood Chain: list (every pattern, with exclude_flags, after_id, and rank_by wallets_effective for tokens ranked by effective wallets), risk (negative/abstain risk signals), scores (calibrated ML scores with 14d percentiles/quintiles), trade_signals (curated analyst calls), health (each pattern's rows, mints, tradeable and scored shares, and the red invariants), and scorecard (the cube: each pattern's lift by wallet group, age and market-cap band, chain, horizon and entry, selected on a discovery week over every counted trial and proven only when the next week confirms it; risk and exit cells score only tokens priced when the signal fired that have a trade to sell into by the entry, counting the rest per window in excluded, and a cell under the row floors is listed in suppressed with its n per week, suppressed_count in all, never dropped). Facts about what wallets did, not advice." + KEY_NOTE,
+  candle_signals: "Query hacc signals on Solana and Hood Chain: list (every pattern, with exclude_flags, after_id, market cap and token age at the signal, venues, event kinds, collapse cluster for the first signal per token per wallet cluster, and rank_by wallets_effective for tokens ranked by effective wallets; every row names its wallet's cluster_id and cluster_size), risk (negative/abstain risk signals), scores (calibrated ML scores with 14d percentiles/quintiles), trade_signals (curated analyst calls), health (each pattern's rows, mints, tradeable and scored shares, and the red invariants), and scorecard (the cube: each pattern's lift by wallet group, age and market-cap band, chain, horizon and entry, selected on a discovery week over every counted trial and proven only when the next week confirms it; risk and exit cells score only tokens priced when the signal fired that have a trade to sell into by the entry, counting the rest per window in excluded, and a cell under the row floors is listed in suppressed with its n per week, suppressed_count in all, never dropped). Facts about what wallets did, not advice." + KEY_NOTE,
   candle_signal_catalog: "What each hacc signal pattern means and how it measures: status (measured from data, with its reasons), definition, inputs, delay, coverage and what its record shows. Read it before choosing a pattern to follow, backtest or explain." + KEY_NOTE,
   candle_preflight: "Single-call (chain + mint) or batch (items, up to 50) execution and safety preflight on hacc: two-sided executable quote and round-trip impact, trade fees, launch forensics, holder quality and freshness." + KEY_NOTE,
-  candle_market_intel: "Query hacc market, Hood alpha and wallet intelligence datasets: batch token prices (<= 50), batch token summaries (<= 50), developer trades, cached RugCheck risk reports, multi-DEX trade fees, funding clusters, snapshot leaderboard PnL (/v1/leaderboard/pnl), per-token wallet PnL (<= 50 wallets), rolling market regime, launch meta-clusters, Hood tokenized equity spreads, Solana/Hood cross-chain bridge flows, Hood launchpad venue mix and v4 hook safety, Hood payer-burst days, Solana launch marks, token holder quality, stored market regime history, wallet groups (groups lists hacc's shared groups, group reads one by id, my_groups lists your own user groups with their wallets, a live slice's among them), and point-in-time wallet data (pit_attributes: the attribute catalogue a slice predicate is written against, among them first20_hit_rate_2x_30d and first20_hit_rate_5x_30d, Wilson 95% lower bounds on the share of a wallet's first-20 entries that reached 2x or 5x, the quantile slice settings and how far back each history reaches; pit_wallet: one wallet's attributes and quantile slices as of a moment, from the latest daily cut at or before it; first_buyers: the first-buyer tape as of a moment, a launch's first 20 buyers by mint or a trader's first-20 entries by wallet, paged by cursor, each with its entry, 2x and 5x times and, once the launch settles, its 24-hour peak; a launch live before 2026-12-08 01:33 UTC has no peak, by design). my_groups, pit_attributes, pit_wallet and first_buyers need Pro or Max; each returns the route's body unchanged." + KEY_NOTE,
+  candle_market_intel: "Query hacc market, Hood alpha and wallet intelligence datasets: batch token prices (<= 50), batch token summaries (<= 50), developer trades, cached RugCheck risk reports, multi-DEX trade fees, funding clusters, snapshot leaderboard PnL (/v1/leaderboard/pnl), per-token wallet PnL (<= 50 wallets), rolling market regime, launch meta-clusters, Hood tokenized equity spreads, Solana/Hood cross-chain bridge flows, Hood launchpad venue mix and v4 hook safety, Hood payer-burst days, Solana launch marks, token holder quality, stored market regime history, wallet groups (groups lists hacc's shared groups, group reads one by id, my_groups lists your own user groups with their wallets, a live slice's among them), and point-in-time wallet data (pit_attributes: the attribute catalogue a slice predicate is written against, among them first20_hit_rate_2x_30d and first20_hit_rate_5x_30d, Wilson 95% lower bounds on the share of a wallet's first-20 entries that reached 2x or 5x, the quantile slice settings and how far back each history reaches; pit_wallet: one wallet's attributes and quantile slices as of a moment, from the latest daily cut at or before it; first_buyers: the first-buyer tape as of a moment, a launch's first 20 buyers by mint or a trader's first-20 entries by wallet, paged by cursor, each with its entry, 2x and 5x times and, once the launch settles, its 24-hour peak; a launch live before 2026-12-08 01:33 UTC has no peak, by design), wallet_clusters (one day's clusters of wallets that share a first funder, co-buy within 60 s or share an entity, largest first, or the one holding wallet), and runner scores (runner_scores: one day's ranking of who is early to launches that ran; runner_wallet: one wallet's daily rank, early buys and early wins; runner_recall: how many low-start runners hacc flagged by 60 s, 5 minutes and 1 hour; runner_rerank: what following each ranked list paid against the book, with the stored score-basis decision). my_groups, pit_attributes, pit_wallet, first_buyers and the runner kinds need Pro or Max; each returns the route's body unchanged." + KEY_NOTE,
   candle_lab_export: "Export filtered strategy lab datasets from hacc: paged forward-return ledger rows (mode: ledger, default), 90-day point-in-time alpha-mining feature rows (mode: alpha, NDJSON bounded by limit), launch marks with outcomes (mode: launch_marks, paged by after_at + after_mint), or the datasets manifest (mode: datasets): hacc's settled history as one Parquet file per dataset (ledger, alpha, launch_marks on Solana, first_buyers), chain and UTC day, Max 90 days and Pro 30, day D published at D+2 00:40 UTC or later and never rewritten, each file listed with its rows, sha256, download route and every column's known_at. This tool never returns a file's bytes: download and verify the files with `candle data pull`, which spends no export pages, and split train and test by time, never at random. Ledger rows name their wallet_address and filter by wallet_ids, addresses, group, slice_id or min_max_x. Export pages have their own daily allowance, the size of the replay one (candle_lab_status shows both); past it hacc answers 429 lab_quota with resets_at, and nothing is charged. Backtests and historical datasets model the past and never trade." + KEY_NOTE,
-  candle_slices: "Custom wallet slices on hacc: a list of up to 1,000 addresses or a typed predicate over point-in-time wallet attributes. create (returns members now and how many hacc does not track), count (the same members as a dry run, optionally as of a moment, against the 1,000-member cap; stores nothing, counts no trial), list, get (members, optionally as of a moment), coverage (per-day ingest share, so no signals can be told from no data), scorecard (the slice on the scorecard cube with the trial count it adds), backtest (the slice's entry rule as a lab replay, sized by sizing; returns a job_id for candle_lab_replay_result, whose result carries the slice coverage and each trade's held and 24-hour peaks), live (saves the slice as your user group and follows its members, listing in refused each member not followed and why: known_infra, exchange or plumbing; its signals then arrive on candle_signals with group set to that name) and delete. Never trades." + KEY_NOTE.replace("read-only and ", "")
+  candle_slices: "Custom wallet slices on hacc: a list of up to 1,000 addresses or a typed predicate over point-in-time wallet attributes. create (returns members now and how many hacc does not track), count (the same members as a dry run, optionally as of a moment, against the 1,000-member cap; stores nothing, counts no trial), list, get (members, optionally as of a moment), coverage (per-day ingest share, so no signals can be told from no data), scorecard (the slice on the scorecard cube with the trial count it adds), backtest (the slice's entry rule as a lab replay, sized by sizing, its exit optionally scaling out in up to 4 partial sells; returns a job_id for candle_lab_replay_result, whose result carries the slice coverage and each trade's held and 24-hour peaks), live (saves the slice as your user group and follows its members, listing in refused each member not followed and why: known_infra, exchange or plumbing; its signals then arrive on candle_signals with group set to that name) and delete. Never trades." + KEY_NOTE.replace("read-only and ", "")
 };
 var LEDGER_FILTERS = ["wallet_ids", "addresses", "group", "slice_id", "min_max_x"];
 var DATASETS_REFUSES = [
@@ -7510,21 +7738,11 @@ async function executeHaccTool(name, args, cfg, env, doFetch) {
           });
           return { text: JSON.stringify(body2), isError: false };
         }
-        const body = await hacc.signals.list({
-          pattern: a.pattern,
-          chain: a.chain,
-          group: a.group,
-          asset: a.asset,
-          min_score_1h: a.min_score_1h,
-          exclude_flags: a.exclude_flags,
-          after_id: a.after_id,
-          since: a.since,
-          until: a.until,
-          group_by: a.group_by ?? (a.rank_by ? "token" : undefined),
-          rank_by: a.rank_by,
-          quality: a.quality,
-          limit: a.limit
-        });
+        const params = {};
+        for (const key of SIGNALS_LIST_ARGS)
+          params[key] = a[key];
+        params.group_by = a.group_by ?? (a.rank_by ? "token" : undefined);
+        const body = await hacc.signals.list(params);
         return { text: JSON.stringify(body), isError: false };
       }
       case "candle_signal_catalog": {
@@ -7722,6 +7940,35 @@ async function executeHaccTool(name, args, cfg, env, doFetch) {
               limit: a.limit,
               cursor: a.cursor
             });
+            return { text: JSON.stringify(body), isError: false };
+          }
+          case "wallet_clusters": {
+            const body = await hacc.wallet.clusters({
+              chain: a.chain,
+              as_of: a.as_of,
+              wallet: a.wallet,
+              min_size: a.min_size,
+              limit: a.limit,
+              offset: a.offset
+            });
+            return { text: JSON.stringify(body), isError: false };
+          }
+          case "runner_scores": {
+            const body = await hacc.runners.scores({ as_of: a.as_of, limit: a.limit });
+            return { text: JSON.stringify(body), isError: false };
+          }
+          case "runner_wallet": {
+            if (!a.wallet)
+              return refusal("INVALID_ARGUMENTS", "kind=runner_wallet requires wallet.");
+            const body = await hacc.runners.wallet(a.wallet, { from: a.from_day, to: a.to_day });
+            return { text: JSON.stringify(body), isError: false };
+          }
+          case "runner_recall": {
+            const body = await hacc.runners.recall({ from: a.from_day, to: a.to_day, set: a.set });
+            return { text: JSON.stringify(body), isError: false };
+          }
+          case "runner_rerank": {
+            const body = await hacc.runners.rerank({ from: a.from_day, to: a.to_day, list: a.list });
             return { text: JSON.stringify(body), isError: false };
           }
         }

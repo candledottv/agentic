@@ -59,6 +59,7 @@ import {
   intelTokenPnl,
   intelTokens,
   intelTradeFee,
+  intelWalletClusters,
 } from "./commands/intel"
 import { keysSigner, teeSigner } from "./commands/key-signer"
 import { keysCreate, keysList, keysRevoke } from "./commands/keys"
@@ -110,6 +111,7 @@ import { preflight } from "./commands/preflight"
 import { profileAdd, profileList, profileRemove, profileRename, profileSet, profileUse } from "./commands/profile"
 import { quantAsk } from "./commands/quant-ask"
 import { quantTerms } from "./commands/quant-terms"
+import { runnersRecall, runnersRerank, runnersTop, runnersWallet } from "./commands/runners"
 import { scan } from "./commands/scan"
 import { secretsList, secretsRemove, secretsSet } from "./commands/secrets"
 import { setup } from "./commands/setup"
@@ -442,6 +444,8 @@ const COMMANDS: Record<string, CommandRoute> = {
   pit: { subcommands: { attributes: pitAttributes, wallet: pitWallet, "first-buyers": pitFirstBuyers } },
   // hacc's settled history as Parquet day files: the manifest, and a pull that resumes by sha256.
   data: { subcommands: { list: dataList, pull: dataPull } },
+  // hacc's runner scores: a day's ranking, one wallet's days, recall and the weekly re-rank. Read-only.
+  runners: { subcommands: { top: runnersTop, wallet: runnersWallet, recall: runnersRecall, rerank: runnersRerank } },
   // Wave 2 PR 4: single-call and batch execution & safety preflight on hacc. Read-only.
   preflight: { bare: preflight },
   // Waves 2 & 3: direct hacc market, Hood alpha and wallet intelligence reads. Read-only.
@@ -453,6 +457,7 @@ const COMMANDS: Record<string, CommandRoute> = {
       risk: intelRisk,
       "trade-fee": intelTradeFee,
       clusters: intelClusters,
+      "wallet-clusters": intelWalletClusters,
       leaderboard: intelLeaderboard,
       "token-pnl": intelTokenPnl,
       regime: intelRegime,
@@ -795,6 +800,7 @@ export const HACC_COMMANDS: ReadonlySet<string> = new Set([
   "lab",
   "pit",
   "data",
+  "runners",
 ])
 
 /**

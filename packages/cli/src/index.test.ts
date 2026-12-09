@@ -112,6 +112,8 @@ describe("dispatch", () => {
   test("preflight and intel route cleanly to hacc", async () => {
     expect(ROUTED_COMMANDS.has("preflight")).toBe(true)
     expect(ROUTED_COMMANDS.has("intel")).toBe(true)
+    expect(ROUTED_COMMANDS.has("runners")).toBe(true)
+    expect(ROUTED_SUBCOMMANDS.runners).toEqual(["top", "wallet", "recall", "rerank"])
     expect(ROUTED_SUBCOMMANDS.intel).toEqual([
       "prices",
       "tokens",
@@ -119,6 +121,7 @@ describe("dispatch", () => {
       "risk",
       "trade-fee",
       "clusters",
+      "wallet-clusters",
       "leaderboard",
       "token-pnl",
       "regime",

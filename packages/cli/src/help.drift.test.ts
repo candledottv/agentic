@@ -156,6 +156,7 @@ describe("the help data stays in step with dispatch", () => {
       "risk",
       "trade-fee",
       "clusters",
+      "wallet-clusters",
       "leaderboard",
       "token-pnl",
       "regime",

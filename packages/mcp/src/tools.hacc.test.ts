@@ -616,3 +616,75 @@ describe("Wave 2 PR 4 MCP hacc tools: execution and validation", () => {
     expect(badHq.body.code).toBe("INVALID_ARGUMENTS")
   })
 })
+
+describe("MCP hacc tools: runner scores, wallet clusters, list filters and scale_out", () => {
+  test("each runner and cluster kind and every new list filter maps to its route", async () => {
+    const t = await connect()
+    const calls: Array<[string, Record<string, unknown>]> = [
+      [
+        "candle_signals",
+        {
+          collapse: "cluster",
+          min_mcap_usd: 50000,
+          max_age_minutes: 60,
+          event_kind: ["swap"],
+          venues: ["pump"],
+          with_scores: true,
+          offset: 20,
+        },
+      ],
+      ["candle_market_intel", { kind: "wallet_clusters", wallet: SOL_WALLET, as_of: "2026-12-08" }],
+      ["candle_market_intel", { kind: "runner_scores", limit: 500 }],
+      ["candle_market_intel", { kind: "runner_wallet", wallet: SOL_WALLET, from_day: "2026-11-09" }],
+      ["candle_market_intel", { kind: "runner_recall", set: "low_start_5x" }],
+      ["candle_market_intel", { kind: "runner_rerank", list: "top_100", to_day: "2026-11-30" }],
+    ]
+    for (const [name, args] of calls) expect([args, (await t.call(name, args)).isError]).toEqual([args, false])
+    expect(t.calls.map((c) => `${c.method} ${new URL(c.url).pathname}${new URL(c.url).search}`)).toEqual([
+      "GET /v1/signals?event_kind=swap&offset=20&min_mcap_usd=50000&max_age_minutes=60&venues=pump&with_scores=true&collapse=cluster",
+      `GET /v1/wallet-clusters?as_of=2026-12-08&wallet=${SOL_WALLET}`,
+      "GET /v1/runner-scores?limit=500",
+      `GET /v1/runner-scores/wallets/${SOL_WALLET}?from=2026-11-09`,
+      "GET /v1/runner-scores/recall?set=low_start_5x",
+      "GET /v1/runner-scores/rerank?to=2026-11-30&list=top_100",
+    ])
+  })
+
+  test("a collapse with rank_by, a runner_wallet without a wallet, an over-long runner window and a scale_out hacc would refuse are refused before any request", async () => {
+    const t = await connect()
+    const backtest = { action: "backtest", id: 7, from: "2026-11-27T00:00:00Z", to: "2026-12-04T00:00:00Z" }
+    const refused: Array<[string, Record<string, unknown>, string]> = [
+      ["candle_signals", { collapse: "cluster", rank_by: "wallets_effective" }, "INVALID_COLLAPSE"],
+      ["candle_market_intel", { kind: "runner_wallet" }, "INVALID_ARGUMENTS"],
+      [
+        "candle_market_intel",
+        { kind: "runner_rerank", from_day: "2026-01-01", to_day: "2026-12-01" },
+        "INVALID_WINDOW",
+      ],
+      [
+        "candle_slices",
+        {
+          ...backtest,
+          exit: {
+            max_hold_hours: 24,
+            scale_out: [
+              { at_multiple: 2, fraction: 0.6 },
+              { at_multiple: 3, fraction: 0.4 },
+            ],
+          },
+        },
+        "INVALID_SCALE_OUT",
+      ],
+      [
+        "candle_slices",
+        { ...backtest, exit: { take_profit_pct: 100, scale_out: [{ at_multiple: 2, fraction: 0.5 }] } },
+        "INVALID_SCALE_OUT",
+      ],
+    ]
+    for (const [name, args, code] of refused) {
+      const result = await t.call(name, args)
+      expect([args, result.isError, result.body.code]).toEqual([args, true, code])
+    }
+    expect(t.calls).toEqual([])
+  })
+})

@@ -361,13 +361,16 @@ describe("createHaccClient: SSE and WS signal streaming with after_id cursor res
     })
     expect(gaps).toHaveLength(1)
 
-    expect(requests).toHaveLength(2)
+    // maxReconnects counts reconnects in a row with no new event: the second connection yielded 106,
+    // so a third opens; it only replays 106, which is dropped, and the stream ends there.
+    expect(requests).toHaveLength(3)
     expect(new URL(requests[0]?.url ?? "").pathname).toBe("/v1/signals/events")
     expect(new URL(requests[0]?.url ?? "").searchParams.get("after_id")).toBe("99")
     expect(requests[0]?.lastEventId).toBe("99")
     // Second request resumed with cursor 105 from the gap frame!
     expect(new URL(requests[1]?.url ?? "").searchParams.get("after_id")).toBe("105")
     expect(requests[1]?.lastEventId).toBe("105")
+    expect(new URL(requests[2]?.url ?? "").searchParams.get("after_id")).toBe("106")
   })
 
   test("WS transport routes me: true to /v1/me/signals/stream and handles snapshot, signal, gap and maxEvents", async () => {

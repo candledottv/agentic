@@ -15,6 +15,9 @@ import {
   HACC_SLICE_COVERAGE_MAX_DAYS,
   HACC_SLICE_WALLET_CAP,
   type HaccRecord,
+  type HaccScaleOutStep,
+  type HaccStrategyExit,
+  haccScaleOutProblem,
   isHaccChain,
   isHaccGroupSort,
 } from "../hacc"
@@ -52,7 +55,7 @@ export const SLICES_USAGE = {
   score: "Usage: candle slices score <id>",
   backtest:
     "Usage: candle slices backtest <id> --from <iso> --to <iso> " +
-    "(--take-profit-pct n | --stop-loss-pct n | --max-hold-hours n | --exit '<json>') " +
+    "(--take-profit-pct n | --stop-loss-pct n | --max-hold-hours n [--scale-out <multiple:fraction,...>] | --exit '<json>') " +
     "[--entry '<json>'] [--max-concurrent n] [--usd-per-trade n] [--fee-bps n] [--slippage-bps n] [--no-wait] [--pay x402]",
   live: "Usage: candle slices live <id> [--group-name <name>]",
   stream: `Usage: candle slices stream <id> [--chain ${HACC_CHAINS.join("|")}] [--min-score <0-1>] [--after-id <id>] [--max-events n]`,
@@ -385,6 +388,19 @@ export async function slicesScore(args: string[], ctx: CommandContext): Promise<
   return 0
 }
 
+const SCALE_OUT_ALONE =
+  "--scale-out never sells the remainder: add --take-profit-pct, --stop-loss-pct or --max-hold-hours to close it."
+
+/** `2:0.25,5:0.25` as scale_out steps: sell 25% at 2x, 25% more at 5x. Null when a step is not `multiple:fraction`. */
+function scaleOutFlag(raw: string | undefined): HaccScaleOutStep[] | undefined | null {
+  if (raw === undefined) return undefined
+  const steps = parseCsvList(raw).map((part) => {
+    const match = /^(\d+(?:\.\d+)?)x?:(0?\.\d+)$/.exec(part)
+    return match ? { at_multiple: Number(match[1]), fraction: Number(match[2]) } : null
+  })
+  return steps.length > 0 && steps.every((s) => s !== null) ? (steps as HaccScaleOutStep[]) : null
+}
+
 export async function slicesBacktest(args: string[], ctx: CommandContext): Promise<number> {
   const parsed = parseArgs(args, {
     valueFlags: [
@@ -393,6 +409,7 @@ export async function slicesBacktest(args: string[], ctx: CommandContext): Promi
       "--take-profit-pct",
       "--stop-loss-pct",
       "--max-hold-hours",
+      "--scale-out",
       "--exit",
       "--entry",
       "--fee-bps",
@@ -421,8 +438,10 @@ export async function slicesBacktest(args: string[], ctx: CommandContext): Promi
   if (!pay) return usage(ctx, `${PAY_USAGE}\n${SLICES_USAGE.backtest}`)
   const exitJson = jsonFlag(v["--exit"])
   const entry = jsonFlag(v["--entry"])
-  const exitFlags = [takeProfit, stopLoss, maxHold].some((n) => n !== undefined)
+  const scaleOut = scaleOutFlag(v["--scale-out"])
+  const exitFlags = [takeProfit, stopLoss, maxHold, scaleOut].some((n) => n !== undefined)
   if (
+    scaleOut === null ||
     takeProfit === null ||
     stopLoss === null ||
     maxHold === null ||
@@ -441,13 +460,20 @@ export async function slicesBacktest(args: string[], ctx: CommandContext): Promi
   const record = (x: unknown) => x !== null && typeof x === "object" && !Array.isArray(x)
   if ((v["--exit"] !== undefined && !record(exitJson)) || (v["--entry"] !== undefined && !record(entry)))
     return usage(ctx, `--exit and --entry take JSON objects.\n${SLICES_USAGE.backtest}`)
-  const exit: HaccRecord = exitFlags
+  if (scaleOut !== undefined) {
+    if ([takeProfit, stopLoss, maxHold].every((n) => n === undefined))
+      return usage(ctx, `${SCALE_OUT_ALONE}\n${SLICES_USAGE.backtest}`)
+    const problem = haccScaleOutProblem(scaleOut, takeProfit)
+    if (problem) return usage(ctx, `${problem}\n${SLICES_USAGE.backtest}`)
+  }
+  const exit: HaccStrategyExit = exitFlags
     ? {
         ...(takeProfit !== undefined ? { take_profit_pct: takeProfit } : {}),
         ...(stopLoss !== undefined ? { stop_loss_pct: stopLoss } : {}),
         ...(maxHold !== undefined ? { max_hold_hours: maxHold } : {}),
+        ...(scaleOut !== undefined ? { scale_out: scaleOut } : {}),
       }
-    : (exitJson as HaccRecord)
+    : (exitJson as HaccStrategyExit)
 
   const connected = await labConnection(ctx, pay)
   if (!connected) return 1

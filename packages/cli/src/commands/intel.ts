@@ -1,5 +1,5 @@
 /**
- * `candle intel <prices|tokens|dev-trades|risk|trade-fee|clusters|leaderboard|token-pnl|
+ * `candle intel <prices|tokens|dev-trades|risk|trade-fee|clusters|wallet-clusters|leaderboard|token-pnl|
  *  regime|meta-clusters|hood-equities|hood-flows|hood-venues|hood-payer-bursts|launch-marks|holder-quality>`
  *
  * Direct hacc market, Hood alpha, and wallet intelligence commands using the profile's production agent key.
@@ -11,6 +11,7 @@ import {
   HACC_BATCH_MAX,
   HACC_CHAINS,
   HACC_HOOD_VENUES,
+  HACC_INTEL_LIMIT_MAX,
   HACC_LAUNCH_MARK_OFFSETS,
   HACC_LEADERBOARD_SORTS,
   HACC_LEADERBOARD_WINDOWS,
@@ -28,7 +29,7 @@ import {
 } from "../hacc"
 import { haccFlag } from "../hacc-flags"
 import { writeFields, writeTable } from "../human-output"
-import { writeUsageFailure } from "../render"
+import { terminalText, writeUsageFailure } from "../render"
 import { haccCell, haccObject, handleHaccFailure, parseCsvList, resolveHaccClient } from "./hacc-support"
 
 const CHAINS = HACC_CHAINS.join("|")
@@ -38,6 +39,9 @@ const DEV_TRADES_USAGE = `Usage: candle intel dev-trades <mint> [--chain ${CHAIN
 const RISK_USAGE = `Usage: candle intel risk <mint> [--chain ${CHAINS}] [--fresh]`
 const TRADE_FEE_USAGE = `Usage: candle intel trade-fee <mint> [--chain ${CHAINS}]`
 const CLUSTERS_USAGE = `Usage: candle intel clusters [--chain ${CHAINS}] [--wallet <addr>] [--min-size <n>] [--limit 1-200]`
+const WALLET_CLUSTERS_USAGE =
+  `Usage: candle intel wallet-clusters [--chain ${CHAINS}] [--as-of <YYYY-MM-DD>] [--wallet <addr>] ` +
+  `[--min-size <n>] [--limit 1-${HACC_INTEL_LIMIT_MAX}] [--offset <n>]`
 const LEADERBOARD_USAGE =
   `Usage: candle intel leaderboard [--chain ${CHAINS}] [--days ${HACC_LEADERBOARD_WINDOWS.join("|")}] ` +
   `[--sort ${HACC_LEADERBOARD_SORTS.join("|")}] [--limit 1-200]`
@@ -292,6 +296,90 @@ export async function intelClusters(args: string[], ctx: CommandContext): Promis
           [{}, {}, { id: true }, {}],
         )
     }
+    return 0
+  } catch (err) {
+    return handleHaccFailure(ctx, err)
+  }
+}
+
+/** How many of a cluster's members the table names before "and N more". */
+const CLUSTER_MEMBERS_SHOWN = 3
+
+export async function intelWalletClusters(args: string[], ctx: CommandContext): Promise<number> {
+  const parsed = parseArgs(args, {
+    valueFlags: ["--chain", "--as-of", "--wallet", "--min-size", "--limit", "--offset"],
+  })
+  if ("error" in parsed) return usage(ctx, `${parsed.error}\n${WALLET_CLUSTERS_USAGE}`)
+  const chain = parsed.values["--chain"]
+  const wallet = parsed.values["--wallet"]
+  const minSize = haccFlag("intel wallet-clusters --min-size", parsed.values["--min-size"])
+  const limit = haccFlag("intel wallet-clusters --limit", parsed.values["--limit"])
+  const offset = haccFlag("intel wallet-clusters --offset", parsed.values["--offset"])
+  if (
+    parsed.positionals.length > 0 ||
+    (chain !== undefined && !isHaccChain(chain)) ||
+    minSize === null ||
+    limit === null ||
+    offset === null
+  )
+    return usage(ctx, WALLET_CLUSTERS_USAGE)
+  const hacc = await resolveHaccClient(ctx)
+  if (!hacc) return 1
+  try {
+    const body = await hacc.wallet.clusters({
+      ...(chain !== undefined ? { chain } : {}),
+      ...(parsed.values["--as-of"] !== undefined ? { as_of: parsed.values["--as-of"] } : {}),
+      ...(wallet !== undefined ? { wallet } : {}),
+      ...(minSize !== undefined ? { min_size: minSize } : {}),
+      ...(limit !== undefined ? { limit } : {}),
+      ...(offset !== undefined ? { offset } : {}),
+    })
+    if (ctx.json) {
+      ctx.deps.stdout.write(`${JSON.stringify(body)}\n`)
+      return 0
+    }
+    const clusters = Array.isArray(body.clusters) ? body.clusters.map(haccObject) : []
+    const only = wallet !== undefined ? clusters[0] : undefined
+    if (only) {
+      ctx.deps.stdout.write(
+        `${terminalText(wallet ?? "")} is in cluster ${haccCell(only.cluster_id)} on ${haccCell(body.as_of)}: ` +
+          `${haccCell(only.size)} wallets, linked by ${haccCell(Array.isArray(only.basis) ? only.basis.join(", ") : only.basis)}.\n`,
+      )
+      writeTable(
+        ctx.deps,
+        "stdout",
+        ["Member", "Linked by"],
+        (Array.isArray(only.members) ? only.members.map(haccObject) : []).map((m) => [
+          haccCell(m.address),
+          haccCell(Array.isArray(m.basis) ? m.basis.join(", ") : m.basis),
+        ]),
+        [{ id: true }, {}],
+      )
+      return 0
+    }
+    if (clusters.length === 0) {
+      ctx.deps.stdout.write("No wallet clusters matched.\n")
+      return 0
+    }
+    ctx.deps.stdout.write(`Wallet clusters on ${haccCell(body.as_of)}, largest first:\n`)
+    writeTable(
+      ctx.deps,
+      "stdout",
+      ["Cluster", "Size", "Linked by", "Members"],
+      clusters.map((c) => {
+        const members = Array.isArray(c.members) ? c.members.map(haccObject) : []
+        const named = members.slice(0, CLUSTER_MEMBERS_SHOWN).map((m) => String(m.address ?? "-"))
+        const rest = members.length - named.length
+        return [
+          haccCell(c.cluster_id),
+          haccCell(c.size),
+          haccCell(Array.isArray(c.basis) ? c.basis.join(", ") : c.basis),
+          terminalText(`${named.join(", ")}${rest > 0 ? ` and ${rest} more` : ""}`),
+        ]
+      }),
+      [{}, {}, { priority: 2 }, { priority: 1 }],
+    )
+    if (typeof body.next_offset === "number") ctx.deps.stdout.write(`More: --offset ${body.next_offset}\n`)
     return 0
   } catch (err) {
     return handleHaccFailure(ctx, err)

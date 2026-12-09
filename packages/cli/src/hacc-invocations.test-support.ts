@@ -64,6 +64,7 @@ export const BASE: Record<string, string[]> = {
   "intel risk": [MINT],
   "intel trade-fee": [MINT],
   "intel clusters": [],
+  "intel wallet-clusters": [],
   "intel leaderboard": [],
   "intel token-pnl": [MINT, MINT],
   "intel regime": [],
@@ -75,4 +76,8 @@ export const BASE: Record<string, string[]> = {
   "intel hood-payer-bursts": [],
   "intel launch-marks": [],
   "intel holder-quality": [MINT],
+  "runners top": [],
+  "runners wallet": [MINT],
+  "runners recall": [],
+  "runners rerank": [],
 }

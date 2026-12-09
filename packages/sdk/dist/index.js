@@ -9042,7 +9042,7 @@ function generateClientLaunchId() {
 function generateClientTradeId() {
   return generateSdkId();
 }
-var SDK_VERSION = "0.6.55";
+var SDK_VERSION = "0.6.56";
 var sdkUpdateWarned = false;
 function noteLatestSdkVersion(value) {
   if (sdkUpdateWarned || !value || !/^\d+\.\d+\.\d+$/.test(value))
@@ -9113,6 +9113,18 @@ var HACC_STREAM_EXCLUDE_FLAGS = [
   "sell_refused"
 ];
 var HACC_SIGNAL_EVENT_KINDS = ["swap", "transfer", "deploy", "risk"];
+var HACC_SIGNAL_QUALITIES = ["curated", "all"];
+var HACC_SIGNAL_ORDERS = ["asc", "desc"];
+var HACC_SIGNAL_AGES = ["<1h", "1-24h", ">24h"];
+var HACC_SIGNAL_COLLAPSES = ["cluster"];
+var HACC_RUNNER_RECALL_SETS = ["low_start", "low_start_5x", "low_start_10x"];
+var HACC_RUNNER_CHAINS = ["solana"];
+var HACC_RUNNER_TOP_LIMIT_MAX = 1000;
+var HACC_RUNNER_MAX_DAYS = 120;
+var HACC_RUNNER_LIST_NAME_MAX = 40;
+var HACC_STREAM_MAX_RECONNECTS = 10;
+var HACC_SCALE_OUT_MAX_STEPS = 4;
+var SCALE_OUT_SUM_EPSILON = 0.000000001;
 var HACC_META_CLUSTER_WINDOWS = ["15m", "1h", "6h"];
 var HACC_LAUNCH_MARK_OFFSETS = [60, 300, 900, 3600];
 var HACC_PAYER_BURST_STATES = ["pending", "burst", "clear", "unread"];
@@ -9193,6 +9205,87 @@ class HaccValidationError extends Error {
     this.code = code;
   }
 }
+var LIST_PARAMS = [
+  "chain",
+  "pattern",
+  "group",
+  "asset",
+  "min_score_1h",
+  "exclude_flags",
+  "event_kind",
+  "after_id",
+  "since",
+  "until",
+  "after",
+  "order",
+  "group_by",
+  "rank_by",
+  "quality",
+  "limit",
+  "offset",
+  "min_mcap_usd",
+  "max_mcap_usd",
+  "min_age_minutes",
+  "max_age_minutes",
+  "age",
+  "venues",
+  "exclude_venues",
+  "with_scores",
+  "collapse"
+];
+var HACC_SIGNALS_LIST_PARAMS = LIST_PARAMS;
+function haccScaleOutProblem(steps, takeProfitPct) {
+  if (!Array.isArray(steps) || steps.length < 1 || steps.length > HACC_SCALE_OUT_MAX_STEPS)
+    return `scale_out takes 1 to ${HACC_SCALE_OUT_MAX_STEPS} steps.`;
+  let sold = 0;
+  for (const [i, step] of steps.entries()) {
+    if (!isRecord2(step) || Object.keys(step).some((k) => k !== "at_multiple" && k !== "fraction"))
+      return "each scale_out step is { at_multiple, fraction } and nothing else.";
+    const { at_multiple: at2, fraction } = step;
+    if (typeof at2 !== "number" || !Number.isFinite(at2) || at2 <= 1)
+      return "each scale_out at_multiple must be a number above 1.";
+    if (typeof fraction !== "number" || !Number.isFinite(fraction) || fraction <= 0 || fraction >= 1)
+      return "each scale_out fraction must be above 0 and below 1.";
+    const prev = steps[i - 1];
+    if (prev && !(at2 > prev.at_multiple))
+      return "scale_out multiples must rise strictly.";
+    if (typeof takeProfitPct === "number" && !(at2 < 1 + takeProfitPct / 100))
+      return "every scale_out at_multiple must be below the take-profit multiple.";
+    sold += fraction;
+  }
+  if (!(sold < 1 - SCALE_OUT_SUM_EPSILON))
+    return "scale_out fractions must sum below 1, so part of the position rides the other exit rules.";
+  return;
+}
+var STREAM_FILTERS = [
+  "chain",
+  "pattern",
+  "group",
+  "asset",
+  "min_score_1h",
+  "exclude_flags",
+  "event_kind",
+  "quality",
+  "after_id"
+];
+var STREAM_CONTROLS = [
+  "transport",
+  "me",
+  "maxEvents",
+  "reconnect",
+  "maxReconnects"
+];
+var STREAM_HOOKS = [
+  "signal",
+  "onGap",
+  "onReconnect",
+  "webSocket"
+];
+var STREAM_OPTIONS = [...STREAM_FILTERS, ...STREAM_CONTROLS, ...STREAM_HOOKS];
+var HACC_SIGNALS_STREAM_FILTERS = STREAM_FILTERS;
+var HACC_SIGNALS_STREAM_CONTROLS = STREAM_CONTROLS;
+var HACC_SIGNALS_STREAM_HOOKS = STREAM_HOOKS;
+var HACC_SIGNALS_STREAM_OPTIONS = STREAM_OPTIONS;
 function isHaccChain(value) {
   return typeof value === "string" && HACC_CHAINS.includes(value);
 }
@@ -9252,6 +9345,24 @@ function isHaccScorecardMeasure(value) {
 }
 function isHaccGroupSort(value) {
   return typeof value === "string" && HACC_GROUP_SORTS.includes(value);
+}
+function isHaccSignalEventKind(value) {
+  return typeof value === "string" && HACC_SIGNAL_EVENT_KINDS.includes(value);
+}
+function isHaccSignalQuality(value) {
+  return typeof value === "string" && HACC_SIGNAL_QUALITIES.includes(value);
+}
+function isHaccSignalOrder(value) {
+  return typeof value === "string" && HACC_SIGNAL_ORDERS.includes(value);
+}
+function isHaccSignalAge(value) {
+  return typeof value === "string" && HACC_SIGNAL_AGES.includes(value);
+}
+function isHaccSignalCollapse(value) {
+  return typeof value === "string" && HACC_SIGNAL_COLLAPSES.includes(value);
+}
+function isHaccRunnerRecallSet(value) {
+  return typeof value === "string" && HACC_RUNNER_RECALL_SETS.includes(value);
 }
 function resolveHaccApiUrl(env) {
   return env.CANDLE_HACC_URL?.trim() || env.HACC_API_URL?.trim() || undefined;
@@ -9362,15 +9473,33 @@ function assertDatasetName(value) {
   }
   return value;
 }
-function assertUtcDay(value) {
+function assertUtcDay(value, label = "day") {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-    throw new HaccValidationError("INVALID_DAY", "day must be a UTC day, YYYY-MM-DD.");
+    throw new HaccValidationError("INVALID_DAY", `${label} must be a UTC day, YYYY-MM-DD.`);
   }
   const ms = Date.parse(`${value}T00:00:00.000Z`);
   if (!Number.isFinite(ms) || new Date(ms).toISOString().slice(0, 10) !== value) {
-    throw new HaccValidationError("INVALID_DAY", "day must be a UTC day, YYYY-MM-DD.");
+    throw new HaccValidationError("INVALID_DAY", `${label} must be a UTC day, YYYY-MM-DD.`);
   }
   return value;
+}
+function assertRunnerChain(chain) {
+  if (chain !== undefined && !HACC_RUNNER_CHAINS.includes(chain)) {
+    throw new HaccValidationError("INVALID_CHAIN", `runner scores are on ${HACC_RUNNER_CHAINS.join(", ")} only.`);
+  }
+}
+function runnerWindow(params, extra = {}) {
+  assertRunnerChain(params.chain);
+  const from = params.from !== undefined ? assertUtcDay(params.from, "from") : undefined;
+  const to = params.to !== undefined ? assertUtcDay(params.to, "to") : undefined;
+  if (from !== undefined && to !== undefined) {
+    if (from > to)
+      throw new HaccValidationError("INVALID_WINDOW", "from must not be after to.");
+    if (Date.parse(to) - Date.parse(from) >= HACC_RUNNER_MAX_DAYS * 86400000) {
+      throw new HaccValidationError("INVALID_WINDOW", `a runner window is at most ${HACC_RUNNER_MAX_DAYS} days.`);
+    }
+  }
+  return buildSearch({ chain: params.chain, from, to, ...extra });
 }
 var isDatasetFile = (f) => isRecord2(f) && isHaccChain(f.chain) && typeof f.day === "string" && typeof f.schema_version === "string" && typeof f.sha256 === "string" && SHA256_HEX.test(f.sha256) && Number.isSafeInteger(f.rows) && Number.isSafeInteger(f.bytes) && typeof f.url === "string";
 function asManifest(body) {
@@ -9522,6 +9651,66 @@ function extractEventId(event) {
     return String(event.to_id);
   }
   return;
+}
+var STREAM_SEEN_IDS = 20000;
+var STREAM_BACKOFF_MAX_MS = 30000;
+var STREAM_HEALTHY_MS = 60000;
+
+class RecentIds {
+  cap;
+  ids = new Set;
+  constructor(cap) {
+    this.cap = cap;
+  }
+  has(id) {
+    return this.ids.has(id);
+  }
+  add(id) {
+    if (this.ids.has(id))
+      return;
+    this.ids.add(id);
+    if (this.ids.size > this.cap)
+      this.ids.delete(this.ids.values().next().value);
+  }
+}
+function signalIdOf(signal) {
+  return typeof signal.id === "number" || typeof signal.id === "string" ? String(signal.id) : undefined;
+}
+function unseen(event, seen) {
+  if (event.type === "signal") {
+    const id = signalIdOf(event.signal) ?? event.id;
+    if (id === undefined)
+      return event;
+    if (seen.has(id))
+      return null;
+    seen.add(id);
+    return event;
+  }
+  if (event.type === "snapshot") {
+    const fresh = event.signals.filter((s) => {
+      const id = signalIdOf(s);
+      return id === undefined || !seen.has(id);
+    });
+    for (const s of fresh) {
+      const id = signalIdOf(s);
+      if (id !== undefined)
+        seen.add(id);
+    }
+    if (fresh.length === event.signals.length)
+      return event;
+    return fresh.length ? { ...event, signals: fresh } : null;
+  }
+  return event;
+}
+function retryableStreamError(err) {
+  if (err instanceof HaccValidationError || err instanceof PaymentRequiredError)
+    return false;
+  if (err instanceof HaccApiError) {
+    if (err.status === 429 || err.status >= 500)
+      return true;
+    return err.status === 0 && ["NETWORK_ERROR", "TIMEOUT", "WEBSOCKET_ERROR"].includes(err.code);
+  }
+  return true;
 }
 function parseSignalStreamPayload(eventName, rawData, eventId) {
   const trimmed = rawData.trim();
@@ -9860,19 +10049,13 @@ function createHaccClient(options) {
     return received;
   }
   function streamQuery(opts, cursor) {
-    return buildSearch({
-      chain: opts.chain,
-      pattern: opts.pattern,
-      group: opts.group,
-      asset: opts.asset,
-      min_score_1h: opts.min_score_1h,
-      exclude_flags: opts.exclude_flags,
-      event_kind: opts.event_kind,
-      quality: opts.quality,
-      after_id: cursor
-    });
+    const query = {};
+    for (const name of HACC_SIGNALS_STREAM_FILTERS) {
+      query[name] = name === "after_id" ? cursor : opts[name];
+    }
+    return buildSearch(query);
   }
-  async function* streamWs(opts) {
+  async function* wsConnection(opts, cursor) {
     const factory = opts.webSocket ?? options.webSocket ?? ((url, headers) => {
       const WsCtor = globalThis.WebSocket;
       if (typeof WsCtor !== "function") {
@@ -9880,145 +10063,152 @@ function createHaccClient(options) {
       }
       return new WsCtor(url, { headers });
     });
-    const maxEvents = opts.maxEvents;
-    const maxReconnects = opts.reconnect ? opts.maxReconnects ?? 3 : 0;
-    let emitted = 0;
-    let reconnects = 0;
-    let cursor = opts.after_id;
-    while (true) {
-      if (opts.signal?.aborted)
-        return;
-      if (maxEvents !== undefined && emitted >= maxEvents)
-        return;
-      const path = opts.me ? "/v1/me/signals/stream" : "/v1/signals/stream";
-      const wsUrl = `${wsRoot}${path}${streamQuery(opts, cursor)}`;
-      const ws = factory(wsUrl, authHeaders());
-      const queue = [];
-      let wake = null;
-      const push = (item) => {
-        queue.push(item);
-        const fn = wake;
-        wake = null;
-        fn?.();
-      };
-      const onMessage = (rawEvent) => {
-        const data = isRecord2(rawEvent) && "data" in rawEvent ? rawEvent.data : rawEvent;
-        const text = typeof data === "string" ? data : data instanceof Uint8Array ? new TextDecoder().decode(data) : String(data ?? "");
-        const parsed = parseSignalStreamPayload(undefined, text);
-        if (parsed)
-          push(parsed);
-      };
-      const onError = (err) => {
-        const message = isRecord2(err) && typeof err.message === "string" ? err.message : "Signal WebSocket connection error.";
-        push({ __done: true, error: new HaccApiError(message, 0, "WEBSOCKET_ERROR") });
-      };
-      const onClose = () => {
-        push({ __done: true });
-      };
-      const onAbort = () => {
-        ws.close(1000, "aborted");
-        push({ __done: true });
-      };
-      ws.addEventListener("message", onMessage);
-      ws.addEventListener("error", onError);
-      ws.addEventListener("close", onClose);
-      opts.signal?.addEventListener("abort", onAbort, { once: true });
-      let streamErr;
-      try {
-        while (true) {
-          if (queue.length === 0) {
-            await new Promise((resolve2) => {
-              wake = resolve2;
-            });
-          }
-          const next = queue.shift();
-          if (!next)
-            continue;
-          if ("__done" in next) {
-            streamErr = next.error;
-            break;
-          }
-          const nextId = extractEventId(next);
-          if (nextId !== undefined)
-            cursor = nextId;
-          if (next.type === "gap")
-            opts.onGap?.(next);
-          yield next;
-          emitted++;
-          if (maxEvents !== undefined && emitted >= maxEvents) {
-            ws.close(1000, "max_events");
-            return;
-          }
+    const path = opts.me ? "/v1/me/signals/stream" : "/v1/signals/stream";
+    const ws = factory(`${wsRoot}${path}${streamQuery(opts, cursor)}`, authHeaders());
+    const queue = [];
+    let wake = null;
+    const push = (item) => {
+      queue.push(item);
+      const fn = wake;
+      wake = null;
+      fn?.();
+    };
+    const onMessage = (rawEvent) => {
+      const data = isRecord2(rawEvent) && "data" in rawEvent ? rawEvent.data : rawEvent;
+      const text = typeof data === "string" ? data : data instanceof Uint8Array ? new TextDecoder().decode(data) : String(data ?? "");
+      const parsed = parseSignalStreamPayload(undefined, text);
+      if (parsed)
+        push(parsed);
+    };
+    const onError = (err) => {
+      const message = isRecord2(err) && typeof err.message === "string" ? err.message : "Signal WebSocket connection error.";
+      push({ __done: true, error: new HaccApiError(message, 0, "WEBSOCKET_ERROR") });
+    };
+    const onClose = () => push({ __done: true });
+    const onAbort = () => {
+      ws.close(1000, "aborted");
+      push({ __done: true });
+    };
+    ws.addEventListener("message", onMessage);
+    ws.addEventListener("error", onError);
+    ws.addEventListener("close", onClose);
+    opts.signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      while (true) {
+        if (queue.length === 0) {
+          await new Promise((resolve2) => {
+            wake = resolve2;
+          });
         }
-      } finally {
-        opts.signal?.removeEventListener("abort", onAbort);
-        ws.removeEventListener?.("message", onMessage);
-        ws.removeEventListener?.("error", onError);
-        ws.removeEventListener?.("close", onClose);
-        ws.close(1000, "done");
+        const next = queue.shift();
+        if (!next)
+          continue;
+        if ("__done" in next) {
+          if (next.error)
+            throw next.error;
+          return;
+        }
+        yield next;
       }
-      if (opts.signal?.aborted)
-        return;
-      if (maxEvents !== undefined && emitted >= maxEvents)
-        return;
-      if (reconnects < maxReconnects) {
-        reconnects++;
-        continue;
-      }
-      if (streamErr)
-        throw streamErr;
-      return;
+    } finally {
+      opts.signal?.removeEventListener("abort", onAbort);
+      ws.removeEventListener?.("message", onMessage);
+      ws.removeEventListener?.("error", onError);
+      ws.removeEventListener?.("close", onClose);
+      ws.close(1000, "done");
     }
   }
-  async function* streamSse(opts) {
+  async function* sseConnection(opts, cursor) {
+    const path = opts.me ? "/v1/me/signals/events" : "/v1/signals/events";
+    const response = await fetchWithX402("GET", `${path}${streamQuery(opts, cursor)}`, {
+      accept: "text/event-stream",
+      extraHeaders: cursor !== undefined ? { "last-event-id": String(cursor) } : undefined,
+      signal: opts.signal
+    });
+    if (!response.ok) {
+      const received = await response.json().catch(() => {
+        return;
+      });
+      const code = isRecord2(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
+      const message = isRecord2(received) && typeof received.error === "string" ? received.error : `hacc GET ${path} failed (${response.status}).`;
+      throw new HaccApiError(message, response.status, code, received, `GET ${path}`);
+    }
+    if (!response.body) {
+      throw new HaccApiError("Signal stream response had no body.", response.status, "BAD_RESPONSE");
+    }
+    yield* parseSseStream(response.body, opts.signal);
+  }
+  async function* streamResumable(opts, connect) {
     const maxEvents = opts.maxEvents;
-    const maxReconnects = opts.reconnect ? opts.maxReconnects ?? 3 : 0;
+    const maxReconnects = opts.reconnect ? opts.maxReconnects ?? HACC_STREAM_MAX_RECONNECTS : 0;
+    const seen = opts.reconnect ? new RecentIds(STREAM_SEEN_IDS) : undefined;
+    const now = options.now ?? Date.now;
     let emitted = 0;
-    let reconnects = 0;
+    let attempt = 0;
     let cursor = opts.after_id;
     while (true) {
       if (opts.signal?.aborted)
         return;
       if (maxEvents !== undefined && emitted >= maxEvents)
         return;
-      const path = opts.me ? "/v1/me/signals/events" : "/v1/signals/events";
-      const response = await fetchWithX402("GET", `${path}${streamQuery(opts, cursor)}`, {
-        accept: "text/event-stream",
-        extraHeaders: cursor !== undefined ? { "last-event-id": String(cursor) } : undefined,
-        signal: opts.signal
-      });
-      if (!response.ok) {
-        const received = await response.json().catch(() => {
+      let failure;
+      const openedAt = now();
+      try {
+        for await (const raw2 of connect(cursor)) {
+          const ev = seen ? unseen(raw2, seen) : raw2;
+          if (!ev)
+            continue;
+          const nextId = extractEventId(ev);
+          if (nextId !== undefined)
+            cursor = nextId;
+          attempt = 0;
+          if (ev.type === "gap")
+            opts.onGap?.(ev);
+          yield ev;
+          emitted++;
+          if (maxEvents !== undefined && emitted >= maxEvents)
+            return;
+        }
+      } catch (err) {
+        if (opts.signal?.aborted)
           return;
-        });
-        const code = isRecord2(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
-        const message = isRecord2(received) && typeof received.error === "string" ? received.error : `hacc GET ${path} failed (${response.status}).`;
-        throw new HaccApiError(message, response.status, code, received, `GET ${path}`);
-      }
-      if (!response.body) {
-        throw new HaccApiError("Signal stream response had no body.", response.status, "BAD_RESPONSE");
-      }
-      for await (const ev of parseSseStream(response.body, opts.signal)) {
-        const nextId = extractEventId(ev);
-        if (nextId !== undefined)
-          cursor = nextId;
-        if (ev.type === "gap")
-          opts.onGap?.(ev);
-        yield ev;
-        emitted++;
-        if (maxEvents !== undefined && emitted >= maxEvents)
-          return;
+        if (!opts.reconnect || !retryableStreamError(err))
+          throw err;
+        failure = err instanceof Error ? err : new Error(String(err));
       }
       if (opts.signal?.aborted)
         return;
-      if (maxEvents !== undefined && emitted >= maxEvents)
+      if (now() - openedAt >= STREAM_HEALTHY_MS)
+        attempt = 0;
+      if (attempt >= maxReconnects) {
+        if (failure)
+          throw failure;
         return;
-      if (reconnects < maxReconnects) {
-        reconnects++;
-        continue;
       }
-      return;
+      attempt++;
+      const delayMs = attempt === 1 && !failure ? 0 : Math.min(STREAM_BACKOFF_MAX_MS, 1000 * 2 ** (attempt - 1));
+      opts.onReconnect?.({
+        attempt,
+        ...cursor !== undefined ? { after_id: cursor } : {},
+        delay_ms: delayMs,
+        ...failure ? { error: failure } : {}
+      });
+      if (delayMs > 0)
+        await sleep3(delayMs, opts.signal);
     }
+  }
+  async function sleep3(ms, signal) {
+    if (options.sleep)
+      return options.sleep(ms);
+    await new Promise((resolve2) => {
+      const timer = setTimeout(done, ms);
+      function done() {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", done);
+        resolve2();
+      }
+      signal?.addEventListener("abort", done, { once: true });
+    });
   }
   function streamFor(opts) {
     if (opts.chain !== undefined)
@@ -10027,8 +10217,12 @@ function createHaccClient(options) {
     const excludeFlags = normalizeExcludeFlags(opts.exclude_flags);
     assertRangeNumber(opts.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
     assertRangeNumber(opts.maxEvents, 1, Number.MAX_SAFE_INTEGER, "INVALID_MAX_EVENTS", "maxEvents", true);
+    assertOneOf(opts.quality, HACC_SIGNAL_QUALITIES, "INVALID_QUALITY", "quality");
+    if (opts.maxReconnects !== undefined && opts.maxReconnects !== Number.POSITIVE_INFINITY && !(Number.isSafeInteger(opts.maxReconnects) && opts.maxReconnects >= 0)) {
+      throw new HaccValidationError("INVALID_MAX_RECONNECTS", "maxReconnects must be a whole number or Infinity.");
+    }
     const normalizedOpts = excludeFlags !== undefined ? { ...opts, exclude_flags: excludeFlags } : opts;
-    return normalizedOpts.transport === "ws" ? streamWs(normalizedOpts) : streamSse(normalizedOpts);
+    return streamResumable(normalizedOpts, (cursor) => normalizedOpts.transport === "ws" ? wsConnection(normalizedOpts, cursor) : sseConnection(normalizedOpts, cursor));
   }
   return {
     signals: {
@@ -10042,33 +10236,22 @@ function createHaccClient(options) {
         assertRangeNumber(params.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
         assertRangeNumber(params.limit, 1, HACC_SIGNALS_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
         assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
-        return callJson("GET", `/v1/signals${buildSearch({
-          chain: params.chain,
-          pattern: params.pattern,
-          group: params.group,
-          asset: params.asset,
-          min_score_1h: params.min_score_1h,
-          exclude_flags: excludeFlags,
-          event_kind: params.event_kind,
-          after_id: params.after_id,
-          since: params.since,
-          until: params.until,
-          after: params.after,
-          order: params.order,
-          group_by: params.group_by,
-          rank_by: params.rank_by,
-          quality: params.quality,
-          limit: params.limit,
-          offset: params.offset,
-          min_mcap_usd: params.min_mcap_usd,
-          max_mcap_usd: params.max_mcap_usd,
-          min_age_minutes: params.min_age_minutes,
-          max_age_minutes: params.max_age_minutes,
-          age: params.age,
-          venues: params.venues,
-          exclude_venues: params.exclude_venues,
-          with_scores: params.with_scores
-        })}`);
+        assertOneOf(params.quality, HACC_SIGNAL_QUALITIES, "INVALID_QUALITY", "quality");
+        assertOneOf(params.order, HACC_SIGNAL_ORDERS, "INVALID_ORDER", "order");
+        assertOneOf(params.age, HACC_SIGNAL_AGES, "INVALID_AGE", "age");
+        assertOneOf(params.collapse, HACC_SIGNAL_COLLAPSES, "INVALID_COLLAPSE", "collapse");
+        for (const name of ["min_mcap_usd", "max_mcap_usd"])
+          assertPositiveNumber(params[name], "INVALID_MCAP", name);
+        for (const name of ["min_age_minutes", "max_age_minutes"])
+          assertRangeNumber(params[name], 0, Number.MAX_SAFE_INTEGER, "INVALID_AGE", name);
+        if (params.collapse !== undefined && (params.group_by !== undefined || params.after_id !== undefined)) {
+          throw new HaccValidationError("INVALID_COLLAPSE", "collapse cannot be combined with group_by or after_id.");
+        }
+        const query = {};
+        for (const name of HACC_SIGNALS_LIST_PARAMS) {
+          query[name] = name === "exclude_flags" ? excludeFlags : name === "with_scores" ? params.with_scores || undefined : params[name];
+        }
+        return callJson("GET", `/v1/signals${buildSearch(query)}`);
       },
       risk(params = {}) {
         if (params.chain !== undefined)
@@ -10219,6 +10402,11 @@ function createHaccClient(options) {
         const to = assertNonEmptyString(input?.to, "INVALID_WINDOW", "to");
         if (!isRecord2(input.exit))
           throw new HaccValidationError("INVALID_EXIT", "exit must be an object.");
+        if (input.exit.scale_out !== undefined) {
+          const problem = haccScaleOutProblem(input.exit.scale_out, input.exit.take_profit_pct);
+          if (problem)
+            throw new HaccValidationError("INVALID_SCALE_OUT", problem);
+        }
         if (input.sizing !== undefined) {
           if (!isRecord2(input.sizing))
             throw new HaccValidationError("INVALID_SIZING", "sizing must be an object.");
@@ -10634,6 +10822,45 @@ function createHaccClient(options) {
           chain: opts.chain,
           wallets: list
         })}`);
+      },
+      clusters(params = {}) {
+        if (params.chain !== undefined)
+          assertChain(params.chain);
+        assertIsoDay(params.as_of, "as_of");
+        const wallet = params.wallet !== undefined ? assertPitAddress(params.wallet, "wallet") : undefined;
+        assertRangeNumber(params.min_size, 1, Number.MAX_SAFE_INTEGER, "INVALID_MIN_SIZE", "min_size", true);
+        assertRangeNumber(params.limit, 1, HACC_INTEL_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
+        return callJson("GET", `/v1/wallet-clusters${buildSearch({
+          chain: params.chain,
+          as_of: params.as_of,
+          wallet,
+          min_size: params.min_size,
+          limit: params.limit,
+          offset: params.offset
+        })}`);
+      }
+    },
+    runners: {
+      scores(params = {}) {
+        assertRunnerChain(params.chain);
+        assertIsoDay(params.as_of, "as_of");
+        assertRangeNumber(params.limit, 1, HACC_RUNNER_TOP_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
+        return callJson("GET", `/v1/runner-scores${buildSearch({ chain: params.chain, as_of: params.as_of, limit: params.limit })}`);
+      },
+      wallet(address2, params = {}) {
+        const clean = assertPitAddress(address2, "address");
+        return callJson("GET", `/v1/runner-scores/wallets/${encodeURIComponent(clean)}${runnerWindow(params)}`);
+      },
+      recall(params = {}) {
+        assertOneOf(params.set, HACC_RUNNER_RECALL_SETS, "INVALID_SET", "set");
+        return callJson("GET", `/v1/runner-scores/recall${runnerWindow(params, { set: params.set })}`);
+      },
+      rerank(params = {}) {
+        if (params.list !== undefined && (params.list.length < 1 || params.list.length > HACC_RUNNER_LIST_NAME_MAX)) {
+          throw new HaccValidationError("INVALID_LIST", `list must be 1 to ${HACC_RUNNER_LIST_NAME_MAX} characters.`);
+        }
+        return callJson("GET", `/v1/runner-scores/rerank${runnerWindow(params, { list: params.list })}`);
       }
     },
     lab: {
@@ -11492,18 +11719,34 @@ export {
   HACC_REGIME_HISTORY_LIMIT_MAX,
   HACC_RISK_PATTERNS,
   HACC_RISK_SEVERITIES,
+  HACC_RUNNER_CHAINS,
+  HACC_RUNNER_LIST_NAME_MAX,
+  HACC_RUNNER_MAX_DAYS,
+  HACC_RUNNER_RECALL_SETS,
+  HACC_RUNNER_TOP_LIMIT_MAX,
+  HACC_SCALE_OUT_MAX_STEPS,
   HACC_SCORECARD_ENTRIES,
   HACC_SCORECARD_HORIZONS,
   HACC_SCORECARD_LIMIT_MAX,
   HACC_SCORECARD_MEASURES,
   HACC_SCORECARD_STATUSES,
   HACC_SIGNALS_LIMIT_MAX,
+  HACC_SIGNALS_LIST_PARAMS,
+  HACC_SIGNALS_STREAM_CONTROLS,
+  HACC_SIGNALS_STREAM_FILTERS,
+  HACC_SIGNALS_STREAM_HOOKS,
+  HACC_SIGNALS_STREAM_OPTIONS,
+  HACC_SIGNAL_AGES,
+  HACC_SIGNAL_COLLAPSES,
   HACC_SIGNAL_EVENT_KINDS,
+  HACC_SIGNAL_ORDERS,
   HACC_SIGNAL_PATTERNS,
+  HACC_SIGNAL_QUALITIES,
   HACC_SLICE_COVERAGE_MAX_DAYS,
   HACC_SLICE_WALLET_CAP,
   HACC_SMART_MONEY_PATTERNS,
   HACC_STREAM_EXCLUDE_FLAGS,
+  HACC_STREAM_MAX_RECONNECTS,
   HACC_TRADE_SIGNAL_SIDES,
   HACC_TRADE_SIGNAL_STATUSES,
   HYPERLIQUID_ALLOWED_ACTION_TYPES,
@@ -11557,6 +11800,7 @@ export {
   encryptWalletKeyForImport,
   formatPlanBps,
   generateSignerKeypair,
+  haccScaleOutProblem,
   holderExitErrorFromResponse,
   hyperliquidAccountMode,
   hyperliquidActionHash,
@@ -11577,11 +11821,17 @@ export {
   isHaccPayerBurstState,
   isHaccRiskPattern,
   isHaccRiskSeverity,
+  isHaccRunnerRecallSet,
   isHaccScorecardEntry,
   isHaccScorecardHorizon,
   isHaccScorecardMeasure,
   isHaccScorecardStatus,
+  isHaccSignalAge,
+  isHaccSignalCollapse,
+  isHaccSignalEventKind,
+  isHaccSignalOrder,
   isHaccSignalPattern,
+  isHaccSignalQuality,
   isHaccStreamExcludeFlag,
   isHaccTradeSignalSide,
   isHaccTradeSignalStatus,
