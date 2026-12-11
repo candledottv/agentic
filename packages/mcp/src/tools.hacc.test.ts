@@ -101,6 +101,7 @@ describe("MCP hacc tools: signal truth, slices, groups, regime history and launc
     const calls: Array<[string, Record<string, unknown>]> = [
       ["candle_signals", { mode: "health" }],
       ["candle_signals", { mode: "scorecard", pattern: "confluence", horizon: "1h", cell_status: "proven", limit: 5 }],
+      ["candle_signals", { mode: "scorecard", measure: "veto", veto: "farm_ring_detected:older", limit: 3 }],
       ["candle_signals", { mode: "risk", exclude_flags: ["burst"] }],
       ["candle_signals", { rank_by: "wallets_effective", limit: 3 }],
       ["candle_market_intel", { kind: "regime_history", chain: "hood", limit: 2 }],
@@ -131,6 +132,7 @@ describe("MCP hacc tools: signal truth, slices, groups, regime history and launc
     expect(t.calls.map((c) => `${c.method} ${new URL(c.url).pathname}${new URL(c.url).search}`)).toEqual([
       "GET /v1/signals/health",
       "GET /v1/signals/scorecard?pattern=confluence&horizon=1h&status=proven&limit=5",
+      "GET /v1/signals/scorecard?measure=veto&veto=farm_ring_detected%3Aolder&limit=3",
       "GET /v1/signals/risk?exclude_flags=burst",
       "GET /v1/signals?group_by=token&rank_by=wallets_effective&limit=3",
       "GET /v1/market/regime/history?chain=hood&limit=2",
@@ -147,7 +149,7 @@ describe("MCP hacc tools: signal truth, slices, groups, regime history and launc
       `GET /v1/pit/wallets/${HOOD_WALLET}?chain=hood&as_of=2026-11-01T12%3A00%3A00Z`,
       `GET /v1/pit/wallets/${SOL_WALLET}?as_of=2026-11-01`,
     ])
-    expect(t.calls[9]?.body).toEqual({
+    expect(t.calls[10]?.body).toEqual({
       from: "2026-11-27T00:00:00Z",
       to: "2026-12-04T00:00:00Z",
       exit: { max_hold_hours: 24 },

@@ -34,6 +34,8 @@ import {
   HACC_RUNNER_MAX_DAYS,
   HACC_RUNNER_RECALL_SETS,
   HACC_SCALE_OUT_MAX_STEPS,
+  HACC_SCORECARD_MEASURES,
+  HACC_SCORECARD_VETOES,
   HACC_SIGNAL_AGES,
   HACC_SIGNAL_EVENT_KINDS,
   HACC_SIGNAL_FLAGS,
@@ -1375,8 +1377,10 @@ export const HELP: Record<string, Topic> = {
     rows: [
       { invocation: "health", description: "Each pattern's health and the red invariants" },
       {
-        invocation: "scorecard [--pattern <p>] [--status <s>] [--horizon <h>] [--chain <c>] [--limit n]",
-        description: "The scorecard cube: run, trial counts and cells; --daily [--date] reads the daily scorecard",
+        invocation:
+          "scorecard [--pattern <p>] [--status <s>] [--measure <m>] [--veto <risk>] [--horizon <h>] [--chain <c>] [--limit n]",
+        description:
+          "The scorecard cube: run, trial counts per measure and cells; --daily [--date] reads the daily scorecard",
       },
       {
         invocation: "records [--source <source>] [--before <id>] [--limit n]",
@@ -1425,7 +1429,15 @@ export const HELP: Record<string, Topic> = {
       },
       { invocation: "--horizon <15m|1h|4h|24h>", description: "scorecard cube horizon" },
       { invocation: "--entry <e60|e30|e120>", description: "scorecard cube entry delay" },
-      { invocation: "--measure <lift|avoided_loss>", description: "scorecard cube measure" },
+      {
+        invocation: `--measure <${HACC_SCORECARD_MEASURES.join("|")}>`,
+        description:
+          "scorecard cube measure; hit_5x and hit_20x are differences of hit shares, not returns, and engine 4's four are untested until the run says its measures are tested",
+      },
+      {
+        invocation: `--veto <${HACC_SCORECARD_VETOES.join("|")}>`,
+        description: "scorecard: one risk pattern's veto cells, both arms shown",
+      },
       {
         invocation: "--wallet-group <g>",
         description: "scorecard cube wallet group (--age-band and --mcap-band filter the bands)",
@@ -1473,7 +1485,8 @@ export const HELP: Record<string, Topic> = {
       },
       {
         invocation: `--quality <${HACC_SIGNAL_QUALITIES.join("|")}>`,
-        description: "list or stream: the curated feed or all of it (public keys default to curated)",
+        description:
+          "list or stream: the curated feed or all of it (public keys default to curated). curated keeps a new_ticker signal that is not a burst and whose wallet is in a group outside the machine-built ones and does not carry the low-signal label, and does not read a wallet's rank",
       },
       {
         invocation: "--min-mcap <usd>",
@@ -1811,7 +1824,7 @@ export const HELP: Record<string, Topic> = {
     group: "Account",
     intro: "hacc's runner scores: who is early to launches that ran",
     summary: "A day's runner ranking, one wallet's daily rank, recall of low-start runners, and the weekly re-rank",
-    description: `Reads hacc's runner scores (Pro and Max, Solana) with this profile's production agent key. top is one day's ranking (default the newest), eligible wallets by rank with the day's book; each wallet's score, signals, 5x hits and their lift over the book, early buys and early wins. wallet is one wallet's daily scores over a window. recall is how many low-start runners (launches under $50k at 60 s that ended the hour at $100k or more, at 1x, 5x and 10x) hacc flagged by 60 s, 5 minutes and 1 hour, pooled and by day. rerank is the stored weekly re-rank: what following each ranked list paid against the book, pooled by list, with the stored score-basis decision. Windows are UTC days, at most ${HACC_RUNNER_MAX_DAYS} long. Read-only. --json preserves hacc's body. A device token or test key cannot read them.`,
+    description: `Reads hacc's runner scores (Pro and Max, Solana) with this profile's production agent key. top is one day's ranking (default the newest), eligible wallets by rank with the day's book; each wallet's score, signals, 5x hits and their lift over the book, early buys and early wins. wallet is one wallet's daily scores over a window. recall is how many low-start runners (launches under $50k at 60 s that ended the hour at $100k or more, at 1x, 5x and 10x) hacc flagged by 60 s, 5 minutes and 1 hour, pooled and by day. rerank is the stored weekly re-rank: what following each ranked list paid against the book, pooled by list, with the stored score-basis decision. A rank is a stored measurement, not a measured edge on the newest data: rerank reads how each ranked list did the following week, so read it before reading anything into a rank. Every human answer ends with "Measured record, not a forecast." Windows are UTC days, at most ${HACC_RUNNER_MAX_DAYS} long. Read-only. --json preserves hacc's body. A device token or test key cannot read them.`,
     usage: ["candle runners <top|wallet|recall|rerank> [args] [flags]"],
     rows: [
       {

@@ -1,0 +1,173 @@
+import { describe, expect, test } from "bun:test"
+import recorded from "../__fixtures__/hacc-scorecard-engine4.json"
+import type { CommandContext } from "../deps"
+import {
+  HACC_SCORECARD_ENGINE4_MEASURES,
+  isHaccRiskRole,
+  isHaccScorecardMeasure,
+  isHaccScorecardStatus,
+  isHaccScorecardVeto,
+} from "../hacc"
+import { MEASURE } from "../signal-records"
+import { createCapture, createFakeStore, createRoutedFetch, createTestDeps, jsonResponse } from "../test-support"
+import { signalsCatalog, signalsScorecard } from "./signals"
+
+/*
+ * hacc's scorecard engine 4 against bodies recorded from production on 2026-12-11 (round 2971,
+ * engine 4, measures not yet tested). A body that names a measure, status, veto or role the CLI
+ * would refuse fails here; so does an engine 4 cell printed without its untested label, or a hit
+ * cell printed under a Lift header.
+ */
+type Body = Record<string, unknown> & { cells?: Array<Record<string, unknown>>; run?: Record<string, unknown> | null }
+const bodies = recorded as unknown as { hit: Body; veto: Body; trail: Body; ring: Body; catalog: Body }
+const scorecards = [bodies.hit, bodies.veto, bodies.trail]
+
+function run(route: string, body: unknown, json = false) {
+  const network = createRoutedFetch({ [route]: () => jsonResponse(200, body) })
+  const stdout = createCapture()
+  const stderr = createCapture()
+  const deps = createTestDeps({
+    fetch: network.fetch,
+    stdout,
+    stderr,
+    store: createFakeStore({ api_key: "cndl_live_engine4_fixture" }),
+  })
+  const ctx: CommandContext = { deps, json, apiUrl: "https://candle.example", verifyAccount: true }
+  return { ctx, stdout, ...network }
+}
+
+const cube = async (body: unknown, json = false) => {
+  const t = run("/v1/signals/scorecard", body, json)
+  expect(await signalsScorecard([], t.ctx)).toBe(0)
+  return t.stdout.text
+}
+
+/** Each printed table as its header line and the indented row lines under it. */
+function tables(text: string): Array<{ header: string; rows: string[] }> {
+  const found: Array<{ header: string; rows: string[] }> = []
+  let open: { header: string; rows: string[] } | null = null
+  for (const line of text.split("\n")) {
+    if (/^\s+Pattern\s{2,}/.test(line)) {
+      open = { header: line, rows: [] }
+      found.push(open)
+    } else if (open && /^\s{2}\S/.test(line)) open.rows.push(line)
+    else open = null
+  }
+  return found
+}
+
+describe("hacc scorecard engine 4, recorded from production", () => {
+  test("every measure, status, veto and role the recorded bodies name is one the CLI accepts", () => {
+    for (const body of scorecards) {
+      expect((body.cells ?? []).length).toBeGreaterThan(0)
+      for (const cell of body.cells ?? []) {
+        expect([cell.measure, isHaccScorecardMeasure(cell.measure)]).toEqual([cell.measure, true])
+        expect([cell.status, isHaccScorecardStatus(cell.status)]).toEqual([cell.status, true])
+        expect([cell.veto, cell.veto === null || isHaccScorecardVeto(cell.veto)]).toEqual([cell.veto, true])
+      }
+      for (const measure of Object.keys((body.run?.by_measure as object | null) ?? {}))
+        expect([measure, isHaccScorecardMeasure(measure)]).toEqual([measure, true])
+    }
+    const entries = [bodies.ring, bodies.catalog].flatMap((b) =>
+      Array.isArray(b.patterns) ? (b.patterns as Array<Record<string, unknown>>) : [b],
+    )
+    expect(entries.length).toBeGreaterThan(1)
+    for (const entry of entries) {
+      expect([entry.pattern, entry.role === null || isHaccRiskRole(entry.role)]).toEqual([entry.pattern, true])
+      expect([entry.pattern, entry.kind === "risk" ? entry.role !== null : entry.role === null]).toEqual([
+        entry.pattern,
+        true,
+      ])
+      for (const m of entry.proven_by as unknown[]) expect([m, isHaccScorecardMeasure(m)]).toEqual([m, true])
+      expect(Array.isArray(entry.role_cells)).toBe(true)
+    }
+  })
+
+  test("an engine 4 cell never prints without its untested label, and the label follows hacc's answer", async () => {
+    const all: Body = { ...bodies.hit, cells: scorecards.flatMap((b) => b.cells ?? []) }
+    const text = await cube(all)
+    const labelled = text.match(/untested until round 2972/g) ?? []
+    const engine4 = (all.cells ?? []).filter((c) =>
+      (HACC_SCORECARD_ENGINE4_MEASURES as readonly unknown[]).includes(c.measure),
+    )
+    expect(labelled.length).toBeGreaterThan(engine4.length)
+    expect(text).not.toMatch(/untested(?! until round \d+)/)
+    expect(text.trimEnd().split("\n").at(-1)).toBe(MEASURE)
+
+    const later = await cube({
+      ...all,
+      method: {
+        ...(all.method as object),
+        measures: "each a counted trial from round 3001 and shown untested before it",
+      },
+    })
+    expect(later).toContain("untested until round 3001")
+    expect(later).not.toContain("untested until round 2972")
+
+    const noText = await cube({ ...all, method: {} })
+    expect(noText).toContain(`untested until round ${Number(all.run?.round) + 1}`)
+
+    const tested = await cube({ ...all, run: { ...all.run, measures_tested: true } })
+    expect(tested).not.toContain("untested until round")
+    expect(tested).toContain("counted trials")
+  })
+
+  test("a hit cell never prints under a Lift header; it prints as a share difference beside both shares", async () => {
+    const mixed = await cube({ ...bodies.hit, cells: [...(bodies.hit.cells ?? []), ...(bodies.trail.cells ?? [])] })
+    const printed = tables(mixed)
+    const lift = printed.filter((t) => /\bLift\b/.test(t.header) && !/\bArm\b/.test(t.header))
+    expect(lift.length).toBe(1)
+    for (const t of lift) for (const row of t.rows) expect(row).not.toMatch(/\bhit_(5|20)x\b/)
+    const hits = printed.filter((t) => t.header.includes("Hit share diff"))
+    expect(hits.length).toBe(1)
+    expect(hits[0]?.header).toContain("Signal share")
+    expect(hits[0]?.header).toContain("Baseline share")
+    expect(hits[0]?.rows.length).toBe((bodies.hit.cells ?? []).length)
+    for (const row of hits[0]?.rows ?? []) expect(row).toMatch(/ pp\b/)
+
+    const hitOnly = await cube(bodies.hit)
+    expect(tables(hitOnly).some((t) => /\bLift\b/.test(t.header))).toBe(false)
+    expect(hitOnly).toContain("Runners on hit cells, shown, never tested")
+    expect(hitOnly).toContain("To peak at 5x")
+    expect(hitOnly).not.toContain("After 2x, to 72 h")
+
+    const [first, ...rest] = bodies.hit.cells ?? []
+    const discovery = first?.discovery as { runners: Record<string, unknown> }
+    const side = { reached_2x: 40, measured: 31, x2: 31, x5: 9, x10: 4, x20: 2, x50: 1, x100: 0 }
+    const runners = { ...discovery.runners, after_2x_72h: { signal: side, baseline: { ...side, x5: 6 } } }
+    const carried = await cube({ ...bodies.hit, cells: [{ ...first, discovery: { ...discovery, runners } }, ...rest] })
+    expect(carried).toContain("After 2x, to 72 h, shown, never tested")
+    expect(carried.replace(/\s+/g, " ")).toContain("only rows emitted from 2026-12-08 21:50 UTC")
+    expect(tables(carried).find((t) => t.header.includes("At 2x by 24 h"))?.rows.length).toBe(2)
+  })
+
+  test("veto cells print both arms, trail cells their start, and --json is hacc's body", async () => {
+    const veto = await cube(bodies.veto)
+    expect(veto).toContain("Veto arms")
+    expect(veto).toContain("flagged")
+    expect(veto).toContain("reference")
+    expect(veto).toContain("veto bundle_share_high")
+
+    const trail = await cube(bodies.trail)
+    expect(trail).toContain("Trail cells read only signals emitted from 2026-12-09 12:27 UTC")
+
+    for (const body of scorecards) expect(JSON.parse(await cube(body, true))).toEqual({ ...body, measure: MEASURE })
+  })
+
+  test("the catalog prints Proven by and a risk pattern's role, and --json is hacc's body", async () => {
+    const human = run("/v1/signals/catalog", bodies.ring)
+    expect(await signalsCatalog(["--pattern", "farm_ring_detected"], human.ctx)).toBe(0)
+    expect(human.stdout.text).toContain("Proven by")
+    expect(human.stdout.text).toContain("Role")
+    expect(human.stdout.text).toContain("context")
+    expect(human.stdout.text.trimEnd().split("\n").at(-1)).toBe(MEASURE)
+
+    const full = run("/v1/signals/catalog", bodies.catalog)
+    expect(await signalsCatalog([], full.ctx)).toBe(0)
+    expect(full.stdout.text).toContain("Proven by")
+
+    const json = run("/v1/signals/catalog", bodies.ring, true)
+    expect(await signalsCatalog(["--pattern", "farm_ring_detected"], json.ctx)).toBe(0)
+    expect(JSON.parse(json.stdout.text)).toEqual(bodies.ring)
+  })
+})

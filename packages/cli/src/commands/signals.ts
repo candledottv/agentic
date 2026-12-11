@@ -16,11 +16,16 @@ import {
   HACC_CHAINS,
   HACC_RISK_PATTERNS,
   HACC_RISK_SEVERITIES,
+  HACC_SCORECARD_AFTER_2X_FROM,
   HACC_SCORECARD_ENTRIES,
+  HACC_SCORECARD_HIT_MEASURES,
   HACC_SCORECARD_HORIZONS,
   HACC_SCORECARD_LIMIT_MAX,
   HACC_SCORECARD_MEASURES,
+  HACC_SCORECARD_RUNNER_MULTIPLES,
   HACC_SCORECARD_STATUSES,
+  HACC_SCORECARD_TRAIL_FROM,
+  HACC_SCORECARD_VETOES,
   HACC_SIGNAL_AGES,
   HACC_SIGNAL_COLLAPSES,
   HACC_SIGNAL_EVENT_KINDS,
@@ -40,6 +45,8 @@ import {
   type HaccSignalStreamEvent,
   type HaccStreamExcludeFlag,
   type HaccStreamReconnect,
+  haccScorecardTestedFromRound,
+  haccScorecardUntestedLabel,
   isHaccCatalogPattern,
   isHaccChain,
   isHaccRiskPattern,
@@ -48,6 +55,7 @@ import {
   isHaccScorecardHorizon,
   isHaccScorecardMeasure,
   isHaccScorecardStatus,
+  isHaccScorecardVeto,
   isHaccSignalAge,
   isHaccSignalCollapse,
   isHaccSignalEventKind,
@@ -81,7 +89,7 @@ const SCORECARD_USAGE =
   "Usage: candle signals scorecard [--pattern <p>] [--wallet-group <g>] [--age-band <b>] [--mcap-band <b>] " +
   `[--chain ${HACC_CHAINS.join("|")}] [--horizon ${HACC_SCORECARD_HORIZONS.join("|")}] [--entry ${HACC_SCORECARD_ENTRIES.join("|")}] ` +
   `[--status ${HACC_SCORECARD_STATUSES.join("|")}] [--measure ${HACC_SCORECARD_MEASURES.join("|")}] ` +
-  `[--limit 1-${HACC_SCORECARD_LIMIT_MAX}] [--offset n]\n       candle signals scorecard --daily [--date YYYY-MM-DD]`
+  `[--veto ${HACC_SCORECARD_VETOES.join("|")}] [--limit 1-${HACC_SCORECARD_LIMIT_MAX}] [--offset n]\n       candle signals scorecard --daily [--date YYYY-MM-DD]`
 const RECORDS_USAGE = `Usage: candle signals records [--source ${RECORD_SOURCES.join("|")}] [--before <id>] [--limit 1-${RECORDS_LIMIT_MAX}]`
 const RECORD_USAGE = `Usage: candle signals record <${RECORD_SOURCES.join("|")}> <source-id>`
 const HORIZONS = ["15m", "1h", "4h", "24h"] as const
@@ -177,6 +185,7 @@ const CUBE_FLAGS = {
   "--entry": "entry",
   "--status": "status",
   "--measure": "measure",
+  "--veto": "veto",
 } as const
 
 /** A signed fraction as a percent with its sign, as hacc serves lifts. */
@@ -184,56 +193,272 @@ function lift(value: unknown): string {
   return percent(value, true)
 }
 
-/** Scorecard cells (the cube's, or one slice's when `bands` is false) as one table. */
-export function scorecardTable(ctx: CommandContext, cells: Row[], bands: boolean): void {
+/** A difference of two shares in percentage points, signed. */
+function points(value: unknown): string {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "-"
+  return `${value > 0 ? "+" : ""}${(value * 100).toFixed(2)} pp`
+}
+
+/** Seconds as the two largest units: 45s, 12m 30s, 3h 05m. */
+function seconds(value: unknown): string {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "-"
+  const s = Math.round(value)
+  if (s < 60) return `${s}s`
+  if (s < 3600) return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`
+  return `${Math.floor(s / 3600)}h ${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}m`
+}
+
+const isHit = (cell: Row) => (HACC_SCORECARD_HIT_MEASURES as readonly unknown[]).includes(cell.measure)
+
+/** The Measure column: the measure, and on a veto cell the risk pattern it splits on. */
+function measureCell(cell: Row): string {
+  if (cell.measure === undefined || cell.measure === null) return "lift"
+  return cell.measure === "veto" ? `veto ${text(cell.veto)}` : text(cell.measure)
+}
+
+/** The Status column: an engine 4 cell's untested label while its measure is not yet a counted trial. */
+function statusCell(cell: Row, testedFrom: number | null): string {
+  return haccScorecardUntestedLabel(cell, testedFrom) ?? text(cell.status)
+}
+
+const SCORECARD_DROP: Record<string, TableColumn> = {
+  Pattern: { id: true },
+  Group: { priority: 5 },
+  "Age/Mcap": { priority: 4 },
+  Chain: { priority: 6 },
+  Lift: { signed: true },
+  "Hit share diff": { signed: true },
+  "Signal share": { priority: 8 },
+  "Baseline share": { priority: 8 },
+  "95% CI": { priority: 2 },
+  q: { priority: 3 },
+  "Confirm n": { priority: 1 },
+  "Confirm lift": { signed: true, priority: 7 },
+  "Confirm diff": { signed: true, priority: 7 },
+}
+
+/**
+ * Scorecard cells (the cube's, or one slice's when `bands` is false). Return cells (lift, avoided loss,
+ * trail, veto) print as lifts; hit cells, whose means are shares of rows that reached 5x (20x), print
+ * apart as percentage-point differences beside both shares, never under a Lift header.
+ */
+export function scorecardTable(
+  ctx: CommandContext,
+  cells: Row[],
+  bands: boolean,
+  testedFrom: number | null = null,
+): void {
+  const hits = cells.filter(isHit)
+  const returns = cells.filter((cell) => !isHit(cell))
+  const lead = (cell: Row) => [
+    text(cell.pattern),
+    measureCell(cell),
+    ...(bands ? [text(cell.wallet_group), `${text(cell.age_band)}/${text(cell.mcap_band)}`] : []),
+    text(cell.chain),
+    `${text(cell.horizon)} ${text(cell.entry)}`,
+    statusCell(cell, testedFrom),
+  ]
+  const leadHeaders = ["Pattern", "Measure", ...(bands ? ["Group", "Age/Mcap"] : []), "Chain", "Horizon", "Status"]
+  const q = (d: Row) => (typeof d.q === "number" ? d.q.toPrecision(2) : "-")
+  if (returns.length) {
+    const headers = [...leadHeaders, "n", "Lift", "95% CI", "q", "Confirm n", "Confirm lift"]
+    const rows = returns.map((cell) => {
+      const d = object(cell.discovery)
+      const c = object(cell.confirmation)
+      const ci = object(object(d.ci).token)
+      return [
+        ...lead(cell),
+        text(d.n),
+        lift(d.mean_diff),
+        `${lift(ci.lower)} to ${lift(ci.upper)}`,
+        q(d),
+        text(c.n),
+        lift(c.mean_diff),
+      ]
+    })
+    writeDataTable(
+      ctx.deps,
+      "stdout",
+      headers,
+      rows,
+      headers.map((h) => SCORECARD_DROP[h] ?? {}),
+    )
+  }
+  if (hits.length) {
+    if (returns.length) ctx.deps.stdout.write("\n")
+    ctx.deps.stdout.write(
+      "Hit cells, as the share of settled rows whose 24 h peak reached 5x (hit_5x) or 20x (hit_20x) the entry minus their matched baselines' share, not as returns:\n",
+    )
+    const headers = [
+      ...leadHeaders,
+      "n",
+      "Hit share diff",
+      "Signal share",
+      "Baseline share",
+      "95% CI",
+      "q",
+      "Confirm n",
+      "Confirm diff",
+    ]
+    const rows = hits.map((cell) => {
+      const d = object(cell.discovery)
+      const c = object(cell.confirmation)
+      const ci = object(object(d.ci).token)
+      return [
+        ...lead(cell),
+        text(d.n),
+        points(d.mean_diff),
+        percent(d.mean_signal),
+        percent(d.mean_baseline),
+        `${points(ci.lower)} to ${points(ci.upper)}`,
+        q(d),
+        text(c.n),
+        points(c.mean_diff),
+      ]
+    })
+    writeDataTable(
+      ctx.deps,
+      "stdout",
+      headers,
+      rows,
+      headers.map((h) => SCORECARD_DROP[h] ?? {}),
+    )
+  }
+  runnersTable(ctx, hits, bands)
+  vetoArmsTable(ctx, cells, bands)
+  if (cells.some((cell) => cell.measure === "trail"))
+    ctx.deps.stdout.write(
+      `\nTrail cells read only signals emitted from ${HACC_SCORECARD_TRAIL_FROM.slice(0, 16).replace("T", " ")} UTC, the first the ledger carries a trailed exit for, so they cover a shorter history than the other measures.\n`,
+    )
+  if (testedFrom !== null && cells.some((cell) => haccScorecardUntestedLabel(cell, testedFrom)))
+    ctx.deps.stdout.write(
+      `\nhit_5x, hit_20x, trail and veto cells are stored and shown, untested until round ${testedFrom}: none is a counted trial before it.\n`,
+    )
+}
+
+const WEEKS = [
+  ["discovery", "discovery"],
+  ["confirm", "confirmation"],
+] as const
+
+/** Hit cells' runner tails per week: signal against baseline at each multiple and the median time to the peak. */
+function runnersTable(ctx: CommandContext, hits: Row[], bands: boolean): void {
+  const rows: string[][] = []
+  const after: string[][] = []
+  for (const cell of hits)
+    for (const [week, key] of WEEKS) {
+      const runners = object(object(cell[key]).runners)
+      if (!Object.keys(runners).length) continue
+      const signal = object(runners.signal)
+      const baseline = object(runners.baseline)
+      const peak = object(runners.time_to_peak_s)
+      const lead = [
+        text(cell.pattern),
+        text(cell.measure),
+        ...(bands ? [text(cell.wallet_group), `${text(cell.age_band)}/${text(cell.mcap_band)}`] : []),
+        text(cell.chain),
+        week,
+      ]
+      rows.push([
+        ...lead,
+        text(runners.pairs),
+        ...HACC_SCORECARD_RUNNER_MULTIPLES.map((x) => `${text(signal[`x${x}`])}/${text(baseline[`x${x}`])}`),
+        `${seconds(peak.signal_median)}/${seconds(peak.baseline_median)}`,
+        `${seconds(peak.signal_x5_median)}/${seconds(peak.baseline_x5_median)}`,
+      ])
+      const tail = object(runners.after_2x_72h)
+      for (const side of ["signal", "baseline"] as const) {
+        const t = object(tail[side])
+        if (!Object.keys(t).length) continue
+        after.push([
+          ...lead,
+          side,
+          text(t.reached_2x),
+          text(t.measured),
+          ...HACC_SCORECARD_RUNNER_MULTIPLES.map((x) => text(t[`x${x}`])),
+        ])
+      }
+    }
+  if (!rows.length) return
+  const leadHeaders = ["Pattern", "Measure", ...(bands ? ["Group", "Age/Mcap"] : []), "Chain", "Week"]
+  const multiples = HACC_SCORECARD_RUNNER_MULTIPLES.map((x) => `${x}x`)
+  const keep = (h: string): TableColumn => (h === "Pattern" ? { id: true } : h === "Group" ? { priority: 1 } : {})
+  ctx.deps.stdout.write(
+    "\nRunners on hit cells, shown, never tested: settled pairs, and signal/baseline counts that reached each multiple of the entry within 24 h, with the median time to the peak over every pair and over those at 5x:\n",
+  )
+  const headers = [...leadHeaders, "Pairs", ...multiples, "To peak", "To peak at 5x"]
+  writeDataTable(ctx.deps, "stdout", headers, rows, headers.map(keep))
+  if (!after.length) return
+  ctx.deps.stdout.write(
+    `\nAfter 2x, to 72 h, shown, never tested: of the rows at 2x by 24 h, how many the ledger carried to 72 h (measured, only rows emitted from ${HACC_SCORECARD_AFTER_2X_FROM.slice(0, 16).replace("T", " ")} UTC) and how many of those reached each multiple by then:\n`,
+  )
+  const afterHeaders = [...leadHeaders, "Side", "At 2x by 24 h", "Measured", ...multiples]
+  writeDataTable(ctx.deps, "stdout", afterHeaders, after, afterHeaders.map(keep))
+}
+
+/** Veto cells' two arms per week: tokens with a row of the risk pattern in the hour before the signal, and without. */
+function vetoArmsTable(ctx: CommandContext, cells: Row[], bands: boolean): void {
+  const rows: string[][] = []
+  for (const cell of cells) {
+    if (cell.measure !== "veto") continue
+    for (const [week, key] of WEEKS) {
+      const arms = object(object(cell[key]).arms)
+      for (const arm of ["flagged", "reference"] as const) {
+        const a = object(arms[arm])
+        if (!Object.keys(a).length) continue
+        rows.push([
+          text(cell.pattern),
+          text(cell.veto),
+          ...(bands ? [text(cell.wallet_group), `${text(cell.age_band)}/${text(cell.mcap_band)}`] : []),
+          `${text(cell.horizon)} ${text(cell.entry)}`,
+          week,
+          arm,
+          text(a.n),
+          text(a.n_tokens),
+          text(a.n_wallets),
+          percent(a.mean_signal, true),
+          percent(a.mean_baseline, true),
+          lift(a.mean_lift),
+          percent(a.beat_share),
+        ])
+      }
+    }
+  }
+  if (!rows.length) return
+  ctx.deps.stdout.write(
+    "\nVeto arms: flagged is tokens with a row of the risk pattern in the hour before the signal, reference those with none; the cell's lift is the reference arm's minus the flagged arm's:\n",
+  )
   const headers = [
     "Pattern",
+    "Veto",
     ...(bands ? ["Group", "Age/Mcap"] : []),
-    "Chain",
     "Horizon",
-    "Status",
+    "Week",
+    "Arm",
     "n",
+    "Tokens",
+    "Wallets",
+    "Signal mean",
+    "Baseline mean",
     "Lift",
-    "95% CI",
-    "q",
-    "Confirm n",
-    "Confirm lift",
+    "Beat share",
   ]
-  const rows = cells.map((cell) => {
-    const d = object(cell.discovery)
-    const c = object(cell.confirmation)
-    const ci = object(object(d.ci).token)
-    return [
-      text(cell.pattern),
-      ...(bands ? [text(cell.wallet_group), `${text(cell.age_band)}/${text(cell.mcap_band)}`] : []),
-      text(cell.chain),
-      `${text(cell.horizon)} ${text(cell.entry)}`,
-      text(cell.status),
-      text(d.n),
-      lift(d.mean_diff),
-      `${lift(ci.lower)} to ${lift(ci.upper)}`,
-      typeof d.q === "number" ? d.q.toPrecision(2) : "-",
-      text(c.n),
-      lift(c.mean_diff),
-    ]
-  })
-  const drop: Record<string, TableColumn> = {
-    Pattern: { id: true },
-    Group: { priority: 5 },
-    "Age/Mcap": { priority: 4 },
-    Chain: { priority: 6 },
-    Lift: { signed: true },
-    "95% CI": { priority: 2 },
-    q: { priority: 3 },
-    "Confirm n": { priority: 1 },
-    "Confirm lift": { signed: true, priority: 7 },
-  }
   writeDataTable(
     ctx.deps,
     "stdout",
     headers,
     rows,
-    headers.map((h) => drop[h] ?? {}),
+    headers.map((h) =>
+      h === "Pattern"
+        ? { id: true }
+        : h === "Lift"
+          ? { signed: true }
+          : h === "Group"
+            ? { priority: 1 }
+            : h === "Wallets"
+              ? { priority: 2 }
+              : {},
+    ),
   )
 }
 
@@ -330,7 +555,8 @@ async function signalsCube(parsed: { values: Record<string, string | undefined> 
     (v["--horizon"] !== undefined && !isHaccScorecardHorizon(v["--horizon"])) ||
     (v["--entry"] !== undefined && !isHaccScorecardEntry(v["--entry"])) ||
     (v["--status"] !== undefined && !isHaccScorecardStatus(v["--status"])) ||
-    (v["--measure"] !== undefined && !isHaccScorecardMeasure(v["--measure"]))
+    (v["--measure"] !== undefined && !isHaccScorecardMeasure(v["--measure"])) ||
+    (v["--veto"] !== undefined && !isHaccScorecardVeto(v["--veto"]))
   )
     return usage(ctx, SCORECARD_USAGE)
   const params: Record<string, string | number> = {}
@@ -357,6 +583,8 @@ async function signalsCube(parsed: { values: Record<string, string | undefined> 
   }
   const discovery = object(run.discovery)
   const confirmation = object(run.confirmation)
+  const testedFrom = haccScorecardTestedFromRound(body)
+  const byMeasure = object(run.by_measure)
   writeFields(
     ctx.deps,
     "stdout",
@@ -373,6 +601,24 @@ async function signalsCube(parsed: { values: Record<string, string | undefined> 
       ["Expected false positives", text(run.expected_false_positives)],
       ["Selected", text(run.selected)],
       ["Confirmed", text(run.confirmed)],
+      ...(Object.keys(byMeasure).length
+        ? [
+            [
+              "By measure",
+              Object.entries(byMeasure)
+                .map(([m, n]) => `${text(m)} ${text(object(n).trials)} trials, ${text(object(n).selected)} selected`)
+                .join("; "),
+            ] as [string, string],
+          ]
+        : []),
+      ...(run.measures_tested !== undefined
+        ? [
+            [
+              "hit_5x, hit_20x, trail, veto",
+              testedFrom === null ? "counted trials" : `stored and shown, untested until round ${testedFrom}`,
+            ] as [string, string],
+          ]
+        : []),
     ],
     "hacc scorecard cube",
   )
@@ -380,7 +626,7 @@ async function signalsCube(parsed: { values: Record<string, string | undefined> 
   const cells = Array.isArray(body.cells) ? body.cells.map(object) : []
   if (!cells.length) ctx.deps.stdout.write("No scored cells matched.\n")
   else {
-    scorecardTable(ctx, cells, true)
+    scorecardTable(ctx, cells, true, testedFrom)
     exclusionsTable(ctx, cells, true)
   }
   suppressedTable(ctx, body)
@@ -1147,6 +1393,12 @@ export async function signalsTradeCalls(args: string[], ctx: CommandContext): Pr
   }
 }
 
+/** A risk pattern's role, with the confirmed cells that earned it. */
+function roleCell(entry: Row): string {
+  const cells = Array.isArray(entry.role_cells) ? entry.role_cells : []
+  return `${haccCell(entry.role)}${cells.length ? ` (${terminalText(cells.join(", "))})` : ""}`
+}
+
 export async function signalsCatalog(args: string[], ctx: CommandContext): Promise<number> {
   const parsed = parseArgs(args, { valueFlags: ["--pattern"] })
   if ("error" in parsed) return streamUsage(ctx, `${parsed.error}\n${CATALOG_USAGE}`)
@@ -1171,20 +1423,38 @@ export async function signalsCatalog(args: string[], ctx: CommandContext): Promi
       if (entries.length === 0) {
         ctx.deps.stdout.write("No catalog entries returned.\n")
       } else {
+        const risk = entries.some((entry) => entry.kind === "risk")
+        const headers = [
+          "Pattern",
+          "Kind",
+          "Status",
+          "Proven by",
+          ...(risk ? ["Role"] : []),
+          "Why",
+          "Coverage",
+          "Definition",
+        ]
         writeDataTable(
           ctx.deps,
           "stdout",
-          ["Pattern", "Kind", "Status", "Why", "Coverage", "Definition"],
+          headers,
           entries.map((entry) => [
             haccCell(entry.pattern),
             haccCell(entry.kind),
             haccCell(entry.status),
+            Array.isArray(entry.proven_by) && entry.proven_by.length ? terminalText(entry.proven_by.join(", ")) : "-",
+            ...(risk ? [entry.kind === "risk" ? roleCell(entry) : "-"] : []),
             Array.isArray(entry.status_reasons) ? terminalText(entry.status_reasons.join("; ")) : "-",
             haccCell(entry.coverage),
             haccCell(entry.definition),
           ]),
-          [{}, {}, {}, {}, {}, {}],
+          headers.map(() => ({})),
         )
+        if (risk)
+          ctx.deps.stdout.write(
+            "\nA risk pattern's role is veto or exit only while a scorecard cell it cites (role_cells in --json) was confirmed; otherwise context, and it still fires.\n",
+          )
+        measureLine(ctx, "stdout")
       }
     }
     return 0

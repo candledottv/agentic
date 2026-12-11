@@ -85,6 +85,13 @@ export const HACC_RISK_PATTERNS = [
 ] as const
 export type HaccRiskPattern = (typeof HACC_RISK_PATTERNS)[number]
 
+/**
+ * The scorecard's `veto` filter: a risk pattern, or the farm ring's third arm, a ring raised only before
+ * the signal's hour against no ring at all.
+ */
+export const HACC_SCORECARD_VETOES = [...HACC_RISK_PATTERNS, "farm_ring_detected:older"] as const
+export type HaccScorecardVeto = (typeof HACC_SCORECARD_VETOES)[number]
+
 export const HACC_SMART_MONEY_PATTERNS = [
   "exit_confluence",
   "hidden_distribution",
@@ -168,7 +175,10 @@ export interface HaccSignalContext {
   flags: HaccSignalFlag[]
   /** Values and flags that could not be known at the signal. */
   unknown: HaccSignalContextUnknown[]
-  /** The wallet's runner standing on the latest score day current at the signal; all null when unknown. */
+  /**
+   * The wallet's runner standing on the latest score day current at the signal; all null when unknown.
+   * A rank is a stored measurement, not a measured edge on the newest data; `runners.rerank` reads how each ranked list did the following week.
+   */
   wallet: { rank: number | null; eligible: boolean | null; early_wins: number | null }
 }
 
@@ -186,6 +196,11 @@ export function haccSignalFlagNotClear(row: { context?: HaccSignalContext | null
 export const HACC_SIGNAL_EVENT_KINDS = ["swap", "transfer", "deploy", "risk"] as const
 export type HaccSignalEventKind = (typeof HACC_SIGNAL_EVENT_KINDS)[number]
 
+/**
+ * `curated` keeps a `new_ticker` signal that is not a burst and whose wallet is in a group outside the
+ * machine-built ones and does not carry the `low-signal` label, and passes every other pattern as it is; it does not
+ * read a wallet's rank.
+ */
 export const HACC_SIGNAL_QUALITIES = ["curated", "all"] as const
 export type HaccSignalQuality = (typeof HACC_SIGNAL_QUALITIES)[number]
 
@@ -254,8 +269,26 @@ export type HaccScorecardHorizon = (typeof HACC_SCORECARD_HORIZONS)[number]
 export const HACC_SCORECARD_ENTRIES = ["e60", "e30", "e120"] as const
 export type HaccScorecardEntry = (typeof HACC_SCORECARD_ENTRIES)[number]
 
-export const HACC_SCORECARD_MEASURES = ["lift", "avoided_loss"] as const
+/**
+ * Engine 4's measures, on buy patterns at e60: stored and shown, and counted trials only from the round
+ * the scorecard's `method.measures` names (`run.measures_tested`); before it every one of their cells
+ * reads `untested`.
+ */
+export const HACC_SCORECARD_ENGINE4_MEASURES = ["hit_5x", "hit_20x", "trail", "veto"] as const
+export const HACC_SCORECARD_MEASURES = ["lift", "avoided_loss", ...HACC_SCORECARD_ENGINE4_MEASURES] as const
 export type HaccScorecardMeasure = (typeof HACC_SCORECARD_MEASURES)[number]
+/** Hit-rate measures: shares of settled rows whose 24 h peak reached 5x (20x) the entry, not returns. */
+export const HACC_SCORECARD_HIT_MEASURES = ["hit_5x", "hit_20x"] as const
+/** The multiples a hit cell's `runners` block counts, for the rows and for their matched baselines. */
+export const HACC_SCORECARD_RUNNER_MULTIPLES = [2, 5, 10, 20, 50, 100] as const
+/** The first emission the ledger carries a trailed exit for: `trail` cells read signals from here on. */
+export const HACC_SCORECARD_TRAIL_FROM = "2026-12-09T12:27:00Z"
+/** `after_2x_72h` measures only 2x rows emitted from here on; earlier rows are counted at 2x and stay unmeasured. */
+export const HACC_SCORECARD_AFTER_2X_FROM = "2026-12-08T21:50:00Z"
+
+/** A risk pattern's role in the catalog: earned only while a cell it cites was confirmed, else `context`. */
+export const HACC_RISK_ROLES = ["veto", "exit", "context"] as const
+export type HaccRiskRole = (typeof HACC_RISK_ROLES)[number]
 
 /** hacc refuses a customer `limit` above 200 outside its lab routes (ledger export, replays, slices). */
 export const HACC_CUSTOMER_ROWS_MAX = 200
@@ -533,8 +566,123 @@ export interface HaccScorecardParams {
   entry?: HaccScorecardEntry
   status?: HaccScorecardStatus
   measure?: HaccScorecardMeasure
+  /** One risk pattern's veto cells only (or `farm_ring_detected:older`). */
+  veto?: HaccScorecardVeto
   limit?: number
   offset?: number
+}
+
+type HaccRunnerCounts = Record<`x${(typeof HACC_SCORECARD_RUNNER_MULTIPLES)[number]}`, number>
+
+/** Of the rows at 2x by 24 h: how many, how many the ledger carried to 72 h, and how many of those reached each multiple. */
+export type HaccScorecardAfter2x = { reached_2x: number; measured: number } & HaccRunnerCounts
+
+/** A hit cell's runner tails, shown and never tested. */
+export interface HaccScorecardRunners {
+  pairs: number
+  signal: HaccRunnerCounts
+  baseline: HaccRunnerCounts
+  time_to_peak_s: {
+    signal_median: number | null
+    baseline_median: number | null
+    signal_x5_median: number | null
+    baseline_x5_median: number | null
+  }
+  after_2x_72h?: { signal: HaccScorecardAfter2x; baseline: HaccScorecardAfter2x }
+}
+
+/** One arm of a veto cell: tokens with a row of the risk pattern in the hour before the signal (flagged), or none. */
+export interface HaccScorecardArm {
+  n: number
+  n_tokens: number
+  n_wallets: number
+  mean_signal: number | null
+  mean_baseline: number | null
+  mean_lift: number | null
+  beat_share: number | null
+}
+
+/** One week of a scorecard cell. On hit cells the means are shares, not returns. */
+export interface HaccScorecardWindow extends HaccRecord {
+  n: number
+  n_tokens: number
+  n_wallets: number
+  mean_signal: number | null
+  mean_baseline: number | null
+  mean_diff: number | null
+  runners?: HaccScorecardRunners
+  arms?: { flagged: HaccScorecardArm; reference: HaccScorecardArm }
+}
+
+export interface HaccScorecardCell extends HaccRecord {
+  pattern: string
+  kind: string
+  measure: HaccScorecardMeasure
+  /** The risk pattern a veto cell splits on, else null. */
+  veto: HaccScorecardVeto | null
+  wallet_group: string
+  age_band: string
+  mcap_band: string
+  chain: HaccChain
+  horizon: HaccScorecardHorizon
+  entry: HaccScorecardEntry
+  status: HaccScorecardStatus
+  discovery: HaccScorecardWindow
+  confirmation: HaccScorecardWindow
+}
+
+export interface HaccScorecardRun extends HaccRecord {
+  round: number
+  engine?: number
+  /** False until engine 4's measures are counted trials. */
+  measures_tested?: boolean
+  by_measure?: Partial<Record<HaccScorecardMeasure, { trials: number; selected: number }>> | null
+}
+
+/** `GET /v1/signals/scorecard`, as hacc serves it. */
+export interface HaccScorecardResponse extends HaccRecord {
+  run: HaccScorecardRun | null
+  method?: HaccRecord & { record?: string; measures?: string; runners?: string; proven?: string }
+  cells: HaccScorecardCell[]
+  note?: string
+}
+
+/** One `GET /v1/signals/catalog` pattern entry. */
+export interface HaccSignalCatalogEntry extends HaccRecord {
+  pattern: string
+  kind: string
+  status: string
+  status_reasons: string[]
+  /** The measures whose confirmed headline cell proved the pattern; empty unless proven. */
+  proven_by: HaccScorecardMeasure[]
+  /** Risk patterns only, else null: veto or exit while a cell it cites in role_cells was confirmed, else context, which still fires. */
+  role: HaccRiskRole | null
+  role_cells: string[]
+}
+
+export interface HaccSignalCatalogResponse extends HaccRecord {
+  patterns?: HaccSignalCatalogEntry[]
+}
+
+/**
+ * The round from which engine 4's measures are counted trials, while the run says they are not yet:
+ * read from `method.measures` ("a counted trial from round N"), else the run's round plus one. Null
+ * once `run.measures_tested` is true, so an untested label goes away when hacc starts testing them.
+ */
+export function haccScorecardTestedFromRound(body: HaccRecord): number | null {
+  const run = body.run as HaccRecord | null | undefined
+  if (!run || run.measures_tested === true) return null
+  const method = body.method as HaccRecord | undefined
+  const named = typeof method?.measures === "string" ? /counted trial from round (\d+)/.exec(method.measures) : null
+  if (named) return Number(named[1])
+  return typeof run.round === "number" ? run.round + 1 : null
+}
+
+/** The label an engine 4 cell carries while its measure is not yet a counted trial, else null. */
+export function haccScorecardUntestedLabel(cell: HaccRecord, testedFrom: number | null): string | null {
+  if (!(HACC_SCORECARD_ENGINE4_MEASURES as readonly unknown[]).includes(cell.measure)) return null
+  if (testedFrom !== null) return `untested until round ${testedFrom}`
+  return null
 }
 
 /**
@@ -810,7 +958,10 @@ export interface HaccPreflightOptions {
   fresh?: boolean
 }
 
-/** `GET /v1/runner-scores`: the top of one day's ranking (default the newest day). */
+/**
+ * `GET /v1/runner-scores`: the top of one day's ranking (default the newest day). A rank is a stored measurement, not a measured edge on the newest data;
+ * `runners.rerank` reads how each ranked list did the following week.
+ */
 export interface HaccRunnerScoresParams {
   chain?: HaccRunnerChain
   as_of?: string
@@ -1168,12 +1319,15 @@ export interface HaccClient {
     risk(params?: HaccSignalsRiskParams): Promise<HaccRecord>
     scores(params?: HaccSignalsScoresParams): Promise<HaccRecord>
     tradeSignals(params?: HaccTradeSignalsParams): Promise<HaccRecord>
-    catalog(params?: HaccSignalsCatalogParams): Promise<HaccRecord>
+    catalog(params?: HaccSignalsCatalogParams): Promise<HaccSignalCatalogResponse>
     stream(opts?: HaccSignalsStreamOptions): AsyncIterable<HaccSignalStreamEvent>
     /** Each pattern's last-24h health and every invariant on it; `ok` is false while any is red. */
     health(): Promise<HaccRecord>
-    /** The scorecard cube: per cell, the conservative lift against the matched baseline, with trial counts. */
-    scorecard(params?: HaccScorecardParams): Promise<HaccRecord>
+    /**
+     * The scorecard cube: per cell and measure, the conservative lift against the matched baseline (or, on
+     * hit cells, the difference of hit shares), with trial counts per measure.
+     */
+    scorecard(params?: HaccScorecardParams): Promise<HaccScorecardResponse>
   }
   slices: {
     create(input: HaccSliceCreateInput): Promise<HaccRecord>
@@ -1354,6 +1508,14 @@ export function isHaccScorecardEntry(value: unknown): value is HaccScorecardEntr
 
 export function isHaccScorecardMeasure(value: unknown): value is HaccScorecardMeasure {
   return typeof value === "string" && (HACC_SCORECARD_MEASURES as readonly string[]).includes(value)
+}
+
+export function isHaccScorecardVeto(value: unknown): value is HaccScorecardVeto {
+  return typeof value === "string" && (HACC_SCORECARD_VETOES as readonly string[]).includes(value)
+}
+
+export function isHaccRiskRole(value: unknown): value is HaccRiskRole {
+  return typeof value === "string" && (HACC_RISK_ROLES as readonly string[]).includes(value)
 }
 
 export function isHaccGroupSort(value: unknown): value is HaccGroupSort {
@@ -2576,7 +2738,10 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
             `pattern must be one of: ${HACC_CATALOG_PATTERNS.join(", ")}.`,
           )
         }
-        return callJson("GET", `/v1/signals/catalog${buildSearch({ pattern: params.pattern })}`)
+        return callJson(
+          "GET",
+          `/v1/signals/catalog${buildSearch({ pattern: params.pattern })}`,
+        ) as Promise<HaccSignalCatalogResponse>
       },
 
       stream(opts = {}) {
@@ -2593,6 +2758,7 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
         assertOneOf(params.entry, HACC_SCORECARD_ENTRIES, "INVALID_ENTRY", "entry")
         assertOneOf(params.status, HACC_SCORECARD_STATUSES, "INVALID_STATUS", "status")
         assertOneOf(params.measure, HACC_SCORECARD_MEASURES, "INVALID_MEASURE", "measure")
+        assertOneOf(params.veto, HACC_SCORECARD_VETOES, "INVALID_VETO", "veto")
         assertRangeNumber(params.limit, 1, HACC_SCORECARD_LIMIT_MAX, "INVALID_LIMIT", "limit", true)
         assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true)
         return callJson(
@@ -2607,10 +2773,11 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
             entry: params.entry,
             status: params.status,
             measure: params.measure,
+            veto: params.veto,
             limit: params.limit,
             offset: params.offset,
           })}`,
-        )
+        ) as Promise<HaccScorecardResponse>
       },
     },
 

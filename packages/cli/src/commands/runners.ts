@@ -14,10 +14,23 @@ import {
 } from "../hacc"
 import { haccFlag } from "../hacc-flags"
 import { writeTable } from "../human-output"
+import { notice } from "../presentation"
 import { writeUsageFailure } from "../render"
+import { MEASURE } from "../signal-records"
 import { haccCell, haccObject, handleHaccFailure, resolveHaccClient } from "./hacc-support"
 
 const WINDOW = `[--from <YYYY-MM-DD>] [--to <YYYY-MM-DD>] (at most ${HACC_RUNNER_MAX_DAYS} days)`
+
+/** Beside every printed rank: what a rank is, where its current numbers are, and the fixed line. */
+function rankNote(ctx: CommandContext): void {
+  notice(
+    ctx.deps,
+    "stdout",
+    "note",
+    "A rank is a stored measurement, not a measured edge on the newest data. `candle runners rerank` reads how each ranked list did the following week.",
+  )
+  ctx.deps.stdout.write(`${MEASURE}\n`)
+}
 const TOP_USAGE = `Usage: candle runners top [--as-of <YYYY-MM-DD>] [--limit 1-${HACC_RUNNER_TOP_LIMIT_MAX}]`
 const WALLET_USAGE = `Usage: candle runners wallet <address> ${WINDOW}`
 const RECALL_USAGE = `Usage: candle runners recall [--set ${HACC_RUNNER_RECALL_SETS.join("|")}] ${WINDOW}`
@@ -94,6 +107,7 @@ export async function runnersTop(args: string[], ctx: CommandContext): Promise<n
         ]),
         [{}, { id: true }, {}, { priority: 3 }, { priority: 2 }, {}, {}, {}, { priority: 1 }],
       )
+    rankNote(ctx)
     return 0
   } catch (err) {
     return handleHaccFailure(ctx, err)
@@ -135,6 +149,7 @@ export async function runnersWallet(args: string[], ctx: CommandContext): Promis
         ]),
         [{}, {}, { priority: 2 }, {}, { priority: 3 }, { priority: 1 }, {}, {}, {}],
       )
+    rankNote(ctx)
     return 0
   } catch (err) {
     return handleHaccFailure(ctx, err)

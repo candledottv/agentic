@@ -18,6 +18,7 @@ import {
   type HaccScaleOutStep,
   type HaccStrategyExit,
   haccScaleOutProblem,
+  haccScorecardTestedFromRound,
   isHaccChain,
   isHaccGroupSort,
 } from "../hacc"
@@ -382,7 +383,12 @@ export async function slicesScore(args: string[], ctx: CommandContext): Promise<
   ctx.deps.stdout.write("\n")
   if (!cells.length) ctx.deps.stdout.write("No cells: the slice's members emitted no scored signals this round.\n")
   else {
-    scorecardTable(ctx, cells, false)
+    scorecardTable(
+      ctx,
+      cells,
+      false,
+      round.measures_tested === false ? haccScorecardTestedFromRound({ run: round, method: body.method }) : null,
+    )
     exclusionsTable(ctx, cells, false)
   }
   return 0

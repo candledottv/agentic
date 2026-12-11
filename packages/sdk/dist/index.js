@@ -9092,7 +9092,7 @@ function generateClientLaunchId() {
 function generateClientTradeId() {
   return generateSdkId();
 }
-var SDK_VERSION = "0.6.58";
+var SDK_VERSION = "0.6.59";
 var sdkUpdateWarned = false;
 function noteLatestSdkVersion(value) {
   if (sdkUpdateWarned || !value || !/^\d+\.\d+\.\d+$/.test(value))
@@ -9129,6 +9129,7 @@ var HACC_RISK_PATTERNS = [
   "bundle_share_high",
   "lp_draining"
 ];
+var HACC_SCORECARD_VETOES = [...HACC_RISK_PATTERNS, "farm_ring_detected:older"];
 var HACC_SMART_MONEY_PATTERNS = [
   "exit_confluence",
   "hidden_distribution",
@@ -9203,7 +9204,13 @@ var HACC_ALPHA_EXPORT_FORMATS = ["ndjson", "parquet"];
 var HACC_SCORECARD_STATUSES = ["proven", "candidate", "failed_confirmation", "unproven", "untested"];
 var HACC_SCORECARD_HORIZONS = ["15m", "1h", "4h", "24h"];
 var HACC_SCORECARD_ENTRIES = ["e60", "e30", "e120"];
-var HACC_SCORECARD_MEASURES = ["lift", "avoided_loss"];
+var HACC_SCORECARD_ENGINE4_MEASURES = ["hit_5x", "hit_20x", "trail", "veto"];
+var HACC_SCORECARD_MEASURES = ["lift", "avoided_loss", ...HACC_SCORECARD_ENGINE4_MEASURES];
+var HACC_SCORECARD_HIT_MEASURES = ["hit_5x", "hit_20x"];
+var HACC_SCORECARD_RUNNER_MULTIPLES = [2, 5, 10, 20, 50, 100];
+var HACC_SCORECARD_TRAIL_FROM = "2026-12-09T12:27:00Z";
+var HACC_SCORECARD_AFTER_2X_FROM = "2026-12-08T21:50:00Z";
+var HACC_RISK_ROLES = ["veto", "exit", "context"];
 var HACC_CUSTOMER_ROWS_MAX = 200;
 var HACC_SCORECARD_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX;
 var HACC_SLICE_WALLET_CAP = 1000;
@@ -9301,6 +9308,23 @@ var LIST_PARAMS = [
   "collapse"
 ];
 var HACC_SIGNALS_LIST_PARAMS = LIST_PARAMS;
+function haccScorecardTestedFromRound(body) {
+  const run = body.run;
+  if (!run || run.measures_tested === true)
+    return null;
+  const method = body.method;
+  const named = typeof method?.measures === "string" ? /counted trial from round (\d+)/.exec(method.measures) : null;
+  if (named)
+    return Number(named[1]);
+  return typeof run.round === "number" ? run.round + 1 : null;
+}
+function haccScorecardUntestedLabel(cell, testedFrom) {
+  if (!HACC_SCORECARD_ENGINE4_MEASURES.includes(cell.measure))
+    return null;
+  if (testedFrom !== null)
+    return `untested until round ${testedFrom}`;
+  return null;
+}
 function haccScaleOutProblem(steps, takeProfitPct) {
   if (!Array.isArray(steps) || steps.length < 1 || steps.length > HACC_SCALE_OUT_MAX_STEPS)
     return `scale_out takes 1 to ${HACC_SCALE_OUT_MAX_STEPS} steps.`;
@@ -9413,6 +9437,12 @@ function isHaccScorecardEntry(value) {
 }
 function isHaccScorecardMeasure(value) {
   return typeof value === "string" && HACC_SCORECARD_MEASURES.includes(value);
+}
+function isHaccScorecardVeto(value) {
+  return typeof value === "string" && HACC_SCORECARD_VETOES.includes(value);
+}
+function isHaccRiskRole(value) {
+  return typeof value === "string" && HACC_RISK_ROLES.includes(value);
 }
 function isHaccGroupSort(value) {
   return typeof value === "string" && HACC_GROUP_SORTS.includes(value);
@@ -10419,6 +10449,7 @@ function createHaccClient(options) {
         assertOneOf(params.entry, HACC_SCORECARD_ENTRIES, "INVALID_ENTRY", "entry");
         assertOneOf(params.status, HACC_SCORECARD_STATUSES, "INVALID_STATUS", "status");
         assertOneOf(params.measure, HACC_SCORECARD_MEASURES, "INVALID_MEASURE", "measure");
+        assertOneOf(params.veto, HACC_SCORECARD_VETOES, "INVALID_VETO", "veto");
         assertRangeNumber(params.limit, 1, HACC_SCORECARD_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
         assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
         return callJson("GET", `/v1/signals/scorecard${buildSearch({
@@ -10431,6 +10462,7 @@ function createHaccClient(options) {
           entry: params.entry,
           status: params.status,
           measure: params.measure,
+          veto: params.veto,
           limit: params.limit,
           offset: params.offset
         })}`);
@@ -11794,6 +11826,7 @@ export {
   HACC_PIT_ADDRESS_MIN,
   HACC_REGIME_HISTORY_LIMIT_MAX,
   HACC_RISK_PATTERNS,
+  HACC_RISK_ROLES,
   HACC_RISK_SEVERITIES,
   HACC_RUNNER_CHAINS,
   HACC_RUNNER_LIST_NAME_MAX,
@@ -11801,11 +11834,17 @@ export {
   HACC_RUNNER_RECALL_SETS,
   HACC_RUNNER_TOP_LIMIT_MAX,
   HACC_SCALE_OUT_MAX_STEPS,
+  HACC_SCORECARD_AFTER_2X_FROM,
+  HACC_SCORECARD_ENGINE4_MEASURES,
   HACC_SCORECARD_ENTRIES,
+  HACC_SCORECARD_HIT_MEASURES,
   HACC_SCORECARD_HORIZONS,
   HACC_SCORECARD_LIMIT_MAX,
   HACC_SCORECARD_MEASURES,
+  HACC_SCORECARD_RUNNER_MULTIPLES,
   HACC_SCORECARD_STATUSES,
+  HACC_SCORECARD_TRAIL_FROM,
+  HACC_SCORECARD_VETOES,
   HACC_SIGNALS_LIMIT_MAX,
   HACC_SIGNALS_LIST_PARAMS,
   HACC_SIGNALS_STREAM_CONTROLS,
@@ -11880,6 +11919,8 @@ export {
   formatPlanBps,
   generateSignerKeypair,
   haccScaleOutProblem,
+  haccScorecardTestedFromRound,
+  haccScorecardUntestedLabel,
   haccSignalFlagNotClear,
   holderExitErrorFromResponse,
   hyperliquidAccountMode,
@@ -11900,12 +11941,14 @@ export {
   isHaccMetaClusterWindow,
   isHaccPayerBurstState,
   isHaccRiskPattern,
+  isHaccRiskRole,
   isHaccRiskSeverity,
   isHaccRunnerRecallSet,
   isHaccScorecardEntry,
   isHaccScorecardHorizon,
   isHaccScorecardMeasure,
   isHaccScorecardStatus,
+  isHaccScorecardVeto,
   isHaccSignalAge,
   isHaccSignalCollapse,
   isHaccSignalEventKind,

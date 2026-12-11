@@ -1,0 +1,1724 @@
+{
+  "hit": {
+    "run": {
+      "id": 29,
+      "engine": 4,
+      "computed_at": "2026-12-11T17:42:20.439Z",
+      "round": 2971,
+      "discovery": {
+        "from": "2026-12-03T00:00:00.000Z",
+        "to": "2026-12-10T00:00:00.000Z"
+      },
+      "confirmation": {
+        "from": "2026-12-10T00:00:00.000Z",
+        "to": "2026-12-11T17:42:20.439Z"
+      },
+      "rows_read": 230539,
+      "cells": 48771,
+      "trials": 36096,
+      "slice_trials": 0,
+      "raw_significant": 1456,
+      "expected_false_positives": 1804.8000000000002,
+      "selected": 409,
+      "previous_round_selected": 337,
+      "confirmed": 187,
+      "measures_tested": false,
+      "by_measure": {
+        "lift": {
+          "trials": 35836,
+          "selected": 398
+        },
+        "veto": {
+          "trials": 0,
+          "selected": 0
+        },
+        "trail": {
+          "trials": 0,
+          "selected": 0
+        },
+        "hit_5x": {
+          "trials": 0,
+          "selected": 0
+        },
+        "hit_20x": {
+          "trials": 0,
+          "selected": 0
+        },
+        "avoided_loss": {
+          "trials": 260,
+          "selected": 11
+        }
+      }
+    },
+    "method": {
+      "record": "Measured record, not a forecast.",
+      "engine": 4,
+      "measure": "Conservative net return from the ledger (no print is a total loss) minus its matched baseline; risk and exit patterns as avoided loss (baseline minus signal), each token counted once per pattern, chain and window, at its first row.",
+      "exitable": "Risk and exit cells score a token only where a holder could have avoided the loss: it was priced when the signal fired (a print in the 5 minutes up to it, or its own priced sell probe in the 24 hours up to it), and it and its matched baseline have a price at the entry mark, the moment a holder sells. Every other settled, paired row is counted in its window's excluded block by reason (unpriced_at_emission, unexitable, baseline_unexitable), never scored, so n plus excluded is what the previous engine scored. Their tails, drawdown and lead read the rows scored at e60. The unknown market-cap band is a cell of its own; the headline and the pattern status read the all band.",
+      "floors": {
+        "cell_rows": 100,
+        "settled_rows": 100,
+        "test_rows": 100,
+        "test_tokens": 10,
+        "test_wallets": 2,
+        "proven_firings": 100,
+        "proven_days": 7,
+        "text": "A cell needs 100 rows over both weeks (rows_under_floor), and each of its horizons and entries 100 settled, paired rows, counting risk and exit tokens with their excluded ones (settled_under_floor). Below either it is not scored: a read lists it in suppressed with discovery_n and confirmation_n, and suppressed_count gives the total the filter matched. A cell is tested with 100 scored discovery rows on 10 tokens and 2 wallet clusters, else untested."
+      },
+      "rounds": "Each round selects on its discovery week and is confirmed on the following week; only a confirmed test report makes a cell proven. A round is registered once per engine (cube:e4:r<round> for this one), and a round confirms the selection its own engine registered for the round before.",
+      "selection": "Benjamini-Hochberg at q=0.05 over every tested cell (each a counted trial in research_experiments); one-sided tests on cluster-robust errors by token and by wallet, the larger one, Student t on clusters minus one.",
+      "confirmation": "Cluster bootstrap by token and by wallet at 1 - 0.05/k (k cells selected), lower bound above zero on both, at least 100 firings over 7 days.",
+      "entries": "e60 is the attainable price 60 s after the signal; e30 and e120 are copy-delay variants on wallet group cells.",
+      "measures": "lift and avoided_loss as above. Engine 4 adds, on buy patterns at e60 (veto cells name their risk pattern in veto), each a counted trial from round 2972 and shown untested before it: hit_5x and hit_20x, the share of settled rows whose 24 h peak reached 5x (20x) the entry minus the share of their matched baselines, horizon 24h, so a pattern whose value is in rare runners can pass with no mean lift; trail, the trailed exit (armed at the first held print at 5x, out at the first held print at or below half the held peak since, else the 24 h mark; the ledger's cons_trail, net of cost like every return here) minus its baseline's, horizon 24h; veto, on each pattern's headline at every horizon, its lift on tokens with no row of the risk pattern in the 60 minutes before the signal minus its lift on tokens with one, as round 5's exclude_flags reads a flag (from the ledger's earlier risk rows, never asset_flags). farm_ring_detected has a third arm, farm_ring_detected:older: a ring raised only before the hour, against no ring ever, so the two cells say whether a standing serial_farm flag still costs a buy. A veto cell's arms block has both arms; each needs the test floors.",
+      "runners": "hit_5x and hit_20x cells carry runners, shown and never tested: settled pairs, how many rows and how many of their matched baselines reached 2, 5, 10, 20, 50, 100x the entry within 24 h, and the median seconds from emission to the peak over every pair and over those that reached 5x.",
+      "proven": "A pattern is proven by a confirmed headline cell of lift, avoided_loss, hit_5x, hit_20x or trail; the catalog names the measure in proven_by. A confirmed veto cell earns its risk pattern the veto role, an avoided_loss cell the exit role, only where catalog.yaml cites it; every other risk pattern is context and still fires.",
+      "lead_time": "Risk and exit cells, every horizon: seconds from emission to the worst print after it and to the first print at or below half the emission price, each print confirmed by the next. Median and p25 over measured rows; at_or_before_emission_share is the share where nothing after emission traded below the emission price, so the drop, if any, came first and earns no lead."
+    },
+    "cells": [
+      {
+        "pattern": "confluence",
+        "kind": "signal",
+        "measure": "hit_5x",
+        "veto": null,
+        "wallet_group": "all",
+        "age_band": "all",
+        "mcap_band": "all",
+        "chain": "solana",
+        "horizon": "24h",
+        "entry": "e60",
+        "status": "untested",
+        "trial_id": null,
+        "discovery": {
+          "n": 26902,
+          "p": 0.9892332908632326,
+          "q": null,
+          "ci": {
+            "token": {
+              "lower": -0.010054322201976804,
+              "upper": -0.000799889380805145
+            },
+            "method": "normal_cr1",
+            "wallet": {
+              "lower": -0.010054322201976804,
+              "upper": -0.000799889380805145
+            },
+            "confidence": 0.95
+          },
+          "lead": null,
+          "tails": {
+            "x2": 4080,
+            "x5": 886,
+            "x20": 84,
+            "settled": 26902
+          },
+          "tested": false,
+          "runners": {
+            "pairs": 26902,
+            "signal": {
+              "x2": 4080,
+              "x5": 886,
+              "x10": 265,
+              "x20": 84,
+              "x50": 22,
+              "x100": 12
+            },
+            "baseline": {
+              "x2": 4597,
+              "x5": 1032,
+              "x10": 348,
+              "x20": 131,
+              "x50": 35,
+              "x100": 17
+            },
+            "time_to_peak_s": {
+              "signal_median": 973.12744140625,
+              "baseline_median": 2259.34375,
+              "signal_x5_median": 8900.55029296875,
+              "baseline_x5_median": 15422.9853515625
+            }
+          },
+          "drawdown": null,
+          "n_tokens": 13047,
+          "se_token": 0.0023608680788801315,
+          "selected": false,
+          "mean_diff": -0.005427105791390974,
+          "n_wallets": 13047,
+          "se_wallet": 0.0023608680788801315,
+          "win_share": 0.03293435432309865,
+          "beat_share": 0.031707679726414396,
+          "mean_signal": 0.03293435432309865,
+          "mean_baseline": 0.038361460114489626
+        },
+        "confirmation": {
+          "n": 2596,
+          "p": 0.7367291566926609,
+          "ci": {
+            "token": {
+              "lower": -0.02050169129257902,
+              "upper": 0.010486282972085955
+            },
+            "method": "normal_cr1",
+            "wallet": {
+              "lower": -0.02050169129257902,
+              "upper": 0.010486282972085955
+            },
+            "confidence": 0.95
+          },
+          "lead": null,
+          "tails": {
+            "x2": 393,
+            "x5": 98,
+            "x20": 3,
+            "settled": 2596
+          },
+          "runners": {
+            "pairs": 2596,
+            "signal": {
+              "x2": 393,
+              "x5": 98,
+              "x10": 26,
+              "x20": 3,
+              "x50": 1,
+              "x100": 0
+            },
+            "baseline": {
+              "x2": 508,
+              "x5": 111,
+              "x10": 23,
+              "x20": 7,
+              "x50": 1,
+              "x100": 0
+            },
+            "time_to_peak_s": {
+              "signal_median": 1350.3824462890625,
+              "baseline_median": 2640.923828125,
+              "signal_x5_median": 19096.6083984375,
+              "baseline_x5_median": 19024.564453125
+            }
+          },
+          "drawdown": null,
+          "n_tokens": 1288,
+          "se_token": 0.007905240729960187,
+          "mean_diff": -0.005007704160246533,
+          "meets_bar": null,
+          "n_wallets": 1288,
+          "se_wallet": 0.007905240729960187,
+          "win_share": 0.03775038520801233,
+          "beat_share": 0.03543913713405239,
+          "mean_signal": 0.03775038520801233,
+          "mean_baseline": 0.04275808936825886
+        },
+        "previous": null
+      },
+      {
+        "pattern": "confluence",
+        "kind": "signal",
+        "measure": "hit_5x",
+        "veto": null,
+        "wallet_group": "all",
+        "age_band": "all",
+        "mcap_band": "100k_1m",
+        "chain": "solana",
+        "horizon": "24h",
+        "entry": "e60",
+        "status": "untested",
+        "trial_id": null,
+        "discovery": {
+          "n": 2768,
+          "p": 0.07335207991468512,
+          "q": null,
+          "ci": {
+            "token": {
+              "lower": -0.004763985224447497,
+              "upper": 0.03222063262329143
+            },
+            "method": "normal_cr1",
+            "wallet": {
+              "lower": -0.004763985224447497,
+              "upper": 0.03222063262329143
+            },
+            "confidence": 0.95
+          },
+          "lead": null,
+          "tails": {
+            "x2": 569,
+            "x5": 84,
+            "x20": 5,
+            "settled": 2768
+          },
+          "tested": false,
+          "runners": {
+            "pairs": 2768,
+            "signal": {
+              "x2": 569,
+              "x5": 84,
+              "x10": 23,
+              "x20": 5,
+              "x50": 0,
+              "x100": 0
+            },
+            "baseline": {
+              "x2": 372,
+              "x5": 46,
+              "x10": 11,
+              "x20": 2,
+              "x50": 0,
+              "x100": 0
+            },
+            "time_to_peak_s": {
+              "signal_median": 9775.2939453125,
+              "baseline_median": 13985.416015625,
+              "signal_x5_median": 41929.7734375,
+              "baseline_x5_median": 59755.431640625
+            }
+          },
+          "drawdown": null,
+          "n_tokens": 301,
+          "se_token": 0.009435024854959463,
+          "selected": false,
+          "mean_diff": 0.013728323699421965,
+          "n_wallets": 301,
+          "se_wallet": 0.009435024854959463,
+          "win_share": 0.030346820809248554,
+          "beat_share": 0.029624277456647398,
+          "mean_signal": 0.030346820809248554,
+          "mean_baseline": 0.016618497109826588
+        },
+        "confirmation": {
+          "n": 275,
+          "p": 0.1933934756165278,
+          "ci": {
+            "token": {
+              "lower": -0.04526743637880033,
+              "upper": 0.11799470910607306
+            },
+            "method": "normal_cr1",
+            "wallet": {
+              "lower": -0.04526743637880033,
+              "upper": 0.11799470910607306
+            },
+            "confidence": 0.95
+          },
+          "lead": null,
+          "tails": {
+            "x2": 79,
+            "x5": 16,
+            "x20": 0,
+            "settled": 275
+          },
+          "runners": {
+            "pairs": 275,
+            "signal": {
+              "x2": 79,
+              "x5": 16,
+              "x10": 4,
+              "x20": 0,
+              "x50": 0,
+              "x100": 0
+            },
+            "baseline": {
+              "x2": 69,
+              "x5": 6,
+              "x10": 0,
+              "x20": 0,
+              "x50": 0,
+              "x100": 0
+            },
+            "time_to_peak_s": {
+              "signal_median": 10501.18505859375,
+              "baseline_median": 21627.044921875,
+              "signal_x5_median": 55225.5390625,
+              "baseline_x5_median": 23819.8505859375
+            }
+          },
+          "drawdown": null,
+          "n_tokens": 51,
+          "se_token": 0.04164927178280849,
+          "mean_diff": 0.03636363636363636,
+          "meets_bar": null,
+          "n_wallets": 51,
+          "se_wallet": 0.04164927178280849,
+          "win_share": 0.05818181818181818,
+          "beat_share": 0.05818181818181818,
+          "mean_signal": 0.05818181818181818,
+          "mean_baseline": 0.02181818181818182
+        },
+        "previous": null
+      },
+      {
+        "pattern": "confluence",
+        "kind": "signal",
+        "measure": "hit_5x",
+        "veto": null,
+        "wallet_group": "all",
+        "age_band": "all",
+        "mcap_band": "1m_10m",
+        "chain": "solana",
+        "horizon": "24h",
+        "entry": "e60",
+        "status": "untested",
+        "trial_id": null,
+        "discovery": {
+          "n": 923,
+          "p": 0.9977686471034997,
+          "q": null,
+          "ci": {
+            "token": {
+              "lower": -0.032460653725672514,
+              "upper": -0.006542596545183391
+            },
+            "method": "normal_cr1",
+            "wallet": {
+              "lower": -0.032460653725672514,
+              "upper": -0.006542596545183391
+            },
+            "confidence": 0.95
+          },
+          "lead": null,
+          "tails": {
+            "x2": 74,
+            "x5": 4,
+            "x20": 0,
+            "settled": 923
+          },
+          "tested": false,
+          "runners": {
+            "pairs": 923,
+            "signal": {
+              "x2": 74,
+              "x5": 4,
+              "x10": 0,
+              "x20": 0,
+              "x50": 0,
+              "x100": 0
+            },
+            "baseline": {
+              "x2": 55,
+              "x5": 22,
+              "x10": 0,
+              "x20": 0,
+              "x50": 0,
+              "x100": 0
+            },
+            "time_to_peak_s": {
+              "signal_median": 22187.8984375,
+              "baseline_median": 22113.806640625,
+              "signal_x5_median": 39418.490234375,
+              "baseline_x5_median": 29030.9736328125
+            }
+          },
+          "drawdown": null,
+          "n_tokens": 64,
+          "se_token": 0.006611870770083551,
+          "selected": false,
+          "mean_diff": -0.01950162513542795,
+          "n_wallets": 64,
+          "se_wallet": 0.006611870770083551,
+          "win_share": 0.004333694474539545,
+          "beat_share": 0.0032502708559046588,
+          "mean_signal": 0.004333694474539545,
+          "mean_baseline": 0.023835319609967497
+        },
+        "confirmation": {
+          "n": 99,
+          "p": 0.8807505919766897,
+          "ci": {
+            "token": {
+              "lower": -0.10312907665410331,
+              "upper": 0.022320995846022505
+            },
+            "method": "normal_cr1",
+            "wallet": {
+              "lower": -0.10312907665410331,
+              "upper": 0.022320995846022505
+            },
+            "confidence": 0.95
+          },
+          "lead": null,
+          "tails": {
+            "x2": 6,
+            "x5": 0,
+            "x20": 0,
+            "settled": 99
+          },
+          "runners": {
+            "pairs": 99,
+            "signal": {
+              "x2": 6,
+              "x5": 0,
+              "x10": 0,
+              "x20": 0,
+              "x50": 0,
+              "x100": 0
+            },
+            "baseline": {
+              "x2": 5,
+              "x5": 4,
+              "x10": 0,
+              "x20": 0,
+              "x50": 0,
+              "x100": 0
+            },
+            "time_to_peak_s": {
+              "signal_median": 11964.302734375,
+              "baseline_median": 26288.7998046875,
+              "signal_x5_median": null,
+              "baseline_x5_median": 14524.27978515625
+            }
+          },
+          "drawdown": null,
+          "n_tokens": 10,
+          "se_token": 0.03200315755506759,
+          "mean_diff": -0.04040404040404041,
+          "meets_bar": null,
+          "n_wallets": 10,
+          "se_wallet": 0.03200315755506759,
+          "win_share": 0,
+          "beat_share": 0,
+          "mean_signal": 0,
+          "mean_baseline": 0.04040404040404041
+        },
+        "previous": null
+      }
+    ],
+    "count": 3,
+    "suppressed": [],
+    "suppressed_count": 0
+  },
+  "veto": {
+    "run": {
+      "id": 29,
+      "engine": 4,
+      "computed_at": "2026-12-11T17:42:20.439Z",
+      "round": 2971,
+      "discovery": {
+        "from": "2026-12-03T00:00:00.000Z",
+        "to": "2026-12-10T00:00:00.000Z"
+      },
+      "confirmation": {
+        "from": "2026-12-10T00:00:00.000Z",
+        "to": "2026-12-11T17:42:20.439Z"
+      },
+      "rows_read": 230539,
+      "cells": 48771,
+      "trials": 36096,
+      "slice_trials": 0,
+      "raw_significant": 1456,
+      "expected_false_positives": 1804.8000000000002,
+      "selected": 409,
+      "previous_round_selected": 337,
+      "confirmed": 187,
+      "measures_tested": false,
+      "by_measure": {
+        "lift": {
+          "trials": 35836,
+          "selected": 398
+        },
+        "veto": {
+          "trials": 0,
+          "selected": 0
+        },
+        "trail": {
+          "trials": 0,
+          "selected": 0
+        },
+        "hit_5x": {
+          "trials": 0,
+          "selected": 0
+        },
+        "hit_20x": {
+          "trials": 0,
+          "selected": 0
+        },
+        "avoided_loss": {
+          "trials": 260,
+          "selected": 11
+        }
+      }
+    },
+    "method": {
+      "record": "Measured record, not a forecast.",
+      "engine": 4,
+      "measure": "Conservative net return from the ledger (no print is a total loss) minus its matched baseline; risk and exit patterns as avoided loss (baseline minus signal), each token counted once per pattern, chain and window, at its first row.",
+      "exitable": "Risk and exit cells score a token only where a holder could have avoided the loss: it was priced when the signal fired (a print in the 5 minutes up to it, or its own priced sell probe in the 24 hours up to it), and it and its matched baseline have a price at the entry mark, the moment a holder sells. Every other settled, paired row is counted in its window's excluded block by reason (unpriced_at_emission, unexitable, baseline_unexitable), never scored, so n plus excluded is what the previous engine scored. Their tails, drawdown and lead read the rows scored at e60. The unknown market-cap band is a cell of its own; the headline and the pattern status read the all band.",
+      "floors": {
+        "cell_rows": 100,
+        "settled_rows": 100,
+        "test_rows": 100,
+        "test_tokens": 10,
+        "test_wallets": 2,
+        "proven_firings": 100,
+        "proven_days": 7,
+        "text": "A cell needs 100 rows over both weeks (rows_under_floor), and each of its horizons and entries 100 settled, paired rows, counting risk and exit tokens with their excluded ones (settled_under_floor). Below either it is not scored: a read lists it in suppressed with discovery_n and confirmation_n, and suppressed_count gives the total the filter matched. A cell is tested with 100 scored discovery rows on 10 tokens and 2 wallet clusters, else untested."
+      },
+      "rounds": "Each round selects on its discovery week and is confirmed on the following week; only a confirmed test report makes a cell proven. A round is registered once per engine (cube:e4:r<round> for this one), and a round confirms the selection its own engine registered for the round before.",
+      "selection": "Benjamini-Hochberg at q=0.05 over every tested cell (each a counted trial in research_experiments); one-sided tests on cluster-robust errors by token and by wallet, the larger one, Student t on clusters minus one.",
+      "confirmation": "Cluster bootstrap by token and by wallet at 1 - 0.05/k (k cells selected), lower bound above zero on both, at least 100 firings over 7 days.",
+      "entries": "e60 is the attainable price 60 s after the signal; e30 and e120 are copy-delay variants on wallet group cells.",
+      "measures": "lift and avoided_loss as above. Engine 4 adds, on buy patterns at e60 (veto cells name their risk pattern in veto), each a counted trial from round 2972 and shown untested before it: hit_5x and hit_20x, the share of settled rows whose 24 h peak reached 5x (20x) the entry minus the share of their matched baselines, horizon 24h, so a pattern whose value is in rare runners can pass with no mean lift; trail, the trailed exit (armed at the first held print at 5x, out at the first held print at or below half the held peak since, else the 24 h mark; the ledger's cons_trail, net of cost like every return here) minus its baseline's, horizon 24h; veto, on each pattern's headline at every horizon, its lift on tokens with no row of the risk pattern in the 60 minutes before the signal minus its lift on tokens with one, as round 5's exclude_flags reads a flag (from the ledger's earlier risk rows, never asset_flags). farm_ring_detected has a third arm, farm_ring_detected:older: a ring raised only before the hour, against no ring ever, so the two cells say whether a standing serial_farm flag still costs a buy. A veto cell's arms block has both arms; each needs the test floors.",
+      "runners": "hit_5x and hit_20x cells carry runners, shown and never tested: settled pairs, how many rows and how many of their matched baselines reached 2, 5, 10, 20, 50, 100x the entry within 24 h, and the median seconds from emission to the peak over every pair and over those that reached 5x.",
+      "proven": "A pattern is proven by a confirmed headline cell of lift, avoided_loss, hit_5x, hit_20x or trail; the catalog names the measure in proven_by. A confirmed veto cell earns its risk pattern the veto role, an avoided_loss cell the exit role, only where catalog.yaml cites it; every other risk pattern is context and still fires.",
+      "lead_time": "Risk and exit cells, every horizon: seconds from emission to the worst print after it and to the first print at or below half the emission price, each print confirmed by the next. Median and p25 over measured rows; at_or_before_emission_share is the share where nothing after emission traded below the emission price, so the drop, if any, came first and earns no lead."
+    },
+    "cells": [
+      {
+        "pattern": "confluence",
+        "kind": "signal",
+        "measure": "veto",
+        "veto": "bundle_share_high",
+        "wallet_group": "all",
+        "age_band": "all",
+        "mcap_band": "all",
+        "chain": "solana",
+        "horizon": "15m",
+        "entry": "e60",
+        "status": "untested",
+        "trial_id": null,
+        "discovery": {
+          "n": 26904,
+          "p": 0.7843677937243885,
+          "q": null,
+          "ci": {
+            "token": {
+              "lower": -0.179790299586174,
+              "upper": 0.07676607060204424
+            },
+            "method": "normal_cr1",
+            "wallet": {
+              "lower": -0.179790299586174,
+              "upper": 0.07676607060204424
+            },
+            "confidence": 0.95
+          },
+          "arms": {
+            "flagged": {
+              "n": 449,
+              "n_tokens": 277,
+              "mean_lift": -0.18343997340496912,
+              "n_wallets": 277,
+              "beat_share": 0.33184855233853006,
+              "mean_signal": -0.35242439648509855,
+              "mean_baseline": -0.16898442308012943
+            },
+            "reference": {
+              "n": 26455,
+              "n_tokens": 12964,
+              "mean_lift": -0.234952087897034,
+              "n_wallets": 12964,
+              "beat_share": 0.33252693252693255,
+              "mean_signal": -0.3651307135604875,
+              "mean_baseline": -0.13017862566345348
+            }
+          },
+          "lead": null,
+          "tails": {
+            "x2": 4081,
+            "x5": 886,
+            "x20": 84,
+            "settled": 26904
+          },
+          "tested": false,
+          "drawdown": null,
+          "n_tokens": 13048,
+          "se_token": 0.06544925621212025,
+          "selected": false,
+          "mean_diff": -0.05151211449206489,
+          "n_wallets": 13048,
+          "se_wallet": 0.06544925621212025,
+          "win_share": null,
+          "beat_share": null,
+          "mean_signal": null,
+          "mean_baseline": null
+        },
+        "confirmation": {
+          "n": 6882,
+          "p": 0.7948024226748553,
+          "ci": {
+            "token": {
+              "lower": -0.23288092411672706,
+              "upper": 0.09510609754602178
+            },
+            "method": "normal_cr1",
+            "wallet": {
+              "lower": -0.23288092411672706,
+              "upper": 0.09510609754602178
+            },
+            "confidence": 0.95
+          },
+          "arms": {
+            "flagged": {
+              "n": 190,
+              "n_tokens": 113,
+              "mean_lift": -0.16758526966487375,
+              "n_wallets": 113,
+              "beat_share": 0.35789473684210527,
+              "mean_signal": -0.35558214403541855,
+              "mean_baseline": -0.1879968743705448
+            },
+            "reference": {
+              "n": 6692,
+              "n_tokens": 3177,
+              "mean_lift": -0.2364726829502264,
+              "n_wallets": 3177,
+              "beat_share": 0.344590555887627,
+              "mean_signal": -0.3636864504914383,
+              "mean_baseline": -0.12721376754121186
+            }
+          },
+          "lead": null,
+          "tails": {
+            "x2": 861,
+            "x5": 197,
+            "x20": 14,
+            "settled": 6882
+          },
+          "drawdown": null,
+          "n_tokens": 3210,
+          "se_token": 0.08367169600702934,
+          "mean_diff": -0.06888741328535264,
+          "meets_bar": null,
+          "n_wallets": 3210,
+          "se_wallet": 0.08367169600702934,
+          "win_share": null,
+          "beat_share": null,
+          "mean_signal": null,
+          "mean_baseline": null
+        },
+        "previous": null
+      },
+      {
+        "pattern": "confluence",
+        "kind": "signal",
+        "measure": "veto",
+        "veto": "bundle_share_high",
+        "wallet_group": "all",
+        "age_band": "all",
+        "mcap_band": "all",
+        "chain": "solana",
+        "horizon": "1h",
+        "entry": "e60",
+        "status": "untested",
+        "trial_id": null,
+        "discovery": {
+          "n": 26904,
+          "p": 0.053989330306404515,
+          "q": null,
+          "ci": {
+            "token": {
+              "lower": -0.01941578238521989,
+              "upper": 0.19648962642988033
+            },
+            "method": "normal_cr1",
+            "wallet": {
+              "lower": -0.01941578238521989,
+              "upper": 0.19648962642988033
+            },
+            "confidence": 0.95
+          },
+          "arms": {
+            "flagged": {
+              "n": 449,
+              "n_tokens": 277,
+              "mean_lift": -0.2829598610715646,
+              "n_wallets": 277,
+              "beat_share": 0.29175946547884185,
+              "mean_signal": -0.5321772825729957,
+              "mean_baseline": -0.24921742150143103
+            },
+            "reference": {
+              "n": 26455,
+              "n_tokens": 12964,
+              "mean_lift": -0.1944229390492344,
+              "n_wallets": 12964,
+              "beat_share": 0.3367227367227367,
+              "mean_signal": -0.38605407656236196,
+              "mean_baseline": -0.19163113751312755
+            }
+          },
+          "lead": null,
+          "tails": {
+            "x2": 4081,
+            "x5": 886,
+            "x20": 84,
+            "settled": 26904
+          },
+          "tested": false,
+          "drawdown": null,
+          "n_tokens": 13048,
+          "se_token": 0.05507892245573633,
+          "selected": false,
+          "mean_diff": 0.08853692202233021,
+          "n_wallets": 13048,
+          "se_wallet": 0.05507892245573633,
+          "win_share": null,
+          "beat_share": null,
+          "mean_signal": null,
+          "mean_baseline": null
+        },
+        "confirmation": {
+          "n": 6696,
+          "p": 0.4295070005654456,
+          "ci": {
+            "token": {
+              "lower": -0.16188491023399257,
+              "upper": 0.194155098757982
+            },
+            "method": "normal_cr1",
+            "wallet": {
+              "lower": -0.16188491023399257,
+              "upper": 0.194155098757982
+            },
+            "confidence": 0.95
+          },
+          "arms": {
+            "flagged": {
+              "n": 188,
+              "n_tokens": 113,
+              "mean_lift": -0.2279098888932222,
+              "n_wallets": 113,
+              "beat_share": 0.2925531914893617,
+              "mean_signal": -0.4908954813268947,
+              "mean_baseline": -0.26298559243367253
+            },
+            "reference": {
+              "n": 6508,
+              "n_tokens": 3093,
+              "mean_lift": -0.21177479463122748,
+              "n_wallets": 3093,
+              "beat_share": 0.3277504609711125,
+              "mean_signal": -0.3925642517737104,
+              "mean_baseline": -0.18078945714248293
+            }
+          },
+          "lead": null,
+          "tails": {
+            "x2": 848,
+            "x5": 197,
+            "x20": 14,
+            "settled": 6696
+          },
+          "drawdown": null,
+          "n_tokens": 3126,
+          "se_token": 0.09082820182241359,
+          "mean_diff": 0.01613509426199472,
+          "meets_bar": null,
+          "n_wallets": 3126,
+          "se_wallet": 0.09082820182241359,
+          "win_share": null,
+          "beat_share": null,
+          "mean_signal": null,
+          "mean_baseline": null
+        },
+        "previous": null
+      },
+      {
+        "pattern": "confluence",
+        "kind": "signal",
+        "measure": "veto",
+        "veto": "bundle_share_high",
+        "wallet_group": "all",
+        "age_band": "all",
+        "mcap_band": "all",
+        "chain": "solana",
+        "horizon": "24h",
+        "entry": "e60",
+        "status": "untested",
+        "trial_id": null,
+        "discovery": {
+          "n": 26902,
+          "p": 0.635618262667881,
+          "q": null,
+          "ci": {
+            "token": {
+              "lower": -0.5261828312634322,
+              "upper": 0.3679780865364475
+            },
+            "method": "normal_cr1",
+            "wallet": {
+              "lower": -0.5261828312634322,
+              "upper": 0.3679780865364475
+            },
+            "confidence": 0.95
+          },
+          "arms": {
+            "flagged": {
+              "n": 449,
+              "n_tokens": 277,
+              "mean_lift": -0.10590682920708398,
+              "n_wallets": 277,
+              "beat_share": 0.24276169265033407,
+              "mean_signal": -0.4716503391527718,
+              "mean_baseline": -0.36574350994568783
+            },
+            "reference": {
+              "n": 26453,
+              "n_tokens": 12963,
+              "mean_lift": -0.18500920157057635,
+              "n_wallets": 12963,
+              "beat_share": 0.35047064605148753,
+              "mean_signal": -0.4992112219119108,
+              "mean_baseline": -0.31420202034133443
+            }
+          },
+          "lead": null,
+          "tails": {
+            "x2": 4080,
+            "x5": 886,
+            "x20": 84,
+            "settled": 26902
+          },
+          "tested": false,
+          "drawdown": null,
+          "n_tokens": 13047,
+          "se_token": 0.22810646627489747,
+          "selected": false,
+          "mean_diff": -0.07910237236349237,
+          "n_wallets": 13047,
+          "se_wallet": 0.22810646627489747,
+          "win_share": null,
+          "beat_share": null,
+          "mean_signal": null,
+          "mean_baseline": null
+        },
+        "confirmation": {
+          "n": 2596,
+          "p": 0.853180494539843,
+          "ci": {
+            "token": {
+              "lower": -0.7001897900252931,
+              "upper": 0.2114973382101172
+            },
+            "method": "normal_cr1",
+            "wallet": {
+              "lower": -0.7001897900252931,
+              "upper": 0.2114973382101172
+            },
+            "confidence": 0.95
+          },
+          "arms": {
+            "flagged": {
+              "n": 64,
+              "n_tokens": 38,
+              "mean_lift": 0.07393382601321719,
+              "n_wallets": 38,
+              "beat_share": 0.328125,
+              "mean_signal": -0.36374719080049545,
+              "mean_baseline": -0.43768101681371263
+            },
+            "reference": {
+              "n": 2532,
+              "n_tokens": 1275,
+              "mean_lift": -0.17041239989437076,
+              "n_wallets": 1275,
+              "beat_share": 0.33372827804107424,
+              "mean_signal": -0.5723680666789278,
+              "mean_baseline": -0.4019556667845571
+            }
+          },
+          "lead": null,
+          "tails": {
+            "x2": 393,
+            "x5": 98,
+            "x20": 3,
+            "settled": 2596
+          },
+          "drawdown": null,
+          "n_tokens": 1288,
+          "se_token": 0.23257752047784336,
+          "mean_diff": -0.24434622590758795,
+          "meets_bar": null,
+          "n_wallets": 1288,
+          "se_wallet": 0.23257752047784336,
+          "win_share": null,
+          "beat_share": null,
+          "mean_signal": null,
+          "mean_baseline": null
+        },
+        "previous": null
+      }
+    ],
+    "count": 3,
+    "suppressed": [],
+    "suppressed_count": 0
+  },
+  "trail": {
+    "run": {
+      "id": 29,
+      "engine": 4,
+      "computed_at": "2026-12-11T17:42:20.439Z",
+      "round": 2971,
+      "discovery": {
+        "from": "2026-12-03T00:00:00.000Z",
+        "to": "2026-12-10T00:00:00.000Z"
+      },
+      "confirmation": {
+        "from": "2026-12-10T00:00:00.000Z",
+        "to": "2026-12-11T17:42:20.439Z"
+      },
+      "rows_read": 230539,
+      "cells": 48771,
+      "trials": 36096,
+      "slice_trials": 0,
+      "raw_significant": 1456,
+      "expected_false_positives": 1804.8000000000002,
+      "selected": 409,
+      "previous_round_selected": 337,
+      "confirmed": 187,
+      "measures_tested": false,
+      "by_measure": {
+        "lift": {
+          "trials": 35836,
+          "selected": 398
+        },
+        "veto": {
+          "trials": 0,
+          "selected": 0
+        },
+        "trail": {
+          "trials": 0,
+          "selected": 0
+        },
+        "hit_5x": {
+          "trials": 0,
+          "selected": 0
+        },
+        "hit_20x": {
+          "trials": 0,
+          "selected": 0
+        },
+        "avoided_loss": {
+          "trials": 260,
+          "selected": 11
+        }
+      }
+    },
+    "method": {
+      "record": "Measured record, not a forecast.",
+      "engine": 4,
+      "measure": "Conservative net return from the ledger (no print is a total loss) minus its matched baseline; risk and exit patterns as avoided loss (baseline minus signal), each token counted once per pattern, chain and window, at its first row.",
+      "exitable": "Risk and exit cells score a token only where a holder could have avoided the loss: it was priced when the signal fired (a print in the 5 minutes up to it, or its own priced sell probe in the 24 hours up to it), and it and its matched baseline have a price at the entry mark, the moment a holder sells. Every other settled, paired row is counted in its window's excluded block by reason (unpriced_at_emission, unexitable, baseline_unexitable), never scored, so n plus excluded is what the previous engine scored. Their tails, drawdown and lead read the rows scored at e60. The unknown market-cap band is a cell of its own; the headline and the pattern status read the all band.",
+      "floors": {
+        "cell_rows": 100,
+        "settled_rows": 100,
+        "test_rows": 100,
+        "test_tokens": 10,
+        "test_wallets": 2,
+        "proven_firings": 100,
+        "proven_days": 7,
+        "text": "A cell needs 100 rows over both weeks (rows_under_floor), and each of its horizons and entries 100 settled, paired rows, counting risk and exit tokens with their excluded ones (settled_under_floor). Below either it is not scored: a read lists it in suppressed with discovery_n and confirmation_n, and suppressed_count gives the total the filter matched. A cell is tested with 100 scored discovery rows on 10 tokens and 2 wallet clusters, else untested."
+      },
+      "rounds": "Each round selects on its discovery week and is confirmed on the following week; only a confirmed test report makes a cell proven. A round is registered once per engine (cube:e4:r<round> for this one), and a round confirms the selection its own engine registered for the round before.",
+      "selection": "Benjamini-Hochberg at q=0.05 over every tested cell (each a counted trial in research_experiments); one-sided tests on cluster-robust errors by token and by wallet, the larger one, Student t on clusters minus one.",
+      "confirmation": "Cluster bootstrap by token and by wallet at 1 - 0.05/k (k cells selected), lower bound above zero on both, at least 100 firings over 7 days.",
+      "entries": "e60 is the attainable price 60 s after the signal; e30 and e120 are copy-delay variants on wallet group cells.",
+      "measures": "lift and avoided_loss as above. Engine 4 adds, on buy patterns at e60 (veto cells name their risk pattern in veto), each a counted trial from round 2972 and shown untested before it: hit_5x and hit_20x, the share of settled rows whose 24 h peak reached 5x (20x) the entry minus the share of their matched baselines, horizon 24h, so a pattern whose value is in rare runners can pass with no mean lift; trail, the trailed exit (armed at the first held print at 5x, out at the first held print at or below half the held peak since, else the 24 h mark; the ledger's cons_trail, net of cost like every return here) minus its baseline's, horizon 24h; veto, on each pattern's headline at every horizon, its lift on tokens with no row of the risk pattern in the 60 minutes before the signal minus its lift on tokens with one, as round 5's exclude_flags reads a flag (from the ledger's earlier risk rows, never asset_flags). farm_ring_detected has a third arm, farm_ring_detected:older: a ring raised only before the hour, against no ring ever, so the two cells say whether a standing serial_farm flag still costs a buy. A veto cell's arms block has both arms; each needs the test floors.",
+      "runners": "hit_5x and hit_20x cells carry runners, shown and never tested: settled pairs, how many rows and how many of their matched baselines reached 2, 5, 10, 20, 50, 100x the entry within 24 h, and the median seconds from emission to the peak over every pair and over those that reached 5x.",
+      "proven": "A pattern is proven by a confirmed headline cell of lift, avoided_loss, hit_5x, hit_20x or trail; the catalog names the measure in proven_by. A confirmed veto cell earns its risk pattern the veto role, an avoided_loss cell the exit role, only where catalog.yaml cites it; every other risk pattern is context and still fires.",
+      "lead_time": "Risk and exit cells, every horizon: seconds from emission to the worst print after it and to the first print at or below half the emission price, each print confirmed by the next. Median and p25 over measured rows; at_or_before_emission_share is the share where nothing after emission traded below the emission price, so the drop, if any, came first and earns no lead."
+    },
+    "cells": [
+      {
+        "pattern": "confluence",
+        "kind": "signal",
+        "measure": "trail",
+        "veto": null,
+        "wallet_group": "all",
+        "age_band": "all",
+        "mcap_band": "all",
+        "chain": "solana",
+        "horizon": "24h",
+        "entry": "e60",
+        "status": "untested",
+        "trial_id": null,
+        "discovery": {
+          "n": 2178,
+          "p": 0.8611993484170396,
+          "q": null,
+          "ci": {
+            "token": {
+              "lower": -0.34388497311423727,
+              "upper": 0.09864265328919146
+            },
+            "method": "normal_cr1",
+            "wallet": {
+              "lower": -0.34388497311423727,
+              "upper": 0.09864265328919146
+            },
+            "confidence": 0.95
+          },
+          "lead": null,
+          "tails": {
+            "x2": 356,
+            "x5": 89,
+            "x20": 13,
+            "settled": 2178
+          },
+          "tested": false,
+          "drawdown": null,
+          "n_tokens": 1288,
+          "se_token": 0.11289177493496319,
+          "selected": false,
+          "mean_diff": -0.12262115991252291,
+          "n_wallets": 1288,
+          "se_wallet": 0.11289177493496319,
+          "win_share": 0.09550045913682277,
+          "beat_share": 0.359504132231405,
+          "mean_signal": -0.3785251808351686,
+          "mean_baseline": -0.2559040209226457
+        },
+        "confirmation": {
+          "n": 2596,
+          "p": 0.9999996381885654,
+          "ci": {
+            "token": {
+              "lower": -0.26932894639147625,
+              "upper": -0.11719431199102165
+            },
+            "method": "normal_cr1",
+            "wallet": {
+              "lower": -0.26932894639147625,
+              "upper": -0.11719431199102165
+            },
+            "confidence": 0.95
+          },
+          "lead": null,
+          "tails": {
+            "x2": 393,
+            "x5": 98,
+            "x20": 3,
+            "settled": 2596
+          },
+          "drawdown": null,
+          "n_tokens": 1288,
+          "se_token": 0.038810568836422726,
+          "mean_diff": -0.19326162919124895,
+          "meets_bar": null,
+          "n_wallets": 1288,
+          "se_wallet": 0.038810568836422726,
+          "win_share": 0.08975346687211094,
+          "beat_share": 0.3312788906009245,
+          "mean_signal": -0.5123561487145878,
+          "mean_baseline": -0.3190945195233389
+        },
+        "previous": null
+      },
+      {
+        "pattern": "confluence",
+        "kind": "signal",
+        "measure": "trail",
+        "veto": null,
+        "wallet_group": "all",
+        "age_band": "all",
+        "mcap_band": "100k_1m",
+        "chain": "solana",
+        "horizon": "24h",
+        "entry": "e60",
+        "status": "untested",
+        "trial_id": null,
+        "discovery": {
+          "n": 201,
+          "p": 0.29137874314110257,
+          "q": null,
+          "ci": {
+            "token": {
+              "lower": -1.1254048788909048,
+              "upper": 2.0095205423615035
+            },
+            "method": "normal_cr1",
+            "wallet": {
+              "lower": -1.1254048788909048,
+              "upper": 2.0095205423615035
+            },
+            "confidence": 0.95
+          },
+          "lead": null,
+          "tails": {
+            "x2": 53,
+            "x5": 23,
+            "x20": 5,
+            "settled": 201
+          },
+          "tested": false,
+          "drawdown": null,
+          "n_tokens": 54,
+          "se_token": 0.7997405675443259,
+          "selected": false,
+          "mean_diff": 0.4420578317352992,
+          "n_wallets": 54,
+          "se_wallet": 0.7997405675443259,
+          "win_share": 0.2885572139303483,
+          "beat_share": 0.527363184079602,
+          "mean_signal": 0.5468783231257502,
+          "mean_baseline": 0.10482049139045105
+        },
+        "confirmation": {
+          "n": 275,
+          "p": 0.3872300709557913,
+          "ci": {
+            "token": {
+              "lower": -0.2902006751119698,
+              "upper": 0.3902174709073384
+            },
+            "method": "normal_cr1",
+            "wallet": {
+              "lower": -0.2902006751119698,
+              "upper": 0.3902174709073384
+            },
+            "confidence": 0.95
+          },
+          "lead": null,
+          "tails": {
+            "x2": 79,
+            "x5": 16,
+            "x20": 0,
+            "settled": 275
+          },
+          "drawdown": null,
+          "n_tokens": 51,
+          "se_token": 0.17357924707744643,
+          "mean_diff": 0.05000839789768427,
+          "meets_bar": null,
+          "n_wallets": 51,
+          "se_wallet": 0.17357924707744643,
+          "win_share": 0.2290909090909091,
+          "beat_share": 0.5272727272727272,
+          "mean_signal": -0.1797433284737847,
+          "mean_baseline": -0.22975172637146898
+        },
+        "previous": null
+      },
+      {
+        "pattern": "confluence",
+        "kind": "signal",
+        "measure": "trail",
+        "veto": null,
+        "wallet_group": "all",
+        "age_band": "all",
+        "mcap_band": "1m_10m",
+        "chain": "solana",
+        "horizon": "24h",
+        "entry": "e60",
+        "status": "untested",
+        "trial_id": null,
+        "discovery": {
+          "n": 34,
+          "p": 0.8751920933650392,
+          "q": null,
+          "ci": {
+            "token": {
+              "lower": -0.3286358187193072,
+              "upper": 0.07776410648696991
+            },
+            "method": "normal_cr1",
+            "wallet": {
+              "lower": -0.3286358187193072,
+              "upper": 0.07776410648696991
+            },
+            "confidence": 0.95
+          },
+          "lead": null,
+          "tails": {
+            "x2": 7,
+            "x5": 0,
+            "x20": 0,
+            "settled": 34
+          },
+          "tested": false,
+          "drawdown": null,
+          "n_tokens": 13,
+          "se_token": 0.1036753552831237,
+          "selected": false,
+          "mean_diff": -0.12543585611616864,
+          "n_wallets": 13,
+          "se_wallet": 0.1036753552831237,
+          "win_share": 0.35294117647058826,
+          "beat_share": 0.5294117647058824,
+          "mean_signal": -0.13848712870522456,
+          "mean_baseline": -0.013051272589055932
+        },
+        "confirmation": {
+          "n": 99,
+          "p": 0.15487250352769222,
+          "ci": {
+            "token": {
+              "lower": -0.11159934515734332,
+              "upper": 0.38352341116658784
+            },
+            "method": "normal_cr1",
+            "wallet": {
+              "lower": -0.11159934515734332,
+              "upper": 0.38352341116658784
+            },
+            "confidence": 0.95
+          },
+          "lead": null,
+          "tails": {
+            "x2": 6,
+            "x5": 0,
+            "x20": 0,
+            "settled": 99
+          },
+          "drawdown": null,
+          "n_tokens": 10,
+          "se_token": 0.1263091464512164,
+          "mean_diff": 0.13596203300462226,
+          "meets_bar": null,
+          "n_wallets": 10,
+          "se_wallet": 0.1263091464512164,
+          "win_share": 0.13131313131313133,
+          "beat_share": 0.5858585858585859,
+          "mean_signal": -0.2307006614753092,
+          "mean_baseline": -0.3666626944799315
+        },
+        "previous": null
+      }
+    ],
+    "count": 3,
+    "suppressed": [],
+    "suppressed_count": 0
+  },
+  "ring": {
+    "version": 1,
+    "patterns": [
+      {
+        "pattern": "farm_ring_detected",
+        "kind": "risk",
+        "definition": "Abstain risk trigger: among a token's tracked buyers in the last 30 minutes (at least 8), serial buyers make up at least 40 percent, or at least 4 buyers share one funder and are at least 35 percent of buyers. Candidates are ranked within each chain, so Solana volume cannot crowd Hood out. Size buckets at 20 and 100 ring wallets. Emits only on eligible tokens: a non-risk signal in the last 24 hours or an open book position, plus at least $5,000 of pool liquidity or a priced $500 exit probe. One row per token per state per 24 hours; it re-emits only when severity rises or the size bucket grows, and each chain has its own per-scan limit.",
+        "inputs": [
+          "inbound swaps on tracked wallets (events)",
+          "serial, farm and rug groups, and wallets with new_ticker signals on 3 or more tokens in 24 hours",
+          "funding links (wallet_links kind funded)"
+        ],
+        "delay": "Up to one minute after the buys are ingested.",
+        "coverage": "Solana and Hood Chain tokens with at least 8 tracked buyers in the window.",
+        "record": "Abstain risk event with severity (medium, high, critical) and a gate block naming the state change, on GET /v1/signals/risk and GET /v1/signals?event_kind=risk. Measured record, not a forecast.",
+        "status": "unproven",
+        "status_reasons": ["no headline cell has passed a confirmation week"],
+        "proven_by": [],
+        "role": "context",
+        "role_cells": []
+      }
+    ]
+  },
+  "catalog": {
+    "version": 1,
+    "patterns": [
+      {
+        "pattern": "confluence",
+        "kind": "signal",
+        "definition": "Several tracked wallets bought the same token within a short window: an inbound non-quote swap by a wallet at the rule's watch levels (default realtime) when at least `wallets` (default 3) distinct wallets at those levels bought that token inside `window_minutes` (default 60). Quote assets (SOL, USDC, USDG and kin) are never the bought token. On Hood with HOOD_PAYER_BURST=on, one burst payer's buys across many wallets count as one buyer.",
+        "inputs": [
+          "swap events on tracked wallets (watcher-solana, watcher-hood)",
+          "watch levels and rule scope (global, group or wallet)",
+          "rule params: wallets, window_minutes, watch_levels"
+        ],
+        "delay": "None beyond ingest. Evaluated by the notifier's scan pass as each event arrives; one signal per rule per token per cooldown bucket.",
+        "coverage": "Solana and Hood Chain, tracked wallets at the rule's watch levels. Scope follows the rule (global, group or single wallet). Backfilled (imported history) rows are skipped.",
+        "record": "Its scorecard rows show count, conservative mean net return versus the matched baseline, tail counts, delay p50/p95 and coverage; each signal's own record is served at /v1/public/signal-records with source pattern. Both carry the fixed line 'Measured record, not a forecast.'",
+        "status": "unproven",
+        "status_reasons": ["no headline cell has passed a confirmation week"],
+        "proven_by": [],
+        "role": null,
+        "role_cells": []
+      },
+      {
+        "pattern": "deployer",
+        "kind": "signal",
+        "definition": "A tracked wallet deployed a new token: fires on a deploy event by a wallet the rule covers. No size or price gate.",
+        "inputs": ["deploy events on tracked wallets (watcher-solana, watcher-hood)", "watch levels and rule scope"],
+        "delay": "None beyond ingest. Evaluated by the notifier's scan pass as each event arrives; one signal per rule per cooldown bucket.",
+        "coverage": "Solana and Hood Chain, tracked wallets at the rule's watch levels. Scope follows the rule.",
+        "record": "Its scorecard rows show count, conservative mean net return versus the matched baseline, tail counts, delay p50/p95 and coverage; each signal's own record is served at /v1/public/signal-records with source pattern. Both carry the fixed line 'Measured record, not a forecast.'",
+        "status": "unproven",
+        "status_reasons": ["no headline cell has passed a confirmation week"],
+        "proven_by": [],
+        "role": null,
+        "role_cells": []
+      },
+      {
+        "pattern": "large_move",
+        "kind": "signal",
+        "definition": "A tracked wallet moved real size: a transfer or swap with usd_value at or above the rule's min_usd (a rule without min_usd sets no floor and fires on nothing, since the default gate is unbounded). Direction-agnostic. On Hood, transfers of quote assets (USDG and the other quotes) are excluded: moving dollars is not a position; on Solana they are kept so a large SOL transfer stays visible whichever form it took. Receipts of a token distribution (one transaction dropping the same token on 5 or more tracked wallets) are handled by the large-move burst logic rather than as ordinary moves.",
+        "inputs": [
+          "transfer and swap events on tracked wallets, with prices at event time",
+          "watch levels and rule scope",
+          "rule params: min_usd",
+          "distribution recipient counts for burst folding (transferRecipients)"
+        ],
+        "delay": "None beyond ingest. Evaluated by the notifier's scan pass as each event arrives; one signal per rule per cooldown bucket.",
+        "coverage": "Solana and Hood Chain, tracked wallets at the rule's watch levels, transfers and swaps that carry a usd_value meeting the rule's floor.",
+        "record": "Its scorecard rows show count, conservative mean net return versus the matched baseline, tail counts, delay p50/p95 and coverage; each signal's own record is served at /v1/public/signal-records with source pattern. Both carry the fixed line 'Measured record, not a forecast.'",
+        "status": "unproven",
+        "status_reasons": ["no headline cell has passed a confirmation week"],
+        "proven_by": [],
+        "role": null,
+        "role_cells": []
+      },
+      {
+        "pattern": "dormancy",
+        "kind": "signal",
+        "definition": "A tracked wallet woke up: the wallet's first recorded event after at least `days` (default 14) with no events at all. The gap is measured against the wallet's previous recorded event, whatever kind it was.",
+        "inputs": [
+          "events on tracked wallets (watcher-solana, watcher-hood)",
+          "the wallet's prior event history (lastEventTimeBefore)",
+          "rule params: days"
+        ],
+        "delay": "None beyond ingest. Evaluated by the notifier's scan pass as each event arrives; one signal per rule per wallet per cooldown bucket.",
+        "coverage": "Solana and Hood Chain, tracked wallets at the rule's watch levels with at least one prior recorded event. A wallet whose recorded history starts at the firing event has no baseline and never fires.",
+        "record": "Its scorecard rows show count, conservative mean net return versus the matched baseline, tail counts, delay p50/p95 and coverage; each signal's own record is served at /v1/public/signal-records with source pattern. Both carry the fixed line 'Measured record, not a forecast.'",
+        "status": "unproven",
+        "status_reasons": ["no headline cell has passed a confirmation week"],
+        "proven_by": [],
+        "role": null,
+        "role_cells": []
+      },
+      {
+        "pattern": "intra_book",
+        "kind": "signal",
+        "definition": "Two watched wallets transacted with each other: a transfer between two distinct tracked wallets. A relationship signal filed against whatever asset moved. Base and native assets (SOL, ETH, CNDL, stables used as money) are excluded unless the rule sets include_base_assets, because watched wallets moving money between themselves is plumbing (92 percent of the pattern on 2026-08-28), and the relationship is already in the funding graph while the size is in large_move.",
+        "inputs": [
+          "transfer events on tracked wallets with a canonical counterparty address",
+          "the watched-wallet book (watchedWalletByAddress)",
+          "the base/native asset registry (prices/base.ts)",
+          "rule params: include_base_assets"
+        ],
+        "delay": "None beyond ingest. Evaluated by the notifier's scan pass as each event arrives; one signal per transfer (both mirrored sides share one dedupe key).",
+        "coverage": "Solana and Hood Chain, transfers where BOTH sides are tracked wallets, of assets that are not base or native assets unless include_base_assets is set.",
+        "record": "Its scorecard rows show count, conservative mean net return versus the matched baseline, tail counts, delay p50/p95 and coverage; each signal's own record is served at /v1/public/signal-records with source pattern. Both carry the fixed line 'Measured record, not a forecast.'",
+        "status": "unproven",
+        "status_reasons": ["no headline cell has passed a confirmation week"],
+        "proven_by": [],
+        "role": null,
+        "role_cells": []
+      },
+      {
+        "pattern": "new_ticker",
+        "kind": "signal",
+        "definition": "First buy of a new token: an inbound non-quote swap where the wallet has never traded this asset before and has recorded swap history older than this event. A min_usd floor only drops buys whose price is known; an unpriced token is kept, because too-new-to-price is the interesting case. On Hood, buys on a token-day a non-default payer bought across many wallets are skipped (payer burst). Rules may cap first-buys per wallet per hour (max_per_wallet_hour); over-cap candidates are still written but flagged burst, and curated readers drop them.",
+        "inputs": [
+          "swap events on tracked wallets (watcher-solana, watcher-hood)",
+          "the wallet's full trade history, including imported history (hasTradedAssetBefore, hasSwapHistoryBefore)",
+          "Hood payer-burst token-days (payerBurstDay)",
+          "per-wallet hourly first-buy counts for the burst flag",
+          "rule params: min_usd, max_per_wallet_hour"
+        ],
+        "delay": "None beyond ingest. Evaluated by the notifier's scan pass as each event arrives. One signal per wallet per token for the wallet's lifetime: no cooldown bucket, because 'first buy' is a once-ever claim.",
+        "coverage": "Solana and Hood Chain, tracked wallets at the rule's watch levels with prior recorded swap history. Backfilled rows are skipped, and a wallet still inside its import window has no baseline yet.",
+        "record": "Its scorecard rows show count, conservative mean net return versus the matched baseline, tail counts, delay p50/p95 and coverage; each signal's own record is served at /v1/public/signal-records with source pattern. Both carry the fixed line 'Measured record, not a forecast.'",
+        "status": "unproven",
+        "status_reasons": ["no headline cell has passed a confirmation week"],
+        "proven_by": [],
+        "role": null,
+        "role_cells": []
+      },
+      {
+        "pattern": "distribution",
+        "kind": "signal",
+        "definition": "A tracked wallet started selling: an outbound swap of a non-quote token (the token sold, not the SOL or USDC received). A transfer out is not a sale and never fires. Unlike new_ticker, a min_usd floor drops unpriced sales too: with a floor set, a sale that cannot be valued cannot be said to meet it; with no floor, every sell fires.",
+        "inputs": [
+          "swap events on tracked wallets, with prices at event time",
+          "the quote-asset registry per chain (analysis/quoteAssets)",
+          "rule params: min_usd"
+        ],
+        "delay": "None beyond ingest. Evaluated by the notifier's scan pass as each event arrives; one signal per rule per wallet per token per cooldown bucket, so a holder selling again tomorrow is news again.",
+        "coverage": "Solana and Hood Chain, tracked wallets at the rule's watch levels, outbound swaps of non-quote tokens.",
+        "record": "Its scorecard rows show count, conservative mean net return versus the matched baseline, tail counts, delay p50/p95 and coverage; each signal's own record is served at /v1/public/signal-records with source pattern. Both carry the fixed line 'Measured record, not a forecast.'",
+        "status": "unproven",
+        "status_reasons": ["no headline cell has passed a confirmation week"],
+        "proven_by": [],
+        "role": null,
+        "role_cells": []
+      },
+      {
+        "pattern": "kol_mention",
+        "kind": "signal",
+        "definition": "A tracked wallet bought what a KOL just posted about: an inbound non-quote swap where one of the book's X accounts with at least min_followers (default 3000) followers posted about the same token within window_minutes (default 60) before the buy, and the book read the post within five minutes after the buy. The forward case (post first, buy after) is evaluated on the buy; the reverse case (buy first, post after) is raised by x-stream when the post arrives. Gated by the KOL_MENTION mode flag, which is off by default.",
+        "inputs": [
+          "swap events on tracked wallets",
+          "X posts about tokens (x_mentions, written by x-stream)",
+          "rule params: window_minutes, min_followers, watch_levels",
+          "the KOL_MENTION mode flag"
+        ],
+        "delay": "Forward case: none beyond ingest, evaluated on the buy. Reverse case: raised when x-stream lands the post. One signal per rule per wallet per token per cooldown bucket.",
+        "coverage": "Solana only: kol_mention is not yet enabled for Hood Chain. Tracked wallets at the rule's watch levels; only tokens the X monitor covers appear.",
+        "record": "Its scorecard rows show count, conservative mean net return versus the matched baseline, tail counts, delay p50/p95 and coverage; each signal's own record is served at /v1/public/signal-records with source pattern. Both carry the fixed line 'Measured record, not a forecast.'",
+        "status": "silent",
+        "status_reasons": ["no rows in the last 24h"],
+        "proven_by": [],
+        "role": null,
+        "role_cells": []
+      },
+      {
+        "pattern": "discovery_promote",
+        "kind": "triage_sweep",
+        "definition": "Discovery queue triage, promote side: the notifier's periodic sweep promotes a candidate wallet up the watch levels when its accumulated evidence (watched linkers, funding by a watched wallet, total moved, measured PnL, inheritance from a linker's level, a sized transfer with a proven-follow group) crosses the rule's clauses. Any qualifying clause promotes on its own. Judged on the whole candidate, not one event: the per-event rule engine skips this pattern.",
+        "inputs": [
+          "the discovery queue and each candidate's accumulated evidence (links, transfers, analysis PnL)",
+          "proven-follow group membership at sweep time",
+          "rule params: min_watched_linkers, funded_by_watched, min_total_usd, min_analysis_pnl_usd, inherit_from_level, realtime_from_groups, min_link_usd, max_linkers"
+        ],
+        "delay": "Periodic: runs in the notifier's housekeeping block beside the other sweeps, not on ingest.",
+        "coverage": "Discovery-queue candidates on Solana and Hood Chain. Service wallets above the linker cap are parked as routers rather than promoted.",
+        "record": "A sweep action, not a delivered signal; its measurable output is watch-level promotions recorded by the sweep, and any signal record arrives through the patterns the promoted wallet then fires.",
+        "status": "silent",
+        "status_reasons": ["no rows in the last 24h"],
+        "proven_by": [],
+        "role": null,
+        "role_cells": []
+      },
+      {
+        "pattern": "discovery_dismiss",
+        "kind": "triage_sweep",
+        "definition": "Discovery queue triage, dismiss side: the same periodic sweep dismisses a candidate whose accumulated evidence says not-a-trader (age beyond max_age_days with no qualifying clause, too many active watched linkers, and the other evidence clauses carried by the rule).",
+        "inputs": [
+          "the discovery queue and each candidate's accumulated evidence",
+          "rule params: max_watched_linkers, max_age_days and the dismiss clauses"
+        ],
+        "delay": "Periodic: runs in the notifier's housekeeping block, not on ingest.",
+        "coverage": "Discovery-queue candidates on Solana and Hood Chain.",
+        "record": "A sweep action, not a delivered signal; its measurable output is dismissals recorded by the sweep.",
+        "status": "silent",
+        "status_reasons": ["no rows in the last 24h"],
+        "proven_by": [],
+        "role": null,
+        "role_cells": []
+      },
+      {
+        "pattern": "winner_promote",
+        "kind": "triage_sweep",
+        "definition": "Winner promotion: the notifier's periodic sweep raises a tracked-level wallet with measured realized PnL above the rule's thresholds to new_ticker, so its buys start generating signals. Escalation stops there: realtime stays a human call. Plumbing-group wallets (bots, routers) and quarantined wallets are never raised, and each pass is capped so webhook growth stays legible.",
+        "inputs": [
+          "measured realized PnL per tracked wallet (repos/walletPnl)",
+          "plumbing and quarantine exclusions",
+          "rule params: the PnL and round-trip thresholds carried by the rules row"
+        ],
+        "delay": "Periodic: runs in the notifier's housekeeping block, not on ingest.",
+        "coverage": "Tracked-level wallets on Solana and Hood Chain with measured round-trip PnL; already-elevated wallets are untouched.",
+        "record": "A sweep action, not a delivered signal; its measurable output is recorded promotions, and any signal record arrives through the new_ticker signals the promoted wallet then fires.",
+        "status": "silent",
+        "status_reasons": ["no rows in the last 24h"],
+        "proven_by": [],
+        "role": null,
+        "role_cells": []
+      },
+      {
+        "pattern": "dev_dumped",
+        "kind": "risk",
+        "definition": "Abstain risk trigger: the deployer's sells of its own token in the last 30 minutes are larger than at least 95 percent of deployer sells at the same token age (0-5m, 5m-1h, 1h-6h, 6h+) across every launch hacc recorded over the last 7 days, by token amount or USD. Severity rises at the 99th percentile on both measures, a sell later in the token's life than 95 percent of deployer sells, or the 99.9th percentile. A base rate with fewer than 200 measured sells means no row. Emits only on eligible tokens: a non-risk signal in the last 24 hours or an open book position, plus at least $5,000 of pool liquidity or a priced $500 exit probe. One row per token per state per 24 hours; it re-emits only when severity rises or the size bucket grows, and each chain has its own per-scan limit.",
+        "inputs": [
+          "deployer sell fills (developer_trades), priced at the minute's SOL price (sol_usd_minutes)",
+          "launch time and deployer (token_launches)",
+          "7-day deployer-sell base rates by token age, recomputed hourly"
+        ],
+        "delay": "Up to one minute after the fill is recorded: the risk scan runs every minute over a 30-minute lookback.",
+        "coverage": "Solana tokens whose deployer legs the launch firehose or the deployer account walk recorded.",
+        "record": "Abstain risk event with severity (medium, high, critical) and a gate block naming the state change, on GET /v1/signals/risk and GET /v1/signals?event_kind=risk. Measured record, not a forecast.",
+        "status": "unproven",
+        "status_reasons": ["no headline cell has passed a confirmation week"],
+        "proven_by": [],
+        "role": "context",
+        "role_cells": []
+      },
+      {
+        "pattern": "dev_transferred_supply",
+        "kind": "risk",
+        "definition": "Abstain risk trigger: the deployer wallet sent tokens out by transfer (not a swap) in the last 30 minutes, at least 15 percent of its creation buy or at least $1,000. Severity rises at 25 percent or $3,000 and at 50 percent or $10,000. Emits only on eligible tokens: a non-risk signal in the last 24 hours or an open book position, plus at least $5,000 of pool liquidity or a priced $500 exit probe. One row per token per state per 24 hours; it re-emits only when severity rises or the size bucket grows, and each chain has its own per-scan limit. A recipient the token's rows have not named opens no row: it joins the latest one, listed under joined with the time it joined.",
+        "inputs": [
+          "outbound transfer events from the deployer wallet (events)",
+          "creation initial_buy (token_launches)"
+        ],
+        "delay": "Up to one minute after the transfer is ingested.",
+        "coverage": "Solana and Hood Chain tokens whose deployer is a tracked wallet.",
+        "record": "Abstain risk event with severity (medium, high, critical) and a gate block naming the state change, on GET /v1/signals/risk and GET /v1/signals?event_kind=risk. Measured record, not a forecast.",
+        "status": "noisy",
+        "status_reasons": ["solana: 2.00 rows per mint"],
+        "proven_by": [],
+        "role": "context",
+        "role_cells": []
+      },
+      {
+        "pattern": "sell_route_refused",
+        "kind": "risk",
+        "definition": "Abstain risk trigger: the exit prober bought a clip and could not sell it back: Jupiter answered no route on the sell leg. Solana only: on Hood no refusal class held on the ledger once each token fired once per state (12-02 to 12-04, 32 tokens), so Hood is off. Buy-side no-routes and rail coverage gaps (unindexed, graduating, no candidates, stand-in price) never count. Severity scales with the smallest refused clip ($100 critical, $500 high, $2,500 medium). Emits only on eligible tokens: a non-risk signal in the last 24 hours or an open book position, plus at least $5,000 of pool liquidity or a priced $500 exit probe. One row per token per state per 24 hours; it re-emits only when severity rises or the size bucket grows, and each chain has its own per-scan limit.",
+        "inputs": [
+          "multi-size two-sided exit probes at $100, $500 and $2,500 (token_sell_probes)",
+          "probe horizons +0m, +15m, +1h"
+        ],
+        "delay": "As soon as the probe lands, and again on the next minute's risk scan.",
+        "coverage": "Solana (Jupiter) tokens the exit prober reached. Off on Hood Chain.",
+        "record": "Abstain risk event with severity (medium, high, critical) and a gate block naming the state change, on GET /v1/signals/risk and GET /v1/signals?event_kind=risk. Measured record, not a forecast.",
+        "status": "unproven",
+        "status_reasons": ["no headline cell has passed a confirmation week"],
+        "proven_by": [],
+        "role": "context",
+        "role_cells": []
+      },
+      {
+        "pattern": "farm_ring_detected",
+        "kind": "risk",
+        "definition": "Abstain risk trigger: among a token's tracked buyers in the last 30 minutes (at least 8), serial buyers make up at least 40 percent, or at least 4 buyers share one funder and are at least 35 percent of buyers. Candidates are ranked within each chain, so Solana volume cannot crowd Hood out. Size buckets at 20 and 100 ring wallets. Emits only on eligible tokens: a non-risk signal in the last 24 hours or an open book position, plus at least $5,000 of pool liquidity or a priced $500 exit probe. One row per token per state per 24 hours; it re-emits only when severity rises or the size bucket grows, and each chain has its own per-scan limit.",
+        "inputs": [
+          "inbound swaps on tracked wallets (events)",
+          "serial, farm and rug groups, and wallets with new_ticker signals on 3 or more tokens in 24 hours",
+          "funding links (wallet_links kind funded)"
+        ],
+        "delay": "Up to one minute after the buys are ingested.",
+        "coverage": "Solana and Hood Chain tokens with at least 8 tracked buyers in the window.",
+        "record": "Abstain risk event with severity (medium, high, critical) and a gate block naming the state change, on GET /v1/signals/risk and GET /v1/signals?event_kind=risk. Measured record, not a forecast.",
+        "status": "unproven",
+        "status_reasons": ["no headline cell has passed a confirmation week"],
+        "proven_by": [],
+        "role": "context",
+        "role_cells": []
+      },
+      {
+        "pattern": "payer_burst_detected",
+        "kind": "risk",
+        "definition": "Abstain risk trigger: one fee payer paid for buys across at least 5 distinct wallets on the same Hood token-day (state burst). Severity rises at 8 and 15 wallets. Emits only on eligible tokens: a non-risk signal in the last 24 hours or an open book position, plus at least $5,000 of pool liquidity or a priced $500 exit probe. One row per token per state per 24 hours; it re-emits only when severity rises or the size bucket grows, and each chain has its own per-scan limit. A fee payer the token's rows have not named opens no row: it joins the latest one, listed under joined with the time it joined.",
+        "inputs": ["Hood fee-payer burst records (hood_payer_burst_days)"],
+        "delay": "Up to one minute after the token-day enters burst state.",
+        "coverage": "Hood Chain tokens monitored for fee-payer bursts.",
+        "record": "Abstain risk event with severity (medium, high, critical) and a gate block naming the state change, on GET /v1/signals/risk and GET /v1/signals?event_kind=risk. Measured record, not a forecast.",
+        "status": "silent",
+        "status_reasons": ["no rows in the last 24h"],
+        "proven_by": [],
+        "role": "context",
+        "role_cells": []
+      },
+      {
+        "pattern": "pvp_leader_flipped",
+        "kind": "risk",
+        "definition": "Abstain risk trigger: within a narrative cluster of lookalike launches, a rival mint overtook the incumbent liquidity leader past the dominance ratio floor. The row is on the incumbent. Emits only on eligible tokens: a non-risk signal in the last 24 hours or an open book position, plus at least $5,000 of pool liquidity or a priced $500 exit probe. One row per token per state per 24 hours; it re-emits only when severity rises or the size bucket grows, and each chain has its own per-scan limit. A rival mint the token's rows have not named opens no row: it joins the latest one, listed under joined with the time it joined.",
+        "inputs": [
+          "rolling narrative clusters (launches/metaClusters.ts)",
+          "per-mint liquidity and volume inside each cluster"
+        ],
+        "delay": "Up to one minute after the cluster snapshot shows the flip.",
+        "coverage": "Solana and Hood Chain launches grouped by ticker and name similarity.",
+        "record": "Abstain risk event with severity (medium, high, critical) and a gate block naming the state change, on GET /v1/signals/risk and GET /v1/signals?event_kind=risk. Measured record, not a forecast.",
+        "status": "unproven",
+        "status_reasons": ["no headline cell has passed a confirmation week"],
+        "proven_by": [],
+        "role": "context",
+        "role_cells": []
+      },
+      {
+        "pattern": "bundle_share_high",
+        "kind": "risk",
+        "definition": "Abstain risk trigger: hacc's own read of the token's first transactions shows first-slot bundles holding at least 25 percent of supply, or snipers in the first 4 seconds holding at least 30 percent. Severity rises at 35 and 50 percent. Emits only on eligible tokens: a non-risk signal in the last 24 hours or an open book position, plus at least $5,000 of pool liquidity or a priced $500 exit probe. One row per token per state per 24 hours; it re-emits only when severity rises or the size bucket grows, and each chain has its own per-scan limit.",
+        "inputs": [
+          "launch forensics from the mint's first transactions (token_launch_forensics), filled for eligible Solana launches under 6 hours old, one per scan",
+          "bundle, sniper and insider shares of supply"
+        ],
+        "delay": "Up to one minute after the forensics read lands.",
+        "coverage": "Solana tokens with a forensics read; Hood tokens whose CVC launch read produced shares.",
+        "record": "Abstain risk event with severity (medium, high, critical) and a gate block naming the state change, on GET /v1/signals/risk and GET /v1/signals?event_kind=risk. Measured record, not a forecast.",
+        "status": "unproven",
+        "status_reasons": ["no headline cell has passed a confirmation week"],
+        "proven_by": [],
+        "role": "context",
+        "role_cells": []
+      },
+      {
+        "pattern": "lp_draining",
+        "kind": "risk",
+        "definition": "Abstain risk trigger: the exit prober's later quote (+15m or +1h) shows exit depth at a clip size gone: the round-trip cost above the smallest clip's (which is mostly fees) rose by at least 200 bps and at least doubled, or a clip that priced at +0m is refused by the market later. Severity is critical when the route vanished and high when depth fell 75 percent. Emits only on eligible tokens: a non-risk signal in the last 24 hours or an open book position, plus at least $5,000 of pool liquidity or a priced $500 exit probe. One row per token per state per 24 hours; it re-emits only when severity rises or the size bucket grows, and each chain has its own per-scan limit.",
+        "inputs": ["multi-size two-sided exit probes at +0m, +15m and +1h (token_sell_probes)"],
+        "delay": "Up to one minute after the +15m or +1h probe lands.",
+        "coverage": "Solana and Hood Chain tokens the exit prober reached at two horizons.",
+        "record": "Abstain risk event with severity (medium, high, critical) and a gate block naming the state change, on GET /v1/signals/risk and GET /v1/signals?event_kind=risk. Measured record, not a forecast.",
+        "status": "unproven",
+        "status_reasons": ["no headline cell has passed a confirmation week"],
+        "proven_by": [],
+        "role": "context",
+        "role_cells": []
+      },
+      {
+        "pattern": "exit_confluence",
+        "kind": "exit",
+        "definition": "Smart-money exit confluence: at least 2 wallets in a measured cohort (top-pnl, proven-follow, fomo-winner, leading-indicator, or long_profitable in wallet quality) each sold at least 25 percent of their swap-acquired position inside a rolling 15-minute window. Serial, noise, rug and plumbing wallets never count, and inbound transfers never count as acquired. Severity rises at 3 wallets or $5,000 and at 5 wallets or $25,000. Emits only on eligible tokens: a non-risk signal in the last 24 hours or an open book position, plus at least $5,000 of pool liquidity or a priced $500 exit probe. One row per token per state per 24 hours. Wallets that trim later in those 24 hours join the row, listed under joined with the time each joined; a wave that grows inside its 15-minute window is the same row, its peak severity recorded under held. It re-emits only when, after 15 quiet minutes, severity rises above anything the token reached in those 24 hours, or the total passes $100,000 or $1,000,000. Each chain has its own per-scan limit.",
+        "inputs": [
+          "outbound swaps against swap-acquired balances on tracked wallets (events)",
+          "measured cohort groups and wallet_quality",
+          "exclusion groups: serial, farm, noise, rug, plumbing"
+        ],
+        "delay": "Up to one minute after the confirming sell is ingested.",
+        "coverage": "Solana and Hood Chain; wallets are ranked within each chain.",
+        "record": "Measured sell-side event with severity and a gate block naming the state change; facts about wallets, never advice. Measured record, not a forecast.",
+        "status": "unproven",
+        "status_reasons": ["no headline cell has passed a confirmation week"],
+        "proven_by": [],
+        "role": null,
+        "role_cells": []
+      },
+      {
+        "pattern": "hidden_distribution",
+        "kind": "exit",
+        "definition": "Hidden distribution: a tracked wallet (not serial, noise, rug or plumbing) transferred at least 20 percent of its swap-acquired position, or at least $1,000, to another address, and hacc watched that recipient for 60 minutes and saw it sell at least half of the tokens for at least $1,000. A sell counts only with proceeds: SOL or a stable on Solana, a CVC trade on Hood valued at the transfer's price. A sell of unknown value never fires. Emits only on eligible tokens: a non-risk signal in the last 24 hours or an open book position, plus at least $5,000 of pool liquidity or a priced $500 exit probe. One row per token per state per 24 hours. The state is the token, not its wallets: a source fanning out to fresh recipients is one row, and every other source that distributes the token in those 24 hours joins that row, listed under joined with the time each joined. A change inside the 60-minute watch window is the same row, its peak recorded under held. It re-emits only when, after 60 quiet minutes, severity rises above anything the token reached in those 24 hours, or one distribution's sold value passes $10,000 or $100,000. Each chain has its own per-scan limit.",
+        "inputs": [
+          "outbound token transfers from tracked wallets (events)",
+          "the recipient's own transactions over the 60-minute watch: Helius history on Solana, CVC trades on Hood (exit_recipient_watches)"
+        ],
+        "delay": "Read at +15 minutes and after the 60-minute window closes; emitted on the read that sees the sell.",
+        "coverage": "Solana and Hood Chain transfers from tracked wallets; an unreadable recipient stays unread and never fires.",
+        "record": "Measured sell-side event with severity and a gate block naming the state change; facts about wallets, never advice. Measured record, not a forecast.",
+        "status": "unproven",
+        "status_reasons": ["no headline cell has passed a confirmation week"],
+        "proven_by": [],
+        "role": null,
+        "role_cells": []
+      },
+      {
+        "pattern": "capital_rotation",
+        "kind": "exit",
+        "definition": "Smart-money capital rotation: a measured-cohort wallet (top-pnl, proven-follow, fomo-winner, leading-indicator, or long_profitable in wallet quality) exited a winning position on any token (at least 1.5x or $250 profit) and bought a new token 5 to 30 minutes later. Serial, noise, rug and plumbing wallets never count. Severity rises at 3 wallets or $5,000 and at 5 wallets or $25,000. Emits only when the token bought is eligible: a non-risk signal in the last 24 hours or an open book position, plus at least $5,000 of pool liquidity or a priced $500 exit probe. One row per token per state per 24 hours. Wallets that rotate into the token later in those 24 hours join the row, listed under joined with the time each joined; a change inside the 30-minute rotation window is the same row, its peak recorded under held. It re-emits only when, after 30 quiet minutes, severity rises above anything the token reached in those 24 hours, or the total passes $100,000 or $1,000,000. Each chain has its own per-scan limit.",
+        "inputs": [
+          "winner exit swaps and follow-on buys on tracked wallets (events)",
+          "measured cohort groups and wallet_quality"
+        ],
+        "delay": "Up to one minute after the deployment swap is ingested.",
+        "coverage": "Solana and Hood Chain; the row is on the destination token.",
+        "record": "Measured sell-side event with severity and a gate block naming the state change; facts about wallets, never advice. Measured record, not a forecast.",
+        "status": "unproven",
+        "status_reasons": ["no headline cell has passed a confirmation week"],
+        "proven_by": [],
+        "role": null,
+        "role_cells": []
+      },
+      {
+        "pattern": "smart_accumulation_silent",
+        "kind": "divergence",
+        "definition": "Retail vs smart-money divergence: long_profitable and top-pnl wallets are net accumulating a token while Fomo venue retail volume and callout activity remain quiet. Emits only on eligible tokens: a non-risk signal in the last 24 hours or an open book position, plus at least $5,000 of pool liquidity or a priced $500 exit probe. One row per token per state per 24 hours; it re-emits only when severity rises or the size bucket grows, and each chain has its own per-scan limit.",
+        "inputs": [
+          "Fomo venue tape fills (venue_trades) and callout_trades",
+          "long_profitable (wallet_quality) and top-pnl cohort swap flows"
+        ],
+        "delay": "Evaluated over rolling 15m and 60m flow windows.",
+        "coverage": "Solana and Hood Chain tokens with venue tape and smart-money cohort coverage.",
+        "record": "Measured divergence snapshot contrasting smart-money net inflow against quiet retail attention. Measured record, not a forecast.",
+        "status": "unproven",
+        "status_reasons": ["no headline cell has passed a confirmation week"],
+        "proven_by": [],
+        "role": null,
+        "role_cells": []
+      },
+      {
+        "pattern": "retail_mania_smart_exit",
+        "kind": "divergence",
+        "definition": "Retail vs smart-money divergence: Fomo venue retail buy volume and callouts are spiking directly into net selling from long_profitable and top-pnl cohorts. Emits only on eligible tokens: a non-risk signal in the last 24 hours or an open book position, plus at least $5,000 of pool liquidity or a priced $500 exit probe. One row per token per state per 24 hours; it re-emits only when severity rises or the size bucket grows, and each chain has its own per-scan limit.",
+        "inputs": [
+          "Fomo venue tape fills (venue_trades) and callout_trades",
+          "long_profitable (wallet_quality) and top-pnl cohort swap flows"
+        ],
+        "delay": "Evaluated over rolling 15m and 60m flow windows.",
+        "coverage": "Solana and Hood Chain tokens with venue tape and smart-money cohort coverage.",
+        "record": "Measured exhaustion divergence snapshot contrasting retail mania inflow against smart-money exit. Measured record, not a forecast.",
+        "status": "unproven",
+        "status_reasons": ["no headline cell has passed a confirmation week"],
+        "proven_by": [],
+        "role": null,
+        "role_cells": []
+      }
+    ]
+  }
+}

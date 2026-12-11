@@ -16,6 +16,7 @@
 import { describe, expect, test } from "bun:test"
 import { join } from "node:path"
 import type { CommandContext } from "./deps"
+import { HACC_SCORECARD_MEASURES, HACC_SCORECARD_VETOES } from "./hacc"
 import { HACC_FLAGS, type HaccFlagRule, haccRuleText } from "./hacc-flags"
 import { BASE, MINT } from "./hacc-invocations.test-support"
 import { HELP, type Topic } from "./help"
@@ -168,6 +169,31 @@ describe("hacc help and the hacc validators agree", () => {
           }
         }
       }
+    }
+  })
+
+  test("scorecard --measure and --veto take exactly the shared lists, and their help lines name every value", async () => {
+    const flags = (HELP.signals as Topic).flags ?? []
+    const line = (flag: string) => flags.find((f) => f.invocation.startsWith(`${flag} <`))?.invocation ?? ""
+    for (const [flag, values, refused] of [
+      ["--measure", HACC_SCORECARD_MEASURES, ["lift_5x", "hit_10x", "avoided"]],
+      ["--veto", HACC_SCORECARD_VETOES, ["serial_farm", "farm_ring_detected:newer", "burst"]],
+    ] as const) {
+      expect(
+        line(flag)
+          .slice(flag.length + 2, -1)
+          .split("|"),
+      ).toEqual([...values])
+      for (const value of values) {
+        const result = await probe(withFlag("signals scorecard", flag, value))
+        expect([flag, value, result.code !== 2 && result.requests > 0]).toEqual([flag, value, true])
+      }
+      for (const value of refused)
+        expect([flag, value, await probe(withFlag("signals scorecard", flag, value))]).toEqual([
+          flag,
+          value,
+          { code: 2, requests: 0 },
+        ])
     }
   })
 
