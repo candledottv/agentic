@@ -2974,6 +2974,8 @@ export interface SubmitTradeRequest<Wait extends TradeWaitMode = "confirmed"> {
   signedTransactions: string[]
   /** Defaults to confirmed. Sent is available for linked Solana trades. */
   wait?: Wait
+  /** Solana linked trades only: set `false` to force RPC preflight simulation before broadcast. */
+  skipPreflight?: boolean
 }
 
 export interface BroadcastTradeResult {
@@ -4351,6 +4353,8 @@ export interface TradeRequest<Wait extends TradeWaitMode = "confirmed"> {
   from: "main" | { linkedWalletId: string; privyWalletId: string }
   /** Bps, 0-10000. Server defaults to 100 (1%) when omitted. */
   maxSlippageBps?: number
+  /** Solana linked trades only: set `false` to force RPC preflight simulation before broadcast. */
+  skipPreflight?: boolean
   /**
    * What the wallet spends on a buy, or receives on a sell. Safe to pass straight through from a
    * `POST /trade/agent/quote` response: the two endpoints take the same ids.
@@ -6460,6 +6464,73 @@ export class CandleClient {
   }
 
   /**
+   * BE-3922 combined sign+submit for linked Solana trades: signs via the relay and broadcasts
+   * server-side in one round trip. Falls back to calling `/submit` if an older server answers with
+   * only `{ signedTransaction, encoding }`.
+   */
+  private async signAndSubmitLinkedSolanaTrade(params: {
+    linkedWalletId: string
+    privyWalletId: string
+    unsignedTransactionBase64: string
+    clientTradeId: string
+    wait?: TradeWaitMode
+    skipPreflight?: boolean
+  }): Promise<ExecutedTradeResult | BroadcastTradeResult> {
+    this.requireKey("signLinkedTransaction()")
+    if (!this.privyAppId) {
+      throw new Error(
+        "signLinkedTransaction() requires privyAppId: pass one in CandleClientOptions " +
+          "(new CandleClient({ privyAppId })) -- the same Privy app id the sign relay authenticates under",
+      )
+    }
+    if (!this.secretStore) {
+      throw new Error(
+        "signLinkedTransaction() requires a secretStore: pass one in CandleClientOptions " +
+          "(new CandleClient({ secretStore }))",
+      )
+    }
+    const privateKeyPem = await this.secretStore.get(params.linkedWalletId)
+    if (!privateKeyPem) {
+      throw new Error(
+        `signLinkedTransaction(): no signer key stored for linked wallet "${params.linkedWalletId}" -- ` +
+          "import or set one in the configured secretStore first",
+      )
+    }
+    const body = {
+      method: "signTransaction" as const,
+      params: { transaction: params.unsignedTransactionBase64, encoding: "base64" as const },
+    }
+    const authorizationSignature = await buildPrivyAuthorizationSignature({
+      privateKeyPem,
+      privyWalletId: params.privyWalletId,
+      appId: this.privyAppId,
+      body,
+    })
+    const res = await this.requestJson<
+      | (ExecutedTradeResult & { signed?: { signedTransaction: string; encoding: string; signature?: string } })
+      | (BroadcastTradeResult & { signed?: { signedTransaction: string; encoding: string; signature?: string } })
+      | { success: true; signedTransaction: string; encoding: string }
+    >("POST", `/api/v1/agent/wallets/${encodeURIComponent(params.linkedWalletId)}/sign`, {
+      authorizationSignature,
+      body,
+      submit: {
+        clientTradeId: params.clientTradeId,
+        ...(params.wait === "sent" ? { wait: "sent" } : {}),
+        ...(params.skipPreflight !== undefined ? { skipPreflight: params.skipPreflight } : {}),
+      },
+    })
+    if ("status" in res && (res.status === "executed" || res.status === "broadcast")) {
+      return res
+    }
+    return this.submit({
+      clientTradeId: params.clientTradeId,
+      signedTransactions: [res.signedTransaction],
+      ...(params.wait === "sent" ? { wait: "sent" } : {}),
+      ...(params.skipPreflight !== undefined ? { skipPreflight: params.skipPreflight } : {}),
+    })
+  }
+
+  /**
    * Broadcasts an already-signed transaction (from `signLinkedTransaction()`) via minimal
    * fetch-based JSON-RPC -- no web3.js/viem/ethers. Solana: `sendTransaction` against
    * `solanaRpcUrl`, returns the transaction signature. EVM: `eth_sendRawTransaction` against
@@ -6662,26 +6733,13 @@ export class CandleClient {
     }
 
     if (built.chain === "solana") {
-      /*
-        The build response already carries the full unsigned transaction, blockhash included, so
-        signing needs no RPC read, and the server (submit()'s target) owns broadcast and its own
-        blockhash freshness. There is deliberately no rebuild-on-expiry loop here.
-
-        This comment used to add that the loop "still exists on the lower-level opt-in broadcast
-        path". It does not: `broadcastSignedTransaction` is a single unretried `jsonRpcCall`. The
-        only client-side rebuild loop in this file is selfLaunch()'s Solana branch below, which
-        still signs and broadcasts itself.
-      */
-      const signed = await this.signLinkedTransaction({
+      return this.signAndSubmitLinkedSolanaTrade({
         linkedWalletId,
         privyWalletId,
-        chain: "solana",
         unsignedTransactionBase64: built.artifacts.transactionBase64,
-      })
-      return this.submit({
         clientTradeId: built.clientTradeId,
-        signedTransactions: [signed.signedTransaction],
         ...(req.wait === "sent" ? { wait: "sent" } : {}),
+        ...(req.skipPreflight !== undefined ? { skipPreflight: req.skipPreflight } : {}),
       })
     }
 
@@ -8945,7 +9003,7 @@ function generateClientTradeId(): string {
 // CANDLE_NO_UPDATE_NOTICE=1.
 
 /** This build's own version. Kept in lockstep with package.json by the release-bump CI guard. */
-export const SDK_VERSION = "0.6.57"
+export const SDK_VERSION = "0.6.58"
 
 let sdkUpdateWarned = false
 

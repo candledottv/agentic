@@ -97,6 +97,12 @@ export interface CandleErrorPayload {
    * `simulation_failed` caused by price movement it says so and names `maxSlippageBps`.
    */
   detail?: string
+  /** Named cause of a pre-sign or preflight simulation refusal (e.g. `slippage_exceeded`). */
+  refusalCause?: string
+  /** Compact serialized simulation error (`value.err` or reconstructed preflight error). */
+  simulationError?: string
+  /** Redacted tail of program logs from a failed simulation. */
+  programLogs?: string[]
   /** Epoch milliseconds after which a retryable refusal is worth retrying, when the server knows. */
   retryAfter?: number
   /** The operation a sequenced Hood refusal is about. */
@@ -242,6 +248,12 @@ export class CandleApiError extends Error {
   readonly refusal?: string
   /** See `CandleErrorPayload.detail`. */
   readonly detail?: string
+  /** See `CandleErrorPayload.refusalCause`. */
+  readonly refusalCause?: string
+  /** See `CandleErrorPayload.simulationError`. */
+  readonly simulationError?: string
+  /** See `CandleErrorPayload.programLogs`. */
+  readonly programLogs?: string[]
   /** See `CandleErrorPayload.retryAfter`. */
   readonly retryAfter?: number
   /** BE-3072 recovery evidence; see `CandleErrorPayload`. Present only when the server sent it. */
@@ -297,6 +309,9 @@ export class CandleApiError extends Error {
     if (args.reason !== undefined) this.reason = args.reason
     if (args.refusal !== undefined) this.refusal = args.refusal
     if (args.detail !== undefined) this.detail = args.detail
+    if (args.refusalCause !== undefined) this.refusalCause = args.refusalCause
+    if (args.simulationError !== undefined) this.simulationError = args.simulationError
+    if (args.programLogs !== undefined) this.programLogs = args.programLogs
     if (args.retryAfter !== undefined) this.retryAfter = args.retryAfter
     if (args.operationKind !== undefined) this.operationKind = args.operationKind
     if (args.refId !== undefined) this.refId = args.refId
@@ -759,6 +774,11 @@ function envelopeError(body: unknown): CandleErrorPayload | null {
     ...(typeof error.reason === "string" ? { reason: error.reason } : {}),
     ...(typeof error.refusal === "string" ? { refusal: error.refusal } : {}),
     ...(typeof error.detail === "string" ? { detail: error.detail } : {}),
+    ...(typeof error.cause === "string" ? { refusalCause: error.cause } : {}),
+    ...(typeof error.simulationError === "string" ? { simulationError: error.simulationError } : {}),
+    ...(Array.isArray(error.programLogs) && error.programLogs.every((l) => typeof l === "string")
+      ? { programLogs: error.programLogs as string[] }
+      : {}),
     ...(typeof error.retryAfter === "number" ? { retryAfter: error.retryAfter } : {}),
     ...recoveryEvidenceOf(candidate, error),
   }

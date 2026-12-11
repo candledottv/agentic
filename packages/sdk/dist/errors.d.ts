@@ -93,6 +93,12 @@ export interface CandleErrorPayload {
      * `simulation_failed` caused by price movement it says so and names `maxSlippageBps`.
      */
     detail?: string;
+    /** Named cause of a pre-sign or preflight simulation refusal (e.g. `slippage_exceeded`). */
+    refusalCause?: string;
+    /** Compact serialized simulation error (`value.err` or reconstructed preflight error). */
+    simulationError?: string;
+    /** Redacted tail of program logs from a failed simulation. */
+    programLogs?: string[];
     /** Epoch milliseconds after which a retryable refusal is worth retrying, when the server knows. */
     retryAfter?: number;
     /** The operation a sequenced Hood refusal is about. */
@@ -229,6 +235,12 @@ export declare class CandleApiError extends Error {
     readonly refusal?: string;
     /** See `CandleErrorPayload.detail`. */
     readonly detail?: string;
+    /** See `CandleErrorPayload.refusalCause`. */
+    readonly refusalCause?: string;
+    /** See `CandleErrorPayload.simulationError`. */
+    readonly simulationError?: string;
+    /** See `CandleErrorPayload.programLogs`. */
+    readonly programLogs?: string[];
     /** See `CandleErrorPayload.retryAfter`. */
     readonly retryAfter?: number;
     /** BE-3072 recovery evidence; see `CandleErrorPayload`. Present only when the server sent it. */

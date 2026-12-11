@@ -214,6 +214,9 @@ class CandleApiError extends Error {
   reason;
   refusal;
   detail;
+  refusalCause;
+  simulationError;
+  programLogs;
   retryAfter;
   operationKind;
   refId;
@@ -267,6 +270,12 @@ class CandleApiError extends Error {
       this.refusal = args.refusal;
     if (args.detail !== undefined)
       this.detail = args.detail;
+    if (args.refusalCause !== undefined)
+      this.refusalCause = args.refusalCause;
+    if (args.simulationError !== undefined)
+      this.simulationError = args.simulationError;
+    if (args.programLogs !== undefined)
+      this.programLogs = args.programLogs;
     if (args.retryAfter !== undefined)
       this.retryAfter = args.retryAfter;
     if (args.operationKind !== undefined)
@@ -487,6 +496,9 @@ function envelopeError(body) {
     ...typeof error.reason === "string" ? { reason: error.reason } : {},
     ...typeof error.refusal === "string" ? { refusal: error.refusal } : {},
     ...typeof error.detail === "string" ? { detail: error.detail } : {},
+    ...typeof error.cause === "string" ? { refusalCause: error.cause } : {},
+    ...typeof error.simulationError === "string" ? { simulationError: error.simulationError } : {},
+    ...Array.isArray(error.programLogs) && error.programLogs.every((l) => typeof l === "string") ? { programLogs: error.programLogs } : {},
     ...typeof error.retryAfter === "number" ? { retryAfter: error.retryAfter } : {},
     ...recoveryEvidenceOf(candidate, error)
   };
@@ -7502,6 +7514,47 @@ class CandleClient {
     const res = await this.requestJson("POST", `/api/v1/agent/wallets/${encodeURIComponent(params.linkedWalletId)}/sign`, { authorizationSignature, body });
     return { signedTransaction: res.signedTransaction, encoding: res.encoding };
   }
+  async signAndSubmitLinkedSolanaTrade(params) {
+    this.requireKey("signLinkedTransaction()");
+    if (!this.privyAppId) {
+      throw new Error("signLinkedTransaction() requires privyAppId: pass one in CandleClientOptions (new CandleClient({ privyAppId })) -- the same Privy app id the sign relay authenticates under");
+    }
+    if (!this.secretStore) {
+      throw new Error("signLinkedTransaction() requires a secretStore: pass one in CandleClientOptions (new CandleClient({ secretStore }))");
+    }
+    const privateKeyPem = await this.secretStore.get(params.linkedWalletId);
+    if (!privateKeyPem) {
+      throw new Error(`signLinkedTransaction(): no signer key stored for linked wallet "${params.linkedWalletId}" -- import or set one in the configured secretStore first`);
+    }
+    const body = {
+      method: "signTransaction",
+      params: { transaction: params.unsignedTransactionBase64, encoding: "base64" }
+    };
+    const authorizationSignature = await buildPrivyAuthorizationSignature({
+      privateKeyPem,
+      privyWalletId: params.privyWalletId,
+      appId: this.privyAppId,
+      body
+    });
+    const res = await this.requestJson("POST", `/api/v1/agent/wallets/${encodeURIComponent(params.linkedWalletId)}/sign`, {
+      authorizationSignature,
+      body,
+      submit: {
+        clientTradeId: params.clientTradeId,
+        ...params.wait === "sent" ? { wait: "sent" } : {},
+        ...params.skipPreflight !== undefined ? { skipPreflight: params.skipPreflight } : {}
+      }
+    });
+    if ("status" in res && (res.status === "executed" || res.status === "broadcast")) {
+      return res;
+    }
+    return this.submit({
+      clientTradeId: params.clientTradeId,
+      signedTransactions: [res.signedTransaction],
+      ...params.wait === "sent" ? { wait: "sent" } : {},
+      ...params.skipPreflight !== undefined ? { skipPreflight: params.skipPreflight } : {}
+    });
+  }
   async broadcastSignedTransaction(chain, signedTransaction, encoding) {
     if (chain === "solana") {
       if (!this.solanaRpcUrl) {
@@ -7581,16 +7634,13 @@ class CandleClient {
       return built;
     }
     if (built.chain === "solana") {
-      const signed = await this.signLinkedTransaction({
+      return this.signAndSubmitLinkedSolanaTrade({
         linkedWalletId,
         privyWalletId,
-        chain: "solana",
-        unsignedTransactionBase64: built.artifacts.transactionBase64
-      });
-      return this.submit({
+        unsignedTransactionBase64: built.artifacts.transactionBase64,
         clientTradeId: built.clientTradeId,
-        signedTransactions: [signed.signedTransaction],
-        ...req.wait === "sent" ? { wait: "sent" } : {}
+        ...req.wait === "sent" ? { wait: "sent" } : {},
+        ...req.skipPreflight !== undefined ? { skipPreflight: req.skipPreflight } : {}
       });
     }
     if (req.wait === "sent")
@@ -9042,7 +9092,7 @@ function generateClientLaunchId() {
 function generateClientTradeId() {
   return generateSdkId();
 }
-var SDK_VERSION = "0.6.57";
+var SDK_VERSION = "0.6.58";
 var sdkUpdateWarned = false;
 function noteLatestSdkVersion(value) {
   if (sdkUpdateWarned || !value || !/^\d+\.\d+\.\d+$/.test(value))

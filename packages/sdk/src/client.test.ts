@@ -2444,6 +2444,34 @@ describe("linked-wallet signing relay + one-shot flows", () => {
       expect(calls.some((c) => c.url === "https://api.test/api/v1/trade/agent/confirm")).toBe(false)
     })
 
+    test("from: linked (Solana) completes in 2 calls (build -> sign+submit) when the sign relay returns executed", async () => {
+      const store = await keyedSecretStore()
+      const combinedResponse = {
+        ...CONFIRMED_TRADE,
+        signed: {
+          signedTransaction: SIGN_RELAY_OK.signedTransaction,
+          encoding: "base64",
+          signature: CONFIRMED_TRADE.signature,
+        },
+      }
+      const { client, calls } = makeClient({ ...KEYED, secretStore: store, privyAppId: PRIVY_APP_ID }, [
+        json(200, SOLANA_BUILT_TRADE),
+        json(200, combinedResponse),
+      ])
+      const result = await client.trade({
+        ...BUILD_TRADE_REQ,
+        from: { linkedWalletId: LINKED_WALLET_ID, privyWalletId: PRIVY_WALLET_ID },
+        skipPreflight: false,
+      })
+      expect(result).toEqual(combinedResponse as never)
+      expect(calls.map((c) => c.url)).toEqual(["https://api.test/api/v1/trade/agent/build", SIGN_RELAY_URL])
+      const signSent = JSON.parse(String(calls[1]?.body)) as { submit?: unknown }
+      expect(signSent.submit).toEqual({
+        clientTradeId: SOLANA_BUILT_TRADE.clientTradeId,
+        skipPreflight: false,
+      })
+    })
+
     test("lower-level path: explicit buildTrade -> signLinkedTransaction -> broadcastSignedTransaction -> confirmTrade (Solana) is unchanged, the opt-in client-broadcast route", async () => {
       const store = await keyedSecretStore()
       const { client, calls } = makeClient(

@@ -11,18 +11,24 @@ import {
 describe("BE-4292 presign_refused fields", () => {
   test("refusal and detail survive the envelope", () => {
     const error = {
-      code: "SWAP_FAILED",
+      code: "PRESIGN_SIMULATION_REFUSED",
       message:
         "The built transaction failed the pre-sign safety check (simulation_failed); nothing was signed or sent.",
       retryable: true,
       stage: "not_broadcast",
       reason: "presign_refused",
       refusal: "simulation_failed",
+      cause: "slippage_exceeded",
       detail: "The price moved past maxSlippageBps before the transaction could land.",
+      simulationError: '{"InstructionError":[2,{"Custom":6001}]}',
+      programLogs: ["Program [redacted address] failed: custom program error: 0x1771"],
     }
-    const parsed = candleApiErrorFromResponse(500, JSON.stringify({ success: false, error }))
+    const parsed = candleApiErrorFromResponse(422, JSON.stringify({ success: false, error }))
     expect(parsed.refusal).toBe("simulation_failed")
     expect(parsed.detail).toBe(error.detail)
+    expect(parsed.refusalCause).toBe("slippage_exceeded")
+    expect(parsed.simulationError).toBe(error.simulationError)
+    expect(parsed.programLogs).toEqual(error.programLogs)
     expect(parsed.reason).toBe("presign_refused")
     expect(parsed.retryable).toBe(true)
   })

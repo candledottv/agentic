@@ -2805,6 +2805,8 @@ export interface SubmitTradeRequest<Wait extends TradeWaitMode = "confirmed"> {
     signedTransactions: string[];
     /** Defaults to confirmed. Sent is available for linked Solana trades. */
     wait?: Wait;
+    /** Solana linked trades only: set `false` to force RPC preflight simulation before broadcast. */
+    skipPreflight?: boolean;
 }
 export interface BroadcastTradeResult {
     success: true;
@@ -4047,6 +4049,8 @@ export interface TradeRequest<Wait extends TradeWaitMode = "confirmed"> {
     };
     /** Bps, 0-10000. Server defaults to 100 (1%) when omitted. */
     maxSlippageBps?: number;
+    /** Solana linked trades only: set `false` to force RPC preflight simulation before broadcast. */
+    skipPreflight?: boolean;
     /**
      * What the wallet spends on a buy, or receives on a sell. Safe to pass straight through from a
      * `POST /trade/agent/quote` response: the two endpoints take the same ids.
@@ -4926,6 +4930,12 @@ export declare class CandleClient {
      */
     signLinkedTransaction(params: SignLinkedTransactionParams): Promise<SignLinkedTransactionResult>;
     /**
+     * BE-3922 combined sign+submit for linked Solana trades: signs via the relay and broadcasts
+     * server-side in one round trip. Falls back to calling `/submit` if an older server answers with
+     * only `{ signedTransaction, encoding }`.
+     */
+    private signAndSubmitLinkedSolanaTrade;
+    /**
      * Broadcasts an already-signed transaction (from `signLinkedTransaction()`) via minimal
      * fetch-based JSON-RPC -- no web3.js/viem/ethers. Solana: `sendTransaction` against
      * `solanaRpcUrl`, returns the transaction signature. EVM: `eth_sendRawTransaction` against
@@ -5582,7 +5592,7 @@ export declare function __setEvmReceiptWaitForTest(opts: {
     pollMs?: number;
 } | null): void;
 /** This build's own version. Kept in lockstep with package.json by the release-bump CI guard. */
-export declare const SDK_VERSION = "0.6.57";
+export declare const SDK_VERSION = "0.6.58";
 /** Test seam: the once-per-process latch would otherwise weld the suite's first case to the rest. */
 export declare function __resetSdkUpdateNoticeForTest(): void;
 export {};
