@@ -749,7 +749,8 @@ export async function groupsGet(args: string[], ctx: CommandContext): Promise<nu
     return 0
   }
   const group = Object.keys(haccObject(body.group)).length ? haccObject(body.group) : body
-  const wallets = Array.isArray(body.wallets) ? body.wallets : Array.isArray(group.wallets) ? group.wallets : []
+  const members = Array.isArray(body.wallets) ? body.wallets : Array.isArray(group.wallets) ? group.wallets : undefined
+  const wallets = members ?? []
   writeFields(
     ctx.deps,
     "stdout",
@@ -758,7 +759,7 @@ export async function groupsGet(args: string[], ctx: CommandContext): Promise<nu
       ["Name", haccCell(group.name)],
       ["Kind", haccCell(group.kind)],
       ["Visibility", haccCell(group.visibility)],
-      ["Wallets", haccCell(group.wallet_count ?? wallets.length)],
+      ["Wallets", haccCell(haccObject(body.stats).total ?? group.wallet_count ?? members?.length)],
       ["Created", haccCell(group.created_at)],
     ],
     "Wallet group",

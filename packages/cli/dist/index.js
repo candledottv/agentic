@@ -208,7 +208,7 @@ var init_api_key_file = __esm(() => {
 });
 
 // src/version.ts
-var CLI_VERSION = "0.13.82";
+var CLI_VERSION = "0.13.83";
 
 // src/client.ts
 function withCliClientSurface(doFetch) {
@@ -124246,13 +124246,14 @@ ${GROUPS_GET_USAGE}`);
     return 0;
   }
   const group = Object.keys(haccObject(body.group)).length ? haccObject(body.group) : body;
-  const wallets2 = Array.isArray(body.wallets) ? body.wallets : Array.isArray(group.wallets) ? group.wallets : [];
+  const members = Array.isArray(body.wallets) ? body.wallets : Array.isArray(group.wallets) ? group.wallets : undefined;
+  const wallets2 = members ?? [];
   writeFields(ctx.deps, "stdout", [
     ["Group", haccCell(group.id)],
     ["Name", haccCell(group.name)],
     ["Kind", haccCell(group.kind)],
     ["Visibility", haccCell(group.visibility)],
-    ["Wallets", haccCell(group.wallet_count ?? wallets2.length)],
+    ["Wallets", haccCell(haccObject(body.stats).total ?? group.wallet_count ?? members?.length)],
     ["Created", haccCell(group.created_at)]
   ], "Wallet group");
   if (wallets2.length) {

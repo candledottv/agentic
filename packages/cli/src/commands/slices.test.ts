@@ -10,7 +10,16 @@ import {
 } from "../test-support"
 import { labExport } from "./lab"
 import { signalsHealth, signalsStream } from "./signals"
-import { groupsList, slicesBacktest, slicesCount, slicesCreate, slicesLive, slicesScore, slicesStream } from "./slices"
+import {
+  groupsGet,
+  groupsList,
+  slicesBacktest,
+  slicesCount,
+  slicesCreate,
+  slicesLive,
+  slicesScore,
+  slicesStream,
+} from "./slices"
 
 const KEY = "cndl_live_slices_cli_fixture"
 
@@ -224,6 +233,41 @@ describe("candle groups, signals health, score frames and launch marks", () => {
     const t = setup({ "/v1/groups": () => jsonResponse(200, { groups: [{ id: 1, name: "kol" }] }) })
     expect(await groupsList([], t.ctx)).toBe(0)
     expect(new URL(t.calls[0]?.url ?? "").searchParams.get("limit")).toBe("50")
+  })
+
+  // GET /v1/groups/534856 as hacc answered on 2026-12-11.
+  const recordedGroup = {
+    group: {
+      id: 534856,
+      name: "low-signal",
+      description: "Wallets whose signals measure below the book: 50 or more priced and a 5x lift range under 1.",
+      created_at: "2026-12-11T21:48:29.228Z",
+      visibility: "max",
+      kind: "descriptive",
+      asset_id: null,
+      owner_candle_user_id: null,
+      visibility_set_by: null,
+      visibility_set_at: null,
+    },
+    stats: { total: 90, chains: { solana: 90, hood: 0 }, watch_levels: { none: 13, tracked: 31, realtime: 0 } },
+  }
+  const getGroup = async (body: unknown, json = false) => {
+    const t = setup({ "/v1/groups/534856": () => jsonResponse(200, body) }, {}, json)
+    expect(await groupsGet(["534856"], t.ctx)).toBe(0)
+    return t.stdout.text
+  }
+  const walletsLine = (text: string) => /^\s+Wallets\s+(\S+)$/m.exec(text)?.[1]
+
+  test("groups get prints the count --json carries, and never a 0 hacc did not send", async () => {
+    const json = JSON.parse(await getGroup(recordedGroup, true))
+    expect(json).toEqual(recordedGroup)
+    expect(walletsLine(await getGroup(recordedGroup))).toBe(String(json.stats.total))
+
+    const { stats: _, ...bare } = recordedGroup
+    expect(walletsLine(await getGroup({ group: { ...bare.group, wallet_count: 7 } }))).toBe("7")
+    expect(walletsLine(await getGroup({ ...bare, wallets: ["a", "b"] }))).toBe("2")
+    expect(walletsLine(await getGroup(bare))).toBe("-")
+    expect(walletsLine(await getGroup({ ...recordedGroup, stats: { total: 0 } }))).toBe("0")
   })
 
   test("signals health prints the red invariants", async () => {
