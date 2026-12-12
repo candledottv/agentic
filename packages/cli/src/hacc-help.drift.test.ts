@@ -58,7 +58,7 @@ async function probe(tokens: string[]): Promise<Probe> {
 
 /** The base invocation with `flag` set to `value`, replacing a value the base already gives it. */
 function withFlag(prefix: string, flag: string, value: string): string[] {
-  const base = BASE[prefix]
+  const base = BASE[`${prefix} ${flag}`] ?? BASE[prefix]
   if (!base) throw new Error(`no BASE invocation for ${prefix}`)
   const args = [...base]
   const at = args.indexOf(flag)

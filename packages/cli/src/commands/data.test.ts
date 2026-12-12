@@ -88,6 +88,27 @@ describe("candle data", () => {
       expect([text, t.stdout.text.includes(text)]).toEqual([text, true])
   })
 
+  test("list for a flow dataset is the hour listing, and the day listing points to it", async () => {
+    const hours = `{"plan":"max","period":"hour","window_days":90,"today":"2026-12-12","oldest_day":"2026-09-13","newest_hour":"2026-12-12T08","issues_per_file_per_day":3,"export_pages_spent":0,"note":"Flow tape hour files.","datasets":[{"dataset":"flow_pools","period":"hour","schema_version":"flow_pools.1","source":{},"event_column":"first_seen_at","chains":["solana"],"columns":[{"name":"pool","type":"STRING","nullable":false,"known_at":"first_seen_at","feature":true}],"files":[{"chain":"solana","hour":"2026-12-12T06","schema_version":"flow_pools.1","reducer_version":"flow-r3","rows":11327,"bytes":1001495,"sha256":"${SHA}","published_at":"2026-12-12T07:20:00.000Z","url":"/x"},{"chain":"solana","hour":"2026-12-12T07","schema_version":"flow_pools.1","reducer_version":"flow-r3","rows":12488,"bytes":1100296,"sha256":"${SHA}","published_at":"2026-12-12T08:20:00.000Z","url":"/x"}]}]}`
+    for (const argv of [
+      ["--dataset", "flow_pools"],
+      ["--period", "hour"],
+    ]) {
+      const t = setup({ "/v1/datasets": json(hours) })
+      expect(await run(["data", "list", ...argv], t.deps)).toBe(0)
+      expect(requested(t.calls)).toEqual([
+        `/v1/datasets?period=hour${argv[0] === "--dataset" ? "&dataset=flow_pools" : ""}`,
+      ])
+      for (const text of ["2026-12-12T06 to 2026-12-12T07", "one file an hour", "23,815"])
+        expect([argv, text, t.stdout.text.includes(text)]).toEqual([argv, text, true])
+    }
+    const day = setup({
+      "/v1/datasets": json(JSON.stringify({ ...JSON.parse(MANIFEST), hour_datasets: { datasets: ["flow_pools"] } })),
+    })
+    expect(await run(["data", "list"], day.deps)).toBe(0)
+    expect(day.stdout.text).toContain("flow_pools: candle data list --period hour")
+  })
+
   test("pull writes the day under dataset, version and chain, with its columns beside it, and a rerun asks only for the manifest", async () => {
     const out = tempDir("candle-data-cli-")
     const argv = ["data", "pull", "--dataset", "ledger", "--chain", "hood", "--days", "2", "--out", out]
@@ -173,6 +194,7 @@ describe("candle data", () => {
       ["data", "list", "--chain", "base"],
       ["data", "list", "--dataset", "../x"],
       ["data", "list", "--days", "3"],
+      ["data", "list", "--period", "week"],
       ["data", "pull", "--dataset", "ledger", "--chain", "hood", "--days", "3"],
       ["data", "pull", "--dataset", "ledger", "--chain", "hood", "--out", "x"],
       ["data", "pull", "--dataset", "ledger", "--days", "3", "--out", "x"],

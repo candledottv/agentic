@@ -1,43 +1,58 @@
 /**
- * `candle data`: hacc's settled history as Parquet day files. `list` prints the manifest for the
- * plan's window with each column's `known_at`; `pull` downloads one dataset's days for a chain into
- * `<out>/<dataset>/<schema_version>/<chain>/<day>.parquet`.
+ * `candle data`: hacc's history as Parquet files, one per settled UTC day, or per UTC hour for the
+ * flow tape. `list` prints the manifest for the plan's window with each column's `known_at`; `pull`
+ * downloads one dataset's files for a chain into
+ * `<out>/<dataset>/<schema_version>/<chain>/<day or hour>.parquet`. Hour files are `data-hours.ts`.
  *
- * A pull hashes every local file first and asks hacc only for the days that are missing or do not
+ * A day pull hashes every local file first and asks hacc only for the days that are missing or do not
  * match the manifest's sha256, so a rerun on a complete folder sends the manifest request and
  * nothing else, and never spends hacc's 3-a-day issue guard. Each download is checked against the
  * manifest; a cut-off or mismatched one is fetched once more before that day fails. A file is
  * written beside its target and renamed into place only once it matches, and a damaged copy the
  * pull cannot replace is removed, so every file a pull leaves at a day's path matches the manifest.
  */
-import { createHash } from "node:crypto"
-import { createReadStream } from "node:fs"
-import { mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises"
+import { mkdir, open, rename, rm } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
 import { parseArgs } from "../args"
 import type { CommandContext } from "../deps"
 import {
   HACC_CHAINS,
   HACC_DATASETS,
+  HACC_HOUR_DATASETS,
   HaccApiError,
-  type HaccChain,
   type HaccClient,
-  type HaccDatasetEntry,
   type HaccDatasetFile,
+  type HaccDatasetHourManifest,
   type HaccDatasetManifest,
   isHaccChain,
 } from "../hacc"
 import { haccFlag } from "../hacc-flags"
 import { writeFields, writeHeading, writeTable } from "../human-output"
 import { notice } from "../presentation"
-import { terminalText, writeLocalFailure, writeUsageFailure } from "../render"
+import { terminalText, writeUsageFailure } from "../render"
+import {
+  count,
+  type FileFailure,
+  failureOf,
+  fileSha256,
+  filesFor,
+  publishedEntry,
+  refusesAccount,
+  size,
+  writeSchemas,
+} from "./data-files"
+import { HOURS_USAGE, hourRange, pullHours } from "./data-hours"
 import { haccCell, handleHaccFailure, resolveHaccClient } from "./hacc-support"
 
 const CHAINS = HACC_CHAINS.join("|")
 
+const isHourDataset = (name: string | undefined) =>
+  (HACC_HOUR_DATASETS as readonly (string | undefined)[]).includes(name)
+const DAY_DATASETS = HACC_DATASETS.filter((name) => !isHourDataset(name))
+
 export const DATA_USAGE = {
-  list: `Usage: candle data list [--dataset <${HACC_DATASETS.join("|")}>] [--chain ${CHAINS}]`,
-  pull: `Usage: candle data pull --dataset <${HACC_DATASETS.join("|")}> --chain ${CHAINS} --days <n> --out <dir>`,
+  list: `Usage: candle data list [--dataset <${HACC_DATASETS.join("|")}>] [--chain ${CHAINS}] [--period day|hour]`,
+  pull: `Usage: candle data pull --dataset <${DAY_DATASETS.join("|")}> --chain ${CHAINS} --days <n> --out <dir>\n${HOURS_USAGE}`,
 } as const
 
 const DATASET_NAME = /^[a-z][a-z0-9_]{0,31}$/
@@ -61,31 +76,22 @@ function usage(ctx: CommandContext, message: string): number {
 const addDays = (day: string, n: number) =>
   new Date(Date.parse(`${day}T00:00:00.000Z`) + n * DAY_MS).toISOString().slice(0, 10)
 
-function size(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`
-  return `${(bytes / 1024 ** 3).toFixed(2)} GB`
-}
-
-const count = (n: number) => n.toLocaleString("en-US")
-
 export async function dataList(args: string[], ctx: CommandContext): Promise<number> {
-  const parsed = parseArgs(args, { valueFlags: ["--dataset", "--chain"] })
+  const parsed = parseArgs(args, { valueFlags: ["--dataset", "--chain", "--period"] })
   if ("error" in parsed) return usage(ctx, `${parsed.error}\n${DATA_USAGE.list}`)
   const dataset = parsed.values["--dataset"]
   const chain = parsed.values["--chain"]
+  const period = parsed.values["--period"] ?? (isHourDataset(dataset) ? "hour" : "day")
   if (parsed.positionals.length || (dataset !== undefined && !DATASET_NAME.test(dataset)))
     return usage(ctx, DATA_USAGE.list)
-  if (chain !== undefined && !isHaccChain(chain)) return usage(ctx, DATA_USAGE.list)
+  if ((chain !== undefined && !isHaccChain(chain)) || (period !== "day" && period !== "hour"))
+    return usage(ctx, DATA_USAGE.list)
   const hacc = await resolveHaccClient(ctx)
   if (!hacc) return 1
-  let manifest: HaccDatasetManifest
+  const filter = { ...(dataset !== undefined ? { dataset } : {}), ...(chain !== undefined ? { chain } : {}) }
+  let manifest: HaccDatasetManifest | HaccDatasetHourManifest
   try {
-    manifest = await hacc.datasets.list({
-      ...(dataset !== undefined ? { dataset } : {}),
-      ...(chain !== undefined ? { chain } : {}),
-    })
+    manifest = period === "hour" ? await hacc.datasets.hours(filter) : await hacc.datasets.list(filter)
   } catch (err) {
     return handleHaccFailure(ctx, err)
   }
@@ -93,38 +99,43 @@ export async function dataList(args: string[], ctx: CommandContext): Promise<num
     ctx.deps.stdout.write(`${JSON.stringify(manifest)}\n`)
     return 0
   }
+  const hourly = "newest_hour" in manifest
+  const hourDatasets = "hour_datasets" in manifest ? manifest.hour_datasets?.datasets : undefined
   writeFields(ctx.deps, "stdout", [
     ["Plan", `${haccCell(manifest.plan)}, ${haccCell(manifest.window_days)}-day window`],
-    ["Days", `${haccCell(manifest.oldest_day)} to ${haccCell(manifest.newest_settled_day)}`],
+    "newest_hour" in manifest
+      ? ["Hours", `${haccCell(manifest.oldest_day)} to ${haccCell(manifest.newest_hour)} (UTC), one file an hour`]
+      : ["Days", `${haccCell(manifest.oldest_day)} to ${haccCell(manifest.newest_settled_day)}`],
     ["Issue guard", `each file ${haccCell(manifest.issues_per_file_per_day)} times per account per UTC day`],
     ["Export pages", `${haccCell(manifest.export_pages_spent)} spent by downloads`],
+    ...(hourDatasets?.length
+      ? ([["Hour files", `${haccCell(hourDatasets.join(", "))}: candle data list --period hour`]] as const)
+      : []),
   ])
   const rows: string[][] = []
   for (const d of manifest.datasets) {
     for (const c of chain ? [chain] : d.chains) {
-      const files = d.files.filter((f) => f.chain === c)
-      const days = files.map((f) => f.day).sort()
+      const files = (d.files as Array<(typeof d.files)[number]>).filter((f) => f.chain === c)
+      const times = files.map((f) => ("hour" in f ? f.hour : f.day)).sort()
       rows.push([
         haccCell(d.dataset),
         [...new Set(files.map((f) => f.schema_version))].join(", ") || haccCell(d.schema_version),
         haccCell(c),
         count(files.length),
-        days.length ? `${days[0]} to ${days.at(-1)}` : "-",
+        times.length ? `${times[0]} to ${times.at(-1)}` : "-",
         count(files.reduce((n, f) => n + f.rows, 0)),
         size(files.reduce((n, f) => n + f.bytes, 0)),
       ])
     }
   }
   ctx.deps.stdout.write("\n")
-  writeTable(ctx.deps, "stdout", ["Dataset", "Version", "Chain", "Files", "Days", "Rows", "Size"], rows, [
-    {},
-    { priority: 2 },
-    {},
-    {},
-    { priority: 3 },
-    { priority: 1 },
-    { priority: 4 },
-  ])
+  writeTable(
+    ctx.deps,
+    "stdout",
+    ["Dataset", "Version", "Chain", "Files", hourly ? "Hours" : "Days", "Rows", "Size"],
+    rows,
+    [{}, { priority: 2 }, {}, {}, { priority: 3 }, { priority: 1 }, { priority: 4 }],
+  )
   if (dataset !== undefined) {
     for (const d of manifest.datasets) {
       if (d.versions?.length) {
@@ -164,19 +175,7 @@ interface DayResult {
   result: Result
   requests: number
   removed_damaged_copy?: true
-  error?: { code: string; message: string; status?: number; body?: unknown }
-}
-
-/** The file's sha256, or null when it is not there. */
-async function fileSha256(path: string): Promise<string | null> {
-  const hash = createHash("sha256")
-  try {
-    for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer)
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null
-    throw err
-  }
-  return hash.digest("hex")
+  error?: FileFailure
 }
 
 async function writeVerified(path: string, data: Uint8Array, sha256: string): Promise<void> {
@@ -198,36 +197,6 @@ async function writeVerified(path: string, data: Uint8Array, sha256: string): Pr
     await rm(partial, { force: true })
   }
 }
-
-/** One file per day: the dataset's current version where the day has it, else the latest published. */
-function filesFor(entry: HaccDatasetEntry, chain: HaccChain, from: string, to: string): HaccDatasetFile[] {
-  const byDay = new Map<string, HaccDatasetFile>()
-  for (const f of entry.files) {
-    if (f.chain !== chain || f.day < from || f.day > to) continue
-    const held = byDay.get(f.day)
-    const better =
-      !held ||
-      (f.schema_version === entry.schema_version && held.schema_version !== entry.schema_version) ||
-      (held.schema_version !== entry.schema_version && f.published_at > held.published_at)
-    if (better) byDay.set(f.day, f)
-  }
-  return [...byDay.values()].sort((a, b) => a.day.localeCompare(b.day))
-}
-
-function failureOf(err: unknown): NonNullable<DayResult["error"]> {
-  if (err instanceof HaccApiError)
-    return {
-      code: err.code,
-      message: err.message,
-      ...(err.status ? { status: err.status } : {}),
-      ...(err.body !== undefined ? { body: err.body } : {}),
-    }
-  return { code: "HACC_ERROR", message: err instanceof Error ? err.message : String(err) }
-}
-
-/** hacc refused the account itself (a key or plan problem), so no other day can succeed either. */
-const refusesAccount = (err: unknown) =>
-  err instanceof HaccApiError && (err.status === 401 || (err.status === 403 && err.code !== "dataset_window"))
 
 async function pullDay(
   hacc: HaccClient,
@@ -288,7 +257,9 @@ const RESULT_TEXT: Record<Result, string> = {
 }
 
 export async function dataPull(args: string[], ctx: CommandContext): Promise<number> {
-  const parsed = parseArgs(args, { valueFlags: ["--dataset", "--chain", "--days", "--out"] })
+  const parsed = parseArgs(args, {
+    valueFlags: ["--dataset", "--chain", "--days", "--hours", "--from", "--to", "--out"],
+  })
   if ("error" in parsed) return usage(ctx, `${parsed.error}\n${DATA_USAGE.pull}`)
   const dataset = parsed.values["--dataset"]
   const chain = parsed.values["--chain"]
@@ -302,40 +273,32 @@ export async function dataPull(args: string[], ctx: CommandContext): Promise<num
     !isHaccChain(chain) ||
     out === undefined ||
     !out.trim() ||
-    days === undefined ||
     days === null
   )
     return usage(ctx, DATA_USAGE.pull)
+  const range = hourRange(parsed.values)
+  if (range === null || (range === undefined) === (days === undefined)) return usage(ctx, DATA_USAGE.pull)
+  if (range === undefined && isHourDataset(dataset))
+    return usage(ctx, `${dataset} is one file per hour: ask for --hours <n> or --from <hour>.\n${HOURS_USAGE}`)
+  if (range !== undefined && (DAY_DATASETS as readonly string[]).includes(dataset))
+    return usage(ctx, `${dataset} is one file per day: ask for --days <n>.\n${DATA_USAGE.pull}`)
   const hacc = await resolveHaccClient(ctx)
   if (!hacc) return 1
+  const root = resolve(out)
+  if (range !== undefined) return pullHours(ctx, hacc, { dataset, chain, root, range })
+  if (days === undefined) return usage(ctx, DATA_USAGE.pull)
   let manifest: HaccDatasetManifest
   try {
     manifest = await hacc.datasets.list({ dataset, chain })
   } catch (err) {
     return handleHaccFailure(ctx, err)
   }
-  const entry = manifest.datasets.find((d) => d.dataset === dataset)
-  if (!entry?.chains.includes(chain)) {
-    const named = manifest.datasets.map((d) => d.dataset)
-    writeLocalFailure(
-      ctx.deps,
-      {
-        code: "DATASET_NOT_PUBLISHED",
-        message: terminalText(
-          entry
-            ? `hacc publishes ${dataset} for ${entry.chains.join(" and ")} only.`
-            : `hacc publishes no dataset named ${dataset}${named.length ? `; it publishes ${named.join(", ")}` : ""}. candle data list shows them.`,
-        ),
-      },
-      ctx.json,
-    )
-    return 1
-  }
+  const entry = publishedEntry(ctx, manifest.datasets, dataset, chain)
+  if (!entry) return 1
   const to = manifest.newest_settled_day
   const from = addDays(to, -(days - 1))
   const windowStart = typeof manifest.oldest_day === "string" && manifest.oldest_day > from ? manifest.oldest_day : from
-  const files = filesFor(entry, chain, windowStart, to)
-  const root = resolve(out)
+  const files = filesFor(entry, chain, (f) => f.day, windowStart, to)
   const folder = (version: string) => join(root, dataset, version, chain)
   const results: DayResult[] = []
   let stopped = false
@@ -350,15 +313,12 @@ export async function dataPull(args: string[], ctx: CommandContext): Promise<num
     results.push(result)
     stopped = stop
   }
-  for (const version of new Set(results.filter((r) => r.result !== "failed").map((r) => r.schema_version))) {
-    const { files: _files, ...schema } = entry
-    const target = join(root, dataset, version, "schema.json")
-    const text = `${JSON.stringify({ ...schema, schema_version: version, note: manifest.note }, null, 2)}\n`
-    if ((await readFile(target, "utf8").catch(() => null)) !== text) {
-      await mkdir(dirname(target), { recursive: true })
-      await writeFile(target, text)
-    }
-  }
+  await writeSchemas(
+    root,
+    entry,
+    manifest.note,
+    results.filter((r) => r.result !== "failed").map((r) => r.schema_version),
+  )
   const listed = new Set(files.map((f) => f.day))
   const unlisted: string[] = []
   for (let day = from; day <= to; day = addDays(day, 1)) if (!listed.has(day)) unlisted.push(day)

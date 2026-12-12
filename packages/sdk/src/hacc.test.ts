@@ -1283,6 +1283,89 @@ describe("createHaccClient: dataset day files and the first-buyer tape", () => {
     )
   })
 
+  test("datasets.hours asks for hour files, and an hour opens as a stream with the reducer that wrote it", async () => {
+    const entry = { dataset: "flow_pools", period: "hour", schema_version: "flow_pools.1", columns: [] }
+    const listed = {
+      chain: "solana",
+      hour: "2026-12-11T16",
+      schema_version: "flow_pools.1",
+      reducer_version: "flow-r3",
+      rows: 12,
+      bytes: 9,
+      sha256: SHA,
+      url: "/x",
+    }
+    const manifest = { period: "hour", newest_hour: "2026-12-11T17", datasets: [{ ...entry, files: [listed] }] }
+    let answer: unknown = manifest
+    let cancelled = 0
+    const seen: string[] = []
+    const client = createHaccClient({
+      apiKey: KEY,
+      fetch: asFetch(async (input) => {
+        const url = new URL(String(input))
+        seen.push(`${url.pathname}${url.search}`)
+        if (url.pathname === "/v1/datasets") return Response.json(answer)
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(FILE.slice(0, 8))
+            controller.enqueue(FILE.slice(8))
+            controller.close()
+          },
+          cancel() {
+            cancelled++
+          },
+        })
+        const length = String(FILE.byteLength)
+        return new Response(body, {
+          status: 200,
+          headers: fileHeaders({ "content-length": length, "x-dataset-reducer-version": "flow-r3" }),
+        })
+      }),
+    })
+    expect(
+      await client.datasets.hours({ dataset: "flow_pools", chain: "solana", from: "2026-12-10", to: "2026-12-11" }),
+    ).toEqual(manifest as never)
+    const file = {
+      dataset: "flow_pools",
+      chain: "solana",
+      hour: "2026-12-11T16",
+      schema_version: "flow_pools.1",
+    } as const
+    const got = await client.datasets.open(file)
+    const chunks: number[] = []
+    for await (const chunk of got.body) chunks.push(...chunk)
+    expect([got.hour, got.day, got.reducer_version, got.sha256, got.bytes, chunks]).toEqual([
+      "2026-12-11T16",
+      "2026-12-11",
+      "flow-r3",
+      SHA,
+      FILE.byteLength,
+      [...FILE],
+    ])
+    for await (const _ of (await client.datasets.open(file)).body) break
+    expect(cancelled).toBe(1)
+    const whole = await client.datasets.download({ ...file, sha256: SHA })
+    expect([whole.hour, [...whole.data]]).toEqual(["2026-12-11T16", [...FILE]])
+    const route = "/v1/datasets/flow_pools/solana/2026-12-11T16?schema_version=flow_pools.1"
+    expect(seen).toEqual([
+      "/v1/datasets?period=hour&dataset=flow_pools&chain=solana&from=2026-12-10&to=2026-12-11",
+      route,
+      route,
+      route,
+    ])
+
+    answer = { datasets: [{ ...entry, files: [{ ...listed, hour: undefined, day: "2026-12-11" }] }] }
+    expect(await codeOf(() => client.datasets.hours())).toBe("BAD_RESPONSE")
+    for (const [call, code] of [
+      [() => client.datasets.hours({ from: "2026-12-11T16" }), "INVALID_DAY"],
+      [() => client.datasets.open({ ...file, hour: "2026-12-11" }), "INVALID_HOUR"],
+      [() => client.datasets.open({ ...file, hour: "2026-12-11T24" }), "INVALID_HOUR"],
+      [() => client.datasets.open({ ...file, day: "2026-12-11" } as never), "INVALID_DAY"],
+    ] as const)
+      expect([code, await codeOf(call)]).toEqual([code, code])
+    expect(seen.length).toBe(5)
+  })
+
   test("datasets.download passes hacc's refusals through and refuses a bad name or day before any request", async () => {
     let calls = 0
     const refusal = { error: "already issued 3 times", code: "dataset_issue_limit", limit: 3, used: 3 }

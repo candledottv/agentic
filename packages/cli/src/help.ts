@@ -24,6 +24,10 @@ import {
   HACC_CHAINS,
   HACC_DATASETS,
   HACC_EXPORT_MAX_DAYS,
+  HACC_FLOW_PERIODS,
+  HACC_FLOW_RECALL_MAX_DAYS,
+  HACC_FLOW_TOKEN_MAX_DAYS,
+  HACC_HOUR_DATASETS,
   HACC_LAUNCH_MARK_OFFSETS,
   HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX,
   HACC_LEADERBOARD_WINDOWS,
@@ -1757,34 +1761,57 @@ export const HELP: Record<string, Topic> = {
   },
   data: {
     group: "Account",
-    intro: "hacc's settled history as Parquet day files",
-    summary: "List and pull hacc's history files (ledger, alpha, launch marks, first buyers) to train on",
-    description: `Reads hacc's settled history as one Parquet file per dataset, chain and UTC day, with this profile's production agent key (Pro or Max). list is the manifest for your plan's window (Max 90 days, Pro 30): every file's rows, size and sha256, and with --dataset each column's known_at, when its value first existed. Only a column known at the event itself is safe as a model feature; the rest are outcomes or provenance. Day D publishes at D+2 00:40 UTC or later and is never rewritten. pull downloads the --days newest settled days of one dataset and chain into <out>/<dataset>/<schema version>/<chain>/<day>.parquet, with the columns in schema.json beside them. It hashes the files already there and asks only for the days that are missing or do not match the manifest, so a rerun on a complete folder sends no file request; every download is checked against the manifest's sha256 and fetched once more if it fails. Downloads spend no export pages; hacc issues each file to an account at most 3 times a UTC day. Split train and test by time, never at random. --json prints list's route body unchanged.`,
+    intro: "hacc's history as Parquet files, by day or by hour",
+    summary:
+      "List and pull hacc's history files (ledger, alpha, launch marks, first buyers, the flow tape) to train on",
+    description: `Reads hacc's settled history as one Parquet file per dataset, chain and UTC day, with this profile's production agent key (Pro or Max). list is the manifest for your plan's window (Max 90 days, Pro 30): every file's rows, size and sha256, and with --dataset each column's known_at, when its value first existed. Only a column known at the event itself is safe as a model feature; the rest are outcomes or provenance. Day D publishes at D+2 00:40 UTC or later and is never rewritten. pull downloads the --days newest settled days of one dataset and chain into <out>/<dataset>/<schema version>/<chain>/<day>.parquet, with the columns in schema.json beside them. It hashes the files already there and asks only for the days that are missing or do not match the manifest, so a rerun on a complete folder sends no file request; every download is checked against the manifest's sha256 and fetched once more if it fails. Downloads spend no export pages; hacc issues each file to an account at most 3 times a UTC day. Split train and test by time, never at random. --json prints list's route body unchanged. The flow tape (${HACC_HOUR_DATASETS.join(", ")}: every Solana pool trade, liquidity move, transfer and pool hacc's feed carried) is one file per UTC hour, for Max only. pull takes it with --hours, the newest n published, or --from and --to, and writes <hour>.parquet, such as 2026-12-11T16.parquet. An hour of flow_trades is 30 to 120 MB and can take minutes to arrive. An hour pull streams at most 2 files at once, asks for each file once a run, and starts no more files after hacc's first 429, saying what it has and what is left; run it again to carry on. hacc rewrites an hour when its reducer changes: the next pull replaces the copy here, and until it does names it as outdated.`,
     usage: ["candle data <list|pull> [flags]"],
     rows: [
       {
-        invocation: `list [--dataset <d>] [--chain ${HACC_CHAINS.join("|")}]`,
+        invocation: `list [--dataset <d>] [--chain ${HACC_CHAINS.join("|")}] [--period day|hour]`,
         description: "The manifest for your plan's window; with --dataset, its columns and known_at",
       },
       {
-        invocation: `pull --dataset <d> --chain ${HACC_CHAINS.join("|")} --days n --out <dir>`,
-        description: "Download one dataset's newest days, resuming by sha256",
+        invocation: `pull --dataset <d> --chain ${HACC_CHAINS.join("|")} (--days n | --hours n | --from <hour> [--to <hour>]) --out <dir>`,
+        description: "Download one dataset's newest days, or hours of the flow tape, resuming by sha256",
       },
     ],
     flags: [
       { invocation: "--dataset <d>", description: `The dataset: ${HACC_DATASETS.join(", ")}` },
-      { invocation: `--chain <${HACC_CHAINS.join("|")}>`, description: "The chain (launch_marks is Solana only)" },
+      {
+        invocation: `--chain <${HACC_CHAINS.join("|")}>`,
+        description: "The chain (launch_marks and the flow tape are Solana only)",
+      },
+      {
+        invocation: "--period <day|hour>",
+        description: "list: day files, or the flow tape's hour files (default day, or hour for a flow dataset)",
+      },
       {
         invocation: "--days <n>",
         description: `pull: the newest settled days to hold, ${haccFlagRanges("data", "--days")}; your plan's window caps it`,
+      },
+      {
+        invocation: "--hours <n>",
+        description: `pull, flow tape: the newest published hours to hold, ${haccFlagRanges("data", "--hours")}`,
+      },
+      {
+        invocation: "--from <YYYY-MM-DDTHH>",
+        description: "pull, flow tape: the first UTC hour to hold, instead of --hours; a day means its first hour",
+      },
+      {
+        invocation: "--to <YYYY-MM-DDTHH>",
+        description: "pull, flow tape: the last UTC hour (default the newest published); a day means its last hour",
       },
       { invocation: "--out <dir>", description: "pull: the folder to write into; reruns reuse it" },
     ],
     examples: [
       "candle data list",
       "candle data list --dataset first_buyers --chain hood",
+      "candle data list --period hour",
       "candle data pull --dataset ledger --chain hood --days 2 --out ./hacc-data",
       "candle data pull --dataset alpha --chain solana --days 30 --out ./hacc-data --json",
+      "candle data pull --dataset flow_trades --chain solana --hours 2 --out ./hacc-data",
+      "candle data pull --dataset flow_pools --chain solana --from 2026-12-11T00 --to 2026-12-11T23 --out ./hacc-data",
     ],
     env: [...ENV_API, "CANDLE_HACC_URL"],
   },
@@ -1824,7 +1851,7 @@ export const HELP: Record<string, Topic> = {
     group: "Account",
     intro: "hacc's runner scores: who is early to launches that ran",
     summary: "A day's runner ranking, one wallet's daily rank, recall of low-start runners, and the weekly re-rank",
-    description: `Reads hacc's runner scores (Pro and Max, Solana) with this profile's production agent key. top is one day's ranking (default the newest), eligible wallets by rank with the day's book; each wallet's score, signals, 5x hits and their lift over the book, early buys and early wins. wallet is one wallet's daily scores over a window. recall is how many low-start runners (launches under $50k at 60 s that ended the hour at $100k or more, at 1x, 5x and 10x) hacc flagged by 60 s, 5 minutes and 1 hour, pooled and by day. rerank is the stored weekly re-rank: what following each ranked list paid against the book, pooled by list, with the stored score-basis decision. A rank is a stored measurement, not a measured edge on the newest data: rerank reads how each ranked list did the following week, so read it before reading anything into a rank. Every human answer ends with "Measured record, not a forecast." Windows are UTC days, at most ${HACC_RUNNER_MAX_DAYS} long. Read-only. --json preserves hacc's body. A device token or test key cannot read them.`,
+    description: `Reads hacc's runner scores (Pro and Max, Solana) with this profile's production agent key. top is one day's ranking (default the newest), eligible wallets by rank with the day's book; each wallet's score, signals, 5x hits and their lift over the book, early buys and early wins. wallet is one wallet's daily scores over a window. recall is how many low-start runners (launches under $50k at 60 s that ended the hour at $100k or more, at 1x, 5x and 10x) hacc flagged by 60 s, 5 minutes and 1 hour, pooled and by day: it counts launches, where candle flow recall measures SOL. rerank is the stored weekly re-rank: what following each ranked list paid against the book, pooled by list, with the stored score-basis decision. A rank is a stored measurement, not a measured edge on the newest data: rerank reads how each ranked list did the following week, so read it before reading anything into a rank. Every human answer ends with "Measured record, not a forecast." Windows are UTC days, at most ${HACC_RUNNER_MAX_DAYS} long. Read-only. --json preserves hacc's body. A device token or test key cannot read them.`,
     usage: ["candle runners <top|wallet|recall|rerank> [args] [flags]"],
     rows: [
       {
@@ -1837,7 +1864,8 @@ export const HELP: Record<string, Topic> = {
       },
       {
         invocation: `recall [--set ${HACC_RUNNER_RECALL_SETS.join("|")}] [--from <d>] [--to <d>]`,
-        description: "Low-start runners hacc flagged in time, pooled and by day (default the last 7 days)",
+        description:
+          "Launch-count recall: low-start runners hacc flagged in time, pooled and by day (default the last 7 days)",
       },
       {
         invocation: "rerank [--list <name>] [--from <d>] [--to <d>]",
@@ -1860,6 +1888,57 @@ export const HELP: Record<string, Topic> = {
       "candle runners wallet <address> --from 2026-11-09",
       "candle runners recall --set low_start_5x",
       "candle runners rerank --list top_100 --json",
+    ],
+    env: [...ENV_API, "CANDLE_HACC_URL"],
+  },
+  flow: {
+    group: "Account",
+    intro: "hacc's SOL census: which tokens took SOL in and kept it",
+    summary: "Tokens by the SOL they took in and kept, one token's SOL flow by the hour, and hacc's SOL recall",
+    description: `Reads hacc's SOL census (Pro and Max, Solana) with this profile's production agent key. It is measured on every pool trade hacc's feed carried, on every venue and at every token age, not only on tokens hacc followed. Accumulated SOL is what came in and stayed: the smaller of traders' buys minus their sells (inflow) and the rise in the token's pool reserves (kept), never below 0. Broad SOL is that less what the token's top wallet supplied, the largest net buy of any one wallet, so a creator buying their own launch does not rank; several wallets of one person count apart. top ranks one period's tokens by broad SOL: the top 100 of an hour, or the top 1,000 of a UTC day or of any seven UTC days in a row, named by the first; its totals cover every stored rank whatever --limit is, and gaining the whole market, with the part one wallet a token supplied. A token one wallet funded has no rank. Buyers is the hour's distinct buyers; for a day or a week it is the distinct buyers of the token's busiest hour, so a floor, not a total. token is one mint's hourly rows over at most ${HACC_FLOW_TOKEN_MAX_DAYS} UTC days, the range measured as one period, and its places in the census. recall is SOL recall: the share of the broad SOL of each day's census tokens that came in after hacc's first live signal on the token, with the share that came before it and the share on tokens never flagged, by token age, by venue and by day, over at most ${HACC_FLOW_RECALL_MAX_DAYS} UTC days; beside it, the same share over all accumulated SOL, top wallets included (the _all fields in --json). It is not candle runners recall, which is launch-count recall: how many low-start runners hacc flagged in time, whatever SOL they took. Tokens priced outside their pools (stablecoins, staked SOL, other chains' coins, tokenized stocks) are left out and counted as pegged; a token given an impossible size by a pool quoted in another token is counted as unpriced. Provisional means an hour behind the numbers still waits to be redone by hacc's current reducer, so they can move; until then no broad figure or SOL recall is known, rank is by accumulated SOL, and the screen says so (token still shows broad SOL when none of the token's own hours waits). An age hacc does not know shows as unknown. Read-only. --json preserves hacc's body. A device token or test key cannot read them.`,
+    usage: ["candle flow <top|token|recall> [args] [flags]"],
+    rows: [
+      {
+        invocation: `top [--period ${HACC_FLOW_PERIODS.join("|")}] [--start <d>] [--limit n]`,
+        description:
+          "One period's tokens by broad SOL: taken in and kept, less the top wallet's part (default the newest day)",
+      },
+      {
+        invocation: "token <mint> [--from <YYYY-MM-DD>] [--to <YYYY-MM-DD>]",
+        description: "One token's SOL in and out by the hour, with its census places (default the last 7 days)",
+      },
+      {
+        invocation: "recall [--from <YYYY-MM-DD>] [--to <YYYY-MM-DD>]",
+        description:
+          "SOL recall, where runners recall counts launches: the share of broad SOL that came in after hacc's first signal (default the newest 7 days)",
+      },
+    ],
+    flags: [
+      {
+        invocation: `--period <${HACC_FLOW_PERIODS.join("|")}>`,
+        description:
+          "top: the period's length, default day (over a day or a week, buyers is a floor: the busiest hour's)",
+      },
+      {
+        invocation: "--start <d>",
+        description:
+          "top: the period's UTC start, YYYY-MM-DD, or YYYY-MM-DDTHH with --period hour (default the newest written)",
+      },
+      {
+        invocation: "--limit <n>",
+        description: `top: rows by rank, ${haccFlagRanges("flow", "--limit")} (default 100)`,
+      },
+      { invocation: "--from <YYYY-MM-DD>", description: "token, recall: the first UTC day" },
+      {
+        invocation: "--to <YYYY-MM-DD>",
+        description: "The last UTC day (token: default today; recall: default the newest day written)",
+      },
+    ],
+    examples: [
+      "candle flow top --limit 20",
+      "candle flow top --period hour --start 2026-12-11T16",
+      "candle flow token <mint> --from 2026-12-10",
+      "candle flow recall --json",
     ],
     env: [...ENV_API, "CANDLE_HACC_URL"],
   },

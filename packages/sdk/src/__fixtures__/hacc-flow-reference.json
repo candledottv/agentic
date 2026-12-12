@@ -1,0 +1,1486 @@
+{
+  "source": "wallet-track 954e3112a53a16d586226144753ad35f5a8f6d35: docs/openapi.yaml, the three GET /v1/flow operations' parameters and 200 schemas, copied without their descriptions",
+  "census": {
+    "params": {
+      "period": {
+        "default": "day",
+        "type": "string",
+        "enum": ["hour", "day", "week"]
+      },
+      "start": {
+        "anyOf": [
+          {
+            "type": "string",
+            "format": "date"
+          },
+          {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}$"
+          }
+        ]
+      },
+      "limit": {
+        "default": 100,
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 1000
+      },
+      "chain": {
+        "default": "solana",
+        "type": "string",
+        "enum": ["solana"]
+      }
+    },
+    "schema": {
+      "type": "object",
+      "properties": {
+        "chain": {
+          "type": "string"
+        },
+        "period": {
+          "type": "string",
+          "enum": ["hour", "day", "week"]
+        },
+        "period_start": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "period_end": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "computed_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "provisional": {
+          "type": "boolean"
+        },
+        "missing_hours": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "gaining": {
+          "type": "object",
+          "properties": {
+            "tokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "broad_sol": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "accumulated_sol": {
+              "type": "number"
+            },
+            "share_top_wallet": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": ["tokens", "broad_sol", "accumulated_sol", "share_top_wallet"]
+        },
+        "excluded": {
+          "type": "object",
+          "properties": {
+            "pegged": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "unpriced": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": ["pegged", "unpriced"]
+        },
+        "totals": {
+          "type": "object",
+          "properties": {
+            "tokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "flagged_tokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "broad_sol": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "broad_after_signal_sol": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "broad_before_signal_sol": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "broad_never_flagged_sol": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "accumulated_sol": {
+              "type": "number"
+            },
+            "after_signal_sol": {
+              "type": "number"
+            },
+            "before_signal_sol": {
+              "type": "number"
+            },
+            "never_flagged_sol": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "tokens",
+            "flagged_tokens",
+            "broad_sol",
+            "broad_after_signal_sol",
+            "broad_before_signal_sol",
+            "broad_never_flagged_sol",
+            "accumulated_sol",
+            "after_signal_sol",
+            "before_signal_sol",
+            "never_flagged_sol"
+          ]
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "rank": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "mint": {
+                "type": "string"
+              },
+              "symbol": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "name": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "broad_sol": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "accumulated_sol": {
+                "type": "number"
+              },
+              "top_wallet_sol": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "inflow_sol": {
+                "type": "number"
+              },
+              "kept_sol": {
+                "type": "number"
+              },
+              "peak_added_sol": {
+                "type": "number"
+              },
+              "reserve_start_sol": {
+                "type": "number"
+              },
+              "reserve_end_sol": {
+                "type": "number"
+              },
+              "lp_net_sol": {
+                "type": "number"
+              },
+              "buyers": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "age_s": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "venue": {
+                "type": "string"
+              },
+              "in_launch_census": {
+                "type": "boolean"
+              },
+              "low_start_runner": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "first_signal_at": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "broad_after_signal_sol": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "accumulated_after_signal_sol": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "rank",
+              "mint",
+              "symbol",
+              "name",
+              "broad_sol",
+              "accumulated_sol",
+              "top_wallet_sol",
+              "inflow_sol",
+              "kept_sol",
+              "peak_added_sol",
+              "reserve_start_sol",
+              "reserve_end_sol",
+              "lp_net_sol",
+              "buyers",
+              "age_s",
+              "venue",
+              "in_launch_census",
+              "low_start_runner",
+              "first_signal_at",
+              "broad_after_signal_sol",
+              "accumulated_after_signal_sol"
+            ]
+          }
+        }
+      },
+      "required": [
+        "chain",
+        "period",
+        "period_start",
+        "period_end",
+        "computed_at",
+        "provisional",
+        "missing_hours",
+        "gaining",
+        "excluded",
+        "totals",
+        "rows"
+      ]
+    }
+  },
+  "token": {
+    "params": {
+      "mint": {
+        "type": "string",
+        "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+      },
+      "from": {
+        "type": "string",
+        "format": "date"
+      },
+      "to": {
+        "type": "string",
+        "format": "date"
+      },
+      "chain": {
+        "default": "solana",
+        "type": "string",
+        "enum": ["solana"]
+      }
+    },
+    "schema": {
+      "type": "object",
+      "properties": {
+        "chain": {
+          "type": "string"
+        },
+        "mint": {
+          "type": "string"
+        },
+        "symbol": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "from": {
+          "type": "string",
+          "format": "date"
+        },
+        "to": {
+          "type": "string",
+          "format": "date"
+        },
+        "provisional": {
+          "type": "boolean"
+        },
+        "excluded": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": ["stable", "staked_sol", "other_chain", "security", "leveraged"]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "launched_at": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "in_launch_census": {
+          "type": "boolean"
+        },
+        "low_start_runner": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "first_signal_at": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "totals": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "hours": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "broad_sol": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "accumulated_sol": {
+                  "type": "number"
+                },
+                "top_wallet_sol": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "inflow_sol": {
+                  "type": "number"
+                },
+                "kept_sol": {
+                  "type": "number"
+                },
+                "peak_added_sol": {
+                  "type": "number"
+                },
+                "broad_after_signal_sol": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "accumulated_after_signal_sol": {
+                  "type": "number"
+                },
+                "lp_net_sol": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "hours",
+                "broad_sol",
+                "accumulated_sol",
+                "top_wallet_sol",
+                "inflow_sol",
+                "kept_sol",
+                "peak_added_sol",
+                "broad_after_signal_sol",
+                "accumulated_after_signal_sol",
+                "lp_net_sol"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hours": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "hour": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "inflow_sol": {
+                "type": "number"
+              },
+              "kept_sol": {
+                "type": "number"
+              },
+              "buy_sol": {
+                "type": "number"
+              },
+              "sell_sol": {
+                "type": "number"
+              },
+              "lp_add_sol": {
+                "type": "number"
+              },
+              "lp_remove_sol": {
+                "type": "number"
+              },
+              "reserve_open_sol": {
+                "type": "number"
+              },
+              "reserve_close_sol": {
+                "type": "number"
+              },
+              "reserve_high_sol": {
+                "type": "number"
+              },
+              "reserve_low_sol": {
+                "type": "number"
+              },
+              "reserve_5m_sol": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                }
+              },
+              "trades": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "buyers": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "sellers": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "pools": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "venue": {
+                "type": "string"
+              },
+              "cap_close_sol": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "hour",
+              "inflow_sol",
+              "kept_sol",
+              "buy_sol",
+              "sell_sol",
+              "lp_add_sol",
+              "lp_remove_sol",
+              "reserve_open_sol",
+              "reserve_close_sol",
+              "reserve_high_sol",
+              "reserve_low_sol",
+              "reserve_5m_sol",
+              "trades",
+              "buyers",
+              "sellers",
+              "pools",
+              "venue",
+              "cap_close_sol"
+            ]
+          }
+        },
+        "census": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "period": {
+                "type": "string",
+                "enum": ["hour", "day", "week"]
+              },
+              "period_start": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "rank": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "broad_sol": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "accumulated_sol": {
+                "type": "number"
+              },
+              "broad_after_signal_sol": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "accumulated_after_signal_sol": {
+                "type": "number"
+              },
+              "first_signal_at": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "period",
+              "period_start",
+              "rank",
+              "broad_sol",
+              "accumulated_sol",
+              "broad_after_signal_sol",
+              "accumulated_after_signal_sol",
+              "first_signal_at"
+            ]
+          }
+        }
+      },
+      "required": [
+        "chain",
+        "mint",
+        "symbol",
+        "name",
+        "from",
+        "to",
+        "provisional",
+        "excluded",
+        "launched_at",
+        "in_launch_census",
+        "low_start_runner",
+        "first_signal_at",
+        "totals",
+        "hours",
+        "census"
+      ]
+    }
+  },
+  "recall": {
+    "params": {
+      "from": {
+        "type": "string",
+        "format": "date"
+      },
+      "to": {
+        "type": "string",
+        "format": "date"
+      },
+      "chain": {
+        "default": "solana",
+        "type": "string",
+        "enum": ["solana"]
+      }
+    },
+    "schema": {
+      "type": "object",
+      "properties": {
+        "chain": {
+          "type": "string"
+        },
+        "from": {
+          "type": "string",
+          "format": "date"
+        },
+        "to": {
+          "type": "string",
+          "format": "date"
+        },
+        "provisional": {
+          "type": "boolean"
+        },
+        "overall": {
+          "type": "object",
+          "properties": {
+            "days": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "tokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "flagged_tokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "broad_sol": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "broad_after_signal_sol": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "broad_before_signal_sol": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "broad_never_flagged_sol": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "accumulated_sol": {
+              "type": "number"
+            },
+            "after_signal_sol": {
+              "type": "number"
+            },
+            "before_signal_sol": {
+              "type": "number"
+            },
+            "never_flagged_sol": {
+              "type": "number"
+            },
+            "share_after_signal": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "share_before_signal": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "share_never_flagged": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "share_after_signal_all": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "share_before_signal_all": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "share_never_flagged_all": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "share_top_wallet": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "gaining": {
+              "type": "object",
+              "properties": {
+                "tokens": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "broad_sol": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "accumulated_sol": {
+                  "type": "number"
+                },
+                "share_top_wallet": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": ["tokens", "broad_sol", "accumulated_sol", "share_top_wallet"]
+            }
+          },
+          "required": [
+            "days",
+            "tokens",
+            "flagged_tokens",
+            "broad_sol",
+            "broad_after_signal_sol",
+            "broad_before_signal_sol",
+            "broad_never_flagged_sol",
+            "accumulated_sol",
+            "after_signal_sol",
+            "before_signal_sol",
+            "never_flagged_sol",
+            "share_after_signal",
+            "share_before_signal",
+            "share_never_flagged",
+            "share_after_signal_all",
+            "share_before_signal_all",
+            "share_never_flagged_all",
+            "share_top_wallet",
+            "gaining"
+          ]
+        },
+        "by_age": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "age": {
+                "type": "string",
+                "enum": ["under_1d", "1d_7d", "7d_30d", "over_30d", "unknown"]
+              },
+              "tokens": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "flagged_tokens": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "broad_sol": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "broad_after_signal_sol": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "broad_before_signal_sol": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "broad_never_flagged_sol": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "accumulated_sol": {
+                "type": "number"
+              },
+              "after_signal_sol": {
+                "type": "number"
+              },
+              "before_signal_sol": {
+                "type": "number"
+              },
+              "never_flagged_sol": {
+                "type": "number"
+              },
+              "share_after_signal": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "share_before_signal": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "share_never_flagged": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "share_after_signal_all": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "share_before_signal_all": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "share_never_flagged_all": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "share_top_wallet": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "age",
+              "tokens",
+              "flagged_tokens",
+              "broad_sol",
+              "broad_after_signal_sol",
+              "broad_before_signal_sol",
+              "broad_never_flagged_sol",
+              "accumulated_sol",
+              "after_signal_sol",
+              "before_signal_sol",
+              "never_flagged_sol",
+              "share_after_signal",
+              "share_before_signal",
+              "share_never_flagged",
+              "share_after_signal_all",
+              "share_before_signal_all",
+              "share_never_flagged_all",
+              "share_top_wallet"
+            ]
+          }
+        },
+        "by_venue": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "venue": {
+                "type": "string"
+              },
+              "tokens": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "flagged_tokens": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "broad_sol": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "broad_after_signal_sol": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "broad_before_signal_sol": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "broad_never_flagged_sol": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "accumulated_sol": {
+                "type": "number"
+              },
+              "after_signal_sol": {
+                "type": "number"
+              },
+              "before_signal_sol": {
+                "type": "number"
+              },
+              "never_flagged_sol": {
+                "type": "number"
+              },
+              "share_after_signal": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "share_before_signal": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "share_never_flagged": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "share_after_signal_all": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "share_before_signal_all": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "share_never_flagged_all": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "share_top_wallet": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "venue",
+              "tokens",
+              "flagged_tokens",
+              "broad_sol",
+              "broad_after_signal_sol",
+              "broad_before_signal_sol",
+              "broad_never_flagged_sol",
+              "accumulated_sol",
+              "after_signal_sol",
+              "before_signal_sol",
+              "never_flagged_sol",
+              "share_after_signal",
+              "share_before_signal",
+              "share_never_flagged",
+              "share_after_signal_all",
+              "share_before_signal_all",
+              "share_never_flagged_all",
+              "share_top_wallet"
+            ]
+          }
+        },
+        "days": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "day": {
+                "type": "string",
+                "format": "date"
+              },
+              "computed_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "provisional": {
+                "type": "boolean"
+              },
+              "missing_hours": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "tokens": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "flagged_tokens": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "broad_sol": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "broad_after_signal_sol": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "broad_before_signal_sol": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "broad_never_flagged_sol": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "accumulated_sol": {
+                "type": "number"
+              },
+              "after_signal_sol": {
+                "type": "number"
+              },
+              "before_signal_sol": {
+                "type": "number"
+              },
+              "never_flagged_sol": {
+                "type": "number"
+              },
+              "share_after_signal": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "share_before_signal": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "share_never_flagged": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "share_after_signal_all": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "share_before_signal_all": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "share_never_flagged_all": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "share_top_wallet": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "gaining": {
+                "type": "object",
+                "properties": {
+                  "tokens": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "broad_sol": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "accumulated_sol": {
+                    "type": "number"
+                  },
+                  "share_top_wallet": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": ["tokens", "broad_sol", "accumulated_sol", "share_top_wallet"]
+              }
+            },
+            "required": [
+              "day",
+              "computed_at",
+              "provisional",
+              "missing_hours",
+              "tokens",
+              "flagged_tokens",
+              "broad_sol",
+              "broad_after_signal_sol",
+              "broad_before_signal_sol",
+              "broad_never_flagged_sol",
+              "accumulated_sol",
+              "after_signal_sol",
+              "before_signal_sol",
+              "never_flagged_sol",
+              "share_after_signal",
+              "share_before_signal",
+              "share_never_flagged",
+              "share_after_signal_all",
+              "share_before_signal_all",
+              "share_never_flagged_all",
+              "share_top_wallet",
+              "gaining"
+            ]
+          }
+        }
+      },
+      "required": ["chain", "from", "to", "provisional", "overall", "by_age", "by_venue", "days"]
+    }
+  }
+}

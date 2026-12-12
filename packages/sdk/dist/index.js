@@ -9092,7 +9092,7 @@ function generateClientLaunchId() {
 function generateClientTradeId() {
   return generateSdkId();
 }
-var SDK_VERSION = "0.6.60";
+var SDK_VERSION = "0.6.61";
 var sdkUpdateWarned = false;
 function noteLatestSdkVersion(value) {
   if (sdkUpdateWarned || !value || !/^\d+\.\d+\.\d+$/.test(value))
@@ -9189,6 +9189,13 @@ var HACC_RUNNER_CHAINS = ["solana"];
 var HACC_RUNNER_TOP_LIMIT_MAX = 1000;
 var HACC_RUNNER_MAX_DAYS = 120;
 var HACC_RUNNER_LIST_NAME_MAX = 40;
+var HACC_FLOW_CHAINS = ["solana"];
+var HACC_FLOW_PERIODS = ["hour", "day", "week"];
+var HACC_FLOW_LIMIT_MAX = 1000;
+var HACC_FLOW_TOKEN_MAX_DAYS = 35;
+var HACC_FLOW_RECALL_MAX_DAYS = 120;
+var HACC_FLOW_AGES = ["under_1d", "1d_7d", "7d_30d", "over_30d", "unknown"];
+var HACC_FLOW_PEGGED_REASONS = ["stable", "staked_sol", "other_chain", "security", "leveraged"];
 var HACC_STREAM_MAX_RECONNECTS = 10;
 var HACC_SCALE_OUT_MAX_STEPS = 4;
 var SCALE_OUT_SUM_EPSILON = 0.000000001;
@@ -9232,10 +9239,14 @@ var HACC_PIT_ADDRESS_MIN = 20;
 var HACC_PIT_ADDRESS_MAX = 80;
 var HACC_FIRST_BUYERS_LIMIT_MAX = 500;
 var HACC_FIRST_BUYERS_MAX_DAYS = 90;
-var HACC_DATASETS = ["ledger", "alpha", "launch_marks", "first_buyers"];
+var HACC_HOUR_DATASETS = ["flow_trades", "flow_liquidity", "flow_transfers", "flow_pools"];
+var HACC_DATASETS = ["ledger", "alpha", "launch_marks", "first_buyers", ...HACC_HOUR_DATASETS];
 var DATASET_NAME = /^[a-z][a-z0-9_]{0,31}$/;
 var HACC_DATASET_MAX_DAYS = 90;
+var HACC_DATASET_MAX_HOURS = HACC_DATASET_MAX_DAYS * 24;
 var SHA256_HEX = /^[0-9a-f]{64}$/;
+var UTC_HOUR = /^\d{4}-\d{2}-\d{2}T\d{2}$/;
+var SOLANA_MINT = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
 class PaymentRequiredError extends Error {
   status = 402;
@@ -9599,25 +9610,54 @@ function assertRunnerChain(chain) {
     throw new HaccValidationError("INVALID_CHAIN", `runner scores are on ${HACC_RUNNER_CHAINS.join(", ")} only.`);
   }
 }
-function runnerWindow(params, extra = {}) {
-  assertRunnerChain(params.chain);
+function assertUtcHour(value, label = "hour") {
+  const ms = typeof value === "string" && UTC_HOUR.test(value) ? Date.parse(`${value}:00:00.000Z`) : Number.NaN;
+  if (!Number.isFinite(ms) || new Date(ms).toISOString().slice(0, 13) !== value) {
+    throw new HaccValidationError("INVALID_HOUR", `${label} must be a UTC hour, YYYY-MM-DDTHH.`);
+  }
+  return value;
+}
+function dayRange(params, maxDays, what) {
   const from = params.from !== undefined ? assertUtcDay(params.from, "from") : undefined;
   const to = params.to !== undefined ? assertUtcDay(params.to, "to") : undefined;
   if (from !== undefined && to !== undefined) {
     if (from > to)
       throw new HaccValidationError("INVALID_WINDOW", "from must not be after to.");
-    if (Date.parse(to) - Date.parse(from) >= HACC_RUNNER_MAX_DAYS * 86400000) {
-      throw new HaccValidationError("INVALID_WINDOW", `a runner window is at most ${HACC_RUNNER_MAX_DAYS} days.`);
+    if (Date.parse(to) - Date.parse(from) >= maxDays * 86400000) {
+      throw new HaccValidationError("INVALID_WINDOW", `${what} is at most ${maxDays} days.`);
     }
   }
-  return buildSearch({ chain: params.chain, from, to, ...extra });
+  return { from, to };
 }
-var isDatasetFile = (f) => isRecord2(f) && isHaccChain(f.chain) && typeof f.day === "string" && typeof f.schema_version === "string" && typeof f.sha256 === "string" && SHA256_HEX.test(f.sha256) && Number.isSafeInteger(f.rows) && Number.isSafeInteger(f.bytes) && typeof f.url === "string";
-function asManifest(body) {
+function runnerWindow(params, extra = {}) {
+  assertRunnerChain(params.chain);
+  return buildSearch({
+    chain: params.chain,
+    ...dayRange(params, HACC_RUNNER_MAX_DAYS, "a runner window"),
+    ...extra
+  });
+}
+function assertFlowChain(chain) {
+  if (chain !== undefined && !HACC_FLOW_CHAINS.includes(chain)) {
+    throw new HaccValidationError("INVALID_CHAIN", `flow is on ${HACC_FLOW_CHAINS.join(", ")} only.`);
+  }
+}
+function assertFlowStart(params) {
+  if (params.start === undefined)
+    return;
+  if (params.period === "hour")
+    return assertUtcHour(params.start, "start (period hour)");
+  if (UTC_HOUR.test(params.start)) {
+    throw new HaccValidationError("INVALID_DAY", "start names an hour, which needs period hour; a day or a week starts at YYYY-MM-DD.");
+  }
+  return assertUtcDay(params.start, "start");
+}
+var isDatasetFile = (f, period) => isRecord2(f) && isHaccChain(f.chain) && typeof f[period] === "string" && (period === "day" || typeof f.reducer_version === "string") && typeof f.schema_version === "string" && typeof f.sha256 === "string" && SHA256_HEX.test(f.sha256) && Number.isSafeInteger(f.rows) && Number.isSafeInteger(f.bytes) && typeof f.url === "string";
+function asManifest(body, period) {
   if (!Array.isArray(body.datasets))
     return null;
   for (const d of body.datasets) {
-    if (!isRecord2(d) || typeof d.dataset !== "string" || !Array.isArray(d.files) || !d.files.every(isDatasetFile)) {
+    if (!isRecord2(d) || typeof d.dataset !== "string" || !Array.isArray(d.files) || !d.files.every((f) => isDatasetFile(f, period))) {
       return null;
     }
   }
@@ -9627,14 +9667,12 @@ async function sha256Hex(data) {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", data));
   return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
 }
-async function readWhole(response, idleMs, route) {
-  if (!response.body)
-    return new Uint8Array(await response.arrayBuffer());
-  const reader = response.body.getReader();
-  const chunks = [];
+async function* readBody(response, idleMs, route) {
+  const length = Number(response.headers.get("content-length") ?? Number.NaN);
+  const reader = response.body?.getReader();
   let total = 0;
   try {
-    for (;; ) {
+    while (reader) {
       let timer;
       const stalled = new Promise((_, reject) => {
         timer = setTimeout(() => reject(new HaccApiError(`hacc ${route} sent nothing for ${formatSeconds(idleMs)}.`, response.status, "DOWNLOAD_STALLED", undefined, route)), idleMs);
@@ -9651,12 +9689,22 @@ async function readWhole(response, idleMs, route) {
       }
       if (next.done)
         break;
-      chunks.push(next.value);
       total += next.value.byteLength;
+      yield next.value;
     }
-  } catch (err) {
-    await reader.cancel().catch(() => {});
-    throw err;
+  } finally {
+    await reader?.cancel().catch(() => {});
+  }
+  if (Number.isSafeInteger(length) && length !== total) {
+    throw new HaccApiError(`hacc ${route} was cut off at ${total} of ${length} bytes.`, response.status, "DOWNLOAD_INTERRUPTED", undefined, route);
+  }
+}
+async function readWhole(body) {
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of body) {
+    chunks.push(chunk);
+    total += chunk.byteLength;
   }
   const out = new Uint8Array(total);
   let at2 = 0;
@@ -10159,6 +10207,70 @@ function createHaccClient(options) {
     }
     return received;
   }
+  async function datasetManifest(search, period) {
+    const body = await callJson("GET", `/v1/datasets${search}`);
+    const manifest = asManifest(body, period);
+    if (!manifest) {
+      throw new HaccApiError("hacc GET /v1/datasets returned a manifest without datasets and their files.", 200, "BAD_RESPONSE", body, "GET /v1/datasets");
+    }
+    return manifest;
+  }
+  async function openDatasetFile(params) {
+    const dataset = assertDatasetName(params.dataset);
+    assertChain(params.chain);
+    if (params.hour !== undefined && params.day !== undefined) {
+      throw new HaccValidationError("INVALID_DAY", "name a file by its day or its hour, not both.");
+    }
+    const hour = params.hour === undefined ? undefined : assertUtcHour(params.hour);
+    const day = hour === undefined ? assertUtcDay(params.day) : hour.slice(0, 10);
+    if (params.schema_version !== undefined && !/^[\w.-]{1,64}$/.test(params.schema_version)) {
+      throw new HaccValidationError("INVALID_SCHEMA_VERSION", "schema_version must be 1 to 64 characters.");
+    }
+    const path = `/v1/datasets/${dataset}/${params.chain}/${hour ?? day}${buildSearch({
+      schema_version: params.schema_version
+    })}`;
+    const route = routeOf("GET", path);
+    const accept = "application/vnd.apache.parquet, application/octet-stream, application/json";
+    let response = await fetchWithX402("GET", path, { accept, timeoutMs: callMs, redirect: "manual" });
+    const headers = response.headers;
+    if (REDIRECTS.has(response.status)) {
+      const location = headers.get("location");
+      const target = location ? new URL(location, `${root}${path}`) : null;
+      if (target?.protocol !== "https:") {
+        throw new HaccApiError(`hacc ${route} redirected to a download that is not https.`, response.status, "BAD_REDIRECT", undefined, route);
+      }
+      response = await fetchPresigned(target.toString(), accept, route);
+    }
+    if (!response.ok) {
+      const received = await response.json().catch(() => {
+        return;
+      });
+      const code = isRecord2(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
+      const message = isRecord2(received) && typeof received.error === "string" ? received.error : `hacc ${route} failed (${response.status}).`;
+      throw new HaccApiError(message, response.status, code, received, route);
+    }
+    const whole = (value) => {
+      const n = Number(value ?? Number.NaN);
+      return Number.isSafeInteger(n) ? n : null;
+    };
+    const reducer = headers.get("x-dataset-reducer-version");
+    return {
+      route,
+      status: response.status,
+      file: {
+        dataset,
+        chain: params.chain,
+        day,
+        ...hour !== undefined ? { hour } : {},
+        schema_version: headers.get("x-dataset-schema-version") ?? params.schema_version ?? null,
+        ...reducer !== null ? { reducer_version: reducer } : {},
+        rows: whole(headers.get("x-dataset-rows")),
+        sha256: headers.get("x-dataset-sha256")?.toLowerCase() ?? null,
+        bytes: whole(response.headers.get("content-length")),
+        body: readBody(response, callMs, route)
+      }
+    };
+  }
   function streamQuery(opts, cursor) {
     const query = {};
     for (const name of HACC_SIGNALS_STREAM_FILTERS) {
@@ -10627,68 +10739,32 @@ function createHaccClient(options) {
         const dataset = params.dataset === undefined ? undefined : assertDatasetName(params.dataset);
         if (params.chain !== undefined)
           assertChain(params.chain);
-        const path = `/v1/datasets${buildSearch({ dataset, chain: params.chain })}`;
-        const body = await callJson("GET", path);
-        const manifest = asManifest(body);
-        if (!manifest) {
-          throw new HaccApiError("hacc GET /v1/datasets returned a manifest without datasets and their files.", 200, "BAD_RESPONSE", body, "GET /v1/datasets");
-        }
-        return manifest;
+        return datasetManifest(buildSearch({ dataset, chain: params.chain }), "day");
+      },
+      async hours(params = {}) {
+        const dataset = params.dataset === undefined ? undefined : assertDatasetName(params.dataset);
+        if (params.chain !== undefined)
+          assertChain(params.chain);
+        const { from, to } = dayRange(params, Number.POSITIVE_INFINITY, "a range");
+        return datasetManifest(buildSearch({ period: "hour", dataset, chain: params.chain, from, to }), "hour");
+      },
+      async open(params) {
+        return (await openDatasetFile(params)).file;
       },
       async download(params) {
-        const dataset = assertDatasetName(params.dataset);
-        assertChain(params.chain);
-        const day = assertUtcDay(params.day);
-        if (params.schema_version !== undefined && !/^[\w.-]{1,64}$/.test(params.schema_version)) {
-          throw new HaccValidationError("INVALID_SCHEMA_VERSION", "schema_version must be 1 to 64 characters.");
-        }
         const expected = params.sha256?.toLowerCase();
         if (expected !== undefined && !SHA256_HEX.test(expected)) {
           throw new HaccValidationError("INVALID_SHA256", "sha256 must be 64 hex characters.");
         }
-        const path = `/v1/datasets/${dataset}/${params.chain}/${day}${buildSearch({
-          schema_version: params.schema_version
-        })}`;
-        const route = routeOf("GET", path);
-        const accept = "application/vnd.apache.parquet, application/octet-stream, application/json";
-        let response = await fetchWithX402("GET", path, { accept, timeoutMs: callMs, redirect: "manual" });
-        const headers = response.headers;
-        if (REDIRECTS.has(response.status)) {
-          const location = headers.get("location");
-          const target = location ? new URL(location, `${root}${path}`) : null;
-          if (target?.protocol !== "https:") {
-            throw new HaccApiError(`hacc ${route} redirected to a download that is not https.`, response.status, "BAD_REDIRECT", undefined, route);
-          }
-          response = await fetchPresigned(target.toString(), accept, route);
-        }
-        if (!response.ok) {
-          const received = await response.json().catch(() => {
-            return;
-          });
-          const code = isRecord2(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
-          const message = isRecord2(received) && typeof received.error === "string" ? received.error : `hacc ${route} failed (${response.status}).`;
-          throw new HaccApiError(message, response.status, code, received, route);
-        }
-        const data = await readWhole(response, callMs, route);
-        const length = Number(response.headers.get("content-length") ?? Number.NaN);
-        if (Number.isSafeInteger(length) && length !== data.byteLength) {
-          throw new HaccApiError(`hacc ${route} was cut off at ${data.byteLength} of ${length} bytes.`, response.status, "DOWNLOAD_INTERRUPTED", undefined, route);
-        }
+        const { file, route, status } = await openDatasetFile(params);
+        const { body, bytes: _bytes, sha256: sent, ...facts } = file;
+        const data = await readWhole(body);
         const sha256 = await sha256Hex(data);
-        const want = expected ?? headers.get("x-dataset-sha256")?.toLowerCase() ?? undefined;
+        const want = expected ?? sent ?? undefined;
         if (want !== undefined && sha256 !== want) {
-          throw new HaccApiError(`hacc ${route} sent a file whose sha256 is ${sha256}, not ${want}.`, response.status, "DATASET_SHA256_MISMATCH", { expected: want, received: sha256, bytes: data.byteLength }, route);
+          throw new HaccApiError(`hacc ${route} sent a file whose sha256 is ${sha256}, not ${want}.`, status, "DATASET_SHA256_MISMATCH", { expected: want, received: sha256, bytes: data.byteLength }, route);
         }
-        const rows = Number(headers.get("x-dataset-rows") ?? Number.NaN);
-        return {
-          dataset,
-          chain: params.chain,
-          day,
-          schema_version: headers.get("x-dataset-schema-version") ?? params.schema_version ?? null,
-          rows: Number.isSafeInteger(rows) ? rows : null,
-          sha256,
-          data
-        };
+        return { ...facts, sha256, data };
       }
     },
     preflight: {
@@ -10973,6 +11049,29 @@ function createHaccClient(options) {
           throw new HaccValidationError("INVALID_LIST", `list must be 1 to ${HACC_RUNNER_LIST_NAME_MAX} characters.`);
         }
         return callJson("GET", `/v1/runner-scores/rerank${runnerWindow(params, { list: params.list })}`);
+      }
+    },
+    flow: {
+      census(params = {}) {
+        assertFlowChain(params.chain);
+        assertOneOf(params.period, HACC_FLOW_PERIODS, "INVALID_PERIOD", "period");
+        assertRangeNumber(params.limit, 1, HACC_FLOW_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
+        const start = assertFlowStart(params);
+        return callJson("GET", `/v1/flow/census${buildSearch({ period: params.period, start, limit: params.limit, chain: params.chain })}`);
+      },
+      token(mint, params = {}) {
+        assertFlowChain(params.chain);
+        const clean = typeof mint === "string" ? mint.trim() : "";
+        if (!SOLANA_MINT.test(clean)) {
+          throw new HaccValidationError("INVALID_ADDRESS", "mint must be a Solana token address.");
+        }
+        const range = dayRange(params, HACC_FLOW_TOKEN_MAX_DAYS, "a token's flow");
+        return callJson("GET", `/v1/flow/token/${clean}${buildSearch({ ...range, chain: params.chain })}`);
+      },
+      recall(params = {}) {
+        assertFlowChain(params.chain);
+        const range = dayRange(params, HACC_FLOW_RECALL_MAX_DAYS, "a recall range");
+        return callJson("GET", `/v1/flow/recall${buildSearch({ ...range, chain: params.chain })}`);
       }
     },
     lab: {
@@ -11801,15 +11900,24 @@ export {
   HACC_CUSTOMER_ROWS_MAX,
   HACC_DATASETS,
   HACC_DATASET_MAX_DAYS,
+  HACC_DATASET_MAX_HOURS,
   HACC_DEFAULT_URL,
   HACC_EXPORT_MAX_DAYS,
   HACC_FIRST_BUYERS_LIMIT_MAX,
   HACC_FIRST_BUYERS_MAX_DAYS,
+  HACC_FLOW_AGES,
+  HACC_FLOW_CHAINS,
+  HACC_FLOW_LIMIT_MAX,
+  HACC_FLOW_PEGGED_REASONS,
+  HACC_FLOW_PERIODS,
+  HACC_FLOW_RECALL_MAX_DAYS,
+  HACC_FLOW_TOKEN_MAX_DAYS,
   HACC_GROUPS_LIMIT_MAX,
   HACC_GROUP_SORTS,
   HACC_HOOD_HOURS_MAX,
   HACC_HOOD_VENUES,
   HACC_HOOD_VENUE_HOURS_MAX,
+  HACC_HOUR_DATASETS,
   HACC_INTEL_LIMIT_MAX,
   HACC_INTEL_SHORT_LIMIT_MAX,
   HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX,

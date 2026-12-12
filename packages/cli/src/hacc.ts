@@ -41,7 +41,12 @@
  *   (`GET /v1/strategy-lab/launch-marks-export`, cursor-paged NDJSON).
  * - Datasets: settled history as one Parquet file per dataset, chain and UTC day, the manifest for
  *   the caller's plan window (`GET /v1/datasets`) and one file, checked against its sha256
- *   (`GET /v1/datasets/:dataset/:chain/:day`). Downloads spend no export pages.
+ *   (`GET /v1/datasets/:dataset/:chain/:day`). Downloads spend no export pages. The flow tape
+ *   (every pool trade, liquidity move, transfer and pool on Solana) is one file per UTC hour, listed
+ *   with `period=hour` and fetched by the same route.
+ * - Flow: the SOL census (`GET /v1/flow/census`: tokens ranked by the SOL they took in and kept, per
+ *   hour, day or week), one token's hours (`GET /v1/flow/token/:mint`) and SOL recall
+ *   (`GET /v1/flow/recall`: the share of that SOL that came in after hacc's first live signal).
  * - Point-in-time wallet data: the attribute catalogue (`GET /v1/pit/attributes`), one wallet as of
  *   a moment (`GET /v1/pit/wallets/:address`) and the first-buyer tape by launch or by trader
  *   (`GET /v1/pit/first-buyers`).
@@ -226,6 +231,23 @@ export const HACC_RUNNER_TOP_LIMIT_MAX = 1_000
 export const HACC_RUNNER_MAX_DAYS = 120
 export const HACC_RUNNER_LIST_NAME_MAX = 40
 
+export const HACC_FLOW_CHAINS = ["solana"] as const
+export type HaccFlowChain = (typeof HACC_FLOW_CHAINS)[number]
+/** A census period: one UTC hour, one UTC day, or any seven UTC days in a row, named by the first. */
+export const HACC_FLOW_PERIODS = ["hour", "day", "week"] as const
+export type HaccFlowPeriod = (typeof HACC_FLOW_PERIODS)[number]
+/** Rows one census read may return; an hour stores its top 100, a day or a week its top 1,000. */
+export const HACC_FLOW_LIMIT_MAX = 1_000
+/** Longest range, in UTC days, of one token's flow. */
+export const HACC_FLOW_TOKEN_MAX_DAYS = 35
+/** Longest range, in UTC days, of one SOL recall read. */
+export const HACC_FLOW_RECALL_MAX_DAYS = 120
+export const HACC_FLOW_AGES = ["under_1d", "1d_7d", "7d_30d", "over_30d", "unknown"] as const
+export type HaccFlowAge = (typeof HACC_FLOW_AGES)[number]
+/** Why the census leaves a token out: its price is set outside its pools. */
+export const HACC_FLOW_PEGGED_REASONS = ["stable", "staked_sol", "other_chain", "security", "leveraged"] as const
+export type HaccFlowPeggedReason = (typeof HACC_FLOW_PEGGED_REASONS)[number]
+
 /** A reconnecting stream's default limit of reconnects in a row without progress. */
 export const HACC_STREAM_MAX_RECONNECTS = 10
 
@@ -321,13 +343,22 @@ export const HACC_FIRST_BUYERS_LIMIT_MAX = 500
 /** The first-buyer tape's retention: a trader's entries reach back at most this many days. */
 export const HACC_FIRST_BUYERS_MAX_DAYS = 90
 
-/** The datasets hacc publishes as settled day files. hacc may add one; any name of this shape is passed through. */
-export const HACC_DATASETS = ["ledger", "alpha", "launch_marks", "first_buyers"] as const
+/** The flow tape's datasets (Solana, Max and lab keys): one file per UTC hour. */
+export const HACC_HOUR_DATASETS = ["flow_trades", "flow_liquidity", "flow_transfers", "flow_pools"] as const
+export type HaccHourDataset = (typeof HACC_HOUR_DATASETS)[number]
+/**
+ * The datasets hacc publishes as files: settled day files, then the flow tape's hour files. hacc may
+ * add one; any name of this shape is passed through.
+ */
+export const HACC_DATASETS = ["ledger", "alpha", "launch_marks", "first_buyers", ...HACC_HOUR_DATASETS] as const
 export type HaccDataset = (typeof HACC_DATASETS)[number]
 const DATASET_NAME = /^[a-z][a-z0-9_]{0,31}$/
-/** The widest plan window on day files (Max; Pro reads 30). */
+/** The widest plan window on dataset files (Max; Pro reads 30 days of day files and no hour files). */
 export const HACC_DATASET_MAX_DAYS = 90
+export const HACC_DATASET_MAX_HOURS = HACC_DATASET_MAX_DAYS * 24
 const SHA256_HEX = /^[0-9a-f]{64}$/
+const UTC_HOUR = /^\d{4}-\d{2}-\d{2}T\d{2}$/
+const SOLANA_MINT = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/
 
 export type HaccRecord = Record<string, unknown>
 
@@ -1072,6 +1103,218 @@ export interface HaccRunnerRerankResponse extends HaccRecord {
   basis_decision: HaccRecord | null
 }
 
+/** `GET /v1/flow/census`: one period of the SOL census, the newest written by default. */
+export interface HaccFlowCensusParams {
+  /** Default `day`. An hour stores its top 100 tokens, a day or a week its top 1,000. */
+  period?: HaccFlowPeriod
+  /** The period's UTC start: `YYYY-MM-DDTHH` for an hour, `YYYY-MM-DD` for a day, the first of its seven days for a week. */
+  start?: string
+  /** Rows by rank, default 100. `totals` covers every stored rank whatever this is. */
+  limit?: number
+  chain?: HaccFlowChain
+}
+
+/** A flow read's range of UTC days, the last seven by default. */
+export interface HaccFlowDaysParams {
+  from?: string
+  to?: string
+  chain?: HaccFlowChain
+}
+
+/**
+ * Summed over a set of tokens, and split by when the SOL came in against hacc's first live signal on
+ * the token. `broad_sol` is `accumulated_sol` less what each token's top wallet supplied; every
+ * `broad_` figure is null while the period is provisional, when only the accumulated ones are known.
+ */
+export interface HaccFlowSplit {
+  tokens: number
+  /** Tokens with a live signal before the end of the period. */
+  flagged_tokens: number
+  broad_sol: number | null
+  broad_after_signal_sol: number | null
+  /** Came in before the signal, on a token flagged later in the period. */
+  broad_before_signal_sol: number | null
+  broad_never_flagged_sol: number | null
+  /** The same sums with the top wallets included. */
+  accumulated_sol: number
+  after_signal_sol: number
+  /** Came in before the signal, on a token flagged later in the period. */
+  before_signal_sol: number
+  never_flagged_sol: number
+}
+
+/** The split as shares of `broad_sol` and, as `_all`, of `accumulated_sol` over the same tokens; null over nothing. */
+export interface HaccFlowShares extends HaccFlowSplit {
+  /** SOL recall: the share of broad SOL that came in after hacc's first live signal on the token. Null while provisional. */
+  share_after_signal: number | null
+  share_before_signal: number | null
+  share_never_flagged: number | null
+  /** The same shares with the top wallets included, known while provisional. Not SOL recall. */
+  share_after_signal_all: number | null
+  share_before_signal_all: number | null
+  share_never_flagged_all: number | null
+  /** The part of `accumulated_sol` that one wallet per token supplied. These tokens rank by broad SOL, so `gaining` has the whole market's. */
+  share_top_wallet: number | null
+}
+
+/** Every token that accumulated any SOL, before the cut to the stored ranks. */
+export interface HaccFlowGaining {
+  tokens: number
+  broad_sol: number | null
+  accumulated_sol: number
+  share_top_wallet: number | null
+}
+
+export interface HaccFlowCensusRow {
+  /** By `broad_sol`, or by `accumulated_sol` while the period is provisional. Under 0.01 SOL ranks nowhere. */
+  rank: number
+  mint: string
+  symbol: string | null
+  name: string | null
+  /** `accumulated_sol` less `top_wallet_sol`, never below 0. Null while the period is provisional. */
+  broad_sol: number | null
+  /**
+   * The largest net buy of any one wallet over the period; it can pass `accumulated_sol` when others
+   * sold. Several wallets of one person count apart. Null while the period is provisional.
+   */
+  top_wallet_sol: number | null
+  /** SOL that came in and stayed: the smaller of `inflow_sol` and `kept_sol`, never below 0. */
+  accumulated_sol: number
+  /** Traders' buys minus their sells. */
+  inflow_sol: number
+  /** SOL in the token's pools at the end minus at the start; liquidity moves count as well as trades. */
+  kept_sol: number
+  peak_added_sol: number
+  reserve_start_sol: number
+  reserve_end_sol: number
+  lp_net_sol: number
+  /** Distinct buyers in the hour. For a day or a week, those of its busiest hour: a floor. */
+  buyers: number
+  /** Seconds from launch to the end of the period; null when the age is not known. */
+  age_s: number | null
+  venue: string
+  in_launch_census: boolean
+  /** Null when the census of launches did not measure the token. */
+  low_start_runner: boolean | null
+  /** hacc's first live signal on the token, when it came before the end of the period. */
+  first_signal_at: string | null
+  /** The part of `accumulated_sol` from the 5 minute mark after `first_signal_at`; can understate by up to 5 minutes of flow. */
+  accumulated_after_signal_sol: number
+  /** The part of `broad_sol` from the same mark. */
+  broad_after_signal_sol: number | null
+}
+
+export interface HaccFlowCensus {
+  chain: string
+  period: HaccFlowPeriod
+  period_start: string
+  period_end: string
+  computed_at: string
+  /** True while an hour behind these numbers is waiting to be rewritten by the current reducer: no `broad_` figure is known yet. */
+  provisional: boolean
+  /** Hours of the period the source never published. */
+  missing_hours: number
+  gaining: HaccFlowGaining
+  /** Gaining tokens left out: priced outside their pools, or given an impossible size by a pool quoted in another token. */
+  excluded: { pegged: number; unpriced: number }
+  totals: HaccFlowSplit
+  rows: HaccFlowCensusRow[]
+}
+
+export interface HaccFlowTokenHour {
+  hour: string
+  inflow_sol: number
+  kept_sol: number
+  buy_sol: number
+  sell_sol: number
+  lp_add_sol: number
+  lp_remove_sol: number
+  reserve_open_sol: number
+  reserve_close_sol: number
+  reserve_high_sol: number
+  reserve_low_sol: number
+  /** The pool reserve at each of the hour's twelve 5 minute marks; the last is the close. */
+  reserve_5m_sol: number[]
+  trades: number
+  buyers: number
+  sellers: number
+  pools: number
+  venue: string
+  cap_close_sol: number | null
+}
+
+export interface HaccFlowTokenPlace {
+  period: HaccFlowPeriod
+  period_start: string
+  rank: number
+  broad_sol: number | null
+  broad_after_signal_sol: number | null
+  accumulated_sol: number
+  accumulated_after_signal_sol: number
+  first_signal_at: string | null
+}
+
+export interface HaccFlowToken {
+  chain: string
+  mint: string
+  symbol: string | null
+  name: string | null
+  from: string
+  to: string
+  provisional: boolean
+  /** Why the census leaves this token out, or null. */
+  excluded: HaccFlowPeggedReason | null
+  launched_at: string | null
+  in_launch_census: boolean
+  low_start_runner: boolean | null
+  first_signal_at: string | null
+  /** The range measured as one period; null when no hour of it has a row. */
+  totals: {
+    hours: number
+    inflow_sol: number
+    kept_sol: number
+    peak_added_sol: number
+    /**
+     * Null when an hour the token traded in is provisional, which `provisional` (any hour of the range)
+     * does not say by itself. Under 0.01 when the token kept no SOL (`accumulated_sol` is too), or when one wallet's net buys
+     * cover all it kept: rounding can leave a few ten-thousandths there instead of 0.
+     */
+    broad_sol: number | null
+    top_wallet_sol: number | null
+    broad_after_signal_sol: number | null
+    accumulated_sol: number
+    accumulated_after_signal_sol: number
+    lp_net_sol: number
+  } | null
+  /** Oldest first; only hours that moved at least 5 SOL of trades or 2 SOL of reserve. */
+  hours: HaccFlowTokenHour[]
+  /**
+   * The token's census places for periods that start in the range, newest first. Empty when it kept no
+   * SOL, one wallet funded it, it ranked below the stored cut, or `excluded` is set.
+   */
+  census: HaccFlowTokenPlace[]
+}
+
+export interface HaccFlowRecall {
+  chain: string
+  from: string
+  to: string
+  provisional: boolean
+  /** Every day's census in the range, pooled: a token counts once for each day it placed. */
+  overall: { days: number; gaining: HaccFlowGaining } & HaccFlowShares
+  by_age: Array<{ age: HaccFlowAge } & HaccFlowShares>
+  by_venue: Array<{ venue: string } & HaccFlowShares>
+  days: Array<
+    {
+      day: string
+      computed_at: string
+      provisional: boolean
+      missing_hours: number
+      gaining: HaccFlowGaining
+    } & HaccFlowShares
+  >
+}
+
 /** `GET /v1/wallet-clusters`: one day's clusters, largest first, or the one holding `wallet`. */
 export interface HaccWalletClustersParams {
   chain?: HaccChain
@@ -1255,9 +1498,20 @@ export interface HaccFirstBuyersParams {
 }
 
 export interface HaccDatasetsListParams {
-  /** One dataset's entry only (`ledger`, `alpha`, `launch_marks`, `first_buyers`, or a newer one). */
+  /** One day dataset's entry only (`ledger`, `alpha`, `launch_marks`, `first_buyers`, or a newer one). */
   dataset?: string
   chain?: HaccChain
+}
+
+/** `GET /v1/datasets?period=hour`: the flow tape's hour files, all of the plan's window by default. */
+export interface HaccDatasetsHoursParams {
+  /** One hour dataset's entry only (`flow_trades`, `flow_liquidity`, `flow_transfers`, `flow_pools`, or a newer one). */
+  dataset?: string
+  chain?: HaccChain
+  /** Only hours of this UTC day, `YYYY-MM-DD`, or later. */
+  from?: string
+  /** Only hours of this UTC day or earlier. */
+  to?: string
 }
 
 export interface HaccDatasetColumn {
@@ -1280,6 +1534,13 @@ export interface HaccDatasetFile {
   published_at: string
   /** The download route, relative to the hacc URL. */
   url: string
+}
+
+/** One hour file. An hour hacc's reducer rewrites is listed again with its new `reducer_version` and `sha256`. */
+export interface HaccDatasetHourFile extends Omit<HaccDatasetFile, "day"> {
+  /** The UTC hour, `YYYY-MM-DDTHH`. */
+  hour: string
+  reducer_version: string
 }
 
 /** One schema version of a dataset: the current one, or a superseded one with why and when its files leave. */
@@ -1316,29 +1577,69 @@ export interface HaccDatasetManifest {
   issues_per_file_per_day: number
   export_pages_spent: number
   note: string
+  /** The datasets `datasets.hours` lists instead, and the plans that read them. */
+  hour_datasets?: { datasets: string[]; plans: string[]; url: string }
   datasets: HaccDatasetEntry[]
 }
 
-export interface HaccDatasetDownloadParams {
+export interface HaccDatasetHourEntry extends Omit<HaccDatasetEntry, "files"> {
+  files: HaccDatasetHourFile[]
+}
+
+/** `GET /v1/datasets?period=hour`: the flow tape's hour files in the caller's plan window. */
+export interface HaccDatasetHourManifest {
+  plan: string
+  period: "hour"
+  window_days: number
+  today: string
+  oldest_day: string
+  /** The newest hour a file could be listed for; it has not ended yet, so the newest listed one is behind it. */
+  newest_hour: string
+  issues_per_file_per_day: number
+  export_pages_spent: number
+  note: string
+  datasets: HaccDatasetHourEntry[]
+}
+
+/** One file, named by its UTC `day` (`YYYY-MM-DD`) or, for a flow tape dataset, its UTC `hour` (`YYYY-MM-DDTHH`). */
+export type HaccDatasetFileParams = {
   dataset: string
   chain: HaccChain
-  /** The UTC day, `YYYY-MM-DD`. */
-  day: string
-  /** A schema version the manifest lists; default the newest one that has the day. */
+  /** A schema version the manifest lists; default the newest one that has the file. */
   schema_version?: string
+} & ({ day: string; hour?: undefined } | { hour: string; day?: undefined })
+
+export type HaccDatasetDownloadParams = HaccDatasetFileParams & {
   /** The manifest's sha256 for the file. A body that hashes to anything else is refused. */
   sha256?: string
 }
 
-/** One verified day file: `data` hashes to `sha256`, which matched the manifest's (or the response's) sha256. */
-export interface HaccDatasetDownload {
+interface HaccDatasetFileFacts {
   dataset: string
   chain: HaccChain
+  /** The file's UTC day; for an hour file, the day its hour is in. */
   day: string
+  /** An hour file's UTC hour. */
+  hour?: string
   schema_version: string | null
+  /** The reducer that wrote an hour file. */
+  reducer_version?: string
   rows: number | null
+}
+
+/** One verified file: `data` hashes to `sha256`, which matched the manifest's (or the response's) sha256. */
+export interface HaccDatasetDownload extends HaccDatasetFileFacts {
   sha256: string
   data: Uint8Array
+}
+
+/** One file as it arrives. Nothing here hashes `body`: hash what you keep and compare it with the manifest's sha256. */
+export interface HaccDatasetStream extends HaccDatasetFileFacts {
+  /** The sha256 hacc says the body has. */
+  sha256: string | null
+  bytes: number | null
+  /** Throws when the connection drops, stalls or ends short of `bytes`. */
+  body: AsyncIterable<Uint8Array>
 }
 
 export interface HaccClient {
@@ -1396,14 +1697,20 @@ export interface HaccClient {
   }
   /**
    * Settled history as files: one Parquet file per dataset, chain and UTC day. Day D publishes at
-   * D+2 00:40 UTC or later and is never rewritten. Downloads spend no export pages; hacc issues one
-   * file to an account at most `issues_per_file_per_day` times a UTC day.
+   * D+2 00:40 UTC or later and is never rewritten. The flow tape's datasets are one file per UTC
+   * hour (Max and lab keys), published within about an hour of the hour's end and listed again with a new
+   * sha256 when the reducer rewrites it. Downloads spend no export pages; hacc issues one file to an
+   * account at most `issues_per_file_per_day` times a UTC day.
    */
   datasets: {
-    /** The manifest for your plan's window (Max 90 days, Pro 30), with each column's `known_at`. */
+    /** The day files in your plan's window (Max 90 days, Pro 30), with each column's `known_at`. */
     list(params?: HaccDatasetsListParams): Promise<HaccDatasetManifest>
-    /** One day file, read whole and checked against its sha256; a mismatch or a cut-off body throws. */
+    /** The flow tape's hour files in your plan's window (Max 90 days), with each column's `known_at`. */
+    hours(params?: HaccDatasetsHoursParams): Promise<HaccDatasetHourManifest>
+    /** One day or hour file, read whole and checked against its sha256; a mismatch or a cut-off body throws. */
     download(params: HaccDatasetDownloadParams): Promise<HaccDatasetDownload>
+    /** One day or hour file as it arrives, for writing a large one to disk: an hour of `flow_trades` is 30 to 120 MB. */
+    open(params: HaccDatasetFileParams): Promise<HaccDatasetStream>
   }
   preflight: {
     get(chain: HaccChain, mint: string, opts?: HaccPreflightOptions): Promise<HaccRecord>
@@ -1448,6 +1755,22 @@ export interface HaccClient {
     recall(params?: HaccRunnerRecallParams): Promise<HaccRunnerRecallResponse>
     /** The stored weekly re-rank by list, pooled, with the stored score-basis decision (default the newest week). */
     rerank(params?: HaccRunnerRerankParams): Promise<HaccRunnerRerankResponse>
+  }
+  /**
+   * The SOL census over every pool trade on the flow tape (Pro and Max, Solana): which tokens took
+   * SOL in and kept it, and how much of it came in after hacc's first live signal.
+   */
+  flow: {
+    /** One hour, day or week, tokens ranked by broad SOL (default the newest day, 100 rows). */
+    census(params?: HaccFlowCensusParams): Promise<HaccFlowCensus>
+    /** One token's hours over at most 35 UTC days (default the last 7), with its census places. */
+    token(mint: string, params?: HaccFlowDaysParams): Promise<HaccFlowToken>
+    /**
+     * SOL recall over at most 120 UTC days (default the 7 to the newest): the share of the broad
+     * SOL of each day's census tokens that came in after hacc's first live signal on the token. Not
+     * `runners.recall`, which counts launches flagged, not SOL.
+     */
+    recall(params?: HaccFlowDaysParams): Promise<HaccFlowRecall>
   }
   lab: {
     ledgerExport(params?: HaccLedgerExportParams): Promise<HaccRecord>
@@ -1751,24 +2074,65 @@ function assertRunnerChain(chain: unknown): void {
   }
 }
 
-/** A runner read's chain and `from`..`to` window of UTC days, with the read's own filters after them. */
-function runnerWindow(params: HaccRunnerWindowParams, extra: Record<string, string | undefined> = {}): string {
-  assertRunnerChain(params.chain)
+/** A UTC hour as hacc names an hour file or an hour's census: `YYYY-MM-DDTHH`. */
+function assertUtcHour(value: unknown, label = "hour"): string {
+  const ms = typeof value === "string" && UTC_HOUR.test(value) ? Date.parse(`${value}:00:00.000Z`) : Number.NaN
+  if (!Number.isFinite(ms) || new Date(ms).toISOString().slice(0, 13) !== value) {
+    throw new HaccValidationError("INVALID_HOUR", `${label} must be a UTC hour, YYYY-MM-DDTHH.`)
+  }
+  return value as string
+}
+
+/** A `from`..`to` range of UTC days, at most `maxDays` long when both ends are given. */
+function dayRange(
+  params: { from?: string; to?: string },
+  maxDays: number,
+  what: string,
+): { from: string | undefined; to: string | undefined } {
   const from = params.from !== undefined ? assertUtcDay(params.from, "from") : undefined
   const to = params.to !== undefined ? assertUtcDay(params.to, "to") : undefined
   if (from !== undefined && to !== undefined) {
     if (from > to) throw new HaccValidationError("INVALID_WINDOW", "from must not be after to.")
-    if (Date.parse(to) - Date.parse(from) >= HACC_RUNNER_MAX_DAYS * 86_400_000) {
-      throw new HaccValidationError("INVALID_WINDOW", `a runner window is at most ${HACC_RUNNER_MAX_DAYS} days.`)
+    if (Date.parse(to) - Date.parse(from) >= maxDays * 86_400_000) {
+      throw new HaccValidationError("INVALID_WINDOW", `${what} is at most ${maxDays} days.`)
     }
   }
-  return buildSearch({ chain: params.chain, from, to, ...extra })
+  return { from, to }
 }
 
-const isDatasetFile = (f: unknown): f is HaccDatasetFile =>
+/** A runner read's chain and `from`..`to` window of UTC days, with the read's own filters after them. */
+function runnerWindow(params: HaccRunnerWindowParams, extra: Record<string, string | undefined> = {}): string {
+  assertRunnerChain(params.chain)
+  return buildSearch({
+    chain: params.chain,
+    ...dayRange(params, HACC_RUNNER_MAX_DAYS, "a runner window"),
+    ...extra,
+  })
+}
+
+function assertFlowChain(chain: unknown): void {
+  if (chain !== undefined && !(HACC_FLOW_CHAINS as readonly unknown[]).includes(chain)) {
+    throw new HaccValidationError("INVALID_CHAIN", `flow is on ${HACC_FLOW_CHAINS.join(", ")} only.`)
+  }
+}
+
+function assertFlowStart(params: HaccFlowCensusParams): string | undefined {
+  if (params.start === undefined) return undefined
+  if (params.period === "hour") return assertUtcHour(params.start, "start (period hour)")
+  if (UTC_HOUR.test(params.start)) {
+    throw new HaccValidationError(
+      "INVALID_DAY",
+      "start names an hour, which needs period hour; a day or a week starts at YYYY-MM-DD.",
+    )
+  }
+  return assertUtcDay(params.start, "start")
+}
+
+const isDatasetFile = (f: unknown, period: "day" | "hour"): boolean =>
   isRecord(f) &&
   isHaccChain(f.chain) &&
-  typeof f.day === "string" &&
+  typeof f[period] === "string" &&
+  (period === "day" || typeof f.reducer_version === "string") &&
   typeof f.schema_version === "string" &&
   typeof f.sha256 === "string" &&
   SHA256_HEX.test(f.sha256) &&
@@ -1777,14 +2141,22 @@ const isDatasetFile = (f: unknown): f is HaccDatasetFile =>
   typeof f.url === "string"
 
 /** The manifest as typed, or null when a file entry lacks what a download is checked against. */
-function asManifest(body: HaccRecord): HaccDatasetManifest | null {
+function asManifest<P extends "day" | "hour">(
+  body: HaccRecord,
+  period: P,
+): (P extends "hour" ? HaccDatasetHourManifest : HaccDatasetManifest) | null {
   if (!Array.isArray(body.datasets)) return null
   for (const d of body.datasets) {
-    if (!isRecord(d) || typeof d.dataset !== "string" || !Array.isArray(d.files) || !d.files.every(isDatasetFile)) {
+    if (
+      !isRecord(d) ||
+      typeof d.dataset !== "string" ||
+      !Array.isArray(d.files) ||
+      !d.files.every((f) => isDatasetFile(f, period))
+    ) {
       return null
     }
   }
-  return body as unknown as HaccDatasetManifest
+  return body as unknown as P extends "hour" ? HaccDatasetHourManifest : HaccDatasetManifest
 }
 
 async function sha256Hex(data: Uint8Array): Promise<string> {
@@ -1792,14 +2164,13 @@ async function sha256Hex(data: Uint8Array): Promise<string> {
   return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("")
 }
 
-/** A whole body, or a throw when the connection drops or no byte arrives for `idleMs`. */
-async function readWhole(response: Response, idleMs: number, route: string): Promise<Uint8Array> {
-  if (!response.body) return new Uint8Array(await response.arrayBuffer())
-  const reader = response.body.getReader()
-  const chunks: Uint8Array[] = []
+/** A body's bytes as they arrive; throws when the connection drops, stalls for `idleMs` or ends short of its length. */
+async function* readBody(response: Response, idleMs: number, route: string): AsyncGenerator<Uint8Array> {
+  const length = Number(response.headers.get("content-length") ?? Number.NaN)
+  const reader = response.body?.getReader()
   let total = 0
   try {
-    for (;;) {
+    while (reader) {
       let timer: ReturnType<typeof setTimeout> | undefined
       const stalled = new Promise<never>((_, reject) => {
         timer = setTimeout(
@@ -1832,12 +2203,29 @@ async function readWhole(response: Response, idleMs: number, route: string): Pro
         clearTimeout(timer)
       }
       if (next.done) break
-      chunks.push(next.value)
       total += next.value.byteLength
+      yield next.value
     }
-  } catch (err) {
-    await reader.cancel().catch(() => {})
-    throw err
+  } finally {
+    await reader?.cancel().catch(() => {})
+  }
+  if (Number.isSafeInteger(length) && length !== total) {
+    throw new HaccApiError(
+      `hacc ${route} was cut off at ${total} of ${length} bytes.`,
+      response.status,
+      "DOWNLOAD_INTERRUPTED",
+      undefined,
+      route,
+    )
+  }
+}
+
+async function readWhole(body: AsyncIterable<Uint8Array>): Promise<Uint8Array> {
+  const chunks: Uint8Array[] = []
+  let total = 0
+  for await (const chunk of body) {
+    chunks.push(chunk)
+    total += chunk.byteLength
   }
   const out = new Uint8Array(total)
   let at = 0
@@ -2432,6 +2820,88 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
     return received
   }
 
+  async function datasetManifest<P extends "day" | "hour">(search: string, period: P) {
+    const body = await callJson("GET", `/v1/datasets${search}`)
+    const manifest = asManifest(body, period)
+    if (!manifest) {
+      throw new HaccApiError(
+        "hacc GET /v1/datasets returned a manifest without datasets and their files.",
+        200,
+        "BAD_RESPONSE",
+        body,
+        "GET /v1/datasets",
+      )
+    }
+    return manifest
+  }
+
+  /** One dataset file's response, past any redirect and refusal, with its body still to read. */
+  async function openDatasetFile(
+    params: HaccDatasetFileParams,
+  ): Promise<{ file: HaccDatasetStream; route: string; status: number }> {
+    const dataset = assertDatasetName(params.dataset)
+    assertChain(params.chain)
+    if (params.hour !== undefined && params.day !== undefined) {
+      throw new HaccValidationError("INVALID_DAY", "name a file by its day or its hour, not both.")
+    }
+    const hour = params.hour === undefined ? undefined : assertUtcHour(params.hour)
+    const day = hour === undefined ? assertUtcDay(params.day) : hour.slice(0, 10)
+    if (params.schema_version !== undefined && !/^[\w.-]{1,64}$/.test(params.schema_version)) {
+      throw new HaccValidationError("INVALID_SCHEMA_VERSION", "schema_version must be 1 to 64 characters.")
+    }
+    const path = `/v1/datasets/${dataset}/${params.chain}/${hour ?? day}${buildSearch({
+      schema_version: params.schema_version,
+    })}`
+    const route = routeOf("GET", path)
+    const accept = "application/vnd.apache.parquet, application/octet-stream, application/json"
+    let response = await fetchWithX402("GET", path, { accept, timeoutMs: callMs, redirect: "manual" })
+    const headers = response.headers
+    if (REDIRECTS.has(response.status)) {
+      const location = headers.get("location")
+      const target = location ? new URL(location, `${root}${path}`) : null
+      if (target?.protocol !== "https:") {
+        throw new HaccApiError(
+          `hacc ${route} redirected to a download that is not https.`,
+          response.status,
+          "BAD_REDIRECT",
+          undefined,
+          route,
+        )
+      }
+      response = await fetchPresigned(target.toString(), accept, route)
+    }
+    if (!response.ok) {
+      const received: unknown = await response.json().catch(() => undefined)
+      const code = isRecord(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`
+      const message =
+        isRecord(received) && typeof received.error === "string"
+          ? received.error
+          : `hacc ${route} failed (${response.status}).`
+      throw new HaccApiError(message, response.status, code, received, route)
+    }
+    const whole = (value: string | null) => {
+      const n = Number(value ?? Number.NaN)
+      return Number.isSafeInteger(n) ? n : null
+    }
+    const reducer = headers.get("x-dataset-reducer-version")
+    return {
+      route,
+      status: response.status,
+      file: {
+        dataset,
+        chain: params.chain,
+        day,
+        ...(hour !== undefined ? { hour } : {}),
+        schema_version: headers.get("x-dataset-schema-version") ?? params.schema_version ?? null,
+        ...(reducer !== null ? { reducer_version: reducer } : {}),
+        rows: whole(headers.get("x-dataset-rows")),
+        sha256: headers.get("x-dataset-sha256")?.toLowerCase() ?? null,
+        bytes: whole(response.headers.get("content-length")),
+        body: readBody(response, callMs, route),
+      },
+    }
+  }
+
   function streamQuery(opts: HaccSignalsStreamOptions, cursor: string | number | undefined): string {
     const query: Record<string, string | number | boolean | readonly string[] | undefined> = {}
     for (const name of HACC_SIGNALS_STREAM_FILTERS) {
@@ -3012,95 +3482,40 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
       async list(params = {}) {
         const dataset = params.dataset === undefined ? undefined : assertDatasetName(params.dataset)
         if (params.chain !== undefined) assertChain(params.chain)
-        const path = `/v1/datasets${buildSearch({ dataset, chain: params.chain })}`
-        const body = await callJson("GET", path)
-        const manifest = asManifest(body)
-        if (!manifest) {
-          throw new HaccApiError(
-            "hacc GET /v1/datasets returned a manifest without datasets and their files.",
-            200,
-            "BAD_RESPONSE",
-            body,
-            "GET /v1/datasets",
-          )
-        }
-        return manifest
+        return datasetManifest(buildSearch({ dataset, chain: params.chain }), "day")
+      },
+
+      async hours(params = {}) {
+        const dataset = params.dataset === undefined ? undefined : assertDatasetName(params.dataset)
+        if (params.chain !== undefined) assertChain(params.chain)
+        const { from, to } = dayRange(params, Number.POSITIVE_INFINITY, "a range")
+        return datasetManifest(buildSearch({ period: "hour", dataset, chain: params.chain, from, to }), "hour")
+      },
+
+      async open(params) {
+        return (await openDatasetFile(params)).file
       },
 
       async download(params) {
-        const dataset = assertDatasetName(params.dataset)
-        assertChain(params.chain)
-        const day = assertUtcDay(params.day)
-        if (params.schema_version !== undefined && !/^[\w.-]{1,64}$/.test(params.schema_version)) {
-          throw new HaccValidationError("INVALID_SCHEMA_VERSION", "schema_version must be 1 to 64 characters.")
-        }
         const expected = params.sha256?.toLowerCase()
         if (expected !== undefined && !SHA256_HEX.test(expected)) {
           throw new HaccValidationError("INVALID_SHA256", "sha256 must be 64 hex characters.")
         }
-        const path = `/v1/datasets/${dataset}/${params.chain}/${day}${buildSearch({
-          schema_version: params.schema_version,
-        })}`
-        const route = routeOf("GET", path)
-        const accept = "application/vnd.apache.parquet, application/octet-stream, application/json"
-        let response = await fetchWithX402("GET", path, { accept, timeoutMs: callMs, redirect: "manual" })
-        const headers = response.headers
-        if (REDIRECTS.has(response.status)) {
-          const location = headers.get("location")
-          const target = location ? new URL(location, `${root}${path}`) : null
-          if (target?.protocol !== "https:") {
-            throw new HaccApiError(
-              `hacc ${route} redirected to a download that is not https.`,
-              response.status,
-              "BAD_REDIRECT",
-              undefined,
-              route,
-            )
-          }
-          response = await fetchPresigned(target.toString(), accept, route)
-        }
-        if (!response.ok) {
-          const received: unknown = await response.json().catch(() => undefined)
-          const code =
-            isRecord(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`
-          const message =
-            isRecord(received) && typeof received.error === "string"
-              ? received.error
-              : `hacc ${route} failed (${response.status}).`
-          throw new HaccApiError(message, response.status, code, received, route)
-        }
-        const data = await readWhole(response, callMs, route)
-        const length = Number(response.headers.get("content-length") ?? Number.NaN)
-        if (Number.isSafeInteger(length) && length !== data.byteLength) {
-          throw new HaccApiError(
-            `hacc ${route} was cut off at ${data.byteLength} of ${length} bytes.`,
-            response.status,
-            "DOWNLOAD_INTERRUPTED",
-            undefined,
-            route,
-          )
-        }
+        const { file, route, status } = await openDatasetFile(params)
+        const { body, bytes: _bytes, sha256: sent, ...facts } = file
+        const data = await readWhole(body)
         const sha256 = await sha256Hex(data)
-        const want = expected ?? headers.get("x-dataset-sha256")?.toLowerCase() ?? undefined
+        const want = expected ?? sent ?? undefined
         if (want !== undefined && sha256 !== want) {
           throw new HaccApiError(
             `hacc ${route} sent a file whose sha256 is ${sha256}, not ${want}.`,
-            response.status,
+            status,
             "DATASET_SHA256_MISMATCH",
             { expected: want, received: sha256, bytes: data.byteLength },
             route,
           )
         }
-        const rows = Number(headers.get("x-dataset-rows") ?? Number.NaN)
-        return {
-          dataset,
-          chain: params.chain,
-          day,
-          schema_version: headers.get("x-dataset-schema-version") ?? params.schema_version ?? null,
-          rows: Number.isSafeInteger(rows) ? rows : null,
-          sha256,
-          data,
-        }
+        return { ...facts, sha256, data }
       },
     },
 
@@ -3480,6 +3895,41 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
           "GET",
           `/v1/runner-scores/rerank${runnerWindow(params, { list: params.list })}`,
         ) as Promise<HaccRunnerRerankResponse>
+      },
+    },
+
+    flow: {
+      census(params = {}) {
+        assertFlowChain(params.chain)
+        assertOneOf(params.period, HACC_FLOW_PERIODS, "INVALID_PERIOD", "period")
+        assertRangeNumber(params.limit, 1, HACC_FLOW_LIMIT_MAX, "INVALID_LIMIT", "limit", true)
+        const start = assertFlowStart(params)
+        return callJson(
+          "GET",
+          `/v1/flow/census${buildSearch({ period: params.period, start, limit: params.limit, chain: params.chain })}`,
+        ) as Promise<unknown> as Promise<HaccFlowCensus>
+      },
+
+      token(mint, params = {}) {
+        assertFlowChain(params.chain)
+        const clean = typeof mint === "string" ? mint.trim() : ""
+        if (!SOLANA_MINT.test(clean)) {
+          throw new HaccValidationError("INVALID_ADDRESS", "mint must be a Solana token address.")
+        }
+        const range = dayRange(params, HACC_FLOW_TOKEN_MAX_DAYS, "a token's flow")
+        return callJson(
+          "GET",
+          `/v1/flow/token/${clean}${buildSearch({ ...range, chain: params.chain })}`,
+        ) as Promise<unknown> as Promise<HaccFlowToken>
+      },
+
+      recall(params = {}) {
+        assertFlowChain(params.chain)
+        const range = dayRange(params, HACC_FLOW_RECALL_MAX_DAYS, "a recall range")
+        return callJson(
+          "GET",
+          `/v1/flow/recall${buildSearch({ ...range, chain: params.chain })}`,
+        ) as Promise<unknown> as Promise<HaccFlowRecall>
       },
     },
 

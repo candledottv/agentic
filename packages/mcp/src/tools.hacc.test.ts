@@ -326,7 +326,8 @@ describe("MCP hacc tools: the first-buyer tape and the datasets manifest", () =>
     }
     const tools = await t.list()
     const exportTool = tools.find((tool) => tool.name === "candle_lab_export")
-    expect(JSON.stringify(exportTool?.inputSchema)).not.toMatch(/"(day|path|out|bytes)"/)
+    const taken = Object.keys((exportTool?.inputSchema as { properties: object }).properties)
+    expect(taken.filter((name) => ["day", "hour", "path", "out", "bytes"].includes(name))).toEqual([])
   })
 
   test("a first_buyers read or a datasets listing hacc would refuse is refused before any request", async () => {
@@ -348,6 +349,11 @@ describe("MCP hacc tools: the first-buyer tape and the datasets manifest", () =>
       { mode: "datasets", group: "kol" },
       { mode: "ledger", dataset: "ledger" },
       { dataset: "alpha" },
+      { mode: "alpha", from_day: "2026-12-11" },
+      { mode: "datasets", dataset: "flow_trades", period: "day" },
+      { mode: "datasets", dataset: "ledger", period: "hour" },
+      { mode: "datasets", from_day: "2026-12-11" },
+      { mode: "datasets", period: "hour", days: 2 },
     ])
       expect([args, (await t.call("candle_lab_export", args)).body.code]).toEqual([args, "INVALID_ARGUMENTS"])
     const bad = await t.call("candle_lab_export", { mode: "datasets", dataset: "clusters" })
@@ -687,6 +693,71 @@ describe("MCP hacc tools: runner scores, wallet clusters, list filters and scale
       const result = await t.call(name, args)
       expect([args, result.isError, result.body.code]).toEqual([args, true, code])
     }
+    expect(t.calls).toEqual([])
+  })
+})
+
+describe("MCP hacc tools: the SOL census and the flow tape's hour files", () => {
+  test("each flow kind and the hour listing map to their routes and return the body unchanged", async () => {
+    const BODY = `{"provisional":true,"rows":[{"age_s":null}],"datasets":[{"dataset":"flow_pools","files":[]}]}`
+    const sent: string[] = []
+    const t = await connect({
+      fetch: async (url) => {
+        const u = new URL(url)
+        sent.push(`${u.pathname}${u.search}`)
+        return new Response(BODY, { status: 200 })
+      },
+    })
+    const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10)
+    const calls: Array<[string, Record<string, unknown>, string]> = [
+      ["candle_market_intel", { kind: "flow_census" }, "/v1/flow/census"],
+      [
+        "candle_market_intel",
+        { kind: "flow_census", period: "hour", start: "2026-12-11T16", limit: 1000, chain: "solana" },
+        "/v1/flow/census?period=hour&start=2026-12-11T16&limit=1000&chain=solana",
+      ],
+      ["candle_market_intel", { kind: "flow_token", mint: SOL_WALLET }, `/v1/flow/token/${SOL_WALLET}`],
+      [
+        "candle_market_intel",
+        { kind: "flow_token", mint: SOL_WALLET, from_day: "2026-12-10", to_day: "2026-12-11" },
+        `/v1/flow/token/${SOL_WALLET}?from=2026-12-10&to=2026-12-11`,
+      ],
+      ["candle_market_intel", { kind: "flow_recall", from_day: "2026-12-05" }, "/v1/flow/recall?from=2026-12-05"],
+      [
+        "candle_lab_export",
+        { mode: "datasets", dataset: "flow_pools" },
+        `/v1/datasets?period=hour&dataset=flow_pools&from=${yesterday}`,
+      ],
+      [
+        "candle_lab_export",
+        { mode: "datasets", period: "hour", from_day: "2026-12-01", to_day: "2026-12-02" },
+        "/v1/datasets?period=hour&from=2026-12-01&to=2026-12-02",
+      ],
+      [
+        "candle_lab_export",
+        { mode: "datasets", period: "hour", to_day: "2026-12-02" },
+        "/v1/datasets?period=hour&from=2026-12-02&to=2026-12-02",
+      ],
+    ]
+    for (const [name, args] of calls) {
+      const result = await t.call(name, args)
+      expect([args, result.isError, result.text]).toEqual([args, false, BODY])
+    }
+    expect(sent).toEqual(calls.map(([, , route]) => route))
+  })
+
+  test("a flow read hacc would refuse is refused before any request", async () => {
+    const t = await connect()
+    for (const [args, code] of [
+      [{ kind: "flow_token" }, "INVALID_ARGUMENTS"],
+      [{ kind: "flow_token", mint: HOOD_WALLET }, "INVALID_ADDRESS"],
+      [{ kind: "flow_token", mint: SOL_WALLET, from_day: "2026-10-01", to_day: "2026-12-11" }, "INVALID_WINDOW"],
+      [{ kind: "flow_recall", from_day: "2026-01-01", to_day: "2026-12-11" }, "INVALID_WINDOW"],
+      [{ kind: "flow_census", chain: "hood" }, "INVALID_CHAIN"],
+      [{ kind: "flow_census", period: "hour", start: "2026-12-11" }, "INVALID_HOUR"],
+      [{ kind: "flow_census", start: "2026-12-11T16" }, "INVALID_DAY"],
+    ] as Array<[Record<string, unknown>, string]>)
+      expect([args, (await t.call("candle_market_intel", args)).body.code]).toEqual([args, code])
     expect(t.calls).toEqual([])
   })
 })

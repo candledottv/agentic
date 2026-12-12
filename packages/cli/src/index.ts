@@ -40,6 +40,7 @@ import { dataList, dataPull } from "./commands/data"
 import { doctor } from "./commands/doctor"
 import { externalList, externalNew, externalSweep } from "./commands/external"
 import { feesClaim, feesList } from "./commands/fees"
+import { flowRecall, flowToken, flowTop } from "./commands/flow"
 import { help } from "./commands/help"
 import { imageUpload } from "./commands/image"
 import {
@@ -442,10 +443,12 @@ const COMMANDS: Record<string, CommandRoute> = {
   groups: { subcommands: { list: groupsList, get: groupsGet, mine: groupsMine } },
   // hacc's point-in-time wallet data. Read-only.
   pit: { subcommands: { attributes: pitAttributes, wallet: pitWallet, "first-buyers": pitFirstBuyers } },
-  // hacc's settled history as Parquet day files: the manifest, and a pull that resumes by sha256.
+  // hacc's history as Parquet files, per settled day or per tape hour: the manifest, and a pull that resumes by sha256.
   data: { subcommands: { list: dataList, pull: dataPull } },
   // hacc's runner scores: a day's ranking, one wallet's days, recall and the weekly re-rank. Read-only.
   runners: { subcommands: { top: runnersTop, wallet: runnersWallet, recall: runnersRecall, rerank: runnersRerank } },
+  // hacc's SOL census over the flow tape: tokens by SOL kept, one token's hours, SOL recall. Read-only.
+  flow: { subcommands: { top: flowTop, token: flowToken, recall: flowRecall } },
   // Wave 2 PR 4: single-call and batch execution & safety preflight on hacc. Read-only.
   preflight: { bare: preflight },
   // Waves 2 & 3: direct hacc market, Hood alpha and wallet intelligence reads. Read-only.
@@ -801,6 +804,7 @@ export const HACC_COMMANDS: ReadonlySet<string> = new Set([
   "pit",
   "data",
   "runners",
+  "flow",
 ])
 
 /**

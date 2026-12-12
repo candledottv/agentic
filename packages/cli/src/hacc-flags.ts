@@ -12,8 +12,10 @@ import {
   HACC_ALPHA_EXPORT_LIMIT_MAX,
   HACC_CLUSTER_MIN_SIZE_MAX,
   HACC_DATASET_MAX_DAYS,
+  HACC_DATASET_MAX_HOURS,
   HACC_EXPORT_MAX_DAYS,
   HACC_FIRST_BUYERS_LIMIT_MAX,
+  HACC_FLOW_LIMIT_MAX,
   HACC_GROUPS_LIMIT_MAX,
   HACC_HOOD_HOURS_MAX,
   HACC_HOOD_VENUE_HOURS_MAX,
@@ -125,6 +127,8 @@ export const HACC_FLAGS = {
   "intel launch-marks --limit": int(1, HACC_INTEL_LIMIT_MAX),
   "pit first-buyers --limit": int(1, HACC_FIRST_BUYERS_LIMIT_MAX),
   "data pull --days": int(1, HACC_DATASET_MAX_DAYS),
+  "data pull --hours": int(1, HACC_DATASET_MAX_HOURS),
+  "flow top --limit": int(1, HACC_FLOW_LIMIT_MAX),
 } as const satisfies Record<string, HaccFlagRule>
 
 export type HaccFlagKey = keyof typeof HACC_FLAGS

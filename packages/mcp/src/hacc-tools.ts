@@ -7,9 +7,11 @@
  * - `candle_market_intel` (prices, tokens_batch, developer_trades, risk_report, trade_fee,
  *   clusters, leaderboard_pnl, token_pnl, regime, meta_clusters, hood_equities, hood_flows,
  *   hood_venues, hood_payer_bursts, launch_marks, holder_quality, regime_history, groups, group,
- *   my_groups, pit_attributes, pit_wallet, first_buyers)
+ *   my_groups, pit_attributes, pit_wallet, first_buyers, wallet_clusters, the runner kinds and the
+ *   flow kinds: `GET /v1/flow/census`, `/v1/flow/token/:mint`, `/v1/flow/recall`)
  * - `candle_lab_export` (`GET /v1/strategy-lab/ledger-export`, `/alpha-export`, `/launch-marks-export`,
- *   or `/v1/datasets`, the day-file manifest: its download routes, never a file's bytes)
+ *   or `/v1/datasets`, the manifest of day files or of the flow tape's hour files: their download
+ *   routes, never a file's bytes)
  * - `candle_slices` (`/v1/slices`: create, list, get, coverage, scorecard, backtest, live, delete)
  *
  * Stdio only, like the strategy lab and signal record tools: the hosted server never registers
@@ -25,8 +27,12 @@ import {
   HACC_CHAINS,
   HACC_DATASETS,
   HACC_EXPORT_MAX_DAYS,
+  HACC_FLOW_PERIODS,
+  HACC_FLOW_RECALL_MAX_DAYS,
+  HACC_FLOW_TOKEN_MAX_DAYS,
   HACC_GROUP_SORTS,
   HACC_HOOD_VENUES,
+  HACC_HOUR_DATASETS,
   HACC_LEADERBOARD_SORTS,
   HACC_LEDGER_EXPORT_LIMIT_MAX,
   HACC_LEDGER_EXPORT_MAX_X_MAX,
@@ -62,6 +68,7 @@ import {
   type HaccCatalogPattern,
   type HaccChain,
   type HaccClient,
+  type HaccFlowChain,
   type HaccHoodVenue,
   type HaccLeaderboardSort,
   type HaccLeaderboardWindow,
@@ -155,6 +162,9 @@ export const HACC_MARKET_INTEL_KINDS = [
   "runner_wallet",
   "runner_recall",
   "runner_rerank",
+  "flow_census",
+  "flow_token",
+  "flow_recall",
 ] as const
 export type HaccMarketIntelKind = (typeof HACC_MARKET_INTEL_KINDS)[number]
 
@@ -313,7 +323,7 @@ export const haccShapes = {
     kind: z
       .enum(HACC_MARKET_INTEL_KINDS as unknown as [HaccMarketIntelKind, ...HaccMarketIntelKind[]])
       .describe(
-        "Dataset to query: prices, tokens_batch, developer_trades, risk_report, trade_fee, clusters, leaderboard_pnl, token_pnl, regime, meta_clusters, hood_equities, hood_flows, hood_venues, hood_payer_bursts, launch_marks, holder_quality, regime_history, groups, group, my_groups, pit_attributes, pit_wallet, first_buyers, wallet_clusters (one day's wallet clusters, largest first, or the one holding wallet; a signal's cluster_id names one), runner_scores (one day's runner ranking, Pro and Max), runner_wallet (one wallet's daily runner scores), runner_recall (low-start runners flagged in time) or runner_rerank (what following each ranked list paid, with the score-basis decision)",
+        "Dataset to query: prices, tokens_batch, developer_trades, risk_report, trade_fee, clusters, leaderboard_pnl, token_pnl, regime, meta_clusters, hood_equities, hood_flows, hood_venues, hood_payer_bursts, launch_marks, holder_quality, regime_history, groups, group, my_groups, pit_attributes, pit_wallet, first_buyers, wallet_clusters (one day's wallet clusters, largest first, or the one holding wallet; a signal's cluster_id names one), runner_scores (one day's runner ranking, Pro and Max), runner_wallet (one wallet's daily runner scores), runner_recall (launch-count recall: low-start runners flagged in time), runner_rerank (what following each ranked list paid, with the score-basis decision), flow_census (Solana tokens by broad SOL over one period: taken in and kept, less the top wallet's part), flow_token (one token's SOL in and out by the hour, with its census places) or flow_recall (SOL recall: the share of broad SOL that came in after hacc's first signal, not runner_recall's launch count)",
       ),
     chain: chainEnum.optional().describe("Chain: solana or hood (required for prices and tokens_batch)"),
     mint: z
@@ -321,7 +331,7 @@ export const haccShapes = {
       .min(1)
       .optional()
       .describe(
-        "Token mint/address (required for developer_trades, risk_report, trade_fee, token_pnl, holder_quality; optional for launch_marks, hood_flows, hood_venues, hood_payer_bursts; first_buyers: the launch whose first 20 buyers to read, instead of wallet)",
+        "Token mint/address (required for developer_trades, risk_report, trade_fee, token_pnl, holder_quality, flow_token; optional for launch_marks, hood_flows, hood_venues, hood_payer_bursts; first_buyers: the launch whose first 20 buyers to read, instead of wallet)",
       ),
     addresses: z
       .array(z.string().min(1))
@@ -392,13 +402,25 @@ export const haccShapes = {
       .regex(/^\d{4}-\d{2}-\d{2}$/)
       .optional()
       .describe(
-        "Start UTC day YYYY-MM-DD (hood_payer_bursts; runner_wallet, runner_recall and runner_rerank, at most 120 days)",
+        `Start UTC day YYYY-MM-DD (hood_payer_bursts; runner_wallet, runner_recall and runner_rerank, at most 120 days; flow_token, at most ${HACC_FLOW_TOKEN_MAX_DAYS} days, default the last 7; flow_recall, at most ${HACC_FLOW_RECALL_MAX_DAYS} days, default the newest 7 written)`,
       ),
     to_day: z
       .string()
       .regex(/^\d{4}-\d{2}-\d{2}$/)
       .optional()
-      .describe("End UTC day YYYY-MM-DD (hood_payer_bursts, runner_wallet, runner_recall, runner_rerank)"),
+      .describe(
+        "End UTC day YYYY-MM-DD (hood_payer_bursts, runner_wallet, runner_recall, runner_rerank, flow_token, flow_recall)",
+      ),
+    period: enumOf(HACC_FLOW_PERIODS)
+      .optional()
+      .describe("flow_census: the period's length (default day); a week is any seven UTC days in a row"),
+    start: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}(T\d{2})?$/)
+      .optional()
+      .describe(
+        "flow_census: the period's UTC start, YYYY-MM-DDTHH for an hour, else YYYY-MM-DD, a week's first day (default the newest written)",
+      ),
     offset_s: z
       .union([z.literal(60), z.literal(300), z.literal(900), z.literal(3600)])
       .optional()
@@ -436,7 +458,7 @@ export const haccShapes = {
       .max(HACC_RUNNER_TOP_LIMIT_MAX)
       .optional()
       .describe(
-        `Maximum rows to return, 1 to 200 (groups default 50; first_buyers with wallet default 100); runner_scores 1 to ${HACC_RUNNER_TOP_LIMIT_MAX}, default 100`,
+        `Maximum rows to return, 1 to 200 (groups default 50; first_buyers with wallet default 100); runner_scores and flow_census 1 to ${HACC_RUNNER_TOP_LIMIT_MAX}, default 100`,
       ),
     cursor: z
       .string()
@@ -451,11 +473,26 @@ export const haccShapes = {
       .enum(["ledger", "alpha", "launch_marks", "datasets"])
       .optional()
       .describe(
-        "Export mode: ledger (paged forward-return ledger, default), alpha (point-in-time feature rows), launch_marks (launch marks with outcomes, cursor after_at + after_mint) or datasets (the manifest of settled Parquet day files: each file's rows, sha256 and download route, never its bytes; takes only dataset and chain)",
+        "Export mode: ledger (paged forward-return ledger, default), alpha (point-in-time feature rows), launch_marks (launch marks with outcomes, cursor after_at + after_mint) or datasets (the manifest of Parquet files: each file's rows, sha256 and download route, never its bytes; takes only dataset, chain, period, from_day and to_day)",
       ),
     dataset: enumOf(HACC_DATASETS)
       .optional()
       .describe(`datasets mode: one dataset (${HACC_DATASETS.join(", ")}), with its columns and when each was known`),
+    period: enumOf(["day", "hour"] as const)
+      .optional()
+      .describe(
+        `datasets mode: the settled day files, or the flow tape's hour files (${HACC_HOUR_DATASETS.join(", ")}; Max only). Default day, or hour for a flow dataset`,
+      ),
+    from_day: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/)
+      .optional()
+      .describe("datasets mode, hour files: the first UTC day to list, YYYY-MM-DD (default yesterday)"),
+    to_day: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/)
+      .optional()
+      .describe("datasets mode, hour files: the last UTC day to list, YYYY-MM-DD"),
     days: z.number().int().min(1).max(HACC_EXPORT_MAX_DAYS).optional().describe("Look-back days (1 to 90)"),
     chain: chainEnum.optional().describe("Chain filter: solana or hood"),
     pattern: signalPatternEnum.optional().describe("Signal pattern filter"),
@@ -576,10 +613,10 @@ export const HACC_TOOL_DESCRIPTIONS: Record<HaccToolName, string> = {
     "Single-call (chain + mint) or batch (items, up to 50) execution and safety preflight on hacc: two-sided executable quote and round-trip impact, trade fees, launch forensics, holder quality and freshness." +
     KEY_NOTE,
   candle_market_intel:
-    "Query hacc market, Hood alpha and wallet intelligence datasets: batch token prices (<= 50), batch token summaries (<= 50), developer trades, cached RugCheck risk reports, multi-DEX trade fees, funding clusters, snapshot leaderboard PnL (/v1/leaderboard/pnl), per-token wallet PnL (<= 50 wallets), rolling market regime, launch meta-clusters, Hood tokenized equity spreads, Solana/Hood cross-chain bridge flows, Hood launchpad venue mix and v4 hook safety, Hood payer-burst days, Solana launch marks, token holder quality, stored market regime history, wallet groups (groups lists hacc's shared groups, group reads one by id, my_groups lists your own user groups with their wallets, a live slice's among them), and point-in-time wallet data (pit_attributes: the attribute catalogue a slice predicate is written against, among them first20_hit_rate_2x_30d and first20_hit_rate_5x_30d, Wilson 95% lower bounds on the share of a wallet's first-20 entries that reached 2x or 5x, the quantile slice settings and how far back each history reaches; pit_wallet: one wallet's attributes and quantile slices as of a moment, from the latest daily cut at or before it; first_buyers: the first-buyer tape as of a moment, a launch's first 20 buyers by mint or a trader's first-20 entries by wallet, paged by cursor, each with its entry, 2x and 5x times and, once the launch settles, its 24-hour peak; a launch live before 2026-12-08 01:33 UTC has no peak, by design), wallet_clusters (one day's clusters of wallets that share a first funder, co-buy within 60 s or share an entity, largest first, or the one holding wallet), and runner scores (runner_scores: one day's ranking of who is early to launches that ran (a rank is a stored measurement, not a measured edge on the newest data; runner_rerank reads how each ranked list did the following week); runner_wallet: one wallet's daily rank, early buys and early wins; runner_recall: how many low-start runners hacc flagged by 60 s, 5 minutes and 1 hour; runner_rerank: what following each ranked list paid against the book, with the stored score-basis decision). my_groups, pit_attributes, pit_wallet, first_buyers and the runner kinds need Pro or Max; each returns the route's body unchanged." +
+    "Query hacc market, Hood alpha and wallet intelligence datasets: batch token prices (<= 50), batch token summaries (<= 50), developer trades, cached RugCheck risk reports, multi-DEX trade fees, funding clusters, snapshot leaderboard PnL (/v1/leaderboard/pnl), per-token wallet PnL (<= 50 wallets), rolling market regime, launch meta-clusters, Hood tokenized equity spreads, Solana/Hood cross-chain bridge flows, Hood launchpad venue mix and v4 hook safety, Hood payer-burst days, Solana launch marks, token holder quality, stored market regime history, wallet groups (groups lists hacc's shared groups, group reads one by id, my_groups lists your own user groups with their wallets, a live slice's among them), and point-in-time wallet data (pit_attributes: the attribute catalogue a slice predicate is written against, among them first20_hit_rate_2x_30d and first20_hit_rate_5x_30d, Wilson 95% lower bounds on the share of a wallet's first-20 entries that reached 2x or 5x, the quantile slice settings and how far back each history reaches; pit_wallet: one wallet's attributes and quantile slices as of a moment, from the latest daily cut at or before it; first_buyers: the first-buyer tape as of a moment, a launch's first 20 buyers by mint or a trader's first-20 entries by wallet, paged by cursor, each with its entry, 2x and 5x times and, once the launch settles, its 24-hour peak; a launch live before 2026-12-08 01:33 UTC has no peak, by design), wallet_clusters (one day's clusters of wallets that share a first funder, co-buy within 60 s or share an entity, largest first, or the one holding wallet), and runner scores (runner_scores: one day's ranking of who is early to launches that ran (a rank is a stored measurement, not a measured edge on the newest data; runner_rerank reads how each ranked list did the following week); runner_wallet: one wallet's daily rank, early buys and early wins; runner_recall: how many low-start runners hacc flagged by 60 s, 5 minutes and 1 hour, counted in launches; runner_rerank: what following each ranked list paid against the book, with the stored score-basis decision), and the SOL census on Solana, measured on every pool trade hacc's feed carried (flow_census: an hour's, a UTC day's or any seven days' tokens ranked by broad_sol, which is accumulated_sol (the smaller of buys minus sells and the rise in the token's pool reserves) less top_wallet_sol (the largest net buy of any one wallet), with totals over every stored rank whatever limit is and gaining over the whole market; flow_token: one mint's hourly rows over at most 35 days and its census places; flow_recall: SOL recall, share_after_signal, the share of broad SOL that came in after hacc's first live signal on the token, by age, venue and day; the _all shares count every wallet). In a day's or a week's census buyers is a floor, the distinct buyers of the token's busiest hour; age_s null is an age hacc does not know; excluded counts the tokens left out (pegged: priced outside their pools; unpriced: an impossible size); provisional true means the numbers can still move and a broad figure or SOL recall that is null is not known yet: read the accumulated ones there and say so. my_groups, pit_attributes, pit_wallet, first_buyers and the runner and flow kinds need Pro or Max; each returns the route's body unchanged." +
     KEY_NOTE,
   candle_lab_export:
-    "Export filtered strategy lab datasets from hacc: paged forward-return ledger rows (mode: ledger, default), 90-day point-in-time alpha-mining feature rows (mode: alpha, NDJSON bounded by limit), launch marks with outcomes (mode: launch_marks, paged by after_at + after_mint), or the datasets manifest (mode: datasets): hacc's settled history as one Parquet file per dataset (ledger, alpha, launch_marks on Solana, first_buyers), chain and UTC day, Max 90 days and Pro 30, day D published at D+2 00:40 UTC or later and never rewritten, each file listed with its rows, sha256, download route and every column's known_at. This tool never returns a file's bytes: download and verify the files with `candle data pull`, which spends no export pages, and split train and test by time, never at random. Ledger rows name their wallet_address and filter by wallet_ids, addresses, group, slice_id or min_max_x. Export pages have their own daily allowance, the size of the replay one (candle_lab_status shows both); past it hacc answers 429 lab_quota with resets_at, and nothing is charged. Backtests and historical datasets model the past and never trade." +
+    "Export filtered strategy lab datasets from hacc: paged forward-return ledger rows (mode: ledger, default), 90-day point-in-time alpha-mining feature rows (mode: alpha, NDJSON bounded by limit), launch marks with outcomes (mode: launch_marks, paged by after_at + after_mint), or the datasets manifest (mode: datasets): hacc's settled history as one Parquet file per dataset (ledger, alpha, launch_marks on Solana, first_buyers), chain and UTC day, Max 90 days and Pro 30, day D published at D+2 00:40 UTC or later and never rewritten, each file listed with its rows, sha256, download route and every column's known_at; period hour lists the flow tape instead (flow_trades, flow_liquidity, flow_transfers, flow_pools: every Solana pool trade, liquidity move, transfer and pool, Max only), one file per UTC hour, listed from yesterday unless from_day says otherwise, where an hour hacc's reducer writes again is listed again with a new sha256. This tool never returns a file's bytes: download and verify the files with `candle data pull`, which spends no export pages, and split train and test by time, never at random. Ledger rows name their wallet_address and filter by wallet_ids, addresses, group, slice_id or min_max_x. Export pages have their own daily allowance, the size of the replay one (candle_lab_status shows both); past it hacc answers 429 lab_quota with resets_at, and nothing is charged. Backtests and historical datasets model the past and never trade." +
     KEY_NOTE,
   candle_slices:
     "Custom wallet slices on hacc: a list of up to 1,000 addresses or a typed predicate over point-in-time wallet attributes. create (returns members now and how many hacc does not track), count (the same members as a dry run, optionally as of a moment, against the 1,000-member cap; stores nothing, counts no trial), list, get (members, optionally as of a moment), coverage (per-day ingest share, so no signals can be told from no data), scorecard (the slice on the scorecard cube with the trial count it adds), backtest (the slice's entry rule as a lab replay, sized by sizing, its exit optionally scaling out in up to 4 partial sells; returns a job_id for candle_lab_replay_result, whose result carries the slice coverage and each trade's held and 24-hour peaks), live (saves the slice as your user group and follows its members, listing in refused each member not followed and why: known_infra, exchange or plumbing; its signals then arrive on candle_signals with group set to that name) and delete. Never trades." +
@@ -587,6 +624,7 @@ export const HACC_TOOL_DESCRIPTIONS: Record<HaccToolName, string> = {
 }
 
 const LEDGER_FILTERS = ["wallet_ids", "addresses", "group", "slice_id", "min_max_x"] as const
+const DATASETS_ONLY = ["dataset", "period", "from_day", "to_day"] as const
 const DATASETS_REFUSES = [
   ...LEDGER_FILTERS,
   "days",
@@ -944,6 +982,32 @@ export async function executeHaccTool(
             const body = await hacc.runners.recall({ from: a.from_day, to: a.to_day, set: a.set })
             return { text: JSON.stringify(body), isError: false }
           }
+          case "flow_census": {
+            const body = await hacc.flow.census({
+              period: a.period,
+              start: a.start,
+              limit: a.limit,
+              chain: a.chain as HaccFlowChain | undefined,
+            })
+            return { text: JSON.stringify(body), isError: false }
+          }
+          case "flow_token": {
+            if (!a.mint) return refusal("INVALID_ARGUMENTS", "kind=flow_token requires mint.")
+            const body = await hacc.flow.token(a.mint, {
+              from: a.from_day,
+              to: a.to_day,
+              chain: a.chain as HaccFlowChain | undefined,
+            })
+            return { text: JSON.stringify(body), isError: false }
+          }
+          case "flow_recall": {
+            const body = await hacc.flow.recall({
+              from: a.from_day,
+              to: a.to_day,
+              chain: a.chain as HaccFlowChain | undefined,
+            })
+            return { text: JSON.stringify(body), isError: false }
+          }
           case "runner_rerank": {
             const body = await hacc.runners.rerank({ from: a.from_day, to: a.to_day, list: a.list })
             return { text: JSON.stringify(body), isError: false }
@@ -956,13 +1020,34 @@ export async function executeHaccTool(
         if (a.mode === "datasets") {
           const others = DATASETS_REFUSES.filter((key) => a[key] !== undefined)
           if (others.length)
-            return refusal("INVALID_ARGUMENTS", `mode=datasets takes only dataset and chain, not ${others.join(", ")}.`)
+            return refusal(
+              "INVALID_ARGUMENTS",
+              `mode=datasets takes only dataset, chain, period, from_day and to_day, not ${others.join(", ")}.`,
+            )
+          const hourly = (HACC_HOUR_DATASETS as readonly (string | undefined)[]).includes(a.dataset)
+          const period = a.period ?? (hourly ? "hour" : "day")
+          if (a.dataset !== undefined && hourly !== (period === "hour"))
+            return refusal("INVALID_ARGUMENTS", `${a.dataset} is listed under period=${hourly ? "hour" : "day"}.`)
+          if (period === "hour") {
+            const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10)
+            const body = await hacc.datasets.hours({
+              dataset: a.dataset,
+              chain: a.chain,
+              from: a.from_day ?? [a.to_day ?? yesterday, yesterday].sort()[0],
+              to: a.to_day,
+            })
+            return { text: JSON.stringify(body), isError: false }
+          }
+          if (a.from_day !== undefined || a.to_day !== undefined)
+            return refusal("INVALID_ARGUMENTS", "from_day and to_day are for period=hour.")
           return {
             text: JSON.stringify(await hacc.datasets.list({ dataset: a.dataset, chain: a.chain })),
             isError: false,
           }
         }
-        if (a.dataset !== undefined) return refusal("INVALID_ARGUMENTS", "dataset is for mode=datasets.")
+        const datasetsOnly = DATASETS_ONLY.filter((key) => a[key] !== undefined)
+        if (datasetsOnly.length)
+          return refusal("INVALID_ARGUMENTS", `${datasetsOnly.join(", ")}: for mode=datasets only.`)
         const ledgerOnly = LEDGER_FILTERS.filter((key) => a[key] !== undefined)
         if (a.mode && a.mode !== "ledger" && ledgerOnly.length)
           return refusal("INVALID_ARGUMENTS", `${ledgerOnly.join(", ")} filter ledger exports only.`)

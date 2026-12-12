@@ -1,7 +1,7 @@
 /**
  * The arguments that take each hacc invocation to its first request, shared by the hacc drift and
  * DST suites. Every routed hacc subcommand has at least one; a mode flag that changes which ranges
- * apply (`lab export --alpha`) is its own.
+ * apply (`lab export --alpha`), or that another mode refuses (`data pull --hours`), is its own.
  */
 
 export const FROM = "2026-12-01T00:00:00Z"
@@ -57,6 +57,7 @@ export const BASE: Record<string, string[]> = {
   "pit first-buyers": ["--mint", MINT],
   "data list": [],
   "data pull": ["--dataset", "ledger", "--chain", "solana", "--days", "1", "--out", "hacc-data"],
+  "data pull --hours": ["--dataset", "flow_pools", "--chain", "solana", "--hours", "1", "--out", "hacc-data"],
   preflight: ["solana", MINT],
   "intel prices": ["solana", MINT],
   "intel tokens": ["solana", MINT],
@@ -80,4 +81,7 @@ export const BASE: Record<string, string[]> = {
   "runners wallet": [MINT],
   "runners recall": [],
   "runners rerank": [],
+  "flow top": [],
+  "flow token": [MINT],
+  "flow recall": [],
 }
