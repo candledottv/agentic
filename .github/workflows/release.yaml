@@ -28,6 +28,17 @@ name: Release CLI
 # entitlements and the profile; it is not shipped yet (BE-3251), so neither is required here.
 # Under "omit" nothing changes.
 #
+# The darwin binaries. Bun signs the arm64 one wrongly and leaves the x64 one with a signature that
+# was never valid for it, and Apple Silicon kills a binary at launch when it loads a page that does
+# not match its signature: every release from 0.13.47 to 0.13.85 was dead on arrival there. So five
+# jobs run in this order, and each checks the SHA-256 of every file it takes from the one before:
+#   build         compiles all eight binaries and runs the tests
+#   macos-helper  signs the four darwin binaries with Apple's codesign, and the enclave helper
+#   pack          makes the tarballs, the Linux packages, SHA256SUMS and the manifest
+#   macos-launch  checks the packed darwin signatures on a Mac and starts the binaries; nothing is
+#                 published unless every one passes
+#   release       signs with Sigstore, verifies, attests and publishes
+#
 # One file, two homes (spec 2026-10-23-candle-github, section 9). This workflow runs in
 # candledottv/agentic, where every version through the bridge release is cut, and the same file runs
 # in candledottv/cli, where every later version is. packages/cli/release-homes.json names both and
@@ -39,6 +50,12 @@ on:
   # A manual run always builds, signs and verifies, and publishes nothing; a release is cut only
   # by a cli-v tag push.
   workflow_dispatch:
+    inputs:
+      darwin_signature:
+        description: How to sign the darwin binaries in this rehearsal
+        type: choice
+        options: [as-released, adhoc, developer-id]
+        default: as-released
 
 permissions:
   contents: write
@@ -47,6 +64,17 @@ permissions:
 
 env:
   ISSUER: https://token.actions.githubusercontent.com
+  # What a release signs the darwin binaries with; the last word on the line is the switch.
+  #   adhoc         codesign's ad-hoc signature and no hardened runtime. Signing by hand this way made
+  #                 0.13.85 start on two Apple Silicon Macs that had been killing it.
+  #   developer-id  the Developer ID identity, the hardened runtime and notarization. Switch to it once
+  #                 a Mac with System Integrity Protection on has run the binaries with the entitlements
+  #                 in packages/cli/src/macos: a missing one fails there and never on a runner.
+  DARWIN_SIGNATURE: ${{ inputs.darwin_signature != 'as-released' && inputs.darwin_signature || 'adhoc' }}
+  # One list for the compile loop, the pack loop, and the expected-asset list. Adding a target
+  # means editing this value (and PLATFORMS in scripts/release/write-manifest.mjs); the three
+  # loops read it rather than restating the names.
+  RELEASE_TARGETS: darwin-arm64 darwin-x64 linux-x64 linux-arm64
 
 jobs:
   # Which home this run is in, decided before any signing input is read. A tag push in a repository
@@ -90,6 +118,92 @@ jobs:
             exit 1
           fi
 
+  build:
+    runs-on: ubuntu-latest
+    needs: [home]
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      darwin_sha256sums: ${{ steps.sums.outputs.darwin }}
+      linux_sha256sums: ${{ steps.sums.outputs.linux }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          # One file owns the Bun pin: packages/cli/.bun-version, which the sync carries into this
+          # mirror and src/release-pins.test.ts holds equal to the monorepo's own packageManager
+          # field. The in-process verifier carries a shim over Bun's crypto (see
+          # packages/cli/src/bun-crypto-shim.ts), so a runtime change has to be a deliberate bump
+          # of that one file rather than a drift between two copies of the number.
+          bun-version-file: packages/cli/.bun-version
+      - name: Resolve the version and check it against the tag
+        id: version
+        run: |
+          version="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' packages/cli/package.json | head -1)"
+          [ -n "$version" ] || { echo "no version in packages/cli/package.json"; exit 1; }
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "cli-v${version}" ]; then
+            echo "tag ${GITHUB_REF_NAME} does not match package version ${version}"; exit 1
+          fi
+      # --frozen-lockfile, at the REPOSITORY ROOT rather than in packages/cli: this repo is the
+      # exported mirror and it carries a root bun.lock covering the whole workspace, which the
+      # sync refreshes (it runs `bun install` at the mirror root and commits the result) in the
+      # very commit this tag lands on. A signed binary compiled from a dependency graph resolved
+      # fresh at build time is the threat this feature exists to close, so the install fails
+      # closed on a stale lock instead of silently resolving something else. The exact versions in
+      # packages/cli/package.json (pinned by src/release-pins.test.ts) are the second half of
+      # that: they are what the lock is a lock ON.
+      - name: Install (frozen, at the mirror root)
+        run: bun install --frozen-lockfile
+      # Between the install and the tests, and not after them. It needs @sigstore/tuf, so it
+      # cannot run before the install; and the tests have to run against the trust root the
+      # binaries below will embed, so it cannot run after them.
+      - name: Refresh the embedded Sigstore trusted root
+        working-directory: packages/cli
+        run: bun scripts/refresh-sigstore-root.mjs
+      - name: Test
+        working-directory: packages/cli
+        run: bun test
+      - name: Build the binaries
+        working-directory: packages/cli
+        run: |
+          # Tests just ran in this working directory. Wipe so a compile-in-test leftover cannot
+          # sit under `candle-*` when the upload below globs the directory.
+          rm -rf dist-bin && mkdir -p dist-bin
+          # shellcheck disable=SC2086
+          for target in ${RELEASE_TARGETS}; do
+            bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig --minify --target="bun-${target}" src/index.ts --outfile "dist-bin/candle-${target}"
+            # The security key helper (Ember Phase 2 PR E): the same compile, the same target, the
+            # same job. It loads libfido2 at run time through bun:ffi, so it needs no cross toolchain.
+            bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig --minify --target="bun-${target}" src/fido2-helper/main.ts --outfile "dist-bin/candle-fido2-${target}"
+          done
+          ls -la dist-bin
+      # Every hop between jobs is checked against these job outputs, not against a list carried in the
+      # artifact beside the files it describes.
+      - name: Record the checksums
+        id: sums
+        working-directory: packages/cli/dist-bin
+        run: |
+          for os in darwin linux; do
+            sums="$(sha256sum candle-"${os}"-* candle-fido2-"${os}"-*)"
+            { echo "${os}<<SUMS"; echo "$sums"; echo SUMS; } >> "$GITHUB_OUTPUT"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: darwin-unsigned
+          path: packages/cli/dist-bin/candle*-darwin-*
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: linux-binaries
+          path: packages/cli/dist-bin/candle*-linux-*
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
   # The signed macOS Secure Enclave helper (Ember Phase 2 PR F, ED-12, AD-1). One switch decides
   # whether it is built: packages/cli/release-policy.json, checked in and reviewed. Under "omit"
   # this job reads no credential and produces only a state artifact saying so. Under "signed"
@@ -97,9 +211,17 @@ jobs:
   # notarization or failed staple fails this job, which fails the release. Missing credentials
   # never select "omit". The release job validates the state artifact against the same policy
   # before anything is packed, so the two cannot disagree silently.
+  #
+  # The four darwin binaries are signed here too, under both policies, and never ship the signature
+  # Bun wrote. DARWIN_SIGNATURE above says how; "omit" has no credentials, so there it is always
+  # ad-hoc. A bare executable cannot hold a stapled ticket, so macOS reads a notarized one's online.
   macos-helper:
     runs-on: macos-latest
-    needs: [home]
+    needs: [home, build]
+    permissions:
+      contents: read
+    outputs:
+      darwin_sha256sums: ${{ steps.sums.outputs.darwin }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Read the release policy
@@ -192,6 +314,50 @@ jobs:
           cert_team="$(printf '%s' "$identity" | sed -n 's/.*(\([A-Z0-9]\{10\}\))$/\1/p')"
           [ "$cert_team" = "$APPLE_TEAM_ID" ] || { echo "the certificate's team (${cert_team}) is not APPLE_TEAM_ID"; exit 1; }
           { echo "keychain=${keychain}"; echo "identity=${identity}"; } >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: darwin-unsigned
+          path: darwin-binaries
+      - name: Check the darwin binaries against the build job's checksums
+        env:
+          SHA256SUMS: ${{ needs.build.outputs.darwin_sha256sums }}
+        run: |
+          cd darwin-binaries
+          [ "$(printf '%s\n' "$SHA256SUMS" | wc -l | tr -d ' ')" = 4 ] || { echo "expected four darwin checksums"; exit 1; }
+          printf '%s\n' "$SHA256SUMS" | shasum -a 256 -c -
+      # The hardened runtime, which notarization requires, takes away three things these executables
+      # use, and packages/cli/src/macos/*.entitlements gives back only those: allow-jit and
+      # allow-unsigned-executable-memory for Bun's JavaScript engine and bun:ffi, and, for
+      # candle-fido2 alone, disable-library-validation, because it loads Homebrew's libfido2, which
+      # another team signs. Both architectures of one executable share an identifier, so macOS sees
+      # one program across updates.
+      - name: Sign the darwin binaries
+        env:
+          POLICY: ${{ steps.policy.outputs.policy }}
+          DEVELOPER_ID: ${{ steps.cert.outputs.identity }}
+        run: |
+          case "$DARWIN_SIGNATURE" in
+            adhoc|developer-id) ;;
+            *) echo "DARWIN_SIGNATURE must be adhoc or developer-id, got \"${DARWIN_SIGNATURE}\""; exit 1 ;;
+          esac
+          chmod 755 darwin-binaries/candle-*
+          for name in candle candle-fido2; do
+            case "$name" in
+              candle) identifier="tv.candle.cli" ;;
+              candle-fido2) identifier="tv.candle.cli.fido2" ;;
+            esac
+            for arch in arm64 x64; do
+              binary="darwin-binaries/${name}-darwin-${arch}"
+              if [ "$POLICY" = "signed" ] && [ "$DARWIN_SIGNATURE" = "developer-id" ]; then
+                [ -n "$DEVELOPER_ID" ] || { echo "release-policy.json says signed, and there is no Developer ID identity"; exit 1; }
+                codesign --force --options runtime --timestamp --identifier "$identifier" --entitlements "packages/cli/src/macos/${name}.entitlements" --sign "$DEVELOPER_ID" "$binary"
+              else
+                codesign --force --identifier "$identifier" --sign - "$binary"
+              fi
+              codesign --verify --strict --verbose=2 "$binary"
+              codesign --display --verbose=2 "$binary"
+            done
+          done
       - name: Build, sign, verify, notarize and staple the helper
         if: steps.policy.outputs.policy == 'signed'
         env:
@@ -228,7 +394,12 @@ jobs:
           fi
           rm -f "$PROFILE"
           printf '%s' "$APPLE_NOTARY_KEY_P8_BASE64" | base64 --decode > "${RUNNER_TEMP}/notary.p8"
-          ditto -c -k --keepParent "$app" "${RUNNER_TEMP}/notarize.zip"
+          # One submission for everything signed with the Developer ID: the helper, and the four
+          # binaries when they are.
+          mkdir "${RUNNER_TEMP}/notarize"
+          ditto "$app" "${RUNNER_TEMP}/notarize/candle-enclave.app"
+          if [ "$DARWIN_SIGNATURE" = "developer-id" ]; then cp darwin-binaries/candle-* "${RUNNER_TEMP}/notarize/"; fi
+          ditto -c -k "${RUNNER_TEMP}/notarize" "${RUNNER_TEMP}/notarize.zip"
           xcrun notarytool submit "${RUNNER_TEMP}/notarize.zip" --key "${RUNNER_TEMP}/notary.p8" --key-id "$APPLE_NOTARY_KEY_ID" --issuer "$APPLE_NOTARY_ISSUER_ID" --wait --timeout 45m --output-format json > "${RUNNER_TEMP}/notary.json"
           cat "${RUNNER_TEMP}/notary.json"
           status="$(jq -r '.status' "${RUNNER_TEMP}/notary.json")"
@@ -253,79 +424,60 @@ jobs:
       - name: Remove the temporary keychain
         if: always() && steps.cert.outputs.keychain != ''
         run: security delete-keychain "${{ steps.cert.outputs.keychain }}" || true
+      - name: Record the signed checksums
+        id: sums
+        run: |
+          cd darwin-binaries
+          sums="$(shasum -a 256 candle-*)"
+          { echo "darwin<<SUMS"; echo "$sums"; echo SUMS; } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: macos-helper
           path: macos-helper/
           if-no-files-found: error
           retention-days: 7
+          overwrite: true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: darwin-binaries
+          path: darwin-binaries/candle-*
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
 
-  release:
+  # Takes the darwin binaries from macos-helper only: an unsigned one is never in this job.
+  pack:
     runs-on: ubuntu-latest
-    needs: [home, macos-helper]
-    # One list for the compile loop, the pack loop, and the expected-asset list. Adding a target
-    # means editing this value (and PLATFORMS in scripts/release/write-manifest.mjs); the three
-    # loops read it rather than restating the names.
-    env:
-      RELEASE_TARGETS: darwin-arm64 darwin-x64 linux-x64 linux-arm64
-    # Every third-party action here is pinned to a full commit SHA, with its tag in a trailing
-    # comment. A tag is a moving pointer its owner can repoint at any commit, and this job holds
-    # `id-token: write` and signs the binaries users install: what runs in it has to be a fixed
-    # set of bytes. Bump one by resolving the new tag's commit and rewriting the SHA and the
-    # comment together.
+    needs: [build, macos-helper]
+    permissions:
+      contents: read
+    outputs:
+      helper_asset: ${{ steps.helper.outputs.asset }}
+      sha256sums: ${{ steps.sums.outputs.assets }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          # One file owns the Bun pin: packages/cli/.bun-version, which the sync carries into this
-          # mirror and src/release-pins.test.ts holds equal to the monorepo's own packageManager
-          # field. The in-process verifier carries a shim over Bun's crypto (see
-          # packages/cli/src/bun-crypto-shim.ts), so a runtime change has to be a deliberate bump
-          # of that one file rather than a drift between two copies of the number.
           bun-version-file: packages/cli/.bun-version
-      - name: Resolve the version and check it against the tag
-        id: version
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: linux-binaries
+          path: packages/cli/dist-bin
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: darwin-binaries
+          path: packages/cli/dist-bin
+      - name: Check every binary against the job that made it
+        working-directory: packages/cli/dist-bin
+        env:
+          LINUX_SHA256SUMS: ${{ needs.build.outputs.linux_sha256sums }}
+          DARWIN_SHA256SUMS: ${{ needs.macos-helper.outputs.darwin_sha256sums }}
         run: |
-          version="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' packages/cli/package.json | head -1)"
-          [ -n "$version" ] || { echo "no version in packages/cli/package.json"; exit 1; }
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
-          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "cli-v${version}" ]; then
-            echo "tag ${GITHUB_REF_NAME} does not match package version ${version}"; exit 1
-          fi
-      # --frozen-lockfile, at the REPOSITORY ROOT rather than in packages/cli: this repo is the
-      # exported mirror and it carries a root bun.lock covering the whole workspace, which the
-      # sync refreshes (it runs `bun install` at the mirror root and commits the result) in the
-      # very commit this tag lands on. A signed binary compiled from a dependency graph resolved
-      # fresh at build time is the threat this feature exists to close, so the install fails
-      # closed on a stale lock instead of silently resolving something else. The exact versions in
-      # packages/cli/package.json (pinned by src/release-pins.test.ts) are the second half of
-      # that: they are what the lock is a lock ON.
-      - name: Install (frozen, at the mirror root)
-        run: bun install --frozen-lockfile
-      # Between the install and the tests, and not after them. It needs @sigstore/tuf, so it
-      # cannot run before the install; and the tests have to run against the trust root the
-      # binaries below will embed, so it cannot run after them.
-      - name: Refresh the embedded Sigstore trusted root
-        working-directory: packages/cli
-        run: bun scripts/refresh-sigstore-root.mjs
-      - name: Test
-        working-directory: packages/cli
-        run: bun test
-      - name: Build the binaries
-        working-directory: packages/cli
-        run: |
-          # Tests just ran in this working directory. Wipe so a compile-in-test leftover cannot
-          # sit under `candle-*` when the pack step globs the directory. Recreate before the
-          # compile; the macos-helper artifact is downloaded into this directory AFTER this step.
-          rm -rf dist-bin && mkdir -p dist-bin
-          # shellcheck disable=SC2086
-          for target in ${RELEASE_TARGETS}; do
-            bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig --minify --target="bun-${target}" src/index.ts --outfile "dist-bin/candle-${target}"
-            # The security key helper (Ember Phase 2 PR E): the same compile, the same target, the
-            # same job. It loads libfido2 at run time through bun:ffi, so it needs no cross toolchain.
-            bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig --minify --target="bun-${target}" src/fido2-helper/main.ts --outfile "dist-bin/candle-fido2-${target}"
-          done
-          ls -la dist-bin
+          printf '%s\n%s\n' "$LINUX_SHA256SUMS" "$DARWIN_SHA256SUMS" > "${RUNNER_TEMP}/binaries.sha256"
+          [ "$(wc -l < "${RUNNER_TEMP}/binaries.sha256")" = 8 ] || { echo "expected eight checksums"; exit 1; }
+          sha256sum --strict -c "${RUNNER_TEMP}/binaries.sha256"
+          # An artifact does not carry the executable bit, and the tarballs and packages do.
+          chmod 755 candle-*
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: macos-helper
@@ -338,7 +490,7 @@ jobs:
         id: helper
         working-directory: packages/cli
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.build.outputs.version }}
         run: |
           policy="$(jq -r '.macosHelper.release' release-policy.json)"
           state="dist-bin/macos-helper/macos-helper-state.json"
@@ -375,7 +527,7 @@ jobs:
       - name: Pack tarballs, Linux packages, checksums and the manifest
         working-directory: packages/cli
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.build.outputs.version }}
           HELPER_ASSET: ${{ steps.helper.outputs.asset }}
         run: |
           bash ../../scripts/release/build-linux-packages.sh "${VERSION}" dist-bin LICENSE
@@ -433,9 +585,140 @@ jobs:
           bun ../../scripts/release/write-manifest.mjs "${VERSION}" dist-bin ${HELPER_ASSET:+--macos-helper "${HELPER_ASSET}"}
       - name: Generate AUR PKGBUILD and .SRCINFO
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.build.outputs.version }}
         run: |
           bash scripts/release/write-aur-pkgbuild.sh "${VERSION}" packages/cli/dist-bin "${RUNNER_TEMP}/aur-pkgbuild" "${GITHUB_REPOSITORY}"
+      - name: Record the asset checksums
+        id: sums
+        working-directory: packages/cli/dist-bin
+        run: |
+          sums="$(sha256sum candle-* install.sh SHA256SUMS latest.json)"
+          { echo "assets<<SUMS"; echo "$sums"; echo SUMS; } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-assets
+          path: packages/cli/dist-bin/
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+  # The gate: the exact bytes about to be published, on a Mac, before anything is published. Both
+  # halves are needed. GitHub's runners boot with System Integrity Protection off and start an arm64
+  # binary a user's Mac would kill (0.13.85 runs there), so for arm64 the codesign check is what
+  # refuses a bad signature, and the launches catch everything else.
+  macos-launch:
+    runs-on: macos-latest
+    needs: [build, pack]
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-assets
+          path: release-assets
+      - name: Check the assets against the pack job's checksums
+        working-directory: release-assets
+        env:
+          SHA256SUMS: ${{ needs.pack.outputs.sha256sums }}
+        run: |
+          [ -n "$SHA256SUMS" ] || { echo "the pack job gave no checksums"; exit 1; }
+          printf '%s\n' "$SHA256SUMS" | shasum -a 256 -c -
+      - name: Extract the darwin tarballs
+        working-directory: release-assets
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          chmod 755 candle-darwin-* candle-fido2-darwin-*
+          for arch in arm64 x64; do
+            mkdir -p "tarball/${arch}"
+            tar -xzf "candle-${VERSION}-darwin-${arch}.tar.gz" -C "tarball/${arch}"
+            for name in candle candle-fido2; do cmp "${name}-darwin-${arch}" "tarball/${arch}/${name}"; done
+          done
+      - name: Verify every darwin code signature
+        working-directory: release-assets
+        run: |
+          policy="$(jq -r '.macosHelper.release' ../packages/cli/release-policy.json)"
+          team="$(jq -r '.macosHelper.teamId' ../packages/cli/release-policy.json)"
+          for arch in arm64 x64; do
+            for binary in "candle-darwin-${arch}" "candle-fido2-darwin-${arch}" "tarball/${arch}/candle" "tarball/${arch}/candle-fido2"; do
+              codesign --verify --strict --verbose=2 "$binary"
+              if [ "$policy" = "signed" ] && [ "$DARWIN_SIGNATURE" = "developer-id" ]; then
+                # Apple's anchor, a Developer ID leaf and the policy's team, then Apple's own record
+                # that it notarized these bytes.
+                codesign --verify --strict -R "=anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = \"${team}\"" "$binary"
+                codesign --verify --strict --check-notarization -R "=notarized" "$binary"
+              fi
+            done
+          done
+      - name: Launch every darwin binary
+        working-directory: release-assets
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          launch() {
+            local want="$1" out status=0; shift
+            out="$("$@" </dev/null)" || status=$?
+            [ "$status" -eq 0 ] || { echo "::error::exit ${status} from: $*"; exit 1; }
+            case "$out" in
+              "$want"*) echo "launched: $*" ;;
+              *) echo "::error::unexpected output from: $*"; printf '%s\n' "$out"; exit 1 ;;
+            esac
+          }
+          launch_pair() {
+            local candle="$1" fido2="$2"; shift 2
+            launch "${VERSION}" "$@" "$candle" --version
+            launch "Candle CLI" "$@" "$candle" help
+            launch "candle-fido2 ${VERSION} " "$@" "$fido2" --version
+          }
+          # Kill a process on an invalid page, as a Mac with SIP on does. On these runners that takes
+          # effect for x64 only: with it, 0.13.85's x64 binary exits 137.
+          sudo sysctl vm.cs_force_kill=1 vm.cs_force_hard=1
+          launch_pair ./candle-darwin-arm64 ./candle-fido2-darwin-arm64
+          launch_pair ./tarball/arm64/candle ./tarball/arm64/candle-fido2
+          if arch -x86_64 /usr/bin/true; then
+            launch_pair ./candle-darwin-x64 ./candle-fido2-darwin-x64 arch -x86_64
+            launch_pair ./tarball/x64/candle ./tarball/x64/candle-fido2 arch -x86_64
+          else
+            echo "::warning::this runner has no Rosetta, so the x64 binaries were verified and not launched"
+          fi
+          sudo sysctl vm.cs_force_kill=0 vm.cs_force_hard=0
+      # --version never loads libfido2, so this is the one check that bun:ffi still works once signed.
+      # With SIP off the runner does not enforce library validation: the entitlement that allows
+      # Homebrew's library is held by scripts/ci/cli-release.test.mjs in the monorepo, not by this.
+      - name: Load libfido2 from the signed helper
+        working-directory: release-assets
+        run: |
+          brew install --quiet libfido2
+          request="$(jq -nc --arg digest "$(head -c 32 /dev/zero | base64)" '{op: "info", vaultId: "gate", envelopeId: "gate", digest: $digest}')"
+          response="$(printf '%s\n' "$request" | ./candle-fido2-darwin-arm64)"
+          echo "$response"
+          printf '%s' "$response" | jq -e '.ok == true and .op == "info"' >/dev/null
+
+  release:
+    runs-on: ubuntu-latest
+    needs: [home, build, pack, macos-launch]
+    # Every third-party action here is pinned to a full commit SHA, with its tag in a trailing
+    # comment. A tag is a moving pointer its owner can repoint at any commit, and this job holds
+    # `id-token: write` and signs the binaries users install: what runs in it has to be a fixed
+    # set of bytes. Bump one by resolving the new tag's commit and rewriting the SHA and the
+    # comment together.
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-assets
+          path: packages/cli/dist-bin
+      - name: Check the assets against the pack job's checksums
+        working-directory: packages/cli/dist-bin
+        env:
+          SHA256SUMS: ${{ needs.pack.outputs.sha256sums }}
+        run: |
+          [ -n "$SHA256SUMS" ] || { echo "the pack job gave no checksums"; exit 1; }
+          printf '%s\n' "$SHA256SUMS" | sha256sum --strict -c -
+          chmod 755 candle-linux-x64 candle-fido2-linux-x64
       - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
         with:
           # The signing tool is pinned like everything else in this job: every release so far has
@@ -444,7 +727,7 @@ jobs:
       - name: Sign the binaries and SHA256SUMS (keyless)
         working-directory: packages/cli/dist-bin
         env:
-          HELPER_ASSET: ${{ steps.helper.outputs.asset }}
+          HELPER_ASSET: ${{ needs.pack.outputs.helper_asset }}
         run: |
           # --new-bundle-format, and it is not optional. Without it cosign writes its own LEGACY
           # bundle ({"base64Signature","cert","rekorBundle"}) rather than the Sigstore protobuf
@@ -459,7 +742,7 @@ jobs:
       - name: Verify what was just signed
         working-directory: packages/cli/dist-bin
         env:
-          HELPER_ASSET: ${{ steps.helper.outputs.asset }}
+          HELPER_ASSET: ${{ needs.pack.outputs.helper_asset }}
         run: |
           # The exact identity this run signed under: this repository's release.yaml at this ref.
           # A tag build's ends @refs/tags/cli-v<version>; a workflow_dispatch (rehearsal) run signs
@@ -481,7 +764,7 @@ jobs:
       - name: Verify with the freshly built binary
         working-directory: packages/cli
         env:
-          HELPER_ASSET: ${{ steps.helper.outputs.asset }}
+          HELPER_ASSET: ${{ needs.pack.outputs.helper_asset }}
         run: |
           # The ubuntu runner is x64, so candle-linux-x64 is the host binary and can verify the
           # rest. GITHUB_REF is refs/tags/cli-v<version> on a tag push, which is exactly the
@@ -504,7 +787,7 @@ jobs:
         env:
           # The other release home, from the home job's read of packages/cli/release-homes.json.
           OTHER_HOME: ${{ needs.home.outputs.other }}
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.build.outputs.version }}
         run: |
           set -euo pipefail
           bin=./dist-bin/candle-linux-x64
@@ -569,7 +852,7 @@ jobs:
             packages/cli/dist-bin/candle-*.pkg.tar.zst
             packages/cli/dist-bin/install.sh
       - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
-        if: steps.helper.outputs.included == 'true'
+        if: needs.pack.outputs.helper_asset != ''
         with:
           subject-path: packages/cli/dist-bin/candle-enclave-*.app.zip
       - name: Rehearsal complete (nothing published)
@@ -581,7 +864,7 @@ jobs:
         working-directory: packages/cli/dist-bin
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.build.outputs.version }}
         run: |
           tag="cli-v${VERSION}"
           # R1.6/R2.9: keep this compatibility note in the first release carrying A1.
@@ -624,13 +907,13 @@ jobs:
       - name: Bump the Homebrew tap
         if: github.event_name == 'push'
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.build.outputs.version }}
         run: |
           bash scripts/release/bump-tap.sh "${VERSION}" packages/cli/dist-bin tap-checkout "${GITHUB_REPOSITORY}"
       - name: Publish static APT, RPM, and Arch pacman repositories
         if: github.event_name == 'push'
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.build.outputs.version }}
           PKG_R2_BUCKET: ${{ secrets.PKG_R2_BUCKET }}
           PKG_R2_ENDPOINT: ${{ secrets.PKG_R2_ENDPOINT }}
           PKG_GPG_PRIVATE_KEY: ${{ secrets.PKG_GPG_PRIVATE_KEY }}
@@ -642,13 +925,14 @@ jobs:
             echo "PKG_R2_BUCKET or PKG_GPG_PRIVATE_KEY is not set; skipping static APT/RPM/Arch repo publish"
             exit 0
           fi
-          sudo apt-get update && sudo apt-get install -y dpkg-dev apt-utils createrepo-c zstd
+          # rpm is here for rpmsign: the packages themselves are built in the pack job, on another runner.
+          sudo apt-get update && sudo apt-get install -y dpkg-dev apt-utils createrepo-c rpm zstd
           bash scripts/release/publish-linux-repo.sh "${VERSION}" packages/cli/dist-bin
       - name: Publish AUR package
         if: github.event_name == 'push'
         env:
           AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.build.outputs.version }}
         run: |
           if [ -z "${AUR_SSH_PRIVATE_KEY}" ]; then
             echo "AUR_SSH_PRIVATE_KEY is not set; skipping AUR publish"

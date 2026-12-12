@@ -14,8 +14,12 @@ import { join } from "node:path"
 import { gunzipSync } from "node:zlib"
 
 const REPO_ROOT = join(import.meta.dir, "..", "..", "..")
-const RELEASE_SCRIPTS = join(REPO_ROOT, "distribution", "agentic", "scripts", "release")
-const RELEASE_WORKFLOW = join(REPO_ROOT, "distribution", "agentic", ".github", "workflows", "release.yaml")
+// The monorepo and candledottv/cli carry these under distribution/agentic; candledottv/agentic carries
+// them at its root, where this suite is part of the release workflow's own Test step.
+const EXPORT_ROOT = join(REPO_ROOT, "distribution", "agentic")
+const RELEASE_ROOT = existsSync(join(EXPORT_ROOT, "scripts", "release")) ? EXPORT_ROOT : REPO_ROOT
+const RELEASE_SCRIPTS = join(RELEASE_ROOT, "scripts", "release")
+const RELEASE_WORKFLOW = join(RELEASE_ROOT, ".github", "workflows", "release.yaml")
 
 const BUILD_LINUX_PACKAGES = join(RELEASE_SCRIPTS, "build-linux-packages.sh")
 const WRITE_AUR_PKGBUILD = join(RELEASE_SCRIPTS, "write-aur-pkgbuild.sh")

@@ -685,6 +685,98 @@ describe("BE-275: update installs the security key helper", () => {
   })
 })
 
+describe("macOS: the code signature is checked before anything is renamed", () => {
+  type Run = Awaited<ReturnType<Deps["spawnHelper"]>>
+  const valid: Run = { stdout: "", stderr: "", exitCode: 0, signal: null }
+  const NAMES = { binary: "candle-darwin-arm64", helper: "candle-fido2-darwin-arm64" }
+
+  /** The helper fixture served as a darwin-arm64 release, with `codesign` answered per staged file. */
+  function mac(codesign: (path: string, index: number) => Run = () => valid) {
+    const f = fixture(NEWER, { helper: true })
+    const base = `/releases/download/cli-v${NEWER}`
+    const manifest = {
+      version: NEWER,
+      tag: `cli-v${NEWER}`,
+      assets: { "darwin-arm64": { name: NAMES.binary, sha256: f.sum, size: BINARY.length } },
+      helpers: { "darwin-arm64": { name: NAMES.helper, sha256: f.helperSum, size: HELPER_BYTES.length } },
+    }
+    const { fetch } = createRoutedFetch({
+      "/releases/latest/download/latest.json": () => jsonResponse(200, manifest),
+      [`${base}/SHA256SUMS`]: () => new Response(`${f.sum}  ${NAMES.binary}\n${f.helperSum}  ${NAMES.helper}\n`),
+      [`${base}/${NAMES.binary}`]: () => new Response(BINARY),
+      [`${base}/${NAMES.binary}.sigstore.json`]: () => jsonResponse(200, { fixture: true }),
+      [`${base}/${NAMES.helper}`]: () => new Response(HELPER_BYTES),
+      [`${base}/${NAMES.helper}.sigstore.json`]: () => jsonResponse(200, { fixture: true, helper: true }),
+    })
+    const spawned: { command: string; args: string[] }[] = []
+    const machine = binaryDeps(fetch, {
+      platform: "darwin",
+      platformKey: "darwin-arm64",
+      verify: () => ({ ok: true }),
+      spawnHelper: async (command, _line, { args = [] }) => {
+        // Nothing may have moved by the time a signature is being checked.
+        expect(machine.renames).toHaveLength(0)
+        spawned.push({ command, args })
+        return codesign(args.at(-1) ?? "", spawned.length - 1)
+      },
+    })
+    return { ...machine, spawned }
+  }
+  const invalid = (path: string): Run => ({
+    stdout: "",
+    stderr: `${path}: invalid signature (code or signature have been modified)\nIn architecture: arm64\n`,
+    exitCode: 1,
+    signal: null,
+  })
+
+  test("both staged files are checked with codesign --verify --strict, then installed", async () => {
+    const m = mac()
+    expect(await run(["update"], m.deps)).toBe(0)
+    expect(m.spawned).toEqual(
+      m.writes.map((w) => ({ command: "/usr/bin/codesign", args: ["--verify", "--strict", w.path] })),
+    )
+    expect(m.renames).toHaveLength(2)
+    expect(m.stderr.text).toContain("macOS code signature verified")
+    expect(m.stderr.text).toContain(`${NAMES.helper} macOS code signature verified`)
+  })
+
+  test("a binary macOS would kill is refused, and the working install stays", async () => {
+    const m = mac(invalid)
+    expect(await run(["update", "--json"], m.deps)).toBe(1)
+    const envelope = JSON.parse(m.stdout.text)
+    expect(envelope.code).toBe("UPDATE_VERIFY_FAILED")
+    expect(envelope.message).toBe(
+      `${NAMES.binary} ${NEWER} has an invalid macOS code signature, so macOS would stop it at launch (codesign exit 1: invalid signature (code or signature have been modified)); nothing installed.`,
+    )
+    expect(envelope.suggestion).toContain("The installed candle is unchanged")
+    expect(m.renames).toHaveLength(0)
+    expect(m.unlinks).toEqual(m.writes.map((w) => w.path))
+  })
+
+  test("a helper that fails takes the binary down with it: neither is renamed", async () => {
+    const m = mac((path, index) => (index === 0 ? valid : invalid(path)))
+    expect(await run(["update"], m.deps)).toBe(1)
+    expect(m.stderr.text).toContain(`${NAMES.helper} ${NEWER} has an invalid macOS code signature`)
+    expect(m.writes).toHaveLength(2)
+    expect(m.renames).toHaveLength(0)
+    expect(m.unlinks.sort()).toEqual(m.writes.map((w) => w.path).sort())
+  })
+
+  test("a check that could not finish is a refusal, not a pass", async () => {
+    for (const result of [
+      { stdout: "", stderr: "", exitCode: null, signal: null, spawnError: "spawn /usr/bin/codesign ENOENT" },
+      { stdout: "", stderr: "", exitCode: null, signal: "SIGTERM" },
+    ] satisfies Run[]) {
+      const m = mac(() => result)
+      expect(await run(["update", "--json"], m.deps)).toBe(1)
+      const envelope = JSON.parse(m.stdout.text)
+      expect(envelope.code).toBe("UPDATE_VERIFY_FAILED")
+      expect(envelope.message).toContain(result.spawnError ?? "codesign exit SIGTERM")
+      expect(m.renames).toHaveLength(0)
+    }
+  })
+})
+
 /**
  * The bridge (spec 2026-10-23-candle-github, section 9). Versions through BRIDGE_VERSION are
  * released from agentic, later ones from cli, and which home a binary reads and which identity a

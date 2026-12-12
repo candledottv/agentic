@@ -11,6 +11,10 @@
  * platform, whether or not one is already beside the binary: there is no "is it missing" branch
  * and no remembered state, so a machine that only ever ran `candle update` (and so never had the
  * helper) is repaired by the first update that runs this code (D7).
+ *
+ * On macOS each file must also pass `codesign --verify --strict` before anything is renamed. Every
+ * release from 0.13.47 to 0.13.85 matched its checksum and its Sigstore bundle and was still killed
+ * at launch on Apple Silicon, because one page did not match its own code signature.
  */
 
 import { randomBytes } from "node:crypto"
@@ -38,6 +42,7 @@ import {
   versionOfTag,
 } from "../release"
 import { checkReleaseAsset, downloadReleaseAsset, downloadSums, messageOf } from "../release-assets"
+import { CODESIGN_PATH, CODESIGN_TIMEOUT_MS } from "../vault/enclave"
 import { HELPER_NAME } from "../vault/fido2"
 import { CLI_VERSION } from "../version"
 import {
@@ -450,7 +455,7 @@ type Staged =
 
 /**
  * One asset, start to verified temp file: download, write beside the real binary, check the
- * checksum, check the signature. The temp path is pushed onto `staged` as soon as it is written so
+ * checksum, check the signature, and on macOS check the code signature. The temp path is pushed onto `staged` as soon as it is written so
  * the caller can discard every one of them on any later failure. `label` prefixes the progress
  * lines for the second asset, so the two checksum and signature stages read apart.
  */
@@ -516,7 +521,38 @@ async function stage(
   // D9: the done line says WHAT KIND of signature, because that is the differentiator and this is
   // where a reader looks for it. The step itself is not new; it has been its own stage since 0.8.4.
   steps.done(`${label}${SIGNATURE_VERIFIED}`)
+
+  if (deps.platform === "darwin") {
+    steps.start(`verifying ${label}macOS code signature`)
+    const refusal = await codeSignatureRefusal(deps, tmpPath)
+    if (refusal !== null) {
+      steps.fail(`verifying ${label}macOS code signature`)
+      return {
+        ok: false,
+        failure: {
+          code: "UPDATE_VERIFY_FAILED",
+          message: `${name} ${opts.version} ${refusal}; nothing installed.`,
+          suggestion: "The installed candle is unchanged. Run candle update again once a newer release is out.",
+        },
+      }
+    }
+    steps.done(`${label}macOS code signature verified`)
+  }
   return { ok: true, tmpPath }
+}
+
+/** Why macOS would refuse to run the file at `path`, or null when its code signature is valid. */
+async function codeSignatureRefusal(deps: Deps, path: string): Promise<string | null> {
+  const run = await deps.spawnHelper(CODESIGN_PATH, "", {
+    timeoutMs: CODESIGN_TIMEOUT_MS,
+    args: ["--verify", "--strict", path],
+  })
+  if (run.spawnError !== undefined) {
+    return `could not have its macOS code signature checked (${CODESIGN_PATH}: ${run.spawnError})`
+  }
+  if (run.exitCode === 0) return null
+  const reason = run.stderr.trim().split("\n")[0]?.replace(`${path}: `, "").slice(0, 200)
+  return `has an invalid macOS code signature, so macOS would stop it at launch (codesign exit ${run.exitCode ?? run.signal ?? "unknown"}${reason ? `: ${reason}` : ""})`
 }
 
 /** The one failure `update` reports for a directory it cannot replace a file in, whether that
