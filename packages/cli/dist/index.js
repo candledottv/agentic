@@ -208,7 +208,7 @@ var init_api_key_file = __esm(() => {
 });
 
 // src/version.ts
-var CLI_VERSION = "0.13.83";
+var CLI_VERSION = "0.13.84";
 
 // src/client.ts
 function withCliClientSurface(doFetch) {
@@ -11040,7 +11040,7 @@ var init_chain_registry = __esm(() => {
 });
 
 // ../mcp/src/version.ts
-var SERVER_VERSION = "0.10.67";
+var SERVER_VERSION = "0.10.68";
 
 // ../mcp/src/client.ts
 function isLoopbackHost2(hostname) {
@@ -13832,7 +13832,7 @@ var init_hacc_tools = __esm(() => {
       mcap_band: exports_external.string().min(1).max(40).optional().describe("Scorecard cube market-cap band (mode=scorecard)"),
       horizon: enumOf(HACC_SCORECARD_HORIZONS).optional().describe("Scorecard cube horizon (mode=scorecard)"),
       entry: enumOf(HACC_SCORECARD_ENTRIES).optional().describe("Scorecard cube entry delay (mode=scorecard)"),
-      measure: enumOf(HACC_SCORECARD_MEASURES).optional().describe("Scorecard cube measure (mode=scorecard): lift, avoided_loss, or engine 4's hit_5x, hit_20x (differences of hit shares, not returns), trail or veto, untested until run.measures_tested"),
+      measure: enumOf(HACC_SCORECARD_MEASURES).optional().describe("Scorecard cube measure (mode=scorecard): lift, avoided_loss, or engine 4's hit_5x, hit_20x (differences of hit shares, not returns), trail or veto; run.tested_by_measure says which are counted trials this round"),
       veto: enumOf(HACC_SCORECARD_VETOES).optional().describe("One risk pattern's veto cells only (mode=scorecard), or farm_ring_detected:older"),
       cell_status: enumOf(HACC_SCORECARD_STATUSES).optional().describe("Scorecard cube cell status: proven, candidate, failed_confirmation, unproven or untested"),
       offset: exports_external.number().int().min(0).optional().describe("Rows to skip (mode=list or scorecard)"),
@@ -83666,12 +83666,16 @@ function haccScorecardTestedFromRound(body) {
     return Number(named[1]);
   return typeof run.round === "number" ? run.round + 1 : null;
 }
-function haccScorecardUntestedLabel(cell, testedFrom) {
-  if (!HACC_SCORECARD_ENGINE4_MEASURES2.includes(cell.measure))
+function haccScorecardUntestedMeasures(run) {
+  const flags = run?.tested_by_measure;
+  return HACC_SCORECARD_ENGINE4_MEASURES2.filter((m) => (flags?.[m] ?? run?.measures_tested) !== true);
+}
+function haccScorecardUntestedLabel(cell, testedFrom, run) {
+  if (testedFrom === null || cell.status !== undefined && cell.status !== "untested")
     return null;
-  if (testedFrom !== null)
-    return `untested until round ${testedFrom}`;
-  return null;
+  if (!haccScorecardUntestedMeasures(run).includes(cell.measure))
+    return null;
+  return `untested until round ${testedFrom}`;
 }
 function haccScaleOutProblem2(steps, takeProfitPct) {
   if (!Array.isArray(steps) || steps.length < 1 || steps.length > HACC_SCALE_OUT_MAX_STEPS2)
@@ -122386,8 +122390,8 @@ function measureCell(cell) {
     return "lift";
   return cell.measure === "veto" ? `veto ${text4(cell.veto)}` : text4(cell.measure);
 }
-function statusCell(cell, testedFrom) {
-  return haccScorecardUntestedLabel(cell, testedFrom) ?? text4(cell.status);
+function statusCell(cell, testedFrom, run2) {
+  return haccScorecardUntestedLabel(cell, testedFrom, run2) ?? text4(cell.status);
 }
 var SCORECARD_DROP = {
   Pattern: { id: true },
@@ -122404,7 +122408,7 @@ var SCORECARD_DROP = {
   "Confirm lift": { signed: true, priority: 7 },
   "Confirm diff": { signed: true, priority: 7 }
 };
-function scorecardTable(ctx, cells, bands, testedFrom = null) {
+function scorecardTable(ctx, cells, bands, testedFrom = null, run2) {
   const hits = cells.filter(isHit);
   const returns = cells.filter((cell) => !isHit(cell));
   const lead = (cell) => [
@@ -122413,7 +122417,7 @@ function scorecardTable(ctx, cells, bands, testedFrom = null) {
     ...bands ? [text4(cell.wallet_group), `${text4(cell.age_band)}/${text4(cell.mcap_band)}`] : [],
     text4(cell.chain),
     `${text4(cell.horizon)} ${text4(cell.entry)}`,
-    statusCell(cell, testedFrom)
+    statusCell(cell, testedFrom, run2)
   ];
   const leadHeaders = ["Pattern", "Measure", ...bands ? ["Group", "Age/Mcap"] : [], "Chain", "Horizon", "Status"];
   const q = (d) => typeof d.q === "number" ? d.q.toPrecision(2) : "-";
@@ -122476,10 +122480,34 @@ function scorecardTable(ctx, cells, bands, testedFrom = null) {
     ctx.deps.stdout.write(`
 Trail cells read only signals emitted from ${HACC_SCORECARD_TRAIL_FROM.slice(0, 16).replace("T", " ")} UTC, the first the ledger carries a trailed exit for, so they cover a shorter history than the other measures.
 `);
-  if (testedFrom !== null && cells.some((cell) => haccScorecardUntestedLabel(cell, testedFrom)))
+  if (cells.some((cell) => haccScorecardUntestedLabel(cell, testedFrom, run2)))
     ctx.deps.stdout.write(`
-hit_5x, hit_20x, trail and veto cells are stored and shown, untested until round ${testedFrom}: none is a counted trial before it.
+${haccScorecardUntestedMeasures(run2).join(", ")} cells are stored and shown, untested until round ${testedFrom}: none is a counted trial before it.
 `);
+}
+function testedRows(run2, testedFrom) {
+  if (run2.measures_tested === undefined)
+    return [];
+  const untested = testedFrom === null ? [] : haccScorecardUntestedMeasures(run2);
+  const tested = HACC_SCORECARD_ENGINE4_MEASURES2.filter((m) => !untested.includes(m));
+  const rows2 = [
+    [tested.join(", "), "counted trials"],
+    [untested.join(", "), `stored and shown, untested until round ${testedFrom}`]
+  ];
+  return rows2.filter(([measures]) => measures);
+}
+function familyRows(run2) {
+  const several = (value) => Array.isArray(value) && value.length > 1 ? value.map(object6) : [];
+  return [
+    ...several(run2.families).map((f) => [
+      `Family ${text4(f.id)}`,
+      `${Array.isArray(f.measures) ? f.measures.map(text4).join(", ") : "-"}: ${text4(f.trials)} trials, ${typeof f.expected_false_positives === "number" ? f.expected_false_positives.toFixed(1) : "-"} expected false positives, ${text4(f.selected)} selected`
+    ]),
+    ...several(run2.previous_families).map((f) => [
+      `Confirming ${text4(f.id)}`,
+      `${text4(f.confirmed)} of ${text4(f.selected)} confirmed`
+    ])
+  ];
 }
 var WEEKS = [
   ["discovery", "discovery"],
@@ -122718,12 +122746,8 @@ async function signalsCube(parsed, ctx) {
         Object.entries(byMeasure).map(([m, n]) => `${text4(m)} ${text4(object6(n).trials)} trials, ${text4(object6(n).selected)} selected`).join("; ")
       ]
     ] : [],
-    ...run2.measures_tested !== undefined ? [
-      [
-        "hit_5x, hit_20x, trail, veto",
-        testedFrom === null ? "counted trials" : `stored and shown, untested until round ${testedFrom}`
-      ]
-    ] : []
+    ...testedRows(run2, testedFrom),
+    ...familyRows(run2)
   ], "hacc scorecard cube");
   ctx.deps.stdout.write(`
 `);
@@ -122732,7 +122756,7 @@ async function signalsCube(parsed, ctx) {
     ctx.deps.stdout.write(`No scored cells matched.
 `);
   else {
-    scorecardTable(ctx, cells, true, testedFrom);
+    scorecardTable(ctx, cells, true, testedFrom, run2);
     exclusionsTable(ctx, cells, true);
   }
   suppressedTable(ctx, body);

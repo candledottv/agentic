@@ -631,11 +631,26 @@ export interface HaccScorecardCell extends HaccRecord {
   confirmation: HaccScorecardWindow
 }
 
+/** One family of a round's trials, corrected on its own: the round's main family, or one registered beside it. */
+export interface HaccScorecardFamily {
+  id: string
+  measures: HaccScorecardMeasure[]
+  trials: number
+  raw_significant: number
+  expected_false_positives: number
+  selected: number
+}
+
 export interface HaccScorecardRun extends HaccRecord {
   round: number
   engine?: number
-  /** False until engine 4's measures are counted trials. */
+  /** False until engine 4's measures are counted trials of the round's main family. */
   measures_tested?: boolean
+  /** Whether each measure's cells are counted trials this round, in whichever family tests them. */
+  tested_by_measure?: Partial<Record<HaccScorecardMeasure, boolean>>
+  families?: HaccScorecardFamily[] | null
+  /** The previous round's families this run confirmed. */
+  previous_families?: Array<{ id: string; selected: number; confirmed: number }> | null
   by_measure?: Partial<Record<HaccScorecardMeasure, { trials: number; selected: number }>> | null
 }
 
@@ -678,11 +693,24 @@ export function haccScorecardTestedFromRound(body: HaccRecord): number | null {
   return typeof run.round === "number" ? run.round + 1 : null
 }
 
-/** The label an engine 4 cell carries while its measure is not yet a counted trial, else null. */
-export function haccScorecardUntestedLabel(cell: HaccRecord, testedFrom: number | null): string | null {
-  if (!(HACC_SCORECARD_ENGINE4_MEASURES as readonly unknown[]).includes(cell.measure)) return null
-  if (testedFrom !== null) return `untested until round ${testedFrom}`
-  return null
+/** The engine 4 measures whose cells the run does not count as trials: `run.tested_by_measure`, else `run.measures_tested`. */
+export function haccScorecardUntestedMeasures(run: HaccRecord | null | undefined): HaccScorecardMeasure[] {
+  const flags = run?.tested_by_measure as HaccRecord | null | undefined
+  return HACC_SCORECARD_ENGINE4_MEASURES.filter((m) => (flags?.[m] ?? run?.measures_tested) !== true)
+}
+
+/**
+ * The label an engine 4 cell carries while its measure is not yet a counted trial, else null. A cell
+ * with a verdict of its own, or whose measure the run already tests, keeps its own status.
+ */
+export function haccScorecardUntestedLabel(
+  cell: HaccRecord,
+  testedFrom: number | null,
+  run?: HaccRecord | null,
+): string | null {
+  if (testedFrom === null || (cell.status !== undefined && cell.status !== "untested")) return null
+  if (!(haccScorecardUntestedMeasures(run) as unknown[]).includes(cell.measure)) return null
+  return `untested until round ${testedFrom}`
 }
 
 /**

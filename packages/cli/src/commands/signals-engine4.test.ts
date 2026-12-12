@@ -13,14 +13,22 @@ import { createCapture, createFakeStore, createRoutedFetch, createTestDeps, json
 import { signalsCatalog, signalsScorecard } from "./signals"
 
 /*
- * hacc's scorecard engine 4 against bodies recorded from production on 2026-12-11 (round 2971,
- * engine 4, measures not yet tested). A body that names a measure, status, veto or role the CLI
+ * hacc's scorecard engine 4 against bodies recorded from production: on 2026-12-11 (round 2971,
+ * engine 4, measures not yet tested), and `registered` on 2026-12-12 (run 32, hit and veto cells
+ * counted in their own family, trail still untested), its cells picked from that run's answers. A body that names a measure, status, veto or role the CLI
  * would refuse fails here; so does an engine 4 cell printed without its untested label, or a hit
  * cell printed under a Lift header.
  */
 type Body = Record<string, unknown> & { cells?: Array<Record<string, unknown>>; run?: Record<string, unknown> | null }
-const bodies = recorded as unknown as { hit: Body; veto: Body; trail: Body; ring: Body; catalog: Body }
-const scorecards = [bodies.hit, bodies.veto, bodies.trail]
+const bodies = recorded as unknown as {
+  hit: Body
+  veto: Body
+  trail: Body
+  registered: Body
+  ring: Body
+  catalog: Body
+}
+const scorecards = [bodies.hit, bodies.veto, bodies.trail, bodies.registered]
 
 function run(route: string, body: unknown, json = false) {
   const network = createRoutedFetch({ [route]: () => jsonResponse(200, body) })
@@ -84,7 +92,8 @@ describe("hacc scorecard engine 4, recorded from production", () => {
   })
 
   test("an engine 4 cell never prints without its untested label, and the label follows hacc's answer", async () => {
-    const all: Body = { ...bodies.hit, cells: scorecards.flatMap((b) => b.cells ?? []) }
+    const before = [bodies.hit, bodies.veto, bodies.trail]
+    const all: Body = { ...bodies.hit, cells: before.flatMap((b) => b.cells ?? []) }
     const text = await cube(all)
     const labelled = text.match(/untested until round 2972/g) ?? []
     const engine4 = (all.cells ?? []).filter((c) =>
@@ -110,6 +119,53 @@ describe("hacc scorecard engine 4, recorded from production", () => {
     const tested = await cube({ ...all, run: { ...all.run, measures_tested: true } })
     expect(tested).not.toContain("untested until round")
     expect(tested).toContain("counted trials")
+  })
+
+  test("a registered hit or veto cell prints its own status, and a trail cell keeps the label until round 2972", async () => {
+    const body = bodies.registered
+    const cells = body.cells ?? []
+    const printed = await cube(body)
+    const rows = tables(printed)
+      .filter((t) => t.header.includes("Status"))
+      .flatMap((t) => t.rows)
+    expect(rows.length).toBe(cells.length)
+    const labelled = rows.filter((row) => row.includes("untested until round 2972"))
+    expect(labelled.length).toBe(cells.filter((c) => c.measure === "trail").length)
+    for (const row of labelled) expect(row).toContain(" trail ")
+    const own = (status: string) => rows.filter((row) => !labelled.includes(row) && row.includes(` ${status} `)).length
+    for (const status of ["candidate", "unproven", "untested"])
+      expect([status, own(status)]).toEqual([
+        status,
+        cells.filter((c) => c.measure !== "trail" && c.status === status).length,
+      ])
+    expect(own("candidate") * own("unproven") * own("untested")).toBeGreaterThan(0)
+
+    const text = printed.replace(/\s+/g, " ")
+    expect(text).toContain("hit_5x, hit_20x, veto counted trials")
+    expect(text).toContain("trail stored and shown, untested until round 2972")
+    expect(text).toContain(" trail cells are stored and shown, untested until round 2972")
+    expect(text).toContain(
+      "Family cube:e4m:r2971 hit_5x, hit_20x, veto: 6174 trials, 308.7 expected false positives, 105 selected",
+    )
+    expect(text).not.toContain("Confirming")
+
+    const next = await cube({
+      ...body,
+      run: {
+        ...body.run,
+        round: 2972,
+        measures_tested: true,
+        tested_by_measure: { ...(body.run?.tested_by_measure as object), trail: true },
+        families: (body.run?.families as unknown[]).slice(0, 1),
+        previous_families: [
+          { id: "cube:e4:r2971", selected: 409, confirmed: 2 },
+          { id: "cube:e4m:r2971", selected: 105, confirmed: 1 },
+        ],
+      },
+    })
+    expect(next).not.toContain("until round")
+    expect(next.replace(/\s+/g, " ")).toContain("Confirming cube:e4m:r2971 1 of 105 confirmed")
+    expect(next).not.toContain("Family cube")
   })
 
   test("a hit cell never prints under a Lift header; it prints as a share difference beside both shares", async () => {

@@ -9092,7 +9092,7 @@ function generateClientLaunchId() {
 function generateClientTradeId() {
   return generateSdkId();
 }
-var SDK_VERSION = "0.6.59";
+var SDK_VERSION = "0.6.60";
 var sdkUpdateWarned = false;
 function noteLatestSdkVersion(value) {
   if (sdkUpdateWarned || !value || !/^\d+\.\d+\.\d+$/.test(value))
@@ -9318,12 +9318,16 @@ function haccScorecardTestedFromRound(body) {
     return Number(named[1]);
   return typeof run.round === "number" ? run.round + 1 : null;
 }
-function haccScorecardUntestedLabel(cell, testedFrom) {
-  if (!HACC_SCORECARD_ENGINE4_MEASURES.includes(cell.measure))
+function haccScorecardUntestedMeasures(run) {
+  const flags = run?.tested_by_measure;
+  return HACC_SCORECARD_ENGINE4_MEASURES.filter((m) => (flags?.[m] ?? run?.measures_tested) !== true);
+}
+function haccScorecardUntestedLabel(cell, testedFrom, run) {
+  if (testedFrom === null || cell.status !== undefined && cell.status !== "untested")
     return null;
-  if (testedFrom !== null)
-    return `untested until round ${testedFrom}`;
-  return null;
+  if (!haccScorecardUntestedMeasures(run).includes(cell.measure))
+    return null;
+  return `untested until round ${testedFrom}`;
 }
 function haccScaleOutProblem(steps, takeProfitPct) {
   if (!Array.isArray(steps) || steps.length < 1 || steps.length > HACC_SCALE_OUT_MAX_STEPS)
@@ -11921,6 +11925,7 @@ export {
   haccScaleOutProblem,
   haccScorecardTestedFromRound,
   haccScorecardUntestedLabel,
+  haccScorecardUntestedMeasures,
   haccSignalFlagNotClear,
   holderExitErrorFromResponse,
   hyperliquidAccountMode,

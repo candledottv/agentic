@@ -244,7 +244,7 @@ export const haccShapes = {
     measure: enumOf(HACC_SCORECARD_MEASURES)
       .optional()
       .describe(
-        "Scorecard cube measure (mode=scorecard): lift, avoided_loss, or engine 4's hit_5x, hit_20x (differences of hit shares, not returns), trail or veto, untested until run.measures_tested",
+        "Scorecard cube measure (mode=scorecard): lift, avoided_loss, or engine 4's hit_5x, hit_20x (differences of hit shares, not returns), trail or veto; run.tested_by_measure says which are counted trials this round",
       ),
     veto: enumOf(HACC_SCORECARD_VETOES)
       .optional()

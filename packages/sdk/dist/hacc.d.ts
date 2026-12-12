@@ -484,11 +484,29 @@ export interface HaccScorecardCell extends HaccRecord {
     discovery: HaccScorecardWindow;
     confirmation: HaccScorecardWindow;
 }
+/** One family of a round's trials, corrected on its own: the round's main family, or one registered beside it. */
+export interface HaccScorecardFamily {
+    id: string;
+    measures: HaccScorecardMeasure[];
+    trials: number;
+    raw_significant: number;
+    expected_false_positives: number;
+    selected: number;
+}
 export interface HaccScorecardRun extends HaccRecord {
     round: number;
     engine?: number;
-    /** False until engine 4's measures are counted trials. */
+    /** False until engine 4's measures are counted trials of the round's main family. */
     measures_tested?: boolean;
+    /** Whether each measure's cells are counted trials this round, in whichever family tests them. */
+    tested_by_measure?: Partial<Record<HaccScorecardMeasure, boolean>>;
+    families?: HaccScorecardFamily[] | null;
+    /** The previous round's families this run confirmed. */
+    previous_families?: Array<{
+        id: string;
+        selected: number;
+        confirmed: number;
+    }> | null;
     by_measure?: Partial<Record<HaccScorecardMeasure, {
         trials: number;
         selected: number;
@@ -527,8 +545,13 @@ export interface HaccSignalCatalogResponse extends HaccRecord {
  * once `run.measures_tested` is true, so an untested label goes away when hacc starts testing them.
  */
 export declare function haccScorecardTestedFromRound(body: HaccRecord): number | null;
-/** The label an engine 4 cell carries while its measure is not yet a counted trial, else null. */
-export declare function haccScorecardUntestedLabel(cell: HaccRecord, testedFrom: number | null): string | null;
+/** The engine 4 measures whose cells the run does not count as trials: `run.tested_by_measure`, else `run.measures_tested`. */
+export declare function haccScorecardUntestedMeasures(run: HaccRecord | null | undefined): HaccScorecardMeasure[];
+/**
+ * The label an engine 4 cell carries while its measure is not yet a counted trial, else null. A cell
+ * with a verdict of its own, or whose measure the run already tests, keeps its own status.
+ */
+export declare function haccScorecardUntestedLabel(cell: HaccRecord, testedFrom: number | null, run?: HaccRecord | null): string | null;
 /**
  * A slice's wallet side: a list of addresses, or `where`, a typed predicate tree over the
  * point-in-time wallet attributes (`GET /v1/pit/attributes` lists them), for example

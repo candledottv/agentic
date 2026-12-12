@@ -17,6 +17,7 @@ import {
   HACC_RISK_PATTERNS,
   HACC_RISK_SEVERITIES,
   HACC_SCORECARD_AFTER_2X_FROM,
+  HACC_SCORECARD_ENGINE4_MEASURES,
   HACC_SCORECARD_ENTRIES,
   HACC_SCORECARD_HIT_MEASURES,
   HACC_SCORECARD_HORIZONS,
@@ -47,6 +48,7 @@ import {
   type HaccStreamReconnect,
   haccScorecardTestedFromRound,
   haccScorecardUntestedLabel,
+  haccScorecardUntestedMeasures,
   isHaccCatalogPattern,
   isHaccChain,
   isHaccRiskPattern,
@@ -217,8 +219,8 @@ function measureCell(cell: Row): string {
 }
 
 /** The Status column: an engine 4 cell's untested label while its measure is not yet a counted trial. */
-function statusCell(cell: Row, testedFrom: number | null): string {
-  return haccScorecardUntestedLabel(cell, testedFrom) ?? text(cell.status)
+function statusCell(cell: Row, testedFrom: number | null, run?: Row): string {
+  return haccScorecardUntestedLabel(cell, testedFrom, run) ?? text(cell.status)
 }
 
 const SCORECARD_DROP: Record<string, TableColumn> = {
@@ -247,6 +249,7 @@ export function scorecardTable(
   cells: Row[],
   bands: boolean,
   testedFrom: number | null = null,
+  run?: Row,
 ): void {
   const hits = cells.filter(isHit)
   const returns = cells.filter((cell) => !isHit(cell))
@@ -256,7 +259,7 @@ export function scorecardTable(
     ...(bands ? [text(cell.wallet_group), `${text(cell.age_band)}/${text(cell.mcap_band)}`] : []),
     text(cell.chain),
     `${text(cell.horizon)} ${text(cell.entry)}`,
-    statusCell(cell, testedFrom),
+    statusCell(cell, testedFrom, run),
   ]
   const leadHeaders = ["Pattern", "Measure", ...(bands ? ["Group", "Age/Mcap"] : []), "Chain", "Horizon", "Status"]
   const q = (d: Row) => (typeof d.q === "number" ? d.q.toPrecision(2) : "-")
@@ -330,10 +333,37 @@ export function scorecardTable(
     ctx.deps.stdout.write(
       `\nTrail cells read only signals emitted from ${HACC_SCORECARD_TRAIL_FROM.slice(0, 16).replace("T", " ")} UTC, the first the ledger carries a trailed exit for, so they cover a shorter history than the other measures.\n`,
     )
-  if (testedFrom !== null && cells.some((cell) => haccScorecardUntestedLabel(cell, testedFrom)))
+  if (cells.some((cell) => haccScorecardUntestedLabel(cell, testedFrom, run)))
     ctx.deps.stdout.write(
-      `\nhit_5x, hit_20x, trail and veto cells are stored and shown, untested until round ${testedFrom}: none is a counted trial before it.\n`,
+      `\n${haccScorecardUntestedMeasures(run).join(", ")} cells are stored and shown, untested until round ${testedFrom}: none is a counted trial before it.\n`,
     )
+}
+
+/** The run's engine 4 measures, each under whether it is a counted trial this round. */
+function testedRows(run: Row, testedFrom: number | null): [string, string][] {
+  if (run.measures_tested === undefined) return []
+  const untested: readonly string[] = testedFrom === null ? [] : haccScorecardUntestedMeasures(run)
+  const tested = HACC_SCORECARD_ENGINE4_MEASURES.filter((m) => !untested.includes(m))
+  const rows: [string, string][] = [
+    [tested.join(", "), "counted trials"],
+    [untested.join(", "), `stored and shown, untested until round ${testedFrom}`],
+  ]
+  return rows.filter(([measures]) => measures)
+}
+
+/** Each family on its own, when the round or the one it confirms has more than the main family. */
+function familyRows(run: Row): [string, string][] {
+  const several = (value: unknown) => (Array.isArray(value) && value.length > 1 ? value.map(object) : [])
+  return [
+    ...several(run.families).map((f): [string, string] => [
+      `Family ${text(f.id)}`,
+      `${Array.isArray(f.measures) ? f.measures.map(text).join(", ") : "-"}: ${text(f.trials)} trials, ${typeof f.expected_false_positives === "number" ? f.expected_false_positives.toFixed(1) : "-"} expected false positives, ${text(f.selected)} selected`,
+    ]),
+    ...several(run.previous_families).map((f): [string, string] => [
+      `Confirming ${text(f.id)}`,
+      `${text(f.confirmed)} of ${text(f.selected)} confirmed`,
+    ]),
+  ]
 }
 
 const WEEKS = [
@@ -611,14 +641,8 @@ async function signalsCube(parsed: { values: Record<string, string | undefined> 
             ] as [string, string],
           ]
         : []),
-      ...(run.measures_tested !== undefined
-        ? [
-            [
-              "hit_5x, hit_20x, trail, veto",
-              testedFrom === null ? "counted trials" : `stored and shown, untested until round ${testedFrom}`,
-            ] as [string, string],
-          ]
-        : []),
+      ...testedRows(run, testedFrom),
+      ...familyRows(run),
     ],
     "hacc scorecard cube",
   )
@@ -626,7 +650,7 @@ async function signalsCube(parsed: { values: Record<string, string | undefined> 
   const cells = Array.isArray(body.cells) ? body.cells.map(object) : []
   if (!cells.length) ctx.deps.stdout.write("No scored cells matched.\n")
   else {
-    scorecardTable(ctx, cells, true, testedFrom)
+    scorecardTable(ctx, cells, true, testedFrom, run)
     exclusionsTable(ctx, cells, true)
   }
   suppressedTable(ctx, body)
