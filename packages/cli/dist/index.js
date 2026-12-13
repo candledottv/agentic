@@ -208,7 +208,7 @@ var init_api_key_file = __esm(() => {
 });
 
 // src/version.ts
-var CLI_VERSION = "0.13.87";
+var CLI_VERSION = "0.13.88";
 
 // src/client.ts
 function withCliClientSurface(doFetch) {
@@ -117189,67 +117189,8 @@ async function perpsWithdraw(args, ctx) {
     }
     const key = await tradingKey(ctx);
     const { wallet: wallet3, row: row2 } = await perpsWallet(ctx, key, parsed.values["--wallet"], WITHDRAW_SCOPE);
-    if (row2.id === "embedded") {
-      if (to !== "solana" && to !== "hood")
-        throw new TradingError("VALIDATION_FAILED", "Withdraw to solana or hood");
-      const discovered = await perpsRequest(ctx, key, "/api/v1/agent/wallets/embedded");
-      const destination = discovered.wallets[to === "hood" ? "evm" : "solana"];
-      if (!destination?.address)
-        throw new TradingError("AGENT_WALLET_MISSING", "Embedded destination wallet missing");
-      writeFields(ctx.deps, "stderr", [
-        ["Withdrawal", id],
-        ["Withdraw", `${amount} USDC`],
-        ["Hyperliquid account", row2.address],
-        ["Destination", `Own embedded ${to} wallet`],
-        ["To", destination.address]
-      ]);
-      const positions2 = await perpsRequest(ctx, key, "/api/v1/agent/perps/positions?walletId=embedded");
-      if (Array.isArray(positions2.positions) && positions2.positions.length)
-        notice(ctx.deps, "stderr", "warning", "Open positions: withdrawing margin raises liquidation risk.");
-      if ((await ctx.deps.promptLine(`Type confirm to withdraw ${amount} USDC to ${destination.address}: `)).trim().toLowerCase() !== "confirm")
-        throw new TradingError("CANCELLED", "Withdrawal cancelled", { exitCode: CANCELLED_EXIT });
-      const answer2 = await perpsRequest(ctx, key, "/api/v1/agent/perps/withdraw", {
-        walletId: "embedded",
-        clientWithdrawalId: id,
-        amountUsdc: amount,
-        to
-      });
-      if (!answer2.signature)
-        return printTradingResult(ctx, answer2);
-      const from = answer2.from;
-      const target = answer2.to;
-      if (answer2.id !== id || answer2.signer !== "embedded" || from?.address?.toLowerCase() !== row2.address.toLowerCase() || target?.address?.toLowerCase() !== destination.address.toLowerCase() || target?.chain !== to)
-        throw new TradingError("PERPS_BUILD_REFUSED", "Withdrawal destination mismatch");
-      const send2 = verifyWithdrawSendAsset(answer2, {
-        mappingNonce: Number(answer2.nonce),
-        amountMicros,
-        pins
-      });
-      if (!send2.ok)
-        throw new TradingError("PERPS_BUILD_REFUSED", `Withdrawal refused: ${send2.reason}`);
-      const signature2 = hyperliquidSignatureHex2(answer2.signature);
-      const exchangeBody2 = hyperliquidExchangeBody2(answer2.action, Number(answer2.nonce), signature2);
-      try {
-        const res = await ctx.deps.fetch(HYPERLIQUID_EXCHANGE_URLS2.mainnet, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(exchangeBody2)
-        });
-        const exchange2 = await res.json();
-        if (!res.ok || hyperliquidExchangeOutcome2(exchange2).status === "unknown")
-          throw new Error("Unconfirmed venue answer");
-        await perpsRequest(ctx, key, "/api/v1/agent/perps/withdraw/submitted", {
-          clientWithdrawalId: id,
-          exchangeResponse: exchange2
-        }).catch(() => {});
-        return printTradingResult(ctx, { ...answer2, signature: signature2, exchange: exchange2 });
-      } catch {
-        throw new TradingError("PERPS_MAYBE_LANDED", "Check withdrawal status; retry only the same id or signed body", {
-          exitCode: 3,
-          details: { clientId: id, exchangeBody: exchangeBody2 }
-        });
-      }
-    }
+    if (row2.id === "embedded")
+      throw new TradingError("PERPS_WALLET_REFUSED", "The embedded wallet's Hyperliquid withdrawal is signed by its owner in the browser: withdraw on candle.tv. Nothing was built.");
     if (!wallet3)
       throw new TradingError("TEE_WALLET_REQUIRED", "No EVM TEE wallet resolved.");
     const { rows } = await listTradingWallets(ctx, key);

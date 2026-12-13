@@ -8476,24 +8476,22 @@ export class CandleClient {
   async perpsWithdraw(params: PerpsWithdrawParams): Promise<PerpsWithdrawResult> {
     this.requireKey("perpsWithdraw()")
     if (this.hyperliquidNetwork !== "mainnet") throw new Error("perpsWithdraw: withdrawals are mainnet only")
+    if (params.walletId === "embedded")
+      throw new Error(
+        "perpsWithdraw: an embedded wallet's withdrawal is signed by its owner in the browser, on candle.tv",
+      )
     if (this.perpsWithdrawPins === null) {
       throw new Error("perpsWithdraw: no withdrawal pins are set; nothing was built")
     }
     const amountMicros = parseWithdrawAmount(params.amountUsdc)
     if (amountMicros === null) throw new Error("perpsWithdraw: amountUsdc must be a positive decimal, at most 6 dp")
     const id = params.clientWithdrawalId ?? `withdraw-${crypto.randomUUID()}`
-    let answer = await this.perps.withdraw
-      .build({
-        clientWithdrawalId: id,
-        amountUsdc: params.amountUsdc,
-        to: params.to,
-        wallet: params.walletId,
-      })
-      .catch((error: unknown) => {
-        if (params.walletId === "embedded" && (!(error instanceof CandleApiError) || error.status >= 500))
-          throw new PerpsMaybeLanded(id, null, null)
-        throw error
-      })
+    let answer = await this.perps.withdraw.build({
+      clientWithdrawalId: id,
+      amountUsdc: params.amountUsdc,
+      to: params.to,
+      wallet: params.walletId,
+    })
     for (let step = 0; answer.status === "sweeping"; step++) {
       if (step >= 128) throw new Error(`perpsWithdraw: sweep step limit; resume ${id}`)
       const sweep = answer as PerpsWithdrawalSweep
@@ -8517,42 +8515,6 @@ export class CandleClient {
       })
     }
     const build = answer as PerpsWithdrawBuild
-    if (params.walletId === "embedded") {
-      const answer = build as unknown as Record<string, unknown>
-      const destination = answer.to as { address?: string; chain?: string } | undefined
-      if (
-        build.id !== id ||
-        answer.signer !== "embedded" ||
-        destination?.chain !== params.to ||
-        (answer.from as { address?: string } | undefined)?.address?.toLowerCase() !== params.account.toLowerCase() ||
-        !params.ownDestinations.some((a) => a.toLowerCase() === destination?.address?.toLowerCase())
-      )
-        throw new Error("Embedded withdrawal destination mismatch")
-      const send = verifyWithdrawSendAsset(build as never, {
-        mappingNonce: build.nonce,
-        amountMicros,
-        pins: this.perpsWithdrawPins,
-      })
-      if (!send.ok) throw new Error(`Embedded withdrawal refused: ${send.reason}`)
-      const signature = hyperliquidSignatureHex(answer.signature)
-      const body = hyperliquidExchangeBody(answer.action as Record<string, unknown>, build.nonce, signature)
-      try {
-        const res = await this.fetchImpl(HYPERLIQUID_EXCHANGE_URLS.mainnet, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(body),
-        })
-        const exchange = await res.json()
-        if (!res.ok || hyperliquidExchangeOutcome(exchange).status === "unknown")
-          throw new PerpsMaybeLanded(id, null, body)
-        await this.perps.withdraw
-          .reportSubmitted({ clientWithdrawalId: id, exchangeResponse: exchange })
-          .catch(() => {})
-        return { build, authorization: build as never, signature, submitted: true, exchange }
-      } catch {
-        throw new PerpsMaybeLanded(id, null, body)
-      }
-    }
     if (build.status !== "quoted") {
       throw new Error(`perpsWithdraw: withdrawal ${id} is already ${build.status}; read it with perps.withdraw.get()`)
     }
@@ -9003,7 +8965,7 @@ function generateClientTradeId(): string {
 // CANDLE_NO_UPDATE_NOTICE=1.
 
 /** This build's own version. Kept in lockstep with package.json by the release-bump CI guard. */
-export const SDK_VERSION = "0.6.63"
+export const SDK_VERSION = "0.6.64"
 
 let sdkUpdateWarned = false
 

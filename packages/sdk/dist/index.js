@@ -8697,6 +8697,8 @@ class CandleClient {
     this.requireKey("perpsWithdraw()");
     if (this.hyperliquidNetwork !== "mainnet")
       throw new Error("perpsWithdraw: withdrawals are mainnet only");
+    if (params.walletId === "embedded")
+      throw new Error("perpsWithdraw: an embedded wallet's withdrawal is signed by its owner in the browser, on candle.tv");
     if (this.perpsWithdrawPins === null) {
       throw new Error("perpsWithdraw: no withdrawal pins are set; nothing was built");
     }
@@ -8709,10 +8711,6 @@ class CandleClient {
       amountUsdc: params.amountUsdc,
       to: params.to,
       wallet: params.walletId
-    }).catch((error) => {
-      if (params.walletId === "embedded" && (!(error instanceof CandleApiError) || error.status >= 500))
-        throw new PerpsMaybeLanded(id, null, null);
-      throw error;
     });
     for (let step = 0;answer.status === "sweeping"; step++) {
       if (step >= 128)
@@ -8739,35 +8737,6 @@ class CandleClient {
       });
     }
     const build = answer;
-    if (params.walletId === "embedded") {
-      const answer2 = build;
-      const destination = answer2.to;
-      if (build.id !== id || answer2.signer !== "embedded" || destination?.chain !== params.to || answer2.from?.address?.toLowerCase() !== params.account.toLowerCase() || !params.ownDestinations.some((a) => a.toLowerCase() === destination?.address?.toLowerCase()))
-        throw new Error("Embedded withdrawal destination mismatch");
-      const send2 = verifyWithdrawSendAsset(build, {
-        mappingNonce: build.nonce,
-        amountMicros,
-        pins: this.perpsWithdrawPins
-      });
-      if (!send2.ok)
-        throw new Error(`Embedded withdrawal refused: ${send2.reason}`);
-      const signature2 = hyperliquidSignatureHex(answer2.signature);
-      const body = hyperliquidExchangeBody(answer2.action, build.nonce, signature2);
-      try {
-        const res = await this.fetchImpl(HYPERLIQUID_EXCHANGE_URLS.mainnet, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(body)
-        });
-        const exchange2 = await res.json();
-        if (!res.ok || hyperliquidExchangeOutcome(exchange2).status === "unknown")
-          throw new PerpsMaybeLanded(id, null, body);
-        await this.perps.withdraw.reportSubmitted({ clientWithdrawalId: id, exchangeResponse: exchange2 }).catch(() => {});
-        return { build, authorization: build, signature: signature2, submitted: true, exchange: exchange2 };
-      } catch {
-        throw new PerpsMaybeLanded(id, null, body);
-      }
-    }
     if (build.status !== "quoted") {
       throw new Error(`perpsWithdraw: withdrawal ${id} is already ${build.status}; read it with perps.withdraw.get()`);
     }
@@ -9092,7 +9061,7 @@ function generateClientLaunchId() {
 function generateClientTradeId() {
   return generateSdkId();
 }
-var SDK_VERSION = "0.6.63";
+var SDK_VERSION = "0.6.64";
 var sdkUpdateWarned = false;
 function noteLatestSdkVersion(value) {
   if (sdkUpdateWarned || !value || !/^\d+\.\d+\.\d+$/.test(value))
