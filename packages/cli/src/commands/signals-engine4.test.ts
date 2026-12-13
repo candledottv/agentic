@@ -15,9 +15,11 @@ import { signalsCatalog, signalsScorecard } from "./signals"
 /*
  * hacc's scorecard engine 4 against bodies recorded from production: on 2026-12-11 (round 2971,
  * engine 4, measures not yet tested), and `registered` on 2026-12-12 (run 32, hit and veto cells
- * counted in their own family, trail still untested), its cells picked from that run's answers. A body that names a measure, status, veto or role the CLI
- * would refuse fails here; so does an engine 4 cell printed without its untested label, or a hit
- * cell printed under a Lift header.
+ * counted in their own family, trail still untested), its cells picked from that run's answers. `ruled`
+ * and `retired` are engine 5's, recorded from hacc's own route over its seeded test database (rounds
+ * 2972 and 2973, no such round being on production yet). A body that names a measure, status, veto or
+ * role the CLI would refuse fails here; so does an engine 4 cell printed without its untested label, a
+ * hit cell printed under a Lift header, or a cell scored per rule printed without its rule.
  */
 type Body = Record<string, unknown> & { cells?: Array<Record<string, unknown>>; run?: Record<string, unknown> | null }
 const bodies = recorded as unknown as {
@@ -25,10 +27,12 @@ const bodies = recorded as unknown as {
   veto: Body
   trail: Body
   registered: Body
+  ruled: Body
+  retired: Body
   ring: Body
   catalog: Body
 }
-const scorecards = [bodies.hit, bodies.veto, bodies.trail, bodies.registered]
+const scorecards = [bodies.hit, bodies.veto, bodies.trail, bodies.registered, bodies.ruled, bodies.retired]
 
 function run(route: string, body: unknown, json = false) {
   const network = createRoutedFetch({ [route]: () => jsonResponse(200, body) })
@@ -44,9 +48,9 @@ function run(route: string, body: unknown, json = false) {
   return { ctx, stdout, ...network }
 }
 
-const cube = async (body: unknown, json = false) => {
+const cube = async (body: unknown, json = false, args: string[] = []) => {
   const t = run("/v1/signals/scorecard", body, json)
-  expect(await signalsScorecard([], t.ctx)).toBe(0)
+  expect(await signalsScorecard(args, t.ctx)).toBe(0)
   return t.stdout.text
 }
 
@@ -86,7 +90,8 @@ describe("hacc scorecard engine 4, recorded from production", () => {
         entry.pattern,
         true,
       ])
-      for (const m of entry.proven_by as unknown[]) expect([m, isHaccScorecardMeasure(m)]).toEqual([m, true])
+      for (const m of entry.proven_by as string[])
+        expect([m, isHaccScorecardMeasure(m.split(" by rule ")[0])]).toEqual([m, true])
       expect(Array.isArray(entry.role_cells)).toBe(true)
     }
   })
@@ -210,6 +215,60 @@ describe("hacc scorecard engine 4, recorded from production", () => {
     for (const body of scorecards) expect(JSON.parse(await cube(body, true))).toEqual({ ...body, measure: MEASURE })
   })
 
+  test("every cell of a pattern scored per rule prints its rule, on every table, and a retired one says why", async () => {
+    const flat = (text: string) => text.replace(/\s+/g, " ")
+    const ruled = await cube(bodies.ruled)
+    const printed = tables(ruled)
+    expect(printed.length).toBeGreaterThan(2)
+    for (const t of printed) expect(t.header).toMatch(/^\s+Pattern\s+Rule\s/)
+    const scored = printed.filter((t) => t.header.includes("Status")).flatMap((t) => t.rows)
+    const cells = bodies.ruled.cells ?? []
+    expect(scored.length).toBe(cells.length)
+    const of = (id: unknown) => cells.filter((c) => c.rule_id === id).length
+    const shown = (rule: string) => scored.filter((row) => flat(row).includes(`confluence ${rule} `)).length
+    expect([
+      shown("901 old confluence"),
+      shown("916 two fast buyers"),
+      shown("910 lift") + shown("910 hit_5x"),
+    ]).toEqual([of(901), of(916), of(910)])
+    expect([shown("pooled lift"), of(null) > 0]).toEqual([of(null), true])
+    expect(flat(ruled)).toContain("Per rule confluence, exit_confluence, distribution")
+    expect(flat(ruled)).toContain("Pooled rules large_move (903, 904)")
+    expect(flat(ruled)).toContain("1 suppressed cell under the row floors")
+    expect(flat(ruled)).toContain("confluence 902 old confluence (clusters) all")
+    expect(flat(ruled)).toContain("Retired cells neither confirmed nor failed")
+    expect(flat(ruled)).toContain("(rule 901 stopped 2026-12-17 00:00 UTC)")
+
+    const retired = await cube(bodies.retired)
+    expect(flat(retired)).toContain("Confirming cube:e5:r2972 16 of 48 confirmed, 32 retired")
+    expect(flat(retired)).toContain("(rule 916 stopped 2026-12-20 09:30 UTC)")
+    const rows = tables(retired).flatMap((t) => t.rows)
+    for (const row of rows.filter((r) => r.includes("916 two fast buyers") && r.includes("e60")))
+      expect(row).toContain(" retired ")
+
+    // A body from before the axis keeps its tables; its run says when the axis starts.
+    const before = await cube({
+      ...bodies.registered,
+      run: { ...bodies.registered.run, rule_axis: { ...(bodies.ruled.run?.rule_axis as object), active: false } },
+    })
+    expect(tables(before).some((t) => /\bRule\b/.test(t.header))).toBe(false)
+    expect(flat(before)).toContain("Per rule confluence, exit_confluence, distribution, from round 2972")
+    expect(await cube(bodies.registered)).not.toContain("Per rule")
+  })
+
+  test("--rule reaches hacc as rule_id, and anything but a positive whole number is refused before a request", async () => {
+    const asked = run("/v1/signals/scorecard", bodies.ruled)
+    expect(await signalsScorecard(["--rule", "916", "--pattern", "confluence"], asked.ctx)).toBe(0)
+    const url = new URL(asked.calls[0]?.url ?? "")
+    expect([url.searchParams.get("rule_id"), url.searchParams.get("pattern")]).toEqual(["916", "confluence"])
+    for (const bad of ["0", "-3", "1.5", "ten", ""]) {
+      const refused = run("/v1/signals/scorecard", bodies.ruled)
+      expect([bad, await signalsScorecard(["--rule", bad], refused.ctx), refused.calls.length]).toEqual([bad, 2, 0])
+    }
+    const daily = run("/v1/signals/scorecard", bodies.ruled)
+    expect([await signalsScorecard(["--daily", "--rule", "916"], daily.ctx), daily.calls.length]).toEqual([2, 0])
+  })
+
   test("the catalog prints Proven by and a risk pattern's role, and --json is hacc's body", async () => {
     const human = run("/v1/signals/catalog", bodies.ring)
     expect(await signalsCatalog(["--pattern", "farm_ring_detected"], human.ctx)).toBe(0)
@@ -217,6 +276,16 @@ describe("hacc scorecard engine 4, recorded from production", () => {
     expect(human.stdout.text).toContain("Role")
     expect(human.stdout.text).toContain("context")
     expect(human.stdout.text.trimEnd().split("\n").at(-1)).toBe(MEASURE)
+
+    const named = run("/v1/signals/catalog", {
+      ...bodies.ring,
+      patterns: (bodies.ring.patterns as Body[]).map((p) => ({
+        ...p,
+        proven_by: ["lift by rule 10 (top-pnl accumulation)"],
+      })),
+    })
+    expect(await signalsCatalog(["--pattern", "farm_ring_detected"], named.ctx)).toBe(0)
+    expect(named.stdout.text).toContain("lift by rule 10 (top-pnl accumulation)")
 
     const full = run("/v1/signals/catalog", bodies.catalog)
     expect(await signalsCatalog([], full.ctx)).toBe(0)

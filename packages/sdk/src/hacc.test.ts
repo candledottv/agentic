@@ -665,6 +665,7 @@ describe("createHaccClient: signal truth, slices, groups, regime history and lau
     await client.signals.health()
     await client.signals.scorecard({
       pattern: "confluence",
+      rule_id: 10,
       chain: "solana",
       horizon: "1h",
       status: "proven",
@@ -691,7 +692,7 @@ describe("createHaccClient: signal truth, slices, groups, regime history and lau
     expect(started.job_id).toBe(41)
     expect(calls.map((c) => `${c.method} ${c.url.pathname}${c.url.search}`)).toEqual([
       "GET /v1/signals/health",
-      "GET /v1/signals/scorecard?pattern=confluence&chain=solana&horizon=1h&status=proven&limit=5",
+      "GET /v1/signals/scorecard?pattern=confluence&rule_id=10&chain=solana&horizon=1h&status=proven&limit=5",
       "GET /v1/signals/risk?exclude_flags=serial_farm%2Cburst&after_id=9",
       "POST /v1/slices",
       "POST /v1/slices",
@@ -728,6 +729,8 @@ describe("createHaccClient: signal truth, slices, groups, regime history and lau
     expect(() => client.signals.scorecard({ horizon: "2h" as never })).toThrow(HaccValidationError)
     // hacc refuses a customer limit above 200 on these routes, so the client refuses it first.
     expect(() => client.signals.scorecard({ limit: 201 })).toThrow(HaccValidationError)
+    for (const rule_id of [0, -1, 1.5, Number.NaN])
+      expect(() => client.signals.scorecard({ rule_id })).toThrow(HaccValidationError)
     expect(() => client.groups.list({ limit: 201 })).toThrow(HaccValidationError)
     expect(() => client.market.regimeHistory({ chain: "solana", limit: 201 })).toThrow(HaccValidationError)
     await expect(client.lab.launchMarksExport({ limit: 201 })).rejects.toThrow(HaccValidationError)

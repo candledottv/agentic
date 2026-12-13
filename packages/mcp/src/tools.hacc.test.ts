@@ -127,6 +127,7 @@ describe("MCP hacc tools: signal truth, slices, groups, regime history and launc
       ["candle_market_intel", { kind: "pit_attributes" }],
       ["candle_market_intel", { kind: "pit_wallet", wallet: HOOD_WALLET, chain: "hood", at: "2026-11-01T12:00:00Z" }],
       ["candle_market_intel", { kind: "pit_wallet", wallet: SOL_WALLET, at: "2026-11-01" }],
+      ["candle_signals", { mode: "scorecard", rule_id: 10, cell_status: "retired" }],
     ]
     for (const [name, args] of calls) expect((await t.call(name, args)).isError).toBe(false)
     expect(t.calls.map((c) => `${c.method} ${new URL(c.url).pathname}${new URL(c.url).search}`)).toEqual([
@@ -148,6 +149,7 @@ describe("MCP hacc tools: signal truth, slices, groups, regime history and launc
       "GET /v1/pit/attributes",
       `GET /v1/pit/wallets/${HOOD_WALLET}?chain=hood&as_of=2026-11-01T12%3A00%3A00Z`,
       `GET /v1/pit/wallets/${SOL_WALLET}?as_of=2026-11-01`,
+      "GET /v1/signals/scorecard?rule_id=10&status=retired",
     ])
     expect(t.calls[10]?.body).toEqual({
       from: "2026-11-27T00:00:00Z",

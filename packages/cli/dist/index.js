@@ -208,7 +208,7 @@ var init_api_key_file = __esm(() => {
 });
 
 // src/version.ts
-var CLI_VERSION = "0.13.86";
+var CLI_VERSION = "0.13.87";
 
 // src/client.ts
 function withCliClientSurface(doFetch) {
@@ -11040,7 +11040,7 @@ var init_chain_registry = __esm(() => {
 });
 
 // ../mcp/src/version.ts
-var SERVER_VERSION = "0.10.70";
+var SERVER_VERSION = "0.10.71";
 
 // ../mcp/src/client.ts
 function isLoopbackHost2(hostname) {
@@ -12506,10 +12506,12 @@ function createHaccClient(options) {
         assertOneOf(params.status, HACC_SCORECARD_STATUSES, "INVALID_STATUS", "status");
         assertOneOf(params.measure, HACC_SCORECARD_MEASURES, "INVALID_MEASURE", "measure");
         assertOneOf(params.veto, HACC_SCORECARD_VETOES, "INVALID_VETO", "veto");
+        assertRangeNumber(params.rule_id, 1, Number.MAX_SAFE_INTEGER, "INVALID_RULE", "rule_id", true);
         assertRangeNumber(params.limit, 1, HACC_SCORECARD_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
         assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
         return callJson("GET", `/v1/signals/scorecard${buildSearch({
           pattern: params.pattern,
+          rule_id: params.rule_id,
           wallet_group: params.wallet_group,
           age_band: params.age_band,
           mcap_band: params.mcap_band,
@@ -13252,7 +13254,14 @@ var init_hacc = __esm(() => {
   HACC_TRADE_SIGNAL_STATUSES = ["open", "consumed", "expired"];
   HACC_TRADE_SIGNAL_SIDES = ["buy", "sell"];
   HACC_ALPHA_EXPORT_FORMATS = ["ndjson", "parquet"];
-  HACC_SCORECARD_STATUSES = ["proven", "candidate", "failed_confirmation", "unproven", "untested"];
+  HACC_SCORECARD_STATUSES = [
+    "proven",
+    "candidate",
+    "failed_confirmation",
+    "retired",
+    "unproven",
+    "untested"
+  ];
   HACC_SCORECARD_HORIZONS = ["15m", "1h", "4h", "24h"];
   HACC_SCORECARD_ENTRIES = ["e60", "e30", "e120"];
   HACC_SCORECARD_ENGINE4_MEASURES = ["hit_5x", "hit_20x", "trail", "veto"];
@@ -13420,6 +13429,7 @@ async function executeHaccTool(name, args, cfg, env, doFetch) {
         if (mode === "scorecard") {
           const body2 = await hacc.signals.scorecard({
             pattern: a.pattern,
+            rule_id: a.rule_id,
             wallet_group: a.wallet_group,
             age_band: a.age_band,
             mcap_band: a.mcap_band,
@@ -13968,6 +13978,7 @@ var init_hacc_tools = __esm(() => {
       until: exports_external.string().min(1).optional().describe("End timestamp (ISO 8601)"),
       group_by: exports_external.enum(["token"]).optional().describe("One row per token instead of listing signals (mode=list)"),
       rank_by: exports_external.enum(["wallets_effective"]).optional().describe("Rank tokens by effective wallets (mode=list; implies group_by token)"),
+      rule_id: exports_external.number().int().min(1).optional().describe("One rule's scorecard cells (mode=scorecard): from run.rule_axis.from_round, confluence, exit_confluence and distribution cells are each one rule's, named in rule_id and rule_name"),
       wallet_group: exports_external.string().min(1).max(120).optional().describe("Scorecard cube wallet group (mode=scorecard)"),
       age_band: exports_external.string().min(1).max(40).optional().describe("Scorecard cube token age band (mode=scorecard)"),
       mcap_band: exports_external.string().min(1).max(40).optional().describe("Scorecard cube market-cap band (mode=scorecard)"),
@@ -13975,7 +13986,7 @@ var init_hacc_tools = __esm(() => {
       entry: enumOf(HACC_SCORECARD_ENTRIES).optional().describe("Scorecard cube entry delay (mode=scorecard)"),
       measure: enumOf(HACC_SCORECARD_MEASURES).optional().describe("Scorecard cube measure (mode=scorecard): lift, avoided_loss, or engine 4's hit_5x, hit_20x (differences of hit shares, not returns), trail or veto; run.tested_by_measure says which are counted trials this round"),
       veto: enumOf(HACC_SCORECARD_VETOES).optional().describe("One risk pattern's veto cells only (mode=scorecard), or farm_ring_detected:older"),
-      cell_status: enumOf(HACC_SCORECARD_STATUSES).optional().describe("Scorecard cube cell status: proven, candidate, failed_confirmation, unproven or untested"),
+      cell_status: enumOf(HACC_SCORECARD_STATUSES).optional().describe("Scorecard cube cell status: proven, candidate, failed_confirmation, retired (its rule stopped or was redefined before a confirmation week could test it), unproven or untested"),
       offset: exports_external.number().int().min(0).optional().describe("Rows to skip (mode=list or scorecard)"),
       quality: enumOf(HACC_SIGNAL_QUALITIES).optional().describe("Signal feed quality tier (mode=list): curated, the default for public keys, or all. curated keeps a new_ticker signal that is not a burst and whose wallet is in a group outside the machine-built ones and does not carry the low-signal label, and does not read a wallet's rank"),
       event_kind: exports_external.array(enumOf(HACC_SIGNAL_EVENT_KINDS)).min(1).optional().describe(`Only signals fired by these event kinds (mode=list): ${HACC_SIGNAL_EVENT_KINDS.join(", ")}`),
@@ -14100,7 +14111,7 @@ var init_hacc_tools = __esm(() => {
   };
   HACC_TOOL_DESCRIPTIONS = {
     candle_signals: "Query hacc signals on Solana and Hood Chain: list (every pattern, with exclude_flags, after_id, market cap and token age at the signal, a slice or user group of your own, venues, event kinds, collapse cluster for the first signal per token per wallet cluster, and rank_by wallets_effective for tokens ranked by effective wallets; every row names its wallet's cluster_id and cluster_size, and for Pro and Max carries context: mcap_usd, liquidity_usd, born_at, born_source, age_minutes, flags known true at the signal, unknown naming what could not be known then (never read as safe) and the wallet's runner rank, a stored measurement, not a measured edge on the newest data), risk (negative/abstain risk signals), scores (calibrated ML scores with 14d percentiles/quintiles), trade_signals (curated analyst calls), health (each pattern's rows, mints, tradeable and scored shares, and the red invariants), and scorecard (the cube: each pattern's lift by wallet group, age and market-cap band, chain, horizon and entry, selected on a discovery week over every counted trial and proven only when the next week confirms it; risk and exit cells score only tokens priced when the signal fired that have a trade to sell into by the entry, counting the rest per window in excluded, and a cell under the row floors is listed in suppressed with its n per week, suppressed_count in all, never dropped; engine 4 adds hit_5x and hit_20x cells, differences of the shares of rows whose 24 h peak reached 5x or 20x with runners tails shown and never tested, trail cells on signals emitted from 2026-12-09 12:27 UTC, and veto cells with both arms, each stored and shown untested until run.measures_tested, with run.by_measure counting trials per measure). Facts about what wallets did, not advice." + KEY_NOTE,
-    candle_signal_catalog: "What each hacc signal pattern means and how it measures: status (measured from data, with its reasons), proven_by (the measures whose confirmed cell proved it), and on a risk pattern its role (veto or exit only while a cell it cites in role_cells was confirmed, else context, which still fires), definition, inputs, delay, coverage and what its record shows. Read it before choosing a pattern to follow, backtest or explain." + KEY_NOTE,
+    candle_signal_catalog: "What each hacc signal pattern means and how it measures: status (measured from data, with its reasons), proven_by (the measures whose confirmed cell proved it, and the rule where the cell is one rule's), and on a risk pattern its role (veto or exit only while a cell it cites in role_cells was confirmed, else context, which still fires), definition, inputs, delay, coverage and what its record shows. Read it before choosing a pattern to follow, backtest or explain." + KEY_NOTE,
     candle_preflight: "Single-call (chain + mint) or batch (items, up to 50) execution and safety preflight on hacc: two-sided executable quote and round-trip impact, trade fees, launch forensics, holder quality and freshness." + KEY_NOTE,
     candle_market_intel: "Query hacc market, Hood alpha and wallet intelligence datasets: batch token prices (<= 50), batch token summaries (<= 50), developer trades, cached RugCheck risk reports, multi-DEX trade fees, funding clusters, snapshot leaderboard PnL (/v1/leaderboard/pnl), per-token wallet PnL (<= 50 wallets), rolling market regime, launch meta-clusters, Hood tokenized equity spreads, Solana/Hood cross-chain bridge flows, Hood launchpad venue mix and v4 hook safety, Hood payer-burst days, Solana launch marks, token holder quality, stored market regime history, wallet groups (groups lists hacc's shared groups, group reads one by id, my_groups lists your own user groups with their wallets, a live slice's among them), and point-in-time wallet data (pit_attributes: the attribute catalogue a slice predicate is written against, among them first20_hit_rate_2x_30d and first20_hit_rate_5x_30d, Wilson 95% lower bounds on the share of a wallet's first-20 entries that reached 2x or 5x, the quantile slice settings and how far back each history reaches; pit_wallet: one wallet's attributes and quantile slices as of a moment, from the latest daily cut at or before it; first_buyers: the first-buyer tape as of a moment, a launch's first 20 buyers by mint or a trader's first-20 entries by wallet, paged by cursor, each with its entry, 2x and 5x times and, once the launch settles, its 24-hour peak; a launch live before 2026-12-08 01:33 UTC has no peak, by design), wallet_clusters (one day's clusters of wallets that share a first funder, co-buy within 60 s or share an entity, largest first, or the one holding wallet), and runner scores (runner_scores: one day's ranking of who is early to launches that ran (a rank is a stored measurement, not a measured edge on the newest data; runner_rerank reads how each ranked list did the following week); runner_wallet: one wallet's daily rank, early buys and early wins; runner_recall: how many low-start runners hacc flagged by 60 s, 5 minutes and 1 hour, counted in launches; runner_rerank: what following each ranked list paid against the book, with the stored score-basis decision), and the SOL census on Solana, measured on every pool trade hacc's feed carried (flow_census: an hour's, a UTC day's or any seven days' tokens ranked by broad_sol, which is accumulated_sol (the smaller of buys minus sells and the rise in the token's pool reserves) less top_wallet_sol (the largest net buy of any one wallet), with totals over every stored rank whatever limit is and gaining over the whole market; flow_token: one mint's hourly rows over at most 35 days and its census places; flow_recall: SOL recall, share_after_signal, the share of broad SOL that came in after hacc's first live signal on the token, by age, venue and day; the _all shares count every wallet). In a day's or a week's census buyers is a floor, the distinct buyers of the token's busiest hour; age_s null is an age hacc does not know; excluded counts the tokens left out (pegged: priced outside their pools; unpriced: an impossible size); provisional true means the numbers can still move and a broad figure or SOL recall that is null is not known yet: read the accumulated ones there and say so. my_groups, pit_attributes, pit_wallet, first_buyers and the runner and flow kinds need Pro or Max; each returns the route's body unchanged." + KEY_NOTE,
     candle_lab_export: "Export filtered strategy lab datasets from hacc: paged forward-return ledger rows (mode: ledger, default), 90-day point-in-time alpha-mining feature rows (mode: alpha, NDJSON bounded by limit), launch marks with outcomes (mode: launch_marks, paged by after_at + after_mint), or the datasets manifest (mode: datasets): hacc's settled history as one Parquet file per dataset (ledger, alpha, launch_marks on Solana, first_buyers), chain and UTC day, Max 90 days and Pro 30, day D published at D+2 00:40 UTC or later and never rewritten, each file listed with its rows, sha256, download route and every column's known_at; period hour lists the flow tape instead (flow_trades, flow_liquidity, flow_transfers, flow_pools: every Solana pool trade, liquidity move, transfer and pool, Max only), one file per UTC hour, listed from yesterday unless from_day says otherwise, where an hour hacc's reducer writes again is listed again with a new sha256. This tool never returns a file's bytes: download and verify the files with `candle data pull`, which spends no export pages, and split train and test by time, never at random. Ledger rows name their wallet_address and filter by wallet_ids, addresses, group, slice_id or min_max_x. Export pages have their own daily allowance, the size of the replay one (candle_lab_status shows both); past it hacc answers 429 lab_quota with resets_at, and nothing is charged. Backtests and historical datasets model the past and never trade." + KEY_NOTE,
@@ -83703,7 +83714,14 @@ var HACC_LEADERBOARD_SORTS2 = ["pnl", "return_pct", "win_rate", "win_rate_lb", "
 var HACC_TRADE_SIGNAL_STATUSES2 = ["open", "consumed", "expired"];
 var HACC_TRADE_SIGNAL_SIDES2 = ["buy", "sell"];
 var HACC_ALPHA_EXPORT_FORMATS2 = ["ndjson", "parquet"];
-var HACC_SCORECARD_STATUSES2 = ["proven", "candidate", "failed_confirmation", "unproven", "untested"];
+var HACC_SCORECARD_STATUSES2 = [
+  "proven",
+  "candidate",
+  "failed_confirmation",
+  "retired",
+  "unproven",
+  "untested"
+];
 var HACC_SCORECARD_HORIZONS2 = ["15m", "1h", "4h", "24h"];
 var HACC_SCORECARD_ENTRIES2 = ["e60", "e30", "e120"];
 var HACC_SCORECARD_ENGINE4_MEASURES2 = ["hit_5x", "hit_20x", "trail", "veto"];
@@ -85053,10 +85071,12 @@ function createHaccClient2(options) {
         assertOneOf2(params.status, HACC_SCORECARD_STATUSES2, "INVALID_STATUS", "status");
         assertOneOf2(params.measure, HACC_SCORECARD_MEASURES2, "INVALID_MEASURE", "measure");
         assertOneOf2(params.veto, HACC_SCORECARD_VETOES2, "INVALID_VETO", "veto");
+        assertRangeNumber2(params.rule_id, 1, Number.MAX_SAFE_INTEGER, "INVALID_RULE", "rule_id", true);
         assertRangeNumber2(params.limit, 1, HACC_SCORECARD_LIMIT_MAX2, "INVALID_LIMIT", "limit", true);
         assertRangeNumber2(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
         return callJson("GET", `/v1/signals/scorecard${buildSearch2({
           pattern: params.pattern,
+          rule_id: params.rule_id,
           wallet_group: params.wallet_group,
           age_band: params.age_band,
           mcap_band: params.mcap_band,
@@ -85868,6 +85888,7 @@ var HACC_FLAGS = {
   "lab export --launch-marks --limit": int(1, HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX2),
   "signals scorecard --limit": int(1, HACC_SCORECARD_LIMIT_MAX2),
   "signals scorecard --offset": int(0, ANY),
+  "signals scorecard --rule": int(1, ANY),
   "signals records --limit": int(1, RECORDS_LIMIT_MAX2),
   "signals records --before": int(1, ANY),
   "signals list --min-score": real(0, 1),
@@ -88724,7 +88745,7 @@ var HELP = {
     rows: [
       { invocation: "health", description: "Each pattern's health and the red invariants" },
       {
-        invocation: "scorecard [--pattern <p>] [--status <s>] [--measure <m>] [--veto <risk>] [--horizon <h>] [--chain <c>] [--limit n]",
+        invocation: "scorecard [--pattern <p>] [--rule <id>] [--status <s>] [--measure <m>] [--veto <risk>] [--horizon <h>] [--chain <c>] [--limit n]",
         description: "The scorecard cube: run, trial counts per measure and cells; --daily [--date] reads the daily scorecard"
       },
       {
@@ -88765,7 +88786,11 @@ var HELP = {
       { invocation: "--date <YYYY-MM-DD>", description: "A calendar day of the daily scorecard; implies --daily" },
       {
         invocation: "--status <status>",
-        description: "scorecard: proven, candidate, failed_confirmation, unproven or untested; trade-calls: open, consumed or expired"
+        description: "scorecard: proven, candidate, failed_confirmation, retired, unproven or untested; trade-calls: open, consumed or expired"
+      },
+      {
+        invocation: "--rule <id>",
+        description: `scorecard: one rule's cells of confluence, exit_confluence or distribution, ${haccFlagRanges("signals", "--rule")}`
       },
       { invocation: "--horizon <15m|1h|4h|24h>", description: "scorecard cube horizon" },
       { invocation: "--entry <e60|e30|e120>", description: "scorecard cube entry delay" },
@@ -123379,7 +123404,7 @@ init_human_output();
 init_render();
 init_usd();
 var PRODUCTION_KEY_MESSAGE2 = "Signal records need a production agent key. Create one with `candle keys create`.";
-var SCORECARD_USAGE = "Usage: candle signals scorecard [--pattern <p>] [--wallet-group <g>] [--age-band <b>] [--mcap-band <b>] " + `[--chain ${HACC_CHAINS2.join("|")}] [--horizon ${HACC_SCORECARD_HORIZONS2.join("|")}] [--entry ${HACC_SCORECARD_ENTRIES2.join("|")}] ` + `[--status ${HACC_SCORECARD_STATUSES2.join("|")}] [--measure ${HACC_SCORECARD_MEASURES2.join("|")}] ` + `[--veto ${HACC_SCORECARD_VETOES2.join("|")}] [--limit 1-${HACC_SCORECARD_LIMIT_MAX2}] [--offset n]
+var SCORECARD_USAGE = "Usage: candle signals scorecard [--pattern <p>] [--rule <id>] [--wallet-group <g>] [--age-band <b>] [--mcap-band <b>] " + `[--chain ${HACC_CHAINS2.join("|")}] [--horizon ${HACC_SCORECARD_HORIZONS2.join("|")}] [--entry ${HACC_SCORECARD_ENTRIES2.join("|")}] ` + `[--status ${HACC_SCORECARD_STATUSES2.join("|")}] [--measure ${HACC_SCORECARD_MEASURES2.join("|")}] ` + `[--veto ${HACC_SCORECARD_VETOES2.join("|")}] [--limit 1-${HACC_SCORECARD_LIMIT_MAX2}] [--offset n]
        candle signals scorecard --daily [--date YYYY-MM-DD]`;
 var RECORDS_USAGE = `Usage: candle signals records [--source ${RECORD_SOURCES2.join("|")}] [--before <id>] [--limit 1-${RECORDS_LIMIT_MAX2}]`;
 var RECORD_USAGE = `Usage: candle signals record <${RECORD_SOURCES2.join("|")}> <source-id>`;
@@ -123495,8 +123520,40 @@ function measureCell(cell) {
 function statusCell(cell, testedFrom, run2) {
   return haccScorecardUntestedLabel(cell, testedFrom, run2) ?? text4(cell.status);
 }
+function shortRule(name2) {
+  const head = name2.split(":")[0];
+  return head.length > 40 ? `${head.slice(0, 39).trimEnd()}…` : head;
+}
+function ruleColumn(cells, run2) {
+  const axis = object6(run2?.rule_axis);
+  const perRule = axis.active === true && Array.isArray(axis.patterns) ? axis.patterns : [];
+  const named = (cell) => typeof cell.rule_id === "number";
+  if (!cells.some((cell) => named(cell) || perRule.includes(cell.pattern)))
+    return { headers: [], of: () => [] };
+  return {
+    headers: ["Rule"],
+    of: (cell) => [
+      named(cell) ? `${text4(cell.rule_id)}${typeof cell.rule_name === "string" ? ` ${shortRule(text4(cell.rule_name))}` : ""}` : perRule.includes(cell.pattern) ? "pooled" : "-"
+    ]
+  };
+}
+var utcMinute = (iso) => `${text4(iso).slice(0, 16).replace("T", " ")} UTC`;
+function retiredRules(cells) {
+  const rules = new Map;
+  for (const cell of cells) {
+    if (cell.status !== "retired")
+      continue;
+    const when = [
+      ...cell.rule_stops_at ? [`stopped ${utcMinute(cell.rule_stops_at)}`] : [],
+      ...cell.rule_changed_at ? [`redefined ${utcMinute(cell.rule_changed_at)}`] : []
+    ];
+    rules.set(text4(cell.rule_id), when.join(", ") || "no longer in hacc's rules");
+  }
+  return [...rules].map(([id, when]) => `rule ${id} ${when}`);
+}
 var SCORECARD_DROP = {
   Pattern: { id: true },
+  Rule: { id: true },
   Group: { priority: 5 },
   "Age/Mcap": { priority: 4 },
   Chain: { priority: 6 },
@@ -123513,15 +123570,25 @@ var SCORECARD_DROP = {
 function scorecardTable(ctx, cells, bands, testedFrom = null, run2) {
   const hits = cells.filter(isHit);
   const returns = cells.filter((cell) => !isHit(cell));
+  const rule = ruleColumn(cells, run2);
   const lead = (cell) => [
     text4(cell.pattern),
+    ...rule.of(cell),
     measureCell(cell),
     ...bands ? [text4(cell.wallet_group), `${text4(cell.age_band)}/${text4(cell.mcap_band)}`] : [],
     text4(cell.chain),
     `${text4(cell.horizon)} ${text4(cell.entry)}`,
     statusCell(cell, testedFrom, run2)
   ];
-  const leadHeaders = ["Pattern", "Measure", ...bands ? ["Group", "Age/Mcap"] : [], "Chain", "Horizon", "Status"];
+  const leadHeaders = [
+    "Pattern",
+    ...rule.headers,
+    "Measure",
+    ...bands ? ["Group", "Age/Mcap"] : [],
+    "Chain",
+    "Horizon",
+    "Status"
+  ];
   const q = (d) => typeof d.q === "number" ? d.q.toPrecision(2) : "-";
   if (returns.length) {
     const headers2 = [...leadHeaders, "n", "Lift", "95% CI", "q", "Confirm n", "Confirm lift"];
@@ -123576,8 +123643,8 @@ function scorecardTable(ctx, cells, bands, testedFrom = null, run2) {
     });
     writeDataTable(ctx.deps, "stdout", headers2, rows2, headers2.map((h) => SCORECARD_DROP[h] ?? {}));
   }
-  runnersTable(ctx, hits, bands);
-  vetoArmsTable(ctx, cells, bands);
+  runnersTable(ctx, hits, bands, run2);
+  vetoArmsTable(ctx, cells, bands, run2);
   if (cells.some((cell) => cell.measure === "trail"))
     ctx.deps.stdout.write(`
 Trail cells read only signals emitted from ${HACC_SCORECARD_TRAIL_FROM.slice(0, 16).replace("T", " ")} UTC, the first the ledger carries a trailed exit for, so they cover a shorter history than the other measures.
@@ -123586,6 +123653,29 @@ Trail cells read only signals emitted from ${HACC_SCORECARD_TRAIL_FROM.slice(0, 
     ctx.deps.stdout.write(`
 ${haccScorecardUntestedMeasures(run2).join(", ")} cells are stored and shown, untested until round ${testedFrom}: none is a counted trial before it.
 `);
+  const retired = retiredRules(cells);
+  if (retired.length)
+    ctx.deps.stdout.write(`
+Retired cells neither confirmed nor failed: their rule stopped or was redefined before a confirmation week could test them (${retired.join("; ")}).
+`);
+}
+function ruleAxisRows(run2) {
+  const axis = object6(run2.rule_axis);
+  if (!Array.isArray(axis.patterns))
+    return [];
+  const pooled = Array.isArray(axis.off_axis) ? axis.off_axis.map(object6) : [];
+  return [
+    [
+      "Per rule",
+      `${axis.patterns.map(text4).join(", ")}${axis.active === true ? "" : `, from round ${text4(axis.from_round)}`}`
+    ],
+    ...pooled.length ? [
+      [
+        "Pooled rules",
+        pooled.map((p) => `${text4(p.pattern)} (${Array.isArray(p.rule_ids) ? p.rule_ids.map(text4).join(", ") : "-"})`).join("; ")
+      ]
+    ] : []
+  ];
 }
 function testedRows(run2, testedFrom) {
   if (run2.measures_tested === undefined)
@@ -123600,14 +123690,16 @@ function testedRows(run2, testedFrom) {
 }
 function familyRows(run2) {
   const several = (value) => Array.isArray(value) && value.length > 1 ? value.map(object6) : [];
+  const previous = Array.isArray(run2.previous_families) ? run2.previous_families.map(object6) : [];
+  const retired = (f) => typeof f.retired === "number" && f.retired > 0 ? `, ${f.retired} retired` : "";
   return [
     ...several(run2.families).map((f) => [
       `Family ${text4(f.id)}`,
       `${Array.isArray(f.measures) ? f.measures.map(text4).join(", ") : "-"}: ${text4(f.trials)} trials, ${typeof f.expected_false_positives === "number" ? f.expected_false_positives.toFixed(1) : "-"} expected false positives, ${text4(f.selected)} selected`
     ]),
-    ...several(run2.previous_families).map((f) => [
+    ...(previous.length > 1 || previous.some(retired) ? previous : []).map((f) => [
       `Confirming ${text4(f.id)}`,
-      `${text4(f.confirmed)} of ${text4(f.selected)} confirmed`
+      `${text4(f.confirmed)} of ${text4(f.selected)} confirmed${retired(f)}`
     ])
   ];
 }
@@ -123615,7 +123707,8 @@ var WEEKS = [
   ["discovery", "discovery"],
   ["confirm", "confirmation"]
 ];
-function runnersTable(ctx, hits, bands) {
+function runnersTable(ctx, hits, bands, run2) {
+  const rule = ruleColumn(hits, run2);
   const rows2 = [];
   const after = [];
   for (const cell of hits)
@@ -123628,6 +123721,7 @@ function runnersTable(ctx, hits, bands) {
       const peak = object6(runners.time_to_peak_s);
       const lead = [
         text4(cell.pattern),
+        ...rule.of(cell),
         text4(cell.measure),
         ...bands ? [text4(cell.wallet_group), `${text4(cell.age_band)}/${text4(cell.mcap_band)}`] : [],
         text4(cell.chain),
@@ -123656,9 +123750,9 @@ function runnersTable(ctx, hits, bands) {
     }
   if (!rows2.length)
     return;
-  const leadHeaders = ["Pattern", "Measure", ...bands ? ["Group", "Age/Mcap"] : [], "Chain", "Week"];
+  const leadHeaders = ["Pattern", ...rule.headers, "Measure", ...bands ? ["Group", "Age/Mcap"] : [], "Chain", "Week"];
   const multiples = HACC_SCORECARD_RUNNER_MULTIPLES.map((x) => `${x}x`);
-  const keep = (h) => h === "Pattern" ? { id: true } : h === "Group" ? { priority: 1 } : {};
+  const keep = (h) => h === "Pattern" || h === "Rule" ? { id: true } : h === "Group" ? { priority: 1 } : {};
   ctx.deps.stdout.write(`
 Runners on hit cells, shown, never tested: settled pairs, and signal/baseline counts that reached each multiple of the entry within 24 h, with the median time to the peak over every pair and over those at 5x:
 `);
@@ -123672,7 +123766,8 @@ After 2x, to 72 h, shown, never tested: of the rows at 2x by 24 h, how many the 
   const afterHeaders = [...leadHeaders, "Side", "At 2x by 24 h", "Measured", ...multiples];
   writeDataTable(ctx.deps, "stdout", afterHeaders, after, afterHeaders.map(keep));
 }
-function vetoArmsTable(ctx, cells, bands) {
+function vetoArmsTable(ctx, cells, bands, run2) {
+  const rule = ruleColumn(cells.filter((cell) => cell.measure === "veto"), run2);
   const rows2 = [];
   for (const cell of cells) {
     if (cell.measure !== "veto")
@@ -123685,6 +123780,7 @@ function vetoArmsTable(ctx, cells, bands) {
           continue;
         rows2.push([
           text4(cell.pattern),
+          ...rule.of(cell),
           text4(cell.veto),
           ...bands ? [text4(cell.wallet_group), `${text4(cell.age_band)}/${text4(cell.mcap_band)}`] : [],
           `${text4(cell.horizon)} ${text4(cell.entry)}`,
@@ -123708,6 +123804,7 @@ Veto arms: flagged is tokens with a row of the risk pattern in the hour before t
 `);
   const headers2 = [
     "Pattern",
+    ...rule.headers,
     "Veto",
     ...bands ? ["Group", "Age/Mcap"] : [],
     "Horizon",
@@ -123721,14 +123818,15 @@ Veto arms: flagged is tokens with a row of the risk pattern in the hour before t
     "Lift",
     "Beat share"
   ];
-  writeDataTable(ctx.deps, "stdout", headers2, rows2, headers2.map((h) => h === "Pattern" ? { id: true } : h === "Lift" ? { signed: true } : h === "Group" ? { priority: 1 } : h === "Wallets" ? { priority: 2 } : {}));
+  writeDataTable(ctx.deps, "stdout", headers2, rows2, headers2.map((h) => h === "Pattern" || h === "Rule" ? { id: true } : h === "Lift" ? { signed: true } : h === "Group" ? { priority: 1 } : h === "Wallets" ? { priority: 2 } : {}));
 }
 var EXCLUSIONS = [
   ["unpriced_at_emission", "Unpriced at signal"],
   ["unexitable", "No exit price"],
   ["baseline_unexitable", "Baseline no exit price"]
 ];
-function exclusionsTable(ctx, cells, bands) {
+function exclusionsTable(ctx, cells, bands, run2) {
+  const rule = ruleColumn(cells.filter((cell) => cell.measure === "avoided_loss"), run2);
   const rows2 = [];
   for (const cell of cells)
     for (const [week, raw2] of [
@@ -123741,6 +123839,7 @@ function exclusionsTable(ctx, cells, bands) {
         continue;
       rows2.push([
         text4(cell.pattern),
+        ...rule.of(cell),
         ...bands ? [text4(cell.wallet_group)] : [],
         text4(cell.chain),
         `${text4(cell.horizon)} ${text4(cell.entry)}`,
@@ -123756,6 +123855,7 @@ Risk and exit cells score only tokens priced when the signal fired that have a t
 `);
   const headers2 = [
     "Pattern",
+    ...rule.headers,
     ...bands ? ["Group"] : [],
     "Chain",
     "Horizon",
@@ -123763,7 +123863,7 @@ Risk and exit cells score only tokens priced when the signal fired that have a t
     "Scored n",
     ...EXCLUSIONS.map(([, label]) => label)
   ];
-  writeDataTable(ctx.deps, "stdout", headers2, rows2, headers2.map((h) => h === "Pattern" ? { id: true } : {}));
+  writeDataTable(ctx.deps, "stdout", headers2, rows2, headers2.map((h) => h === "Pattern" || h === "Rule" ? { id: true } : {}));
 }
 function suppressedTable(ctx, body) {
   const listed = Array.isArray(body.suppressed) ? body.suppressed.map(object6) : [];
@@ -123773,9 +123873,22 @@ function suppressedTable(ctx, body) {
   ctx.deps.stdout.write(`
 ${total} suppressed cell${total === 1 ? "" : "s"} under the row floors, listed, not scored${listed.length < total ? ` (first ${listed.length}; --limit lists more)` : ""}:
 `);
-  const headers2 = ["Pattern", "Group", "Age/Mcap", "Chain", "Horizon", "Entry", "Reason", "Discovery n", "Confirm n"];
+  const rule = ruleColumn(listed, object6(body.run));
+  const headers2 = [
+    "Pattern",
+    ...rule.headers,
+    "Group",
+    "Age/Mcap",
+    "Chain",
+    "Horizon",
+    "Entry",
+    "Reason",
+    "Discovery n",
+    "Confirm n"
+  ];
   writeDataTable(ctx.deps, "stdout", headers2, listed.map((cell) => [
     text4(cell.pattern),
+    ...rule.of(cell),
     text4(cell.wallet_group),
     `${text4(cell.age_band)}/${text4(cell.mcap_band)}`,
     text4(cell.chain),
@@ -123784,7 +123897,7 @@ ${total} suppressed cell${total === 1 ? "" : "s"} under the row floors, listed, 
     text4(cell.reason),
     text4(cell.discovery_n),
     text4(cell.confirmation_n)
-  ]), headers2.map((h) => h === "Pattern" ? { id: true } : {}));
+  ]), headers2.map((h) => h === "Pattern" || h === "Rule" ? { id: true } : {}));
   const floors = object6(object6(body.method).floors);
   if (typeof floors.cell_rows === "number")
     ctx.deps.stdout.write(`Floors: ${text4(floors.cell_rows)} rows a cell over both weeks (rows_under_floor), ${text4(floors.settled_rows)} settled, paired rows each horizon and entry (settled_under_floor).
@@ -123794,7 +123907,8 @@ async function signalsCube(parsed, ctx) {
   const v = parsed.values;
   const limit = haccFlag("signals scorecard --limit", v["--limit"]);
   const offset = haccFlag("signals scorecard --offset", v["--offset"]);
-  if (limit === null || offset === null || v["--chain"] !== undefined && !isHaccChain2(v["--chain"]) || v["--horizon"] !== undefined && !isHaccScorecardHorizon(v["--horizon"]) || v["--entry"] !== undefined && !isHaccScorecardEntry(v["--entry"]) || v["--status"] !== undefined && !isHaccScorecardStatus(v["--status"]) || v["--measure"] !== undefined && !isHaccScorecardMeasure(v["--measure"]) || v["--veto"] !== undefined && !isHaccScorecardVeto(v["--veto"]))
+  const rule = haccFlag("signals scorecard --rule", v["--rule"]);
+  if (limit === null || offset === null || rule === null || v["--chain"] !== undefined && !isHaccChain2(v["--chain"]) || v["--horizon"] !== undefined && !isHaccScorecardHorizon(v["--horizon"]) || v["--entry"] !== undefined && !isHaccScorecardEntry(v["--entry"]) || v["--status"] !== undefined && !isHaccScorecardStatus(v["--status"]) || v["--measure"] !== undefined && !isHaccScorecardMeasure(v["--measure"]) || v["--veto"] !== undefined && !isHaccScorecardVeto(v["--veto"]))
     return usage20(ctx, SCORECARD_USAGE);
   const params = {};
   for (const [flag, key] of Object.entries(CUBE_FLAGS))
@@ -123804,6 +123918,8 @@ async function signalsCube(parsed, ctx) {
     params.limit = limit;
   if (offset !== undefined)
     params.offset = offset;
+  if (rule !== undefined)
+    params.rule_id = rule;
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
     return 1;
@@ -123849,6 +123965,7 @@ async function signalsCube(parsed, ctx) {
       ]
     ] : [],
     ...testedRows(run2, testedFrom),
+    ...ruleAxisRows(run2),
     ...familyRows(run2)
   ], "hacc scorecard cube");
   ctx.deps.stdout.write(`
@@ -123859,7 +123976,7 @@ async function signalsCube(parsed, ctx) {
 `);
   else {
     scorecardTable(ctx, cells, true, testedFrom, run2);
-    exclusionsTable(ctx, cells, true);
+    exclusionsTable(ctx, cells, true, run2);
   }
   suppressedTable(ctx, body);
   measureLine(ctx, "stdout");
@@ -123867,7 +123984,7 @@ async function signalsCube(parsed, ctx) {
 }
 async function signalsScorecard(args, ctx) {
   const parsed = parseArgs(args, {
-    valueFlags: ["--date", "--limit", "--offset", ...Object.keys(CUBE_FLAGS)],
+    valueFlags: ["--date", "--limit", "--offset", "--rule", ...Object.keys(CUBE_FLAGS)],
     booleanFlags: ["--daily"]
   });
   if ("error" in parsed)
@@ -123877,7 +123994,7 @@ ${SCORECARD_USAGE}`);
     return usage20(ctx, SCORECARD_USAGE);
   const date2 = parsed.values["--date"];
   const daily = parsed.booleans.has("--daily") || date2 !== undefined;
-  const cubeFlags = ["--limit", "--offset", ...Object.keys(CUBE_FLAGS)].filter((f) => parsed.values[f] !== undefined);
+  const cubeFlags = ["--limit", "--offset", "--rule", ...Object.keys(CUBE_FLAGS)].filter((f) => parsed.values[f] !== undefined);
   if (daily && cubeFlags.length)
     return usage20(ctx, `--daily takes only --date.
 ${SCORECARD_USAGE}`);

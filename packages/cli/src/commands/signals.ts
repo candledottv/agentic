@@ -88,7 +88,7 @@ import { haccCell, haccObject, handleHaccFailure, parseCsvList, resolveHaccClien
 
 const PRODUCTION_KEY_MESSAGE = "Signal records need a production agent key. Create one with `candle keys create`."
 const SCORECARD_USAGE =
-  "Usage: candle signals scorecard [--pattern <p>] [--wallet-group <g>] [--age-band <b>] [--mcap-band <b>] " +
+  "Usage: candle signals scorecard [--pattern <p>] [--rule <id>] [--wallet-group <g>] [--age-band <b>] [--mcap-band <b>] " +
   `[--chain ${HACC_CHAINS.join("|")}] [--horizon ${HACC_SCORECARD_HORIZONS.join("|")}] [--entry ${HACC_SCORECARD_ENTRIES.join("|")}] ` +
   `[--status ${HACC_SCORECARD_STATUSES.join("|")}] [--measure ${HACC_SCORECARD_MEASURES.join("|")}] ` +
   `[--veto ${HACC_SCORECARD_VETOES.join("|")}] [--limit 1-${HACC_SCORECARD_LIMIT_MAX}] [--offset n]\n       candle signals scorecard --daily [--date YYYY-MM-DD]`
@@ -223,8 +223,52 @@ function statusCell(cell: Row, testedFrom: number | null, run?: Row): string {
   return haccScorecardUntestedLabel(cell, testedFrom, run) ?? text(cell.status)
 }
 
+/** A rule's name up to its first colon, and at most 40 characters: the id beside it is what names the rule. */
+function shortRule(name: string): string {
+  const head = name.split(":")[0] as string
+  return head.length > 40 ? `${head.slice(0, 39).trimEnd()}\u2026` : head
+}
+
+/**
+ * The Rule column, on tables with a cell scored per rule: the rule's id and short name, and `pooled` on
+ * a cell of such a pattern that names none (the previous round's, shown while this one confirms it).
+ */
+function ruleColumn(cells: Row[], run?: Row): { headers: string[]; of: (cell: Row) => string[] } {
+  const axis = object(run?.rule_axis)
+  const perRule = axis.active === true && Array.isArray(axis.patterns) ? axis.patterns : []
+  const named = (cell: Row) => typeof cell.rule_id === "number"
+  if (!cells.some((cell) => named(cell) || perRule.includes(cell.pattern))) return { headers: [], of: () => [] }
+  return {
+    headers: ["Rule"],
+    of: (cell) => [
+      named(cell)
+        ? `${text(cell.rule_id)}${typeof cell.rule_name === "string" ? ` ${shortRule(text(cell.rule_name))}` : ""}`
+        : perRule.includes(cell.pattern)
+          ? "pooled"
+          : "-",
+    ],
+  }
+}
+
+const utcMinute = (iso: unknown) => `${text(iso).slice(0, 16).replace("T", " ")} UTC`
+
+/** Each retired rule among the cells, with when it stopped or was redefined. */
+function retiredRules(cells: Row[]): string[] {
+  const rules = new Map<string, string>()
+  for (const cell of cells) {
+    if (cell.status !== "retired") continue
+    const when = [
+      ...(cell.rule_stops_at ? [`stopped ${utcMinute(cell.rule_stops_at)}`] : []),
+      ...(cell.rule_changed_at ? [`redefined ${utcMinute(cell.rule_changed_at)}`] : []),
+    ]
+    rules.set(text(cell.rule_id), when.join(", ") || "no longer in hacc's rules")
+  }
+  return [...rules].map(([id, when]) => `rule ${id} ${when}`)
+}
+
 const SCORECARD_DROP: Record<string, TableColumn> = {
   Pattern: { id: true },
+  Rule: { id: true },
   Group: { priority: 5 },
   "Age/Mcap": { priority: 4 },
   Chain: { priority: 6 },
@@ -253,15 +297,25 @@ export function scorecardTable(
 ): void {
   const hits = cells.filter(isHit)
   const returns = cells.filter((cell) => !isHit(cell))
+  const rule = ruleColumn(cells, run)
   const lead = (cell: Row) => [
     text(cell.pattern),
+    ...rule.of(cell),
     measureCell(cell),
     ...(bands ? [text(cell.wallet_group), `${text(cell.age_band)}/${text(cell.mcap_band)}`] : []),
     text(cell.chain),
     `${text(cell.horizon)} ${text(cell.entry)}`,
     statusCell(cell, testedFrom, run),
   ]
-  const leadHeaders = ["Pattern", "Measure", ...(bands ? ["Group", "Age/Mcap"] : []), "Chain", "Horizon", "Status"]
+  const leadHeaders = [
+    "Pattern",
+    ...rule.headers,
+    "Measure",
+    ...(bands ? ["Group", "Age/Mcap"] : []),
+    "Chain",
+    "Horizon",
+    "Status",
+  ]
   const q = (d: Row) => (typeof d.q === "number" ? d.q.toPrecision(2) : "-")
   if (returns.length) {
     const headers = [...leadHeaders, "n", "Lift", "95% CI", "q", "Confirm n", "Confirm lift"]
@@ -327,8 +381,8 @@ export function scorecardTable(
       headers.map((h) => SCORECARD_DROP[h] ?? {}),
     )
   }
-  runnersTable(ctx, hits, bands)
-  vetoArmsTable(ctx, cells, bands)
+  runnersTable(ctx, hits, bands, run)
+  vetoArmsTable(ctx, cells, bands, run)
   if (cells.some((cell) => cell.measure === "trail"))
     ctx.deps.stdout.write(
       `\nTrail cells read only signals emitted from ${HACC_SCORECARD_TRAIL_FROM.slice(0, 16).replace("T", " ")} UTC, the first the ledger carries a trailed exit for, so they cover a shorter history than the other measures.\n`,
@@ -337,6 +391,34 @@ export function scorecardTable(
     ctx.deps.stdout.write(
       `\n${haccScorecardUntestedMeasures(run).join(", ")} cells are stored and shown, untested until round ${testedFrom}: none is a counted trial before it.\n`,
     )
+  const retired = retiredRules(cells)
+  if (retired.length)
+    ctx.deps.stdout.write(
+      `\nRetired cells neither confirmed nor failed: their rule stopped or was redefined before a confirmation week could test them (${retired.join("; ")}).\n`,
+    )
+}
+
+/** Which patterns are scored per rule, and any other that two rules emitted and the cube still pools. */
+function ruleAxisRows(run: Row): [string, string][] {
+  const axis = object(run.rule_axis)
+  if (!Array.isArray(axis.patterns)) return []
+  const pooled = Array.isArray(axis.off_axis) ? axis.off_axis.map(object) : []
+  return [
+    [
+      "Per rule",
+      `${axis.patterns.map(text).join(", ")}${axis.active === true ? "" : `, from round ${text(axis.from_round)}`}`,
+    ],
+    ...(pooled.length
+      ? [
+          [
+            "Pooled rules",
+            pooled
+              .map((p) => `${text(p.pattern)} (${Array.isArray(p.rule_ids) ? p.rule_ids.map(text).join(", ") : "-"})`)
+              .join("; "),
+          ] as [string, string],
+        ]
+      : []),
+  ]
 }
 
 /** The run's engine 4 measures, each under whether it is a counted trial this round. */
@@ -351,17 +433,19 @@ function testedRows(run: Row, testedFrom: number | null): [string, string][] {
   return rows.filter(([measures]) => measures)
 }
 
-/** Each family on its own, when the round or the one it confirms has more than the main family. */
+/** Each family on its own, when the round or the one it confirms has more than the main family, or retired cells. */
 function familyRows(run: Row): [string, string][] {
   const several = (value: unknown) => (Array.isArray(value) && value.length > 1 ? value.map(object) : [])
+  const previous = Array.isArray(run.previous_families) ? run.previous_families.map(object) : []
+  const retired = (f: Row) => (typeof f.retired === "number" && f.retired > 0 ? `, ${f.retired} retired` : "")
   return [
     ...several(run.families).map((f): [string, string] => [
       `Family ${text(f.id)}`,
       `${Array.isArray(f.measures) ? f.measures.map(text).join(", ") : "-"}: ${text(f.trials)} trials, ${typeof f.expected_false_positives === "number" ? f.expected_false_positives.toFixed(1) : "-"} expected false positives, ${text(f.selected)} selected`,
     ]),
-    ...several(run.previous_families).map((f): [string, string] => [
+    ...(previous.length > 1 || previous.some(retired) ? previous : []).map((f): [string, string] => [
       `Confirming ${text(f.id)}`,
-      `${text(f.confirmed)} of ${text(f.selected)} confirmed`,
+      `${text(f.confirmed)} of ${text(f.selected)} confirmed${retired(f)}`,
     ]),
   ]
 }
@@ -372,7 +456,8 @@ const WEEKS = [
 ] as const
 
 /** Hit cells' runner tails per week: signal against baseline at each multiple and the median time to the peak. */
-function runnersTable(ctx: CommandContext, hits: Row[], bands: boolean): void {
+function runnersTable(ctx: CommandContext, hits: Row[], bands: boolean, run?: Row): void {
+  const rule = ruleColumn(hits, run)
   const rows: string[][] = []
   const after: string[][] = []
   for (const cell of hits)
@@ -384,6 +469,7 @@ function runnersTable(ctx: CommandContext, hits: Row[], bands: boolean): void {
       const peak = object(runners.time_to_peak_s)
       const lead = [
         text(cell.pattern),
+        ...rule.of(cell),
         text(cell.measure),
         ...(bands ? [text(cell.wallet_group), `${text(cell.age_band)}/${text(cell.mcap_band)}`] : []),
         text(cell.chain),
@@ -410,9 +496,10 @@ function runnersTable(ctx: CommandContext, hits: Row[], bands: boolean): void {
       }
     }
   if (!rows.length) return
-  const leadHeaders = ["Pattern", "Measure", ...(bands ? ["Group", "Age/Mcap"] : []), "Chain", "Week"]
+  const leadHeaders = ["Pattern", ...rule.headers, "Measure", ...(bands ? ["Group", "Age/Mcap"] : []), "Chain", "Week"]
   const multiples = HACC_SCORECARD_RUNNER_MULTIPLES.map((x) => `${x}x`)
-  const keep = (h: string): TableColumn => (h === "Pattern" ? { id: true } : h === "Group" ? { priority: 1 } : {})
+  const keep = (h: string): TableColumn =>
+    h === "Pattern" || h === "Rule" ? { id: true } : h === "Group" ? { priority: 1 } : {}
   ctx.deps.stdout.write(
     "\nRunners on hit cells, shown, never tested: settled pairs, and signal/baseline counts that reached each multiple of the entry within 24 h, with the median time to the peak over every pair and over those at 5x:\n",
   )
@@ -427,7 +514,11 @@ function runnersTable(ctx: CommandContext, hits: Row[], bands: boolean): void {
 }
 
 /** Veto cells' two arms per week: tokens with a row of the risk pattern in the hour before the signal, and without. */
-function vetoArmsTable(ctx: CommandContext, cells: Row[], bands: boolean): void {
+function vetoArmsTable(ctx: CommandContext, cells: Row[], bands: boolean, run?: Row): void {
+  const rule = ruleColumn(
+    cells.filter((cell) => cell.measure === "veto"),
+    run,
+  )
   const rows: string[][] = []
   for (const cell of cells) {
     if (cell.measure !== "veto") continue
@@ -438,6 +529,7 @@ function vetoArmsTable(ctx: CommandContext, cells: Row[], bands: boolean): void 
         if (!Object.keys(a).length) continue
         rows.push([
           text(cell.pattern),
+          ...rule.of(cell),
           text(cell.veto),
           ...(bands ? [text(cell.wallet_group), `${text(cell.age_band)}/${text(cell.mcap_band)}`] : []),
           `${text(cell.horizon)} ${text(cell.entry)}`,
@@ -460,6 +552,7 @@ function vetoArmsTable(ctx: CommandContext, cells: Row[], bands: boolean): void 
   )
   const headers = [
     "Pattern",
+    ...rule.headers,
     "Veto",
     ...(bands ? ["Group", "Age/Mcap"] : []),
     "Horizon",
@@ -479,7 +572,7 @@ function vetoArmsTable(ctx: CommandContext, cells: Row[], bands: boolean): void 
     headers,
     rows,
     headers.map((h) =>
-      h === "Pattern"
+      h === "Pattern" || h === "Rule"
         ? { id: true }
         : h === "Lift"
           ? { signed: true }
@@ -499,7 +592,11 @@ const EXCLUSIONS = [
 ] as const
 
 /** Risk and exit cells' rows left unscored, per week and reason, beside the n they did score. */
-export function exclusionsTable(ctx: CommandContext, cells: Row[], bands: boolean): void {
+export function exclusionsTable(ctx: CommandContext, cells: Row[], bands: boolean, run?: Row): void {
+  const rule = ruleColumn(
+    cells.filter((cell) => cell.measure === "avoided_loss"),
+    run,
+  )
   const rows: string[][] = []
   for (const cell of cells)
     for (const [week, raw] of [
@@ -511,6 +608,7 @@ export function exclusionsTable(ctx: CommandContext, cells: Row[], bands: boolea
       if (!Object.keys(excluded).length) continue
       rows.push([
         text(cell.pattern),
+        ...rule.of(cell),
         ...(bands ? [text(cell.wallet_group)] : []),
         text(cell.chain),
         `${text(cell.horizon)} ${text(cell.entry)}`,
@@ -525,6 +623,7 @@ export function exclusionsTable(ctx: CommandContext, cells: Row[], bands: boolea
   )
   const headers = [
     "Pattern",
+    ...rule.headers,
     ...(bands ? ["Group"] : []),
     "Chain",
     "Horizon",
@@ -537,7 +636,7 @@ export function exclusionsTable(ctx: CommandContext, cells: Row[], bands: boolea
     "stdout",
     headers,
     rows,
-    headers.map((h) => (h === "Pattern" ? { id: true } : {})),
+    headers.map((h) => (h === "Pattern" || h === "Rule" ? { id: true } : {})),
   )
 }
 
@@ -549,13 +648,26 @@ function suppressedTable(ctx: CommandContext, body: Row): void {
   ctx.deps.stdout.write(
     `\n${total} suppressed cell${total === 1 ? "" : "s"} under the row floors, listed, not scored${listed.length < total ? ` (first ${listed.length}; --limit lists more)` : ""}:\n`,
   )
-  const headers = ["Pattern", "Group", "Age/Mcap", "Chain", "Horizon", "Entry", "Reason", "Discovery n", "Confirm n"]
+  const rule = ruleColumn(listed, object(body.run))
+  const headers = [
+    "Pattern",
+    ...rule.headers,
+    "Group",
+    "Age/Mcap",
+    "Chain",
+    "Horizon",
+    "Entry",
+    "Reason",
+    "Discovery n",
+    "Confirm n",
+  ]
   writeDataTable(
     ctx.deps,
     "stdout",
     headers,
     listed.map((cell) => [
       text(cell.pattern),
+      ...rule.of(cell),
       text(cell.wallet_group),
       `${text(cell.age_band)}/${text(cell.mcap_band)}`,
       text(cell.chain),
@@ -565,7 +677,7 @@ function suppressedTable(ctx: CommandContext, body: Row): void {
       text(cell.discovery_n),
       text(cell.confirmation_n),
     ]),
-    headers.map((h) => (h === "Pattern" ? { id: true } : {})),
+    headers.map((h) => (h === "Pattern" || h === "Rule" ? { id: true } : {})),
   )
   const floors = object(object(body.method).floors)
   if (typeof floors.cell_rows === "number")
@@ -578,9 +690,11 @@ async function signalsCube(parsed: { values: Record<string, string | undefined> 
   const v = parsed.values
   const limit = haccFlag("signals scorecard --limit", v["--limit"])
   const offset = haccFlag("signals scorecard --offset", v["--offset"])
+  const rule = haccFlag("signals scorecard --rule", v["--rule"])
   if (
     limit === null ||
     offset === null ||
+    rule === null ||
     (v["--chain"] !== undefined && !isHaccChain(v["--chain"])) ||
     (v["--horizon"] !== undefined && !isHaccScorecardHorizon(v["--horizon"])) ||
     (v["--entry"] !== undefined && !isHaccScorecardEntry(v["--entry"])) ||
@@ -593,6 +707,7 @@ async function signalsCube(parsed: { values: Record<string, string | undefined> 
   for (const [flag, key] of Object.entries(CUBE_FLAGS)) if (v[flag] !== undefined) params[key] = v[flag] as string
   if (limit !== undefined) params.limit = limit
   if (offset !== undefined) params.offset = offset
+  if (rule !== undefined) params.rule_id = rule
   const hacc = await resolveHaccClient(ctx)
   if (!hacc) return 1
   let body: Row
@@ -642,6 +757,7 @@ async function signalsCube(parsed: { values: Record<string, string | undefined> 
           ]
         : []),
       ...testedRows(run, testedFrom),
+      ...ruleAxisRows(run),
       ...familyRows(run),
     ],
     "hacc scorecard cube",
@@ -651,7 +767,7 @@ async function signalsCube(parsed: { values: Record<string, string | undefined> 
   if (!cells.length) ctx.deps.stdout.write("No scored cells matched.\n")
   else {
     scorecardTable(ctx, cells, true, testedFrom, run)
-    exclusionsTable(ctx, cells, true)
+    exclusionsTable(ctx, cells, true, run)
   }
   suppressedTable(ctx, body)
   measureLine(ctx, "stdout")
@@ -660,14 +776,16 @@ async function signalsCube(parsed: { values: Record<string, string | undefined> 
 
 export async function signalsScorecard(args: string[], ctx: CommandContext): Promise<number> {
   const parsed = parseArgs(args, {
-    valueFlags: ["--date", "--limit", "--offset", ...Object.keys(CUBE_FLAGS)],
+    valueFlags: ["--date", "--limit", "--offset", "--rule", ...Object.keys(CUBE_FLAGS)],
     booleanFlags: ["--daily"],
   })
   if ("error" in parsed) return usage(ctx, `${parsed.error}\n${SCORECARD_USAGE}`)
   if (parsed.positionals.length) return usage(ctx, SCORECARD_USAGE)
   const date = parsed.values["--date"]
   const daily = parsed.booleans.has("--daily") || date !== undefined
-  const cubeFlags = ["--limit", "--offset", ...Object.keys(CUBE_FLAGS)].filter((f) => parsed.values[f] !== undefined)
+  const cubeFlags = ["--limit", "--offset", "--rule", ...Object.keys(CUBE_FLAGS)].filter(
+    (f) => parsed.values[f] !== undefined,
+  )
   if (daily && cubeFlags.length) return usage(ctx, `--daily takes only --date.\n${SCORECARD_USAGE}`)
   if (!daily) return signalsCube(parsed, ctx)
   if (date !== undefined && !isScorecardDate(date)) return usage(ctx, SCORECARD_USAGE)

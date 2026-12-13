@@ -207,7 +207,8 @@ export declare const HACC_TRADE_SIGNAL_SIDES: readonly ["buy", "sell"];
 export type HaccTradeSignalSide = (typeof HACC_TRADE_SIGNAL_SIDES)[number];
 export declare const HACC_ALPHA_EXPORT_FORMATS: readonly ["ndjson", "parquet"];
 export type HaccAlphaExportFormat = (typeof HACC_ALPHA_EXPORT_FORMATS)[number];
-export declare const HACC_SCORECARD_STATUSES: readonly ["proven", "candidate", "failed_confirmation", "unproven", "untested"];
+/** `retired`: the cell's rule stopped firing or was redefined before a confirmation week could test it, so it neither confirmed nor failed. */
+export declare const HACC_SCORECARD_STATUSES: readonly ["proven", "candidate", "failed_confirmation", "retired", "unproven", "untested"];
 export type HaccScorecardStatus = (typeof HACC_SCORECARD_STATUSES)[number];
 export declare const HACC_SCORECARD_HORIZONS: readonly ["15m", "1h", "4h", "24h"];
 export type HaccScorecardHorizon = (typeof HACC_SCORECARD_HORIZONS)[number];
@@ -437,6 +438,8 @@ export interface HaccSignalsRiskParams {
 /** Filters on the scorecard cube (`GET /v1/signals/scorecard`). Bands are the ledger's band names or `all`. */
 export interface HaccScorecardParams {
     pattern?: string;
+    /** One rule's cells only, on the patterns scored per rule (`run.rule_axis`). */
+    rule_id?: number;
     wallet_group?: string;
     age_band?: string;
     mcap_band?: string;
@@ -498,6 +501,12 @@ export interface HaccScorecardWindow extends HaccRecord {
 }
 export interface HaccScorecardCell extends HaccRecord {
     pattern: string;
+    /** The one rule the cell's rows came from; null where the pattern is scored whole, and on a pooled cell shown only for its confirmation. */
+    rule_id?: number | null;
+    /** Null too where the rule is scoped to a wallet group this key's tier cannot see. */
+    rule_name?: string | null;
+    rule_stops_at?: string | null;
+    rule_changed_at?: string | null;
     kind: string;
     measure: HaccScorecardMeasure;
     /** The risk pattern a veto cell splits on, else null. */
@@ -529,16 +538,28 @@ export interface HaccScorecardRun extends HaccRecord {
     /** Whether each measure's cells are counted trials this round, in whichever family tests them. */
     tested_by_measure?: Partial<Record<HaccScorecardMeasure, boolean>>;
     families?: HaccScorecardFamily[] | null;
-    /** The previous round's families this run confirmed. */
+    /** The previous round's families this run confirmed; `retired` are cells whose rule stopped, neither confirmed nor failed. */
     previous_families?: Array<{
         id: string;
         selected: number;
         confirmed: number;
+        retired?: number;
     }> | null;
+    /** The patterns scored per rule, from which round, and whether this one is; `off_axis` are others two rules emitted. */
+    rule_axis?: HaccScorecardRuleAxis | null;
     by_measure?: Partial<Record<HaccScorecardMeasure, {
         trials: number;
         selected: number;
     }>> | null;
+}
+export interface HaccScorecardRuleAxis {
+    from_round: number;
+    patterns: string[];
+    active: boolean;
+    off_axis: Array<{
+        pattern: string;
+        rule_ids: number[];
+    }>;
 }
 /** `GET /v1/signals/scorecard`, as hacc serves it. */
 export interface HaccScorecardResponse extends HaccRecord {
@@ -558,8 +579,8 @@ export interface HaccSignalCatalogEntry extends HaccRecord {
     kind: string;
     status: string;
     status_reasons: string[];
-    /** The measures whose confirmed headline cell proved the pattern; empty unless proven. */
-    proven_by: HaccScorecardMeasure[];
+    /** The measures whose confirmed headline cell proved the pattern, with the rule where the cell is one rule's (`lift by rule 10 (its name)`); empty unless proven. */
+    proven_by: string[];
     /** Risk patterns only, else null: veto or exit while a cell it cites in role_cells was confirmed, else context, which still fires. */
     role: HaccRiskRole | null;
     role_cells: string[];

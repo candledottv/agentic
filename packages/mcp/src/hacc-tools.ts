@@ -246,6 +246,14 @@ export const haccShapes = {
       .enum(["wallets_effective"])
       .optional()
       .describe("Rank tokens by effective wallets (mode=list; implies group_by token)"),
+    rule_id: z
+      .number()
+      .int()
+      .min(1)
+      .optional()
+      .describe(
+        "One rule's scorecard cells (mode=scorecard): from run.rule_axis.from_round, confluence, exit_confluence and distribution cells are each one rule's, named in rule_id and rule_name",
+      ),
     wallet_group: z.string().min(1).max(120).optional().describe("Scorecard cube wallet group (mode=scorecard)"),
     age_band: z.string().min(1).max(40).optional().describe("Scorecard cube token age band (mode=scorecard)"),
     mcap_band: z.string().min(1).max(40).optional().describe("Scorecard cube market-cap band (mode=scorecard)"),
@@ -261,7 +269,9 @@ export const haccShapes = {
       .describe("One risk pattern's veto cells only (mode=scorecard), or farm_ring_detected:older"),
     cell_status: enumOf(HACC_SCORECARD_STATUSES)
       .optional()
-      .describe("Scorecard cube cell status: proven, candidate, failed_confirmation, unproven or untested"),
+      .describe(
+        "Scorecard cube cell status: proven, candidate, failed_confirmation, retired (its rule stopped or was redefined before a confirmation week could test it), unproven or untested",
+      ),
     offset: z.number().int().min(0).optional().describe("Rows to skip (mode=list or scorecard)"),
     quality: enumOf(HACC_SIGNAL_QUALITIES)
       .optional()
@@ -607,7 +617,7 @@ export const HACC_TOOL_DESCRIPTIONS: Record<HaccToolName, string> = {
     "Query hacc signals on Solana and Hood Chain: list (every pattern, with exclude_flags, after_id, market cap and token age at the signal, a slice or user group of your own, venues, event kinds, collapse cluster for the first signal per token per wallet cluster, and rank_by wallets_effective for tokens ranked by effective wallets; every row names its wallet's cluster_id and cluster_size, and for Pro and Max carries context: mcap_usd, liquidity_usd, born_at, born_source, age_minutes, flags known true at the signal, unknown naming what could not be known then (never read as safe) and the wallet's runner rank, a stored measurement, not a measured edge on the newest data), risk (negative/abstain risk signals), scores (calibrated ML scores with 14d percentiles/quintiles), trade_signals (curated analyst calls), health (each pattern's rows, mints, tradeable and scored shares, and the red invariants), and scorecard (the cube: each pattern's lift by wallet group, age and market-cap band, chain, horizon and entry, selected on a discovery week over every counted trial and proven only when the next week confirms it; risk and exit cells score only tokens priced when the signal fired that have a trade to sell into by the entry, counting the rest per window in excluded, and a cell under the row floors is listed in suppressed with its n per week, suppressed_count in all, never dropped; engine 4 adds hit_5x and hit_20x cells, differences of the shares of rows whose 24 h peak reached 5x or 20x with runners tails shown and never tested, trail cells on signals emitted from 2026-12-09 12:27 UTC, and veto cells with both arms, each stored and shown untested until run.measures_tested, with run.by_measure counting trials per measure). Facts about what wallets did, not advice." +
     KEY_NOTE,
   candle_signal_catalog:
-    "What each hacc signal pattern means and how it measures: status (measured from data, with its reasons), proven_by (the measures whose confirmed cell proved it), and on a risk pattern its role (veto or exit only while a cell it cites in role_cells was confirmed, else context, which still fires), definition, inputs, delay, coverage and what its record shows. Read it before choosing a pattern to follow, backtest or explain." +
+    "What each hacc signal pattern means and how it measures: status (measured from data, with its reasons), proven_by (the measures whose confirmed cell proved it, and the rule where the cell is one rule's), and on a risk pattern its role (veto or exit only while a cell it cites in role_cells was confirmed, else context, which still fires), definition, inputs, delay, coverage and what its record shows. Read it before choosing a pattern to follow, backtest or explain." +
     KEY_NOTE,
   candle_preflight:
     "Single-call (chain + mint) or batch (items, up to 50) execution and safety preflight on hacc: two-sided executable quote and round-trip impact, trade fees, launch forensics, holder quality and freshness." +
@@ -698,6 +708,7 @@ export async function executeHaccTool(
         if (mode === "scorecard") {
           const body = await hacc.signals.scorecard({
             pattern: a.pattern,
+            rule_id: a.rule_id,
             wallet_group: a.wallet_group,
             age_band: a.age_band,
             mcap_band: a.mcap_band,

@@ -2700,5 +2700,2636 @@
     "count": 6,
     "suppressed": [],
     "suppressed_count": 0
+  },
+  "ruled": {
+    "run": {
+      "id": 3,
+      "engine": 5,
+      "computed_at": "2026-12-18T12:00:00.000Z",
+      "round": 2972,
+      "discovery": {
+        "from": "2026-12-10T00:00:00.000Z",
+        "to": "2026-12-17T00:00:00.000Z"
+      },
+      "confirmation": {
+        "from": "2026-12-17T00:00:00.000Z",
+        "to": "2026-12-18T12:00:00.000Z"
+      },
+      "rows_read": 2562,
+      "cells": 160,
+      "trials": 120,
+      "slice_trials": 0,
+      "raw_significant": 48,
+      "expected_false_positives": 6,
+      "selected": 48,
+      "previous_round_selected": 16,
+      "confirmed": 16,
+      "measures_tested": true,
+      "tested_by_measure": {
+        "lift": true,
+        "veto": true,
+        "trail": true,
+        "hit_5x": true,
+        "hit_20x": true,
+        "avoided_loss": true
+      },
+      "by_measure": {
+        "lift": {
+          "trials": 80,
+          "selected": 48
+        },
+        "veto": {
+          "trials": 0,
+          "selected": 0
+        },
+        "trail": {
+          "trials": 0,
+          "selected": 0
+        },
+        "hit_5x": {
+          "trials": 20,
+          "selected": 0
+        },
+        "hit_20x": {
+          "trials": 20,
+          "selected": 0
+        },
+        "avoided_loss": {
+          "trials": 0,
+          "selected": 0
+        }
+      },
+      "rule_axis": {
+        "active": true,
+        "off_axis": [
+          {
+            "pattern": "large_move",
+            "rule_ids": [903, 904]
+          }
+        ],
+        "patterns": ["confluence", "exit_confluence", "distribution"],
+        "from_round": 2972
+      },
+      "families": [
+        {
+          "id": "cube:e5:r2972",
+          "trials": 120,
+          "measures": ["lift", "avoided_loss", "hit_5x", "hit_20x", "trail", "veto"],
+          "selected": 48,
+          "raw_significant": 48,
+          "expected_false_positives": 6
+        }
+      ],
+      "previous_families": [
+        {
+          "id": "cube:e4:r2971",
+          "retired": 0,
+          "selected": 16,
+          "confirmed": 16
+        },
+        {
+          "id": "cube:e4m:r2971",
+          "retired": 0,
+          "selected": 0,
+          "confirmed": 0
+        }
+      ]
+    },
+    "method": {
+      "record": "Measured record, not a forecast.",
+      "engine": 5,
+      "rules": "Several rules may emit confluence, exit_confluence, distribution. From round 2972 (run.rule_axis.active) each of their cells is one rule's, named in rule_id and rule_name, and replaces the pooled cell: its own trial, its key naming the rule (confluence:rule10|all|...). rule_id filters to one rule. rule_name is null where the rule is scoped to a wallet group the caller's tier cannot see. A cell of these patterns with no rule_id is the pooled cell round 2971 selected, shown in round 2972 for its confirmation and not a trial there. A changed rule ships under a new id, which starts with no history: its cells are untested until a discovery week holds enough of its rows. A cell reads retired, with whatever rows it has still shown, when its rule stopped firing (rule_stops_at) or was redefined (rule_changed_at) before a confirmation week could test it: it is no trial where that was known when the round was registered, and a cell selected before it neither confirms nor fails (previous.retired, and retired in run.previous_families). Which cells are trials depends on the discovery week's rows and the rules as registered, never on the confirmation week. run.rule_axis.off_axis names any other pattern that two rules emitted in the round, whose cells still pool them.",
+      "measure": "Conservative net return from the ledger (no print is a total loss) minus its matched baseline; risk and exit patterns as avoided loss (baseline minus signal), each token counted once per pattern, chain and window, at its first row.",
+      "exitable": "Risk and exit cells score a token only where a holder could have avoided the loss: it was priced when the signal fired (a print in the 5 minutes up to it, or its own priced sell probe in the 24 hours up to it), and it and its matched baseline have a price at the entry mark, the moment a holder sells. Every other settled, paired row is counted in its window's excluded block by reason (unpriced_at_emission, unexitable, baseline_unexitable), never scored, so n plus excluded is what engine 2 scored. Their tails, drawdown and lead read the rows scored at e60. The unknown market-cap band is a cell of its own; the headline and the pattern status read the all band.",
+      "floors": {
+        "cell_rows": 100,
+        "settled_rows": 100,
+        "test_rows": 100,
+        "test_tokens": 10,
+        "test_wallets": 2,
+        "proven_firings": 100,
+        "proven_days": 7,
+        "text": "A cell needs 100 rows over both weeks (rows_under_floor), and each of its horizons and entries 100 settled, paired rows, counting risk and exit tokens with their excluded ones (settled_under_floor). Below either it is not scored: a read lists it in suppressed with discovery_n and confirmation_n, and suppressed_count gives the total the filter matched. A cell is tested with 100 scored discovery rows on 10 tokens and 2 wallet clusters, else untested."
+      },
+      "rounds": "Each round selects on its discovery week and is confirmed on the following week; only a confirmed test report makes a cell proven. A round is registered once per engine (cube:e5:r<round> for this one, from round 2972; this engine scores earlier rounds as engine 4 did and keeps them under engine 4's ids), and a round confirms the selection registered for the round before, at that family's own k. Round 2971 has a second, supplementary family, cube:e4m:r2971: its hit_5x, hit_20x, veto cells, registered after cube:e4:r2971 and after its confirmation week began, from the discovery week's rows alone, and confirmed by round 2972 at its own k. run's trials, selected, confirmed and expected_false_positives are the round's, summed over families; run.families and run.previous_families have each one's own, and run.tested_by_measure says which measures are counted trials this round.",
+      "selection": "Benjamini-Hochberg at q=0.05 over every tested cell of a family (each a counted trial in research_experiments), one family never correcting another; one-sided tests on cluster-robust errors by token and by wallet, the larger one, Student t on clusters minus one.",
+      "confirmation": "Cluster bootstrap by token and by wallet at 1 - 0.05/k (k cells the family selected), lower bound above zero on both, at least 100 firings over 7 days.",
+      "entries": "e60 is the attainable price 60 s after the signal; e30 and e120 are copy-delay variants on wallet group cells.",
+      "measures": "lift and avoided_loss as above. From engine 4, on buy patterns at e60 (veto cells name their risk pattern in veto), each a counted trial from round 2972 and shown untested before it (save round 2971's hit_5x, hit_20x, veto, counted in cube:e4m:r2971): hit_5x and hit_20x, the share of settled rows whose 24 h peak reached 5x (20x) the entry minus the share of their matched baselines, horizon 24h, so a pattern whose value is in rare runners can pass with no mean lift; trail, the trailed exit (armed at the first held print at 5x, out at the first held print at or below half the held peak since, else the 24 h mark; the ledger's cons_trail, net of cost like every return here) minus its baseline's, horizon 24h; veto, on each pattern's headline at every horizon, its lift on tokens with no row of the risk pattern in the 60 minutes before the signal minus its lift on tokens with one, as round 5's exclude_flags reads a flag (from the ledger's earlier risk rows, never asset_flags). farm_ring_detected has a third arm, farm_ring_detected:older: a ring raised only before the hour, against no ring ever, so the two cells say whether a standing serial_farm flag still costs a buy. A veto cell's arms block has both arms; each needs the test floors.",
+      "runners": "hit_5x and hit_20x cells carry runners, shown and never tested: settled pairs, how many rows and how many of their matched baselines reached 2, 5, 10, 20, 50, 100x the entry within 24 h, and the median seconds from emission to the peak over every pair and over those that reached 5x; after_2x_72h, per side, of the rows at 2x by 24 h (reached_2x), how many the ledger carried to 72 h (measured: their path after 24 h read a day at a time while its ticks were at full resolution) and how many of those reached each multiple by 72 h.",
+      "proven": "A pattern is proven by a confirmed headline cell of lift, avoided_loss, hit_5x, hit_20x or trail; the catalog names the measure in proven_by, and the rule where the cell belongs to one (a rule that has since stopped or been redefined does not count). A confirmed veto cell earns its risk pattern the veto role, an avoided_loss cell the exit role, only where catalog.yaml cites it; every other risk pattern is context and still fires.",
+      "lead_time": "Risk and exit cells, every horizon: seconds from emission to the worst print after it and to the first print at or below half the emission price, each print confirmed by the next. Median and p25 over measured rows; at_or_before_emission_share is the share where nothing after emission traded below the emission price, so the drop, if any, came first and earns no lead."
+    },
+    "cells": [
+      {
+        "pattern": "confluence",
+        "rule_id": null,
+        "rule_name": null,
+        "rule_stops_at": null,
+        "rule_changed_at": null,
+        "kind": "signal",
+        "measure": "lift",
+        "veto": null,
+        "wallet_group": "all",
+        "age_band": "all",
+        "mcap_band": "all",
+        "chain": "solana",
+        "horizon": "1h",
+        "entry": "e60",
+        "status": "proven",
+        "trial_id": null,
+        "discovery": {
+          "n": 1359,
+          "p": 8.507393149762163e-25,
+          "q": null,
+          "ci": {
+            "token": {
+              "lower": 0.23542607373110977,
+              "upper": 0.25581804236727523
+            },
+            "method": "bootstrap_cluster",
+            "wallet": {
+              "lower": 0.23897643552870876,
+              "upper": 0.2520657990686453
+            },
+            "confidence": 0.95
+          },
+          "lead": null,
+          "tails": {
+            "x2": 0,
+            "x5": 0,
+            "x20": 0,
+            "settled": 1359
+          },
+          "tested": false,
+          "drawdown": null,
+          "n_tokens": 60,
+          "se_token": 0.005154630140804894,
+          "selected": false,
+          "mean_diff": 0.24565857202856306,
+          "n_wallets": 24,
+          "se_wallet": 0.003583495316651212,
+          "win_share": 1,
+          "beat_share": 0.9080206033848418,
+          "mean_signal": 0.24759381857369647,
+          "mean_baseline": 0.0019352465451333873
+        },
+        "confirmation": {
+          "n": 293,
+          "p": 4.052031808594417e-18,
+          "ci": {
+            "token": {
+              "lower": 0.2230575546193466,
+              "upper": 0.26231543550380326
+            },
+            "method": "bootstrap_cluster",
+            "wallet": {
+              "lower": 0.22762886606976135,
+              "upper": 0.2580877734190525
+            },
+            "confidence": 0.95
+          },
+          "lead": null,
+          "tails": {
+            "x2": 0,
+            "x5": 0,
+            "x20": 0,
+            "settled": 293
+          },
+          "drawdown": null,
+          "n_tokens": 60,
+          "se_token": 0.010091288731508522,
+          "mean_diff": 0.24307167225552298,
+          "meets_bar": null,
+          "n_wallets": 24,
+          "se_wallet": 0.007623963617166624,
+          "win_share": 1,
+          "beat_share": 0.9146757679180887,
+          "mean_signal": 0.246518771091012,
+          "mean_baseline": 0.003447098835489042
+        },
+        "previous": {
+          "ci": {
+            "token": {
+              "lower": 0.22948023367476802,
+              "upper": 0.26050714240409434
+            },
+            "method": "bootstrap_cluster",
+            "wallet": {
+              "lower": 0.23537323911031577,
+              "upper": 0.25579222674260227
+            },
+            "confidence": 0.996875
+          },
+          "confirmed": true,
+          "confidence": 0.996875
+        }
+      },
+      {
+        "pattern": "confluence",
+        "rule_id": null,
+        "rule_name": null,
+        "rule_stops_at": null,
+        "rule_changed_at": null,
+        "kind": "signal",
+        "measure": "lift",
+        "veto": null,
+        "wallet_group": "all",
+        "age_band": "all",
+        "mcap_band": "all",
+        "chain": "solana",
+        "horizon": "24h",
+        "entry": "e60",
+        "status": "proven",
+        "trial_id": null,
+        "discovery": {
+          "n": 1359,
+          "p": 8.507393149762163e-25,
+          "q": null,
+          "ci": {
+            "token": {
+              "lower": 0.23542232248302813,
+              "upper": 0.2553628721011901
+            },
+            "method": "bootstrap_cluster",
+            "wallet": {
+              "lower": 0.23857850015764104,
+              "upper": 0.25226527526308457
+            },
+            "confidence": 0.95
+          },
+          "lead": null,
+          "tails": {
+            "x2": 0,
+            "x5": 0,
+            "x20": 0,
+            "settled": 1359
+          },
+          "tested": false,
+          "drawdown": null,
+          "n_tokens": 60,
+          "se_token": 0.005154630140804894,
+          "selected": false,
+          "mean_diff": 0.24565857202856306,
+          "n_wallets": 24,
+          "se_wallet": 0.003583495316651212,
+          "win_share": 1,
+          "beat_share": 0.9080206033848418,
+          "mean_signal": 0.24759381857369647,
+          "mean_baseline": 0.0019352465451333873
+        },
+        "confirmation": {
+          "n": 293,
+          "p": 4.052031808594417e-18,
+          "ci": {
+            "token": {
+              "lower": 0.223461537732632,
+              "upper": 0.2635447763518166
+            },
+            "method": "bootstrap_cluster",
+            "wallet": {
+              "lower": 0.22874125924899236,
+              "upper": 0.2580602000651252
+            },
+            "confidence": 0.95
+          },
+          "lead": null,
+          "tails": {
+            "x2": 0,
+            "x5": 0,
+            "x20": 0,
+            "settled": 293
+          },
+          "drawdown": null,
+          "n_tokens": 60,
+          "se_token": 0.010091288731508522,
+          "mean_diff": 0.24307167225552298,
+          "meets_bar": null,
+          "n_wallets": 24,
+          "se_wallet": 0.007623963617166624,
+          "win_share": 1,
+          "beat_share": 0.9146757679180887,
+          "mean_signal": 0.246518771091012,
+          "mean_baseline": 0.003447098835489042
+        },
+        "previous": {
+          "ci": {
+            "token": {
+              "lower": 0.22953642314989353,
+              "upper": 0.26012738787711476
+            },
+            "method": "bootstrap_cluster",
+            "wallet": {
+              "lower": 0.234899178264166,
+              "upper": 0.2555388263020836
+            },
+            "confidence": 0.996875
+          },
+          "confirmed": true,
+          "confidence": 0.996875
+        }
+      },
+      {
+        "pattern": "confluence",
+        "rule_id": 910,
+        "rule_name": null,
+        "rule_stops_at": null,
+        "rule_changed_at": null,
+        "kind": "signal",
+        "measure": "lift",
+        "veto": null,
+        "wallet_group": "all",
+        "age_band": "all",
+        "mcap_band": "all",
+        "chain": "solana",
+        "horizon": "1h",
+        "entry": "e60",
+        "status": "candidate",
+        "trial_id": "cube:e5:r2972:confluence:rule910|all|all|all|solana|1h|e60",
+        "discovery": {
+          "n": 328,
+          "p": 1.038062257869556e-16,
+          "q": 3.892733467010835e-16,
+          "ci": {
+            "token": {
+              "lower": 0.21815151448051134,
+              "upper": 0.2621766562318012
+            },
+            "method": "bootstrap_cluster",
+            "wallet": {
+              "lower": 0.22660317431603158,
+              "upper": 0.254432989169181
+            },
+            "confidence": 0.95
+          },
+          "lead": null,
+          "tails": {
+            "x2": 0,
+            "x5": 0,
+            "x20": 0,
+            "settled": 328
+          },
+          "tested": true,
+          "drawdown": null,
+          "n_tokens": 60,
+          "se_token": 0.01156634731536665,
+          "selected": true,
+          "mean_diff": 0.2404573168548778,
+          "n_wallets": 24,
+          "se_wallet": 0.007428248845744559,
+          "win_share": 1,
+          "beat_share": 0.9054878048780488,
+          "mean_signal": 0.24097560942400156,
+          "mean_baseline": 0.0005182925691237537
+        },
+        "confirmation": {
+          "n": 71,
+          "p": 2.381650820633173e-11,
+          "ci": {
+            "token": {
+              "lower": 0.1682857154735497,
+              "upper": 0.2901470605010057
+            },
+            "method": "bootstrap_cluster",
+            "wallet": {
+              "lower": 0.16446154232208546,
+              "upper": 0.2855128208652903
+            },
+            "confidence": 0.9989583333333333
+          },
+          "lead": null,
+          "tails": {
+            "x2": 0,
+            "x5": 0,
+            "x20": 0,
+            "settled": 71
+          },
+          "drawdown": null,
+          "n_tokens": 55,
+          "se_token": 0.019971259516809222,
+          "mean_diff": 0.23056338208032326,
+          "meets_bar": false,
+          "n_wallets": 24,
+          "se_wallet": 0.018677610408121492,
+          "win_share": 1,
+          "beat_share": 0.8873239436619719,
+          "mean_signal": 0.24295774784306406,
+          "mean_baseline": 0.012394365762740793
+        },
+        "previous": null
+      },
+      {
+        "pattern": "confluence",
+        "rule_id": 910,
+        "rule_name": null,
+        "rule_stops_at": null,
+        "rule_changed_at": null,
+        "kind": "signal",
+        "measure": "lift",
+        "veto": null,
+        "wallet_group": "all",
+        "age_band": "all",
+        "mcap_band": "all",
+        "chain": "solana",
+        "horizon": "24h",
+        "entry": "e60",
+        "status": "candidate",
+        "trial_id": "cube:e5:r2972:confluence:rule910|all|all|all|solana|24h|e60",
+        "discovery": {
+          "n": 328,
+          "p": 1.038062257869556e-16,
+          "q": 3.892733467010835e-16,
+          "ci": {
+            "token": {
+              "lower": 0.21842900339480253,
+              "upper": 0.26288753754167754
+            },
+            "method": "bootstrap_cluster",
+            "wallet": {
+              "lower": 0.22631123948101523,
+              "upper": 0.2549668870101504
+            },
+            "confidence": 0.95
+          },
+          "lead": null,
+          "tails": {
+            "x2": 0,
+            "x5": 0,
+            "x20": 0,
+            "settled": 328
+          },
+          "tested": true,
+          "drawdown": null,
+          "n_tokens": 60,
+          "se_token": 0.01156634731536665,
+          "selected": true,
+          "mean_diff": 0.2404573168548778,
+          "n_wallets": 24,
+          "se_wallet": 0.007428248845744559,
+          "win_share": 1,
+          "beat_share": 0.9054878048780488,
+          "mean_signal": 0.24097560942400156,
+          "mean_baseline": 0.0005182925691237537
+        },
+        "confirmation": {
+          "n": 71,
+          "p": 2.381650820633173e-11,
+          "ci": {
+            "token": {
+              "lower": 0.1695454544528867,
+              "upper": 0.29907692493154453
+            },
+            "method": "bootstrap_cluster",
+            "wallet": {
+              "lower": 0.16208333697997862,
+              "upper": 0.29045454567919177
+            },
+            "confidence": 0.9989583333333333
+          },
+          "lead": null,
+          "tails": {
+            "x2": 0,
+            "x5": 0,
+            "x20": 0,
+            "settled": 71
+          },
+          "drawdown": null,
+          "n_tokens": 55,
+          "se_token": 0.019971259516809222,
+          "mean_diff": 0.23056338208032326,
+          "meets_bar": false,
+          "n_wallets": 24,
+          "se_wallet": 0.018677610408121492,
+          "win_share": 1,
+          "beat_share": 0.8873239436619719,
+          "mean_signal": 0.24295774784306406,
+          "mean_baseline": 0.012394365762740793
+        },
+        "previous": null
+      },
+      {
+        "pattern": "confluence",
+        "rule_id": 916,
+        "rule_name": "two fast buyers",
+        "rule_stops_at": null,
+        "rule_changed_at": null,
+        "kind": "signal",
+        "measure": "lift",
+        "veto": null,
+        "wallet_group": "all",
+        "age_band": "all",
+        "mcap_band": "all",
+        "chain": "solana",
+        "horizon": "1h",
+        "entry": "e60",
+        "status": "candidate",
+        "trial_id": "cube:e5:r2972:confluence:rule916|all|all|all|solana|1h|e60",
+        "discovery": {
+          "n": 281,
+          "p": 2.0642410757972855e-15,
+          "q": 5.160602689493214e-15,
+          "ci": {
+            "token": {
+              "lower": 0.21770909026265145,
+              "upper": 0.2562765942371272
+            },
+            "method": "bootstrap_cluster",
+            "wallet": {
+              "lower": 0.22323129149343895,
+              "upper": 0.2508614221971468
+            },
+            "confidence": 0.95
+          },
+          "lead": null,
+          "tails": {
+            "x2": 0,
+            "x5": 0,
+            "x20": 0,
+            "settled": 281
+          },
+          "tested": true,
+          "drawdown": null,
+          "n_tokens": 45,
+          "se_token": 0.009890485538237195,
+          "selected": true,
+          "mean_diff": 0.23711743677081373,
+          "n_wallets": 19,
+          "se_wallet": 0.007506841809406131,
+          "win_share": 1,
+          "beat_share": 0.8825622775800712,
+          "mean_signal": 0.24733096029728757,
+          "mean_baseline": 0.010213523526473827
+        },
+        "confirmation": {
+          "n": 61,
+          "p": 2.2865216354851843e-10,
+          "ci": {
+            "token": {
+              "lower": 0.21258064554703812,
+              "upper": 0.32725806293949006
+            },
+            "method": "bootstrap_cluster",
+            "wallet": {
+              "lower": 0.19672727009112184,
+              "upper": 0.3258928547812892
+            },
+            "confidence": 0.9989583333333333
+          },
+          "lead": null,
+          "tails": {
+            "x2": 0,
+            "x5": 0,
+            "x20": 0,
+            "settled": 61
+          },
+          "drawdown": null,
+          "n_tokens": 45,
+          "se_token": 0.018818709348030788,
+          "mean_diff": 0.27032786787899793,
+          "meets_bar": false,
+          "n_wallets": 19,
+          "se_wallet": 0.022389973986478767,
+          "win_share": 1,
+          "beat_share": 0.9672131147540983,
+          "mean_signal": 0.2539344257751449,
+          "mean_baseline": -0.01639344210385299
+        },
+        "previous": null
+      },
+      {
+        "pattern": "confluence",
+        "rule_id": 916,
+        "rule_name": "two fast buyers",
+        "rule_stops_at": null,
+        "rule_changed_at": null,
+        "kind": "signal",
+        "measure": "lift",
+        "veto": null,
+        "wallet_group": "all",
+        "age_band": "all",
+        "mcap_band": "all",
+        "chain": "solana",
+        "horizon": "24h",
+        "entry": "e60",
+        "status": "candidate",
+        "trial_id": "cube:e5:r2972:confluence:rule916|all|all|all|solana|24h|e60",
+        "discovery": {
+          "n": 281,
+          "p": 2.0642410757972855e-15,
+          "q": 5.160602689493214e-15,
+          "ci": {
+            "token": {
+              "lower": 0.21840579612045616,
+              "upper": 0.2564056927861904
+            },
+            "method": "bootstrap_cluster",
+            "wallet": {
+              "lower": 0.22257627009461492,
+              "upper": 0.25171003609092485
+            },
+            "confidence": 0.95
+          },
+          "lead": null,
+          "tails": {
+            "x2": 0,
+            "x5": 0,
+            "x20": 0,
+            "settled": 281
+          },
+          "tested": true,
+          "drawdown": null,
+          "n_tokens": 45,
+          "se_token": 0.009890485538237195,
+          "selected": true,
+          "mean_diff": 0.23711743677081373,
+          "n_wallets": 19,
+          "se_wallet": 0.007506841809406131,
+          "win_share": 1,
+          "beat_share": 0.8825622775800712,
+          "mean_signal": 0.24733096029728757,
+          "mean_baseline": 0.010213523526473827
+        },
+        "confirmation": {
+          "n": 61,
+          "p": 2.2865216354851843e-10,
+          "ci": {
+            "token": {
+              "lower": 0.18981481277970252,
+              "upper": 0.33181818083605985
+            },
+            "method": "bootstrap_cluster",
+            "wallet": {
+              "lower": 0.18087719080218098,
+              "upper": 0.3245901629389798
+            },
+            "confidence": 0.9989583333333333
+          },
+          "lead": null,
+          "tails": {
+            "x2": 0,
+            "x5": 0,
+            "x20": 0,
+            "settled": 61
+          },
+          "drawdown": null,
+          "n_tokens": 45,
+          "se_token": 0.018818709348030788,
+          "mean_diff": 0.27032786787899793,
+          "meets_bar": false,
+          "n_wallets": 19,
+          "se_wallet": 0.022389973986478767,
+          "win_share": 1,
+          "beat_share": 0.9672131147540983,
+          "mean_signal": 0.2539344257751449,
+          "mean_baseline": -0.01639344210385299
+        },
+        "previous": null
+      },
+      {
+        "pattern": "confluence",
+        "rule_id": 901,
+        "rule_name": "old confluence",
+        "rule_stops_at": "2026-12-17T00:00:00.000Z",
+        "rule_changed_at": null,
+        "kind": "signal",
+        "measure": "lift",
+        "veto": null,
+        "wallet_group": "all",
+        "age_band": "all",
+        "mcap_band": "all",
+        "chain": "solana",
+        "horizon": "1h",
+        "entry": "e60",
+        "status": "retired",
+        "trial_id": null,
+        "discovery": {
+          "n": 375,
+          "p": 3.174182463996153e-19,
+          "q": null,
+          "ci": {
+            "token": {
+              "lower": 0.23031830137462136,
+              "upper": 0.2656064683275242
+            },
+            "method": "bootstrap_cluster",
+            "wallet": {
+              "lower": 0.23164588535329944,
+              "upper": 0.2666282420145933
+            },
+            "confidence": 0.95
+          },
+          "lead": null,
+          "tails": {
+            "x2": 0,
+            "x5": 0,
+            "x20": 0,
+            "settled": 375
+          },
+          "tested": false,
+          "drawdown": null,
+          "n_tokens": 60,
+          "se_token": 0.008752490808728806,
+          "selected": false,
+          "mean_diff": 0.2485066660195589,
+          "n_wallets": 24,
+          "se_wallet": 0.009200857602918753,
+          "win_share": 1,
+          "beat_share": 0.9093333333333333,
+          "mean_signal": 0.24698666618267695,
+          "mean_baseline": -0.0015199998368819554
+        },
+        "confirmation": {
+          "n": 0,
+          "p": null,
+          "ci": null,
+          "lead": null,
+          "tails": {
+            "x2": 0,
+            "x5": 0,
+            "x20": 0,
+            "settled": 0
+          },
+          "drawdown": null,
+          "n_tokens": 0,
+          "se_token": null,
+          "mean_diff": null,
+          "meets_bar": null,
+          "n_wallets": 0,
+          "se_wallet": null,
+          "win_share": null,
+          "beat_share": null,
+          "mean_signal": null,
+          "mean_baseline": null
+        },
+        "previous": null
+      },
+      {
+        "pattern": "confluence",
+        "rule_id": 901,
+        "rule_name": "old confluence",
+        "rule_stops_at": "2026-12-17T00:00:00.000Z",
+        "rule_changed_at": null,
+        "kind": "signal",
+        "measure": "lift",
+        "veto": null,
+        "wallet_group": "all",
+        "age_band": "all",
+        "mcap_band": "all",
+        "chain": "solana",
+        "horizon": "24h",
+        "entry": "e60",
+        "status": "retired",
+        "trial_id": null,
+        "discovery": {
+          "n": 375,
+          "p": 3.174182463996153e-19,
+          "q": null,
+          "ci": {
+            "token": {
+              "lower": 0.23186991811000557,
+              "upper": 0.26520215570324196
+            },
+            "method": "bootstrap_cluster",
+            "wallet": {
+              "lower": 0.23061111118747957,
+              "upper": 0.26528822037305
+            },
+            "confidence": 0.95
+          },
+          "lead": null,
+          "tails": {
+            "x2": 0,
+            "x5": 0,
+            "x20": 0,
+            "settled": 375
+          },
+          "tested": false,
+          "drawdown": null,
+          "n_tokens": 60,
+          "se_token": 0.008752490808728806,
+          "selected": false,
+          "mean_diff": 0.2485066660195589,
+          "n_wallets": 24,
+          "se_wallet": 0.009200857602918753,
+          "win_share": 1,
+          "beat_share": 0.9093333333333333,
+          "mean_signal": 0.24698666618267695,
+          "mean_baseline": -0.0015199998368819554
+        },
+        "confirmation": {
+          "n": 0,
+          "p": null,
+          "ci": null,
+          "lead": null,
+          "tails": {
+            "x2": 0,
+            "x5": 0,
+            "x20": 0,
+            "settled": 0
+          },
+          "drawdown": null,
+          "n_tokens": 0,
+          "se_token": null,
+          "mean_diff": null,
+          "meets_bar": null,
+          "n_wallets": 0,
+          "se_wallet": null,
+          "win_share": null,
+          "beat_share": null,
+          "mean_signal": null,
+          "mean_baseline": null
+        },
+        "previous": null
+      },
+      {
+        "pattern": "confluence",
+        "rule_id": 901,
+        "rule_name": "old confluence",
+        "rule_stops_at": "2026-12-17T00:00:00.000Z",
+        "rule_changed_at": null,
+        "kind": "signal",
+        "measure": "hit_5x",
+        "veto": null,
+        "wallet_group": "all",
+        "age_band": "all",
+        "mcap_band": "all",
+        "chain": "solana",
+        "horizon": "24h",
+        "entry": "e60",
+        "status": "retired",
+        "trial_id": null,
+        "discovery": {
+          "n": 375,
+          "p": 1,
+          "q": null,
+          "ci": {
+            "token": {
+              "lower": 0,
+              "upper": 0
+            },
+            "method": "bootstrap_cluster",
+            "wallet": {
+              "lower": 0,
+              "upper": 0
+            },
+            "confidence": 0.95
+          },
+          "lead": null,
+          "tails": {
+            "x2": 0,
+            "x5": 0,
+            "x20": 0,
+            "settled": 375
+          },
+          "tested": false,
+          "runners": {
+            "pairs": 375,
+            "signal": {
+              "x2": 0,
+              "x5": 0,
+              "x10": 0,
+              "x20": 0,
+              "x50": 0,
+              "x100": 0
+            },
+            "baseline": {
+              "x2": 0,
+              "x5": 0,
+              "x10": 0,
+              "x20": 0,
+              "x50": 0,
+              "x100": 0
+            },
+            "after_2x_72h": {
+              "signal": {
+                "x2": 0,
+                "x5": 0,
+                "x10": 0,
+                "x20": 0,
+                "x50": 0,
+                "x100": 0,
+                "measured": 0,
+                "reached_2x": 0
+              },
+              "baseline": {
+                "x2": 0,
+                "x5": 0,
+                "x10": 0,
+                "x20": 0,
+                "x50": 0,
+                "x100": 0,
+                "measured": 0,
+                "reached_2x": 0
+              }
+            },
+            "time_to_peak_s": {
+              "signal_median": null,
+              "baseline_median": null,
+              "signal_x5_median": null,
+              "baseline_x5_median": null
+            }
+          },
+          "drawdown": null,
+          "n_tokens": 60,
+          "se_token": 0,
+          "selected": false,
+          "mean_diff": 0,
+          "n_wallets": 24,
+          "se_wallet": 0,
+          "win_share": 0,
+          "beat_share": 0,
+          "mean_signal": 0,
+          "mean_baseline": 0
+        },
+        "confirmation": {
+          "n": 0,
+          "p": null,
+          "ci": null,
+          "lead": null,
+          "tails": {
+            "x2": 0,
+            "x5": 0,
+            "x20": 0,
+            "settled": 0
+          },
+          "runners": {
+            "pairs": 0,
+            "signal": {
+              "x2": 0,
+              "x5": 0,
+              "x10": 0,
+              "x20": 0,
+              "x50": 0,
+              "x100": 0
+            },
+            "baseline": {
+              "x2": 0,
+              "x5": 0,
+              "x10": 0,
+              "x20": 0,
+              "x50": 0,
+              "x100": 0
+            },
+            "after_2x_72h": {
+              "signal": {
+                "x2": 0,
+                "x5": 0,
+                "x10": 0,
+                "x20": 0,
+                "x50": 0,
+                "x100": 0,
+                "measured": 0,
+                "reached_2x": 0
+              },
+              "baseline": {
+                "x2": 0,
+                "x5": 0,
+                "x10": 0,
+                "x20": 0,
+                "x50": 0,
+                "x100": 0,
+                "measured": 0,
+                "reached_2x": 0
+              }
+            },
+            "time_to_peak_s": {
+              "signal_median": null,
+              "baseline_median": null,
+              "signal_x5_median": null,
+              "baseline_x5_median": null
+            }
+          },
+          "drawdown": null,
+          "n_tokens": 0,
+          "se_token": null,
+          "mean_diff": null,
+          "meets_bar": null,
+          "n_wallets": 0,
+          "se_wallet": null,
+          "win_share": null,
+          "beat_share": null,
+          "mean_signal": null,
+          "mean_baseline": null
+        },
+        "previous": null
+      },
+      {
+        "pattern": "confluence",
+        "rule_id": 910,
+        "rule_name": null,
+        "rule_stops_at": null,
+        "rule_changed_at": null,
+        "kind": "signal",
+        "measure": "hit_5x",
+        "veto": null,
+        "wallet_group": "all",
+        "age_band": "all",
+        "mcap_band": "all",
+        "chain": "solana",
+        "horizon": "24h",
+        "entry": "e60",
+        "status": "unproven",
+        "trial_id": "cube:e5:r2972:confluence:rule910|all|all|all|solana|24h|e60|hit_5x",
+        "discovery": {
+          "n": 328,
+          "p": 1,
+          "q": 1,
+          "ci": {
+            "token": {
+              "lower": 0,
+              "upper": 0
+            },
+            "method": "bootstrap_cluster",
+            "wallet": {
+              "lower": 0,
+              "upper": 0
+            },
+            "confidence": 0.95
+          },
+          "lead": null,
+          "tails": {
+            "x2": 0,
+            "x5": 0,
+            "x20": 0,
+            "settled": 328
+          },
+          "tested": true,
+          "runners": {
+            "pairs": 328,
+            "signal": {
+              "x2": 0,
+              "x5": 0,
+              "x10": 0,
+              "x20": 0,
+              "x50": 0,
+              "x100": 0
+            },
+            "baseline": {
+              "x2": 0,
+              "x5": 0,
+              "x10": 0,
+              "x20": 0,
+              "x50": 0,
+              "x100": 0
+            },
+            "after_2x_72h": {
+              "signal": {
+                "x2": 0,
+                "x5": 0,
+                "x10": 0,
+                "x20": 0,
+                "x50": 0,
+                "x100": 0,
+                "measured": 0,
+                "reached_2x": 0
+              },
+              "baseline": {
+                "x2": 0,
+                "x5": 0,
+                "x10": 0,
+                "x20": 0,
+                "x50": 0,
+                "x100": 0,
+                "measured": 0,
+                "reached_2x": 0
+              }
+            },
+            "time_to_peak_s": {
+              "signal_median": null,
+              "baseline_median": null,
+              "signal_x5_median": null,
+              "baseline_x5_median": null
+            }
+          },
+          "drawdown": null,
+          "n_tokens": 60,
+          "se_token": 0,
+          "selected": false,
+          "mean_diff": 0,
+          "n_wallets": 24,
+          "se_wallet": 0,
+          "win_share": 0,
+          "beat_share": 0,
+          "mean_signal": 0,
+          "mean_baseline": 0
+        },
+        "confirmation": {
+          "n": 71,
+          "p": 1,
+          "ci": {
+            "token": {
+              "lower": 0,
+              "upper": 0
+            },
+            "method": "bootstrap_cluster",
+            "wallet": {
+              "lower": 0,
+              "upper": 0
+            },
+            "confidence": 0.95
+          },
+          "lead": null,
+          "tails": {
+            "x2": 0,
+            "x5": 0,
+            "x20": 0,
+            "settled": 71
+          },
+          "runners": {
+            "pairs": 71,
+            "signal": {
+              "x2": 0,
+              "x5": 0,
+              "x10": 0,
+              "x20": 0,
+              "x50": 0,
+              "x100": 0
+            },
+            "baseline": {
+              "x2": 0,
+              "x5": 0,
+              "x10": 0,
+              "x20": 0,
+              "x50": 0,
+              "x100": 0
+            },
+            "after_2x_72h": {
+              "signal": {
+                "x2": 0,
+                "x5": 0,
+                "x10": 0,
+                "x20": 0,
+                "x50": 0,
+                "x100": 0,
+                "measured": 0,
+                "reached_2x": 0
+              },
+              "baseline": {
+                "x2": 0,
+                "x5": 0,
+                "x10": 0,
+                "x20": 0,
+                "x50": 0,
+                "x100": 0,
+                "measured": 0,
+                "reached_2x": 0
+              }
+            },
+            "time_to_peak_s": {
+              "signal_median": null,
+              "baseline_median": null,
+              "signal_x5_median": null,
+              "baseline_x5_median": null
+            }
+          },
+          "drawdown": null,
+          "n_tokens": 55,
+          "se_token": 0,
+          "mean_diff": 0,
+          "meets_bar": null,
+          "n_wallets": 24,
+          "se_wallet": 0,
+          "win_share": 0,
+          "beat_share": 0,
+          "mean_signal": 0,
+          "mean_baseline": 0
+        },
+        "previous": null
+      },
+      {
+        "pattern": "confluence",
+        "rule_id": 916,
+        "rule_name": "two fast buyers",
+        "rule_stops_at": null,
+        "rule_changed_at": null,
+        "kind": "signal",
+        "measure": "hit_5x",
+        "veto": null,
+        "wallet_group": "all",
+        "age_band": "all",
+        "mcap_band": "all",
+        "chain": "solana",
+        "horizon": "24h",
+        "entry": "e60",
+        "status": "unproven",
+        "trial_id": "cube:e5:r2972:confluence:rule916|all|all|all|solana|24h|e60|hit_5x",
+        "discovery": {
+          "n": 281,
+          "p": 1,
+          "q": 1,
+          "ci": {
+            "token": {
+              "lower": 0,
+              "upper": 0
+            },
+            "method": "bootstrap_cluster",
+            "wallet": {
+              "lower": 0,
+              "upper": 0
+            },
+            "confidence": 0.95
+          },
+          "lead": null,
+          "tails": {
+            "x2": 0,
+            "x5": 0,
+            "x20": 0,
+            "settled": 281
+          },
+          "tested": true,
+          "runners": {
+            "pairs": 281,
+            "signal": {
+              "x2": 0,
+              "x5": 0,
+              "x10": 0,
+              "x20": 0,
+              "x50": 0,
+              "x100": 0
+            },
+            "baseline": {
+              "x2": 0,
+              "x5": 0,
+              "x10": 0,
+              "x20": 0,
+              "x50": 0,
+              "x100": 0
+            },
+            "after_2x_72h": {
+              "signal": {
+                "x2": 0,
+                "x5": 0,
+                "x10": 0,
+                "x20": 0,
+                "x50": 0,
+                "x100": 0,
+                "measured": 0,
+                "reached_2x": 0
+              },
+              "baseline": {
+                "x2": 0,
+                "x5": 0,
+                "x10": 0,
+                "x20": 0,
+                "x50": 0,
+                "x100": 0,
+                "measured": 0,
+                "reached_2x": 0
+              }
+            },
+            "time_to_peak_s": {
+              "signal_median": null,
+              "baseline_median": null,
+              "signal_x5_median": null,
+              "baseline_x5_median": null
+            }
+          },
+          "drawdown": null,
+          "n_tokens": 45,
+          "se_token": 0,
+          "selected": false,
+          "mean_diff": 0,
+          "n_wallets": 19,
+          "se_wallet": 0,
+          "win_share": 0,
+          "beat_share": 0,
+          "mean_signal": 0,
+          "mean_baseline": 0
+        },
+        "confirmation": {
+          "n": 61,
+          "p": 1,
+          "ci": {
+            "token": {
+              "lower": 0,
+              "upper": 0
+            },
+            "method": "bootstrap_cluster",
+            "wallet": {
+              "lower": 0,
+              "upper": 0
+            },
+            "confidence": 0.95
+          },
+          "lead": null,
+          "tails": {
+            "x2": 0,
+            "x5": 0,
+            "x20": 0,
+            "settled": 61
+          },
+          "runners": {
+            "pairs": 61,
+            "signal": {
+              "x2": 0,
+              "x5": 0,
+              "x10": 0,
+              "x20": 0,
+              "x50": 0,
+              "x100": 0
+            },
+            "baseline": {
+              "x2": 0,
+              "x5": 0,
+              "x10": 0,
+              "x20": 0,
+              "x50": 0,
+              "x100": 0
+            },
+            "after_2x_72h": {
+              "signal": {
+                "x2": 0,
+                "x5": 0,
+                "x10": 0,
+                "x20": 0,
+                "x50": 0,
+                "x100": 0,
+                "measured": 0,
+                "reached_2x": 0
+              },
+              "baseline": {
+                "x2": 0,
+                "x5": 0,
+                "x10": 0,
+                "x20": 0,
+                "x50": 0,
+                "x100": 0,
+                "measured": 0,
+                "reached_2x": 0
+              }
+            },
+            "time_to_peak_s": {
+              "signal_median": null,
+              "baseline_median": null,
+              "signal_x5_median": null,
+              "baseline_x5_median": null
+            }
+          },
+          "drawdown": null,
+          "n_tokens": 45,
+          "se_token": 0,
+          "mean_diff": 0,
+          "meets_bar": null,
+          "n_wallets": 19,
+          "se_wallet": 0,
+          "win_share": 0,
+          "beat_share": 0,
+          "mean_signal": 0,
+          "mean_baseline": 0
+        },
+        "previous": null
+      }
+    ],
+    "count": 112,
+    "suppressed": [
+      {
+        "pattern": "confluence",
+        "rule_id": 902,
+        "rule_name": "old confluence (clusters)",
+        "kind": "signal",
+        "measure": "lift",
+        "wallet_group": "all",
+        "age_band": "all",
+        "mcap_band": "all",
+        "chain": "solana",
+        "horizon": null,
+        "entry": "e60",
+        "reason": "rows_under_floor",
+        "discovery_n": 0,
+        "confirmation_n": 81
+      }
+    ],
+    "suppressed_count": 1
+  },
+  "retired": {
+    "run": {
+      "id": 5,
+      "engine": 5,
+      "computed_at": "2026-12-25T12:00:00.000Z",
+      "round": 2973,
+      "discovery": {
+        "from": "2026-12-17T00:00:00.000Z",
+        "to": "2026-12-24T00:00:00.000Z"
+      },
+      "confirmation": {
+        "from": "2026-12-24T00:00:00.000Z",
+        "to": "2026-12-25T12:00:00.000Z"
+      },
+      "rows_read": 2084,
+      "cells": 144,
+      "trials": 96,
+      "slice_trials": 0,
+      "raw_significant": 32,
+      "expected_false_positives": 4.800000000000001,
+      "selected": 32,
+      "previous_round_selected": 48,
+      "confirmed": 16,
+      "measures_tested": true,
+      "tested_by_measure": {
+        "lift": true,
+        "veto": true,
+        "trail": true,
+        "hit_5x": true,
+        "hit_20x": true,
+        "avoided_loss": true
+      },
+      "by_measure": {
+        "lift": {
+          "trials": 64,
+          "selected": 32
+        },
+        "veto": {
+          "trials": 0,
+          "selected": 0
+        },
+        "trail": {
+          "trials": 0,
+          "selected": 0
+        },
+        "hit_5x": {
+          "trials": 16,
+          "selected": 0
+        },
+        "hit_20x": {
+          "trials": 16,
+          "selected": 0
+        },
+        "avoided_loss": {
+          "trials": 0,
+          "selected": 0
+        }
+      },
+      "rule_axis": {
+        "active": true,
+        "off_axis": [
+          {
+            "pattern": "large_move",
+            "rule_ids": [903, 904]
+          }
+        ],
+        "patterns": ["confluence", "exit_confluence", "distribution"],
+        "from_round": 2972
+      },
+      "families": [
+        {
+          "id": "cube:e5:r2973",
+          "trials": 96,
+          "measures": ["lift", "avoided_loss", "hit_5x", "hit_20x", "trail", "veto"],
+          "selected": 32,
+          "raw_significant": 32,
+          "expected_false_positives": 4.800000000000001
+        }
+      ],
+      "previous_families": [
+        {
+          "id": "cube:e5:r2972",
+          "retired": 32,
+          "selected": 48,
+          "confirmed": 16
+        }
+      ]
+    },
+    "method": {
+      "record": "Measured record, not a forecast.",
+      "engine": 5,
+      "rules": "Several rules may emit confluence, exit_confluence, distribution. From round 2972 (run.rule_axis.active) each of their cells is one rule's, named in rule_id and rule_name, and replaces the pooled cell: its own trial, its key naming the rule (confluence:rule10|all|...). rule_id filters to one rule. rule_name is null where the rule is scoped to a wallet group the caller's tier cannot see. A cell of these patterns with no rule_id is the pooled cell round 2971 selected, shown in round 2972 for its confirmation and not a trial there. A changed rule ships under a new id, which starts with no history: its cells are untested until a discovery week holds enough of its rows. A cell reads retired, with whatever rows it has still shown, when its rule stopped firing (rule_stops_at) or was redefined (rule_changed_at) before a confirmation week could test it: it is no trial where that was known when the round was registered, and a cell selected before it neither confirms nor fails (previous.retired, and retired in run.previous_families). Which cells are trials depends on the discovery week's rows and the rules as registered, never on the confirmation week. run.rule_axis.off_axis names any other pattern that two rules emitted in the round, whose cells still pool them.",
+      "measure": "Conservative net return from the ledger (no print is a total loss) minus its matched baseline; risk and exit patterns as avoided loss (baseline minus signal), each token counted once per pattern, chain and window, at its first row.",
+      "exitable": "Risk and exit cells score a token only where a holder could have avoided the loss: it was priced when the signal fired (a print in the 5 minutes up to it, or its own priced sell probe in the 24 hours up to it), and it and its matched baseline have a price at the entry mark, the moment a holder sells. Every other settled, paired row is counted in its window's excluded block by reason (unpriced_at_emission, unexitable, baseline_unexitable), never scored, so n plus excluded is what engine 2 scored. Their tails, drawdown and lead read the rows scored at e60. The unknown market-cap band is a cell of its own; the headline and the pattern status read the all band.",
+      "floors": {
+        "cell_rows": 100,
+        "settled_rows": 100,
+        "test_rows": 100,
+        "test_tokens": 10,
+        "test_wallets": 2,
+        "proven_firings": 100,
+        "proven_days": 7,
+        "text": "A cell needs 100 rows over both weeks (rows_under_floor), and each of its horizons and entries 100 settled, paired rows, counting risk and exit tokens with their excluded ones (settled_under_floor). Below either it is not scored: a read lists it in suppressed with discovery_n and confirmation_n, and suppressed_count gives the total the filter matched. A cell is tested with 100 scored discovery rows on 10 tokens and 2 wallet clusters, else untested."
+      },
+      "rounds": "Each round selects on its discovery week and is confirmed on the following week; only a confirmed test report makes a cell proven. A round is registered once per engine (cube:e5:r<round> for this one, from round 2972; this engine scores earlier rounds as engine 4 did and keeps them under engine 4's ids), and a round confirms the selection registered for the round before, at that family's own k. Round 2971 has a second, supplementary family, cube:e4m:r2971: its hit_5x, hit_20x, veto cells, registered after cube:e4:r2971 and after its confirmation week began, from the discovery week's rows alone, and confirmed by round 2972 at its own k. run's trials, selected, confirmed and expected_false_positives are the round's, summed over families; run.families and run.previous_families have each one's own, and run.tested_by_measure says which measures are counted trials this round.",
+      "selection": "Benjamini-Hochberg at q=0.05 over every tested cell of a family (each a counted trial in research_experiments), one family never correcting another; one-sided tests on cluster-robust errors by token and by wallet, the larger one, Student t on clusters minus one.",
+      "confirmation": "Cluster bootstrap by token and by wallet at 1 - 0.05/k (k cells the family selected), lower bound above zero on both, at least 100 firings over 7 days.",
+      "entries": "e60 is the attainable price 60 s after the signal; e30 and e120 are copy-delay variants on wallet group cells.",
+      "measures": "lift and avoided_loss as above. From engine 4, on buy patterns at e60 (veto cells name their risk pattern in veto), each a counted trial from round 2972 and shown untested before it (save round 2971's hit_5x, hit_20x, veto, counted in cube:e4m:r2971): hit_5x and hit_20x, the share of settled rows whose 24 h peak reached 5x (20x) the entry minus the share of their matched baselines, horizon 24h, so a pattern whose value is in rare runners can pass with no mean lift; trail, the trailed exit (armed at the first held print at 5x, out at the first held print at or below half the held peak since, else the 24 h mark; the ledger's cons_trail, net of cost like every return here) minus its baseline's, horizon 24h; veto, on each pattern's headline at every horizon, its lift on tokens with no row of the risk pattern in the 60 minutes before the signal minus its lift on tokens with one, as round 5's exclude_flags reads a flag (from the ledger's earlier risk rows, never asset_flags). farm_ring_detected has a third arm, farm_ring_detected:older: a ring raised only before the hour, against no ring ever, so the two cells say whether a standing serial_farm flag still costs a buy. A veto cell's arms block has both arms; each needs the test floors.",
+      "runners": "hit_5x and hit_20x cells carry runners, shown and never tested: settled pairs, how many rows and how many of their matched baselines reached 2, 5, 10, 20, 50, 100x the entry within 24 h, and the median seconds from emission to the peak over every pair and over those that reached 5x; after_2x_72h, per side, of the rows at 2x by 24 h (reached_2x), how many the ledger carried to 72 h (measured: their path after 24 h read a day at a time while its ticks were at full resolution) and how many of those reached each multiple by 72 h.",
+      "proven": "A pattern is proven by a confirmed headline cell of lift, avoided_loss, hit_5x, hit_20x or trail; the catalog names the measure in proven_by, and the rule where the cell belongs to one (a rule that has since stopped or been redefined does not count). A confirmed veto cell earns its risk pattern the veto role, an avoided_loss cell the exit role, only where catalog.yaml cites it; every other risk pattern is context and still fires.",
+      "lead_time": "Risk and exit cells, every horizon: seconds from emission to the worst print after it and to the first print at or below half the emission price, each print confirmed by the next. Median and p25 over measured rows; at_or_before_emission_share is the share where nothing after emission traded below the emission price, so the drop, if any, came first and earns no lead."
+    },
+    "cells": [
+      {
+        "pattern": "confluence",
+        "rule_id": 910,
+        "rule_name": null,
+        "rule_stops_at": null,
+        "rule_changed_at": null,
+        "kind": "signal",
+        "measure": "lift",
+        "veto": null,
+        "wallet_group": "all",
+        "age_band": "all",
+        "mcap_band": "all",
+        "chain": "solana",
+        "horizon": "1h",
+        "entry": "e60",
+        "status": "proven",
+        "trial_id": "cube:e5:r2973:confluence:rule910|all|all|all|solana|1h|e60",
+        "discovery": {
+          "n": 328,
+          "p": 6.344947558746977e-19,
+          "q": 2.5347335814421673e-18,
+          "ci": {
+            "token": {
+              "lower": 0.23231746119757493,
+              "upper": 0.26719626264989005
+            },
+            "method": "bootstrap_cluster",
+            "wallet": {
+              "lower": 0.23127795676715648,
+              "upper": 0.2671341467421593
+            },
+            "confidence": 0.95
+          },
+          "lead": null,
+          "tails": {
+            "x2": 0,
+            "x5": 0,
+            "x20": 0,
+            "settled": 328
+          },
+          "tested": true,
+          "drawdown": null,
+          "n_tokens": 60,
+          "se_token": 0.009012896606586628,
+          "selected": true,
+          "mean_diff": 0.24929878113950352,
+          "n_wallets": 24,
+          "se_wallet": 0.0095213036357251,
+          "win_share": 1,
+          "beat_share": 0.9115853658536586,
+          "mean_signal": 0.25564024410006114,
+          "mean_baseline": 0.006341462960557603
+        },
+        "confirmation": {
+          "n": 71,
+          "p": 1.7553777083499987e-12,
+          "ci": {
+            "token": {
+              "lower": 0.1919444451212055,
+              "upper": 0.30957142718668496
+            },
+            "method": "bootstrap_cluster",
+            "wallet": {
+              "lower": 0.20486111061957976,
+              "upper": 0.32720588172292886
+            },
+            "confidence": 0.9984375
+          },
+          "lead": null,
+          "tails": {
+            "x2": 0,
+            "x5": 0,
+            "x20": 0,
+            "settled": 71
+          },
+          "drawdown": null,
+          "n_tokens": 55,
+          "se_token": 0.019260248213290247,
+          "mean_diff": 0.256197182855136,
+          "meets_bar": false,
+          "n_wallets": 24,
+          "se_wallet": 0.019489953111673827,
+          "win_share": 1,
+          "beat_share": 0.9295774647887324,
+          "mean_signal": 0.26591549304799295,
+          "mean_baseline": 0.00971831019285699
+        },
+        "previous": {
+          "ci": {
+            "token": {
+              "lower": 0.22008875807603964,
+              "upper": 0.2804430385202735
+            },
+            "method": "bootstrap_cluster",
+            "wallet": {
+              "lower": 0.22099688544149895,
+              "upper": 0.27642659297073646
+            },
+            "confidence": 0.9989583333333333
+          },
+          "confirmed": true,
+          "confidence": 0.9989583333333333
+        }
+      },
+      {
+        "pattern": "confluence",
+        "rule_id": 910,
+        "rule_name": null,
+        "rule_stops_at": null,
+        "rule_changed_at": null,
+        "kind": "signal",
+        "measure": "lift",
+        "veto": null,
+        "wallet_group": "all",
+        "age_band": "all",
+        "mcap_band": "all",
+        "chain": "solana",
+        "horizon": "24h",
+        "entry": "e60",
+        "status": "proven",
+        "trial_id": "cube:e5:r2973:confluence:rule910|all|all|all|solana|24h|e60",
+        "discovery": {
+          "n": 328,
+          "p": 6.344947558746977e-19,
+          "q": 2.5347335814421673e-18,
+          "ci": {
+            "token": {
+              "lower": 0.23211656488546747,
+              "upper": 0.26683890649137343
+            },
+            "method": "bootstrap_cluster",
+            "wallet": {
+              "lower": 0.2312811395000945,
+              "upper": 0.268480243133013
+            },
+            "confidence": 0.95
+          },
+          "lead": null,
+          "tails": {
+            "x2": 0,
+            "x5": 0,
+            "x20": 0,
+            "settled": 328
+          },
+          "tested": true,
+          "drawdown": null,
+          "n_tokens": 60,
+          "se_token": 0.009012896606586628,
+          "selected": true,
+          "mean_diff": 0.24929878113950352,
+          "n_wallets": 24,
+          "se_wallet": 0.0095213036357251,
+          "win_share": 1,
+          "beat_share": 0.9115853658536586,
+          "mean_signal": 0.25564024410006114,
+          "mean_baseline": 0.006341462960557603
+        },
+        "confirmation": {
+          "n": 71,
+          "p": 1.7553777083499987e-12,
+          "ci": {
+            "token": {
+              "lower": 0.18318840515786322,
+              "upper": 0.3138157878757307
+            },
+            "method": "bootstrap_cluster",
+            "wallet": {
+              "lower": 0.20000000114497893,
+              "upper": 0.3136111115519371
+            },
+            "confidence": 0.9984375
+          },
+          "lead": null,
+          "tails": {
+            "x2": 0,
+            "x5": 0,
+            "x20": 0,
+            "settled": 71
+          },
+          "drawdown": null,
+          "n_tokens": 55,
+          "se_token": 0.019260248213290247,
+          "mean_diff": 0.256197182855136,
+          "meets_bar": false,
+          "n_wallets": 24,
+          "se_wallet": 0.019489953111673827,
+          "win_share": 1,
+          "beat_share": 0.9295774647887324,
+          "mean_signal": 0.26591549304799295,
+          "mean_baseline": 0.00971831019285699
+        },
+        "previous": {
+          "ci": {
+            "token": {
+              "lower": 0.21861356994615191,
+              "upper": 0.27616314272033304
+            },
+            "method": "bootstrap_cluster",
+            "wallet": {
+              "lower": 0.2204620472029491,
+              "upper": 0.2762941178810947
+            },
+            "confidence": 0.9989583333333333
+          },
+          "confirmed": true,
+          "confidence": 0.9989583333333333
+        }
+      },
+      {
+        "pattern": "confluence",
+        "rule_id": 902,
+        "rule_name": "old confluence (clusters)",
+        "rule_stops_at": null,
+        "rule_changed_at": null,
+        "kind": "signal",
+        "measure": "lift",
+        "veto": null,
+        "wallet_group": "all",
+        "age_band": "all",
+        "mcap_band": "all",
+        "chain": "solana",
+        "horizon": "1h",
+        "entry": "e60",
+        "status": "candidate",
+        "trial_id": "cube:e5:r2973:confluence:rule902|all|all|all|solana|1h|e60",
+        "discovery": {
+          "n": 375,
+          "p": 8.449111938140557e-19,
+          "q": 2.5347335814421673e-18,
+          "ci": {
+            "token": {
+              "lower": 0.23844327212933028,
+              "upper": 0.27236842092028574
+            },
+            "method": "bootstrap_cluster",
+            "wallet": {
+              "lower": 0.23737160105179445,
+              "upper": 0.27518229067209177
+            },
+            "confidence": 0.95
+          },
+          "lead": null,
+          "tails": {
+            "x2": 0,
+            "x5": 0,
+            "x20": 0,
+            "settled": 375
+          },
+          "tested": true,
+          "drawdown": null,
+          "n_tokens": 60,
+          "se_token": 0.008648329571836927,
+          "selected": true,
+          "mean_diff": 0.25629333341121674,
+          "n_wallets": 24,
+          "se_wallet": 0.009915114621432724,
+          "win_share": 1,
+          "beat_share": 0.92,
+          "mean_signal": 0.2542133332292239,
+          "mean_baseline": -0.0020800001819928486
+        },
+        "confirmation": {
+          "n": 81,
+          "p": 5.2525670366493796e-11,
+          "ci": {
+            "token": {
+              "lower": 0.1621951214832867,
+              "upper": 0.28357142618014697
+            },
+            "method": "bootstrap_cluster",
+            "wallet": {
+              "lower": 0.16728571294141667,
+              "upper": 0.2711111097654075
+            },
+            "confidence": 0.9984375
+          },
+          "lead": null,
+          "tails": {
+            "x2": 0,
+            "x5": 0,
+            "x20": 0,
+            "settled": 81
+          },
+          "drawdown": null,
+          "n_tokens": 60,
+          "se_token": 0.020073346757635627,
+          "mean_diff": 0.2225925913195551,
+          "meets_bar": false,
+          "n_wallets": 24,
+          "se_wallet": 0.016234074651005737,
+          "win_share": 1,
+          "beat_share": 0.9012345679012346,
+          "mean_signal": 0.22938271496950843,
+          "mean_baseline": 0.006790123649953324
+        },
+        "previous": null
+      },
+      {
+        "pattern": "confluence",
+        "rule_id": 902,
+        "rule_name": "old confluence (clusters)",
+        "rule_stops_at": null,
+        "rule_changed_at": null,
+        "kind": "signal",
+        "measure": "lift",
+        "veto": null,
+        "wallet_group": "all",
+        "age_band": "all",
+        "mcap_band": "all",
+        "chain": "solana",
+        "horizon": "24h",
+        "entry": "e60",
+        "status": "candidate",
+        "trial_id": "cube:e5:r2973:confluence:rule902|all|all|all|solana|24h|e60",
+        "discovery": {
+          "n": 375,
+          "p": 8.449111938140557e-19,
+          "q": 2.5347335814421673e-18,
+          "ci": {
+            "token": {
+              "lower": 0.2395238099797141,
+              "upper": 0.2723670212274536
+            },
+            "method": "bootstrap_cluster",
+            "wallet": {
+              "lower": 0.2371118018137557,
+              "upper": 0.2746495321636724
+            },
+            "confidence": 0.95
+          },
+          "lead": null,
+          "tails": {
+            "x2": 0,
+            "x5": 0,
+            "x20": 0,
+            "settled": 375
+          },
+          "tested": true,
+          "drawdown": null,
+          "n_tokens": 60,
+          "se_token": 0.008648329571836927,
+          "selected": true,
+          "mean_diff": 0.25629333341121674,
+          "n_wallets": 24,
+          "se_wallet": 0.009915114621432724,
+          "win_share": 1,
+          "beat_share": 0.92,
+          "mean_signal": 0.2542133332292239,
+          "mean_baseline": -0.0020800001819928486
+        },
+        "confirmation": {
+          "n": 81,
+          "p": 5.2525670366493796e-11,
+          "ci": {
+            "token": {
+              "lower": 0.16724999935831875,
+              "upper": 0.28569767288430487
+            },
+            "method": "bootstrap_cluster",
+            "wallet": {
+              "lower": 0.16674698743385724,
+              "upper": 0.2728947350314181
+            },
+            "confidence": 0.9984375
+          },
+          "lead": null,
+          "tails": {
+            "x2": 0,
+            "x5": 0,
+            "x20": 0,
+            "settled": 81
+          },
+          "drawdown": null,
+          "n_tokens": 60,
+          "se_token": 0.020073346757635627,
+          "mean_diff": 0.2225925913195551,
+          "meets_bar": false,
+          "n_wallets": 24,
+          "se_wallet": 0.016234074651005737,
+          "win_share": 1,
+          "beat_share": 0.9012345679012346,
+          "mean_signal": 0.22938271496950843,
+          "mean_baseline": 0.006790123649953324
+        },
+        "previous": null
+      },
+      {
+        "pattern": "confluence",
+        "rule_id": 916,
+        "rule_name": "two fast buyers",
+        "rule_stops_at": "2026-12-20T09:30:00.000Z",
+        "rule_changed_at": null,
+        "kind": "signal",
+        "measure": "lift",
+        "veto": null,
+        "wallet_group": "all",
+        "age_band": "all",
+        "mcap_band": "all",
+        "chain": "solana",
+        "horizon": "1h",
+        "entry": "e60",
+        "status": "retired",
+        "trial_id": null,
+        "discovery": {
+          "n": 137,
+          "p": 2.3421862023069764e-12,
+          "q": null,
+          "ci": {
+            "token": {
+              "lower": 0.2181690128939882,
+              "upper": 0.2701470574692768
+            },
+            "method": "bootstrap_cluster",
+            "wallet": {
+              "lower": 0.21592307501974015,
+              "upper": 0.2733834582359943
+            },
+            "confidence": 0.95
+          },
+          "lead": null,
+          "tails": {
+            "x2": 0,
+            "x5": 0,
+            "x20": 0,
+            "settled": 137
+          },
+          "tested": false,
+          "drawdown": null,
+          "n_tokens": 45,
+          "se_token": 0.013671305225276036,
+          "selected": false,
+          "mean_diff": 0.2444525538896122,
+          "n_wallets": 19,
+          "se_wallet": 0.015343978548479697,
+          "win_share": 1,
+          "beat_share": 0.927007299270073,
+          "mean_signal": 0.24970802863257646,
+          "mean_baseline": 0.005255474742964237
+        },
+        "confirmation": {
+          "n": 0,
+          "p": null,
+          "ci": null,
+          "lead": null,
+          "tails": {
+            "x2": 0,
+            "x5": 0,
+            "x20": 0,
+            "settled": 0
+          },
+          "drawdown": null,
+          "n_tokens": 0,
+          "se_token": null,
+          "mean_diff": null,
+          "meets_bar": null,
+          "n_wallets": 0,
+          "se_wallet": null,
+          "win_share": null,
+          "beat_share": null,
+          "mean_signal": null,
+          "mean_baseline": null
+        },
+        "previous": {
+          "ci": {
+            "token": {
+              "lower": 0.20144927439590296,
+              "upper": 0.28661764589795735
+            },
+            "method": "bootstrap_cluster",
+            "wallet": {
+              "lower": 0.2028799979686737,
+              "upper": 0.2952032515370264
+            },
+            "confidence": 0.9989583333333333
+          },
+          "retired": true,
+          "confirmed": false,
+          "confidence": 0.9989583333333333
+        }
+      },
+      {
+        "pattern": "confluence",
+        "rule_id": 916,
+        "rule_name": "two fast buyers",
+        "rule_stops_at": "2026-12-20T09:30:00.000Z",
+        "rule_changed_at": null,
+        "kind": "signal",
+        "measure": "lift",
+        "veto": null,
+        "wallet_group": "all",
+        "age_band": "all",
+        "mcap_band": "all",
+        "chain": "solana",
+        "horizon": "24h",
+        "entry": "e60",
+        "status": "retired",
+        "trial_id": null,
+        "discovery": {
+          "n": 137,
+          "p": 2.3421862023069764e-12,
+          "q": null,
+          "ci": {
+            "token": {
+              "lower": 0.21739130382142638,
+              "upper": 0.27022222125971757
+            },
+            "method": "bootstrap_cluster",
+            "wallet": {
+              "lower": 0.21570370168321662,
+              "upper": 0.2733587779758768
+            },
+            "confidence": 0.95
+          },
+          "lead": null,
+          "tails": {
+            "x2": 0,
+            "x5": 0,
+            "x20": 0,
+            "settled": 137
+          },
+          "tested": false,
+          "drawdown": null,
+          "n_tokens": 45,
+          "se_token": 0.013671305225276036,
+          "selected": false,
+          "mean_diff": 0.2444525538896122,
+          "n_wallets": 19,
+          "se_wallet": 0.015343978548479697,
+          "win_share": 1,
+          "beat_share": 0.927007299270073,
+          "mean_signal": 0.24970802863257646,
+          "mean_baseline": 0.005255474742964237
+        },
+        "confirmation": {
+          "n": 0,
+          "p": null,
+          "ci": null,
+          "lead": null,
+          "tails": {
+            "x2": 0,
+            "x5": 0,
+            "x20": 0,
+            "settled": 0
+          },
+          "drawdown": null,
+          "n_tokens": 0,
+          "se_token": null,
+          "mean_diff": null,
+          "meets_bar": null,
+          "n_wallets": 0,
+          "se_wallet": null,
+          "win_share": null,
+          "beat_share": null,
+          "mean_signal": null,
+          "mean_baseline": null
+        },
+        "previous": {
+          "ci": {
+            "token": {
+              "lower": 0.19876811500854683,
+              "upper": 0.28397058743490455
+            },
+            "method": "bootstrap_cluster",
+            "wallet": {
+              "lower": 0.19784615234686778,
+              "upper": 0.29159999822080135
+            },
+            "confidence": 0.9989583333333333
+          },
+          "retired": true,
+          "confirmed": false,
+          "confidence": 0.9989583333333333
+        }
+      },
+      {
+        "pattern": "confluence",
+        "rule_id": 916,
+        "rule_name": "two fast buyers",
+        "rule_stops_at": "2026-12-20T09:30:00.000Z",
+        "rule_changed_at": null,
+        "kind": "signal",
+        "measure": "hit_5x",
+        "veto": null,
+        "wallet_group": "all",
+        "age_band": "all",
+        "mcap_band": "all",
+        "chain": "solana",
+        "horizon": "24h",
+        "entry": "e60",
+        "status": "retired",
+        "trial_id": null,
+        "discovery": {
+          "n": 137,
+          "p": 1,
+          "q": null,
+          "ci": {
+            "token": {
+              "lower": 0,
+              "upper": 0
+            },
+            "method": "bootstrap_cluster",
+            "wallet": {
+              "lower": 0,
+              "upper": 0
+            },
+            "confidence": 0.95
+          },
+          "lead": null,
+          "tails": {
+            "x2": 0,
+            "x5": 0,
+            "x20": 0,
+            "settled": 137
+          },
+          "tested": false,
+          "runners": {
+            "pairs": 137,
+            "signal": {
+              "x2": 0,
+              "x5": 0,
+              "x10": 0,
+              "x20": 0,
+              "x50": 0,
+              "x100": 0
+            },
+            "baseline": {
+              "x2": 0,
+              "x5": 0,
+              "x10": 0,
+              "x20": 0,
+              "x50": 0,
+              "x100": 0
+            },
+            "after_2x_72h": {
+              "signal": {
+                "x2": 0,
+                "x5": 0,
+                "x10": 0,
+                "x20": 0,
+                "x50": 0,
+                "x100": 0,
+                "measured": 0,
+                "reached_2x": 0
+              },
+              "baseline": {
+                "x2": 0,
+                "x5": 0,
+                "x10": 0,
+                "x20": 0,
+                "x50": 0,
+                "x100": 0,
+                "measured": 0,
+                "reached_2x": 0
+              }
+            },
+            "time_to_peak_s": {
+              "signal_median": null,
+              "baseline_median": null,
+              "signal_x5_median": null,
+              "baseline_x5_median": null
+            }
+          },
+          "drawdown": null,
+          "n_tokens": 45,
+          "se_token": 0,
+          "selected": false,
+          "mean_diff": 0,
+          "n_wallets": 19,
+          "se_wallet": 0,
+          "win_share": 0,
+          "beat_share": 0,
+          "mean_signal": 0,
+          "mean_baseline": 0
+        },
+        "confirmation": {
+          "n": 0,
+          "p": null,
+          "ci": null,
+          "lead": null,
+          "tails": {
+            "x2": 0,
+            "x5": 0,
+            "x20": 0,
+            "settled": 0
+          },
+          "runners": {
+            "pairs": 0,
+            "signal": {
+              "x2": 0,
+              "x5": 0,
+              "x10": 0,
+              "x20": 0,
+              "x50": 0,
+              "x100": 0
+            },
+            "baseline": {
+              "x2": 0,
+              "x5": 0,
+              "x10": 0,
+              "x20": 0,
+              "x50": 0,
+              "x100": 0
+            },
+            "after_2x_72h": {
+              "signal": {
+                "x2": 0,
+                "x5": 0,
+                "x10": 0,
+                "x20": 0,
+                "x50": 0,
+                "x100": 0,
+                "measured": 0,
+                "reached_2x": 0
+              },
+              "baseline": {
+                "x2": 0,
+                "x5": 0,
+                "x10": 0,
+                "x20": 0,
+                "x50": 0,
+                "x100": 0,
+                "measured": 0,
+                "reached_2x": 0
+              }
+            },
+            "time_to_peak_s": {
+              "signal_median": null,
+              "baseline_median": null,
+              "signal_x5_median": null,
+              "baseline_x5_median": null
+            }
+          },
+          "drawdown": null,
+          "n_tokens": 0,
+          "se_token": null,
+          "mean_diff": null,
+          "meets_bar": null,
+          "n_wallets": 0,
+          "se_wallet": null,
+          "win_share": null,
+          "beat_share": null,
+          "mean_signal": null,
+          "mean_baseline": null
+        },
+        "previous": null
+      },
+      {
+        "pattern": "confluence",
+        "rule_id": 902,
+        "rule_name": "old confluence (clusters)",
+        "rule_stops_at": null,
+        "rule_changed_at": null,
+        "kind": "signal",
+        "measure": "hit_5x",
+        "veto": null,
+        "wallet_group": "all",
+        "age_band": "all",
+        "mcap_band": "all",
+        "chain": "solana",
+        "horizon": "24h",
+        "entry": "e60",
+        "status": "unproven",
+        "trial_id": "cube:e5:r2973:confluence:rule902|all|all|all|solana|24h|e60|hit_5x",
+        "discovery": {
+          "n": 375,
+          "p": 1,
+          "q": 1,
+          "ci": {
+            "token": {
+              "lower": 0,
+              "upper": 0
+            },
+            "method": "bootstrap_cluster",
+            "wallet": {
+              "lower": 0,
+              "upper": 0
+            },
+            "confidence": 0.95
+          },
+          "lead": null,
+          "tails": {
+            "x2": 0,
+            "x5": 0,
+            "x20": 0,
+            "settled": 375
+          },
+          "tested": true,
+          "runners": {
+            "pairs": 375,
+            "signal": {
+              "x2": 0,
+              "x5": 0,
+              "x10": 0,
+              "x20": 0,
+              "x50": 0,
+              "x100": 0
+            },
+            "baseline": {
+              "x2": 0,
+              "x5": 0,
+              "x10": 0,
+              "x20": 0,
+              "x50": 0,
+              "x100": 0
+            },
+            "after_2x_72h": {
+              "signal": {
+                "x2": 0,
+                "x5": 0,
+                "x10": 0,
+                "x20": 0,
+                "x50": 0,
+                "x100": 0,
+                "measured": 0,
+                "reached_2x": 0
+              },
+              "baseline": {
+                "x2": 0,
+                "x5": 0,
+                "x10": 0,
+                "x20": 0,
+                "x50": 0,
+                "x100": 0,
+                "measured": 0,
+                "reached_2x": 0
+              }
+            },
+            "time_to_peak_s": {
+              "signal_median": null,
+              "baseline_median": null,
+              "signal_x5_median": null,
+              "baseline_x5_median": null
+            }
+          },
+          "drawdown": null,
+          "n_tokens": 60,
+          "se_token": 0,
+          "selected": false,
+          "mean_diff": 0,
+          "n_wallets": 24,
+          "se_wallet": 0,
+          "win_share": 0,
+          "beat_share": 0,
+          "mean_signal": 0,
+          "mean_baseline": 0
+        },
+        "confirmation": {
+          "n": 81,
+          "p": 1,
+          "ci": {
+            "token": {
+              "lower": 0,
+              "upper": 0
+            },
+            "method": "bootstrap_cluster",
+            "wallet": {
+              "lower": 0,
+              "upper": 0
+            },
+            "confidence": 0.95
+          },
+          "lead": null,
+          "tails": {
+            "x2": 0,
+            "x5": 0,
+            "x20": 0,
+            "settled": 81
+          },
+          "runners": {
+            "pairs": 81,
+            "signal": {
+              "x2": 0,
+              "x5": 0,
+              "x10": 0,
+              "x20": 0,
+              "x50": 0,
+              "x100": 0
+            },
+            "baseline": {
+              "x2": 0,
+              "x5": 0,
+              "x10": 0,
+              "x20": 0,
+              "x50": 0,
+              "x100": 0
+            },
+            "after_2x_72h": {
+              "signal": {
+                "x2": 0,
+                "x5": 0,
+                "x10": 0,
+                "x20": 0,
+                "x50": 0,
+                "x100": 0,
+                "measured": 0,
+                "reached_2x": 0
+              },
+              "baseline": {
+                "x2": 0,
+                "x5": 0,
+                "x10": 0,
+                "x20": 0,
+                "x50": 0,
+                "x100": 0,
+                "measured": 0,
+                "reached_2x": 0
+              }
+            },
+            "time_to_peak_s": {
+              "signal_median": null,
+              "baseline_median": null,
+              "signal_x5_median": null,
+              "baseline_x5_median": null
+            }
+          },
+          "drawdown": null,
+          "n_tokens": 60,
+          "se_token": 0,
+          "mean_diff": 0,
+          "meets_bar": null,
+          "n_wallets": 24,
+          "se_wallet": 0,
+          "win_share": 0,
+          "beat_share": 0,
+          "mean_signal": 0,
+          "mean_baseline": 0
+        },
+        "previous": null
+      },
+      {
+        "pattern": "confluence",
+        "rule_id": 910,
+        "rule_name": null,
+        "rule_stops_at": null,
+        "rule_changed_at": null,
+        "kind": "signal",
+        "measure": "hit_5x",
+        "veto": null,
+        "wallet_group": "all",
+        "age_band": "all",
+        "mcap_band": "all",
+        "chain": "solana",
+        "horizon": "24h",
+        "entry": "e60",
+        "status": "unproven",
+        "trial_id": "cube:e5:r2973:confluence:rule910|all|all|all|solana|24h|e60|hit_5x",
+        "discovery": {
+          "n": 328,
+          "p": 1,
+          "q": 1,
+          "ci": {
+            "token": {
+              "lower": 0,
+              "upper": 0
+            },
+            "method": "bootstrap_cluster",
+            "wallet": {
+              "lower": 0,
+              "upper": 0
+            },
+            "confidence": 0.95
+          },
+          "lead": null,
+          "tails": {
+            "x2": 0,
+            "x5": 0,
+            "x20": 0,
+            "settled": 328
+          },
+          "tested": true,
+          "runners": {
+            "pairs": 328,
+            "signal": {
+              "x2": 0,
+              "x5": 0,
+              "x10": 0,
+              "x20": 0,
+              "x50": 0,
+              "x100": 0
+            },
+            "baseline": {
+              "x2": 0,
+              "x5": 0,
+              "x10": 0,
+              "x20": 0,
+              "x50": 0,
+              "x100": 0
+            },
+            "after_2x_72h": {
+              "signal": {
+                "x2": 0,
+                "x5": 0,
+                "x10": 0,
+                "x20": 0,
+                "x50": 0,
+                "x100": 0,
+                "measured": 0,
+                "reached_2x": 0
+              },
+              "baseline": {
+                "x2": 0,
+                "x5": 0,
+                "x10": 0,
+                "x20": 0,
+                "x50": 0,
+                "x100": 0,
+                "measured": 0,
+                "reached_2x": 0
+              }
+            },
+            "time_to_peak_s": {
+              "signal_median": null,
+              "baseline_median": null,
+              "signal_x5_median": null,
+              "baseline_x5_median": null
+            }
+          },
+          "drawdown": null,
+          "n_tokens": 60,
+          "se_token": 0,
+          "selected": false,
+          "mean_diff": 0,
+          "n_wallets": 24,
+          "se_wallet": 0,
+          "win_share": 0,
+          "beat_share": 0,
+          "mean_signal": 0,
+          "mean_baseline": 0
+        },
+        "confirmation": {
+          "n": 71,
+          "p": 1,
+          "ci": {
+            "token": {
+              "lower": 0,
+              "upper": 0
+            },
+            "method": "bootstrap_cluster",
+            "wallet": {
+              "lower": 0,
+              "upper": 0
+            },
+            "confidence": 0.95
+          },
+          "lead": null,
+          "tails": {
+            "x2": 0,
+            "x5": 0,
+            "x20": 0,
+            "settled": 71
+          },
+          "runners": {
+            "pairs": 71,
+            "signal": {
+              "x2": 0,
+              "x5": 0,
+              "x10": 0,
+              "x20": 0,
+              "x50": 0,
+              "x100": 0
+            },
+            "baseline": {
+              "x2": 0,
+              "x5": 0,
+              "x10": 0,
+              "x20": 0,
+              "x50": 0,
+              "x100": 0
+            },
+            "after_2x_72h": {
+              "signal": {
+                "x2": 0,
+                "x5": 0,
+                "x10": 0,
+                "x20": 0,
+                "x50": 0,
+                "x100": 0,
+                "measured": 0,
+                "reached_2x": 0
+              },
+              "baseline": {
+                "x2": 0,
+                "x5": 0,
+                "x10": 0,
+                "x20": 0,
+                "x50": 0,
+                "x100": 0,
+                "measured": 0,
+                "reached_2x": 0
+              }
+            },
+            "time_to_peak_s": {
+              "signal_median": null,
+              "baseline_median": null,
+              "signal_x5_median": null,
+              "baseline_x5_median": null
+            }
+          },
+          "drawdown": null,
+          "n_tokens": 55,
+          "se_token": 0,
+          "mean_diff": 0,
+          "meets_bar": null,
+          "n_wallets": 24,
+          "se_wallet": 0,
+          "win_share": 0,
+          "beat_share": 0,
+          "mean_signal": 0,
+          "mean_baseline": 0
+        },
+        "previous": null
+      }
+    ],
+    "count": 96,
+    "suppressed": [],
+    "suppressed_count": 0
   }
 }

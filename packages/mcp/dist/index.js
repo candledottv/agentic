@@ -101,7 +101,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 
 // src/version.ts
-var SERVER_VERSION = "0.10.70";
+var SERVER_VERSION = "0.10.71";
 
 // src/client.ts
 var DEFAULT_API_URL = "https://api.alpha.candle.tv";
@@ -5571,7 +5571,14 @@ var HACC_LEADERBOARD_SORTS = ["pnl", "return_pct", "win_rate", "win_rate_lb", "a
 var HACC_TRADE_SIGNAL_STATUSES = ["open", "consumed", "expired"];
 var HACC_TRADE_SIGNAL_SIDES = ["buy", "sell"];
 var HACC_ALPHA_EXPORT_FORMATS = ["ndjson", "parquet"];
-var HACC_SCORECARD_STATUSES = ["proven", "candidate", "failed_confirmation", "unproven", "untested"];
+var HACC_SCORECARD_STATUSES = [
+  "proven",
+  "candidate",
+  "failed_confirmation",
+  "retired",
+  "unproven",
+  "untested"
+];
 var HACC_SCORECARD_HORIZONS = ["15m", "1h", "4h", "24h"];
 var HACC_SCORECARD_ENTRIES = ["e60", "e30", "e120"];
 var HACC_SCORECARD_ENGINE4_MEASURES = ["hit_5x", "hit_20x", "trail", "veto"];
@@ -6856,10 +6863,12 @@ function createHaccClient(options) {
         assertOneOf(params.status, HACC_SCORECARD_STATUSES, "INVALID_STATUS", "status");
         assertOneOf(params.measure, HACC_SCORECARD_MEASURES, "INVALID_MEASURE", "measure");
         assertOneOf(params.veto, HACC_SCORECARD_VETOES, "INVALID_VETO", "veto");
+        assertRangeNumber(params.rule_id, 1, Number.MAX_SAFE_INTEGER, "INVALID_RULE", "rule_id", true);
         assertRangeNumber(params.limit, 1, HACC_SCORECARD_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
         assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
         return callJson("GET", `/v1/signals/scorecard${buildSearch({
           pattern: params.pattern,
+          rule_id: params.rule_id,
           wallet_group: params.wallet_group,
           age_band: params.age_band,
           mcap_band: params.mcap_band,
@@ -7613,6 +7622,7 @@ var haccShapes = {
     until: z7.string().min(1).optional().describe("End timestamp (ISO 8601)"),
     group_by: z7.enum(["token"]).optional().describe("One row per token instead of listing signals (mode=list)"),
     rank_by: z7.enum(["wallets_effective"]).optional().describe("Rank tokens by effective wallets (mode=list; implies group_by token)"),
+    rule_id: z7.number().int().min(1).optional().describe("One rule's scorecard cells (mode=scorecard): from run.rule_axis.from_round, confluence, exit_confluence and distribution cells are each one rule's, named in rule_id and rule_name"),
     wallet_group: z7.string().min(1).max(120).optional().describe("Scorecard cube wallet group (mode=scorecard)"),
     age_band: z7.string().min(1).max(40).optional().describe("Scorecard cube token age band (mode=scorecard)"),
     mcap_band: z7.string().min(1).max(40).optional().describe("Scorecard cube market-cap band (mode=scorecard)"),
@@ -7620,7 +7630,7 @@ var haccShapes = {
     entry: enumOf(HACC_SCORECARD_ENTRIES).optional().describe("Scorecard cube entry delay (mode=scorecard)"),
     measure: enumOf(HACC_SCORECARD_MEASURES).optional().describe("Scorecard cube measure (mode=scorecard): lift, avoided_loss, or engine 4's hit_5x, hit_20x (differences of hit shares, not returns), trail or veto; run.tested_by_measure says which are counted trials this round"),
     veto: enumOf(HACC_SCORECARD_VETOES).optional().describe("One risk pattern's veto cells only (mode=scorecard), or farm_ring_detected:older"),
-    cell_status: enumOf(HACC_SCORECARD_STATUSES).optional().describe("Scorecard cube cell status: proven, candidate, failed_confirmation, unproven or untested"),
+    cell_status: enumOf(HACC_SCORECARD_STATUSES).optional().describe("Scorecard cube cell status: proven, candidate, failed_confirmation, retired (its rule stopped or was redefined before a confirmation week could test it), unproven or untested"),
     offset: z7.number().int().min(0).optional().describe("Rows to skip (mode=list or scorecard)"),
     quality: enumOf(HACC_SIGNAL_QUALITIES).optional().describe("Signal feed quality tier (mode=list): curated, the default for public keys, or all. curated keeps a new_ticker signal that is not a burst and whose wallet is in a group outside the machine-built ones and does not carry the low-signal label, and does not read a wallet's rank"),
     event_kind: z7.array(enumOf(HACC_SIGNAL_EVENT_KINDS)).min(1).optional().describe(`Only signals fired by these event kinds (mode=list): ${HACC_SIGNAL_EVENT_KINDS.join(", ")}`),
@@ -7745,7 +7755,7 @@ var HACC_TOOL_TITLES = {
 };
 var HACC_TOOL_DESCRIPTIONS = {
   candle_signals: "Query hacc signals on Solana and Hood Chain: list (every pattern, with exclude_flags, after_id, market cap and token age at the signal, a slice or user group of your own, venues, event kinds, collapse cluster for the first signal per token per wallet cluster, and rank_by wallets_effective for tokens ranked by effective wallets; every row names its wallet's cluster_id and cluster_size, and for Pro and Max carries context: mcap_usd, liquidity_usd, born_at, born_source, age_minutes, flags known true at the signal, unknown naming what could not be known then (never read as safe) and the wallet's runner rank, a stored measurement, not a measured edge on the newest data), risk (negative/abstain risk signals), scores (calibrated ML scores with 14d percentiles/quintiles), trade_signals (curated analyst calls), health (each pattern's rows, mints, tradeable and scored shares, and the red invariants), and scorecard (the cube: each pattern's lift by wallet group, age and market-cap band, chain, horizon and entry, selected on a discovery week over every counted trial and proven only when the next week confirms it; risk and exit cells score only tokens priced when the signal fired that have a trade to sell into by the entry, counting the rest per window in excluded, and a cell under the row floors is listed in suppressed with its n per week, suppressed_count in all, never dropped; engine 4 adds hit_5x and hit_20x cells, differences of the shares of rows whose 24 h peak reached 5x or 20x with runners tails shown and never tested, trail cells on signals emitted from 2026-12-09 12:27 UTC, and veto cells with both arms, each stored and shown untested until run.measures_tested, with run.by_measure counting trials per measure). Facts about what wallets did, not advice." + KEY_NOTE,
-  candle_signal_catalog: "What each hacc signal pattern means and how it measures: status (measured from data, with its reasons), proven_by (the measures whose confirmed cell proved it), and on a risk pattern its role (veto or exit only while a cell it cites in role_cells was confirmed, else context, which still fires), definition, inputs, delay, coverage and what its record shows. Read it before choosing a pattern to follow, backtest or explain." + KEY_NOTE,
+  candle_signal_catalog: "What each hacc signal pattern means and how it measures: status (measured from data, with its reasons), proven_by (the measures whose confirmed cell proved it, and the rule where the cell is one rule's), and on a risk pattern its role (veto or exit only while a cell it cites in role_cells was confirmed, else context, which still fires), definition, inputs, delay, coverage and what its record shows. Read it before choosing a pattern to follow, backtest or explain." + KEY_NOTE,
   candle_preflight: "Single-call (chain + mint) or batch (items, up to 50) execution and safety preflight on hacc: two-sided executable quote and round-trip impact, trade fees, launch forensics, holder quality and freshness." + KEY_NOTE,
   candle_market_intel: "Query hacc market, Hood alpha and wallet intelligence datasets: batch token prices (<= 50), batch token summaries (<= 50), developer trades, cached RugCheck risk reports, multi-DEX trade fees, funding clusters, snapshot leaderboard PnL (/v1/leaderboard/pnl), per-token wallet PnL (<= 50 wallets), rolling market regime, launch meta-clusters, Hood tokenized equity spreads, Solana/Hood cross-chain bridge flows, Hood launchpad venue mix and v4 hook safety, Hood payer-burst days, Solana launch marks, token holder quality, stored market regime history, wallet groups (groups lists hacc's shared groups, group reads one by id, my_groups lists your own user groups with their wallets, a live slice's among them), and point-in-time wallet data (pit_attributes: the attribute catalogue a slice predicate is written against, among them first20_hit_rate_2x_30d and first20_hit_rate_5x_30d, Wilson 95% lower bounds on the share of a wallet's first-20 entries that reached 2x or 5x, the quantile slice settings and how far back each history reaches; pit_wallet: one wallet's attributes and quantile slices as of a moment, from the latest daily cut at or before it; first_buyers: the first-buyer tape as of a moment, a launch's first 20 buyers by mint or a trader's first-20 entries by wallet, paged by cursor, each with its entry, 2x and 5x times and, once the launch settles, its 24-hour peak; a launch live before 2026-12-08 01:33 UTC has no peak, by design), wallet_clusters (one day's clusters of wallets that share a first funder, co-buy within 60 s or share an entity, largest first, or the one holding wallet), and runner scores (runner_scores: one day's ranking of who is early to launches that ran (a rank is a stored measurement, not a measured edge on the newest data; runner_rerank reads how each ranked list did the following week); runner_wallet: one wallet's daily rank, early buys and early wins; runner_recall: how many low-start runners hacc flagged by 60 s, 5 minutes and 1 hour, counted in launches; runner_rerank: what following each ranked list paid against the book, with the stored score-basis decision), and the SOL census on Solana, measured on every pool trade hacc's feed carried (flow_census: an hour's, a UTC day's or any seven days' tokens ranked by broad_sol, which is accumulated_sol (the smaller of buys minus sells and the rise in the token's pool reserves) less top_wallet_sol (the largest net buy of any one wallet), with totals over every stored rank whatever limit is and gaining over the whole market; flow_token: one mint's hourly rows over at most 35 days and its census places; flow_recall: SOL recall, share_after_signal, the share of broad SOL that came in after hacc's first live signal on the token, by age, venue and day; the _all shares count every wallet). In a day's or a week's census buyers is a floor, the distinct buyers of the token's busiest hour; age_s null is an age hacc does not know; excluded counts the tokens left out (pegged: priced outside their pools; unpriced: an impossible size); provisional true means the numbers can still move and a broad figure or SOL recall that is null is not known yet: read the accumulated ones there and say so. my_groups, pit_attributes, pit_wallet, first_buyers and the runner and flow kinds need Pro or Max; each returns the route's body unchanged." + KEY_NOTE,
   candle_lab_export: "Export filtered strategy lab datasets from hacc: paged forward-return ledger rows (mode: ledger, default), 90-day point-in-time alpha-mining feature rows (mode: alpha, NDJSON bounded by limit), launch marks with outcomes (mode: launch_marks, paged by after_at + after_mint), or the datasets manifest (mode: datasets): hacc's settled history as one Parquet file per dataset (ledger, alpha, launch_marks on Solana, first_buyers), chain and UTC day, Max 90 days and Pro 30, day D published at D+2 00:40 UTC or later and never rewritten, each file listed with its rows, sha256, download route and every column's known_at; period hour lists the flow tape instead (flow_trades, flow_liquidity, flow_transfers, flow_pools: every Solana pool trade, liquidity move, transfer and pool, Max only), one file per UTC hour, listed from yesterday unless from_day says otherwise, where an hour hacc's reducer writes again is listed again with a new sha256. This tool never returns a file's bytes: download and verify the files with `candle data pull`, which spends no export pages, and split train and test by time, never at random. Ledger rows name their wallet_address and filter by wallet_ids, addresses, group, slice_id or min_max_x. Export pages have their own daily allowance, the size of the replay one (candle_lab_status shows both); past it hacc answers 429 lab_quota with resets_at, and nothing is charged. Backtests and historical datasets model the past and never trade." + KEY_NOTE,
@@ -7814,6 +7824,7 @@ async function executeHaccTool(name, args, cfg, env, doFetch) {
         if (mode === "scorecard") {
           const body2 = await hacc.signals.scorecard({
             pattern: a.pattern,
+            rule_id: a.rule_id,
             wallet_group: a.wallet_group,
             age_band: a.age_band,
             mcap_band: a.mcap_band,

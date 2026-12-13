@@ -1382,7 +1382,7 @@ export const HELP: Record<string, Topic> = {
       { invocation: "health", description: "Each pattern's health and the red invariants" },
       {
         invocation:
-          "scorecard [--pattern <p>] [--status <s>] [--measure <m>] [--veto <risk>] [--horizon <h>] [--chain <c>] [--limit n]",
+          "scorecard [--pattern <p>] [--rule <id>] [--status <s>] [--measure <m>] [--veto <risk>] [--horizon <h>] [--chain <c>] [--limit n]",
         description:
           "The scorecard cube: run, trial counts per measure and cells; --daily [--date] reads the daily scorecard",
       },
@@ -1429,7 +1429,11 @@ export const HELP: Record<string, Topic> = {
       {
         invocation: "--status <status>",
         description:
-          "scorecard: proven, candidate, failed_confirmation, unproven or untested; trade-calls: open, consumed or expired",
+          "scorecard: proven, candidate, failed_confirmation, retired, unproven or untested; trade-calls: open, consumed or expired",
+      },
+      {
+        invocation: "--rule <id>",
+        description: `scorecard: one rule's cells of confluence, exit_confluence or distribution, ${haccFlagRanges("signals", "--rule")}`,
       },
       { invocation: "--horizon <15m|1h|4h|24h>", description: "scorecard cube horizon" },
       { invocation: "--entry <e60|e30|e120>", description: "scorecard cube entry delay" },

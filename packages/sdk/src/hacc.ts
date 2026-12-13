@@ -282,7 +282,15 @@ export type HaccTradeSignalSide = (typeof HACC_TRADE_SIGNAL_SIDES)[number]
 export const HACC_ALPHA_EXPORT_FORMATS = ["ndjson", "parquet"] as const
 export type HaccAlphaExportFormat = (typeof HACC_ALPHA_EXPORT_FORMATS)[number]
 
-export const HACC_SCORECARD_STATUSES = ["proven", "candidate", "failed_confirmation", "unproven", "untested"] as const
+/** `retired`: the cell's rule stopped firing or was redefined before a confirmation week could test it, so it neither confirmed nor failed. */
+export const HACC_SCORECARD_STATUSES = [
+  "proven",
+  "candidate",
+  "failed_confirmation",
+  "retired",
+  "unproven",
+  "untested",
+] as const
 export type HaccScorecardStatus = (typeof HACC_SCORECARD_STATUSES)[number]
 
 export const HACC_SCORECARD_HORIZONS = ["15m", "1h", "4h", "24h"] as const
@@ -589,6 +597,8 @@ export interface HaccSignalsRiskParams {
 /** Filters on the scorecard cube (`GET /v1/signals/scorecard`). Bands are the ledger's band names or `all`. */
 export interface HaccScorecardParams {
   pattern?: string
+  /** One rule's cells only, on the patterns scored per rule (`run.rule_axis`). */
+  rule_id?: number
   wallet_group?: string
   age_band?: string
   mcap_band?: string
@@ -647,6 +657,12 @@ export interface HaccScorecardWindow extends HaccRecord {
 
 export interface HaccScorecardCell extends HaccRecord {
   pattern: string
+  /** The one rule the cell's rows came from; null where the pattern is scored whole, and on a pooled cell shown only for its confirmation. */
+  rule_id?: number | null
+  /** Null too where the rule is scoped to a wallet group this key's tier cannot see. */
+  rule_name?: string | null
+  rule_stops_at?: string | null
+  rule_changed_at?: string | null
   kind: string
   measure: HaccScorecardMeasure
   /** The risk pattern a veto cell splits on, else null. */
@@ -680,9 +696,18 @@ export interface HaccScorecardRun extends HaccRecord {
   /** Whether each measure's cells are counted trials this round, in whichever family tests them. */
   tested_by_measure?: Partial<Record<HaccScorecardMeasure, boolean>>
   families?: HaccScorecardFamily[] | null
-  /** The previous round's families this run confirmed. */
-  previous_families?: Array<{ id: string; selected: number; confirmed: number }> | null
+  /** The previous round's families this run confirmed; `retired` are cells whose rule stopped, neither confirmed nor failed. */
+  previous_families?: Array<{ id: string; selected: number; confirmed: number; retired?: number }> | null
+  /** The patterns scored per rule, from which round, and whether this one is; `off_axis` are others two rules emitted. */
+  rule_axis?: HaccScorecardRuleAxis | null
   by_measure?: Partial<Record<HaccScorecardMeasure, { trials: number; selected: number }>> | null
+}
+
+export interface HaccScorecardRuleAxis {
+  from_round: number
+  patterns: string[]
+  active: boolean
+  off_axis: Array<{ pattern: string; rule_ids: number[] }>
 }
 
 /** `GET /v1/signals/scorecard`, as hacc serves it. */
@@ -699,8 +724,8 @@ export interface HaccSignalCatalogEntry extends HaccRecord {
   kind: string
   status: string
   status_reasons: string[]
-  /** The measures whose confirmed headline cell proved the pattern; empty unless proven. */
-  proven_by: HaccScorecardMeasure[]
+  /** The measures whose confirmed headline cell proved the pattern, with the rule where the cell is one rule's (`lift by rule 10 (its name)`); empty unless proven. */
+  proven_by: string[]
   /** Risk patterns only, else null: veto or exit while a cell it cites in role_cells was confirmed, else context, which still fires. */
   role: HaccRiskRole | null
   role_cells: string[]
@@ -3257,12 +3282,14 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
         assertOneOf(params.status, HACC_SCORECARD_STATUSES, "INVALID_STATUS", "status")
         assertOneOf(params.measure, HACC_SCORECARD_MEASURES, "INVALID_MEASURE", "measure")
         assertOneOf(params.veto, HACC_SCORECARD_VETOES, "INVALID_VETO", "veto")
+        assertRangeNumber(params.rule_id, 1, Number.MAX_SAFE_INTEGER, "INVALID_RULE", "rule_id", true)
         assertRangeNumber(params.limit, 1, HACC_SCORECARD_LIMIT_MAX, "INVALID_LIMIT", "limit", true)
         assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true)
         return callJson(
           "GET",
           `/v1/signals/scorecard${buildSearch({
             pattern: params.pattern,
+            rule_id: params.rule_id,
             wallet_group: params.wallet_group,
             age_band: params.age_band,
             mcap_band: params.mcap_band,

@@ -69,6 +69,7 @@ export const HACC_FLAGS = {
   "lab export --launch-marks --limit": int(1, HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX),
   "signals scorecard --limit": int(1, HACC_SCORECARD_LIMIT_MAX),
   "signals scorecard --offset": int(0, ANY),
+  "signals scorecard --rule": int(1, ANY),
   "signals records --limit": int(1, RECORDS_LIMIT_MAX),
   "signals records --before": int(1, ANY),
   "signals list --min-score": real(0, 1),

@@ -476,6 +476,7 @@ export {
   type HaccScorecardMeasure,
   type HaccScorecardParams,
   type HaccScorecardResponse,
+  type HaccScorecardRuleAxis,
   type HaccScorecardRun,
   type HaccScorecardRunners,
   type HaccScorecardStatus,

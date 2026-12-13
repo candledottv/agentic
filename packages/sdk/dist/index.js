@@ -9092,7 +9092,7 @@ function generateClientLaunchId() {
 function generateClientTradeId() {
   return generateSdkId();
 }
-var SDK_VERSION = "0.6.62";
+var SDK_VERSION = "0.6.63";
 var sdkUpdateWarned = false;
 function noteLatestSdkVersion(value) {
   if (sdkUpdateWarned || !value || !/^\d+\.\d+\.\d+$/.test(value))
@@ -9208,7 +9208,14 @@ var HACC_LEADERBOARD_SORTS = ["pnl", "return_pct", "win_rate", "win_rate_lb", "a
 var HACC_TRADE_SIGNAL_STATUSES = ["open", "consumed", "expired"];
 var HACC_TRADE_SIGNAL_SIDES = ["buy", "sell"];
 var HACC_ALPHA_EXPORT_FORMATS = ["ndjson", "parquet"];
-var HACC_SCORECARD_STATUSES = ["proven", "candidate", "failed_confirmation", "unproven", "untested"];
+var HACC_SCORECARD_STATUSES = [
+  "proven",
+  "candidate",
+  "failed_confirmation",
+  "retired",
+  "unproven",
+  "untested"
+];
 var HACC_SCORECARD_HORIZONS = ["15m", "1h", "4h", "24h"];
 var HACC_SCORECARD_ENTRIES = ["e60", "e30", "e120"];
 var HACC_SCORECARD_ENGINE4_MEASURES = ["hit_5x", "hit_20x", "trail", "veto"];
@@ -10566,10 +10573,12 @@ function createHaccClient(options) {
         assertOneOf(params.status, HACC_SCORECARD_STATUSES, "INVALID_STATUS", "status");
         assertOneOf(params.measure, HACC_SCORECARD_MEASURES, "INVALID_MEASURE", "measure");
         assertOneOf(params.veto, HACC_SCORECARD_VETOES, "INVALID_VETO", "veto");
+        assertRangeNumber(params.rule_id, 1, Number.MAX_SAFE_INTEGER, "INVALID_RULE", "rule_id", true);
         assertRangeNumber(params.limit, 1, HACC_SCORECARD_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
         assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
         return callJson("GET", `/v1/signals/scorecard${buildSearch({
           pattern: params.pattern,
+          rule_id: params.rule_id,
           wallet_group: params.wallet_group,
           age_band: params.age_band,
           mcap_band: params.mcap_band,
