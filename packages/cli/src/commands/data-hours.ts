@@ -145,7 +145,7 @@ async function fetchHour(
       for await (const chunk of got.body) {
         if (got.sha256 !== null && got.sha256 !== file.sha256) {
           throw new HaccApiError(
-            `hacc rewrote ${dataset} ${file.hour} after listing it. Run the pull again for the new file.`,
+            `Candle Data rewrote ${dataset} ${file.hour} after listing it. Run the pull again for the new file.`,
             200,
             "DATASET_REWRITTEN",
             { listed: file.sha256, serving: got.sha256 },
@@ -215,7 +215,7 @@ function runsOf(hours: readonly string[], most = 4): string {
 function stopText(stopped: { hour: string } & FileFailure, nowMs: number): string {
   const body = haccObject(stopped.body)
   if (stopped.code === "archive_busy")
-    return `hacc's archive was already serving as many files as it can, so the pull stopped at ${stopped.hour}. That spent none of the file's issues: run the same pull again in ${haccCell(body.retry_after_s ?? 10)} s or more.`
+    return `Candle Data's archive was already serving as many files as it can, so the pull stopped at ${stopped.hour}. That spent none of the file's issues: run the same pull again in ${haccCell(body.retry_after_s ?? 10)} s or more.`
   if (stopped.code === "dataset_issue_limit")
     return `hacc has issued ${stopped.hour} to this account ${haccCell(body.limit ?? 3)} times today, so the pull stopped there. The count resets ${resetText(body.resets_at, nowMs)}.`
   return `The pull stopped at ${stopped.hour}: ${terminalText(stopped.message)}`
@@ -259,8 +259,8 @@ export async function pullHours(
       {
         code: "HOURS_NOT_PUBLISHED",
         message: newest
-          ? `The newest ${terminalText(dataset)} hour hacc has published is ${newest} (UTC), before ${from}.`
-          : `hacc has published no ${terminalText(dataset)} hour in that range yet. candle data list --period hour shows what it has.`,
+          ? `The newest ${terminalText(dataset)} hour Candle Data has published is ${newest} (UTC), before ${from}.`
+          : `Candle Data has published no ${terminalText(dataset)} hour in that range yet. candle data list --period hour shows what it has.`,
       },
       ctx.json,
     )
@@ -430,7 +430,7 @@ export async function pullHours(
   if (failed.length > (stop ? 1 : 0)) notes.push(`Failed: ${runsOf(failed.map((r) => r.hour))}.`)
   if (outdated.length)
     notes.push(
-      `The copy here is not the listed one, so do not read it as current: ${runsOf(outdated)}. hacc rewrites an hour when its reducer changes.`,
+      `The copy here is not the listed one, so do not read it as current: ${runsOf(outdated)}. Candle Data rewrites an hour when its reducer changes.`,
     )
   if (outsideWindow.length)
     notes.push(
@@ -438,7 +438,7 @@ export async function pullHours(
     )
   if (unpublished.length)
     notes.push(
-      `Not published: ${runsOf(unpublished)}. An hour is published once its copy in hacc's archive verifies, usually within the hour after it ends.`,
+      `Not published: ${runsOf(unpublished)}. An hour is published once its copy in Candle Data's archive verifies, usually within the hour after it ends.`,
     )
   if (!ok && stop?.status !== 401 && stop?.status !== 403)
     notes.push("Run the same pull again: it asks only for the hours that are still missing.")

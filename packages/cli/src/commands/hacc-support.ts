@@ -1,11 +1,11 @@
 /**
- * Shared helpers for direct hacc CLI commands (`signals list|catalog|stream`, `preflight`,
+ * Shared helpers for direct Candle Data CLI commands (`signals list|catalog|stream`, `preflight`,
  * `lab export`, `intel ...`). Keeps production-key checks, HTTPS URL overrides, and error/x402
- * reporting consistent across every hacc command.
+ * reporting consistent across every Candle Data command.
  *
- * Payment: a hacc client here never carries `onPaymentRequired`, so the CLI settles no 402. It
+ * Payment: a Candle Data client here never carries `onPaymentRequired`, so the CLI settles no 402. It
  * sends `X-Hacc-Pay: x402` only when the user passed `--pay x402`; without it a plan past a daily
- * cap gets hacc's 429 `lab_quota`, printed with its reset time.
+ * cap gets Candle Data's 429 `lab_quota`, printed with its reset time.
  */
 import { type CommandContext, resolveApiKey } from "../deps"
 import {
@@ -22,7 +22,7 @@ import {
 import { terminalText, writeLocalFailure, writeUsageFailure } from "../render"
 
 export const HACC_PRODUCTION_KEY_MESSAGE =
-  "hacc commands need a production agent key. Create one with `candle keys create`."
+  "Candle Data commands need a production agent key. Create one with `candle keys create`."
 
 export type HaccRow = Record<string, unknown>
 
@@ -37,10 +37,10 @@ export function haccCell(value: unknown): string {
   return terminalText(String(value))
 }
 
-/** `--pay x402` asks hacc for a payment offer past a cap; the CLI still pays nothing. */
+/** `--pay x402` asks Candle Data for a payment offer past a cap; the CLI still pays nothing. */
 export type HaccPay = { pay?: typeof HACC_PAY_X402 }
 
-export const PAY_USAGE = `--pay takes only ${HACC_PAY_X402}: it asks hacc for an x402 offer past your daily cap; the CLI never pays one.`
+export const PAY_USAGE = `--pay takes only ${HACC_PAY_X402}: it asks Candle Data for an x402 offer past your daily cap; the CLI never pays one.`
 
 /** The `--pay` flag: `{}` when absent, `{ pay: "x402" }`, or null for any other value. */
 export function payFlag(value: string | undefined): HaccPay | null {
@@ -70,7 +70,7 @@ export function resetText(resetsAt: unknown, nowMs: number): string {
   return `${local}, in ${hours ? `${hours} h ` : ""}${minutes % 60} min`
 }
 
-/** hacc's 429 past a daily lab allowance, as one sentence with the reset. */
+/** Candle Data's 429 past a daily lab allowance, as one sentence with the reset. */
 export function labQuotaMessage(body: HaccLabQuota, nowMs: number): string {
   const allowance =
     body.allowance === "exports" ? "export" : body.allowance === "replays" ? "replay" : (body.allowance ?? "lab")
@@ -90,7 +90,7 @@ export function offerMessage(offer: unknown): string {
   const price = Number.isFinite(atomic) && atomic > 0 ? ` for ${atomic / 1_000_000} USDC` : ""
   const what = typeof first.description === "string" ? ` (${first.description})` : ""
   return terminalText(
-    `hacc offers this request${price} over x402${what}, as --pay x402 asked. The CLI never pays hacc offers: pay with an x402 client, such as the agent SDK's onPaymentRequired, or wait for the daily reset.`,
+    `hacc offers this request${price} over x402${what}, as --pay x402 asked. The CLI never pays Candle Data offers: pay with an x402 client, such as the agent SDK's onPaymentRequired, or wait for the daily reset.`,
   )
 }
 
@@ -122,7 +122,7 @@ export function haccClientFor(ctx: CommandContext, apiKey: string, opts: HaccPay
       ctx.deps,
       {
         code: "HACC_URL_INVALID",
-        message: "hacc needs a valid HTTPS CANDLE_HACC_URL without credentials, query or fragment.",
+        message: "Candle Data needs a valid HTTPS CANDLE_HACC_URL without credentials, query or fragment.",
       },
       ctx.json,
     )
@@ -163,7 +163,7 @@ export function handleHaccFailure(ctx: CommandContext, err: unknown): number {
     }
     return 1
   }
-  const message = err instanceof Error ? err.message : "Unexpected hacc error."
+  const message = err instanceof Error ? err.message : "Unexpected Candle Data error."
   writeLocalFailure(ctx.deps, { code: "HACC_ERROR", message: terminalText(message) }, ctx.json)
   return 1
 }

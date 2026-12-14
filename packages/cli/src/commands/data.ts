@@ -383,7 +383,7 @@ export async function dataPull(args: string[], ctx: CommandContext): Promise<num
     notes.push(
       `Not published: ${unpublished.join(", ")}. Day D publishes at D+2 00:40 UTC or later and is never rewritten.`,
     )
-  if (skipped) notes.push(`hacc refused this account, so ${count(skipped)} more days were not asked for.`)
+  if (skipped) notes.push(`Candle Data refused this account, so ${count(skipped)} more days were not asked for.`)
   if (failed.some((r) => r.removed_damaged_copy))
     notes.push("A local copy that did not match the manifest and could not be replaced was removed.")
   if (failed.length) notes.push("Run the same pull again: it asks only for the days that are still missing.")

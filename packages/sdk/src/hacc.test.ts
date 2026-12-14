@@ -757,7 +757,7 @@ describe("createHaccClient: signal truth, slices, groups, regime history and lau
     expect(err).toBeInstanceOf(HaccApiError)
     expect((err as HaccApiError).code).toBe("TIMEOUT")
     expect((err as HaccApiError).route).toBe("GET /v1/signals/scorecard")
-    expect((err as HaccApiError).message).toBe("hacc GET /v1/signals/scorecard timed out after 0.02 s.")
+    expect((err as HaccApiError).message).toBe("Candle Data GET /v1/signals/scorecard timed out after 0.02 s.")
   })
 
   test("launchMarksExport reads NDJSON rows and the cursor headers", async () => {

@@ -1,6 +1,6 @@
 ---
 name: candle-strategy-lab
-description: "[RESEARCH] Replay a strategy definition against recorded data in the hacc strategy lab and read the lead card honestly: beat the random controls first, then break-even above your real cost, then the regime. Use when a strategy idea or definition needs a measured backtest, or to read the lab's runners and edges tables. The lab never trades."
+description: "[RESEARCH] Replay a strategy definition against recorded data in the Candle Data strategy lab and read the lead card honestly: beat the random controls first, then break-even above your real cost, then the regime. Use when a strategy idea or definition needs a measured backtest, or to read the lab's runners and edges tables. The lab never trades."
 ---
 
 ## What this does

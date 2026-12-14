@@ -1,7 +1,7 @@
 /**
- * Dependency-free hacc client for external cndl_ agents (Waves 2 + 3).
+ * Dependency-free Candle Data client for external cndl_ agents (Waves 2 + 3).
  *
- * Covers the full hacc customer surface at `https://api.hacc.fun` (overridable via
+ * Covers the full Candle Data customer surface at `https://api.hacc.fun` (overridable via
  * `CANDLE_HACC_URL` / `HACC_API_URL`, HTTPS only):
  * - Signals: list (`GET /v1/signals`), risk (`GET /v1/signals/risk`), calibrated ML scores
  *   (`GET /v1/signals/scores`), curated analyst calls (`GET /v1/trade-signals`), catalog
@@ -46,11 +46,11 @@
  *   with `period=hour` and fetched by the same route.
  * - Flow: the SOL census (`GET /v1/flow/census`: tokens ranked by the SOL they took in and kept, per
  *   hour, day or week), one token's hours (`GET /v1/flow/token/:mint`) and SOL recall
- *   (`GET /v1/flow/recall`: the share of that SOL that came in after hacc's first live signal).
+ *   (`GET /v1/flow/recall`: the share of that SOL that came in after Candle Data's first live signal).
  * - Point-in-time wallet data: the attribute catalogue (`GET /v1/pit/attributes`), one wallet as of
  *   a moment (`GET /v1/pit/wallets/:address`) and the first-buyer tape by launch or by trader
  *   (`GET /v1/pit/first-buyers`).
- * - x402 overflow, opt-in only: a caller on a plan past a daily cap gets hacc's 429 `lab_quota`
+ * - x402 overflow, opt-in only: a caller on a plan past a daily cap gets Candle Data's 429 `lab_quota`
  *   (`isHaccLabQuota`) and no offer unless the client is built with `pay: "x402"`, which sends
  *   `X-Hacc-Pay: x402`. A 402 offer goes to the optional `onPaymentRequired` callback, which may
  *   return a payment proof to retry the request once with `X-PAYMENT`; without one it throws a typed
@@ -70,7 +70,7 @@ export declare const HACC_EXPORT_MAX_DAYS = 90;
 export declare const HACC_LEDGER_EXPORT_WALLETS_MAX = 50;
 /** The largest `min_max_x` a ledger export accepts. */
 export declare const HACC_LEDGER_EXPORT_MAX_X_MAX = 1000000;
-/** The request header that asks hacc for an x402 offer past a plan's cap, and its one value. */
+/** The request header that asks Candle Data for an x402 offer past a plan's cap, and its one value. */
 export declare const HACC_PAY_HEADER = "X-Hacc-Pay";
 export declare const HACC_PAY_X402 = "x402";
 export declare const HACC_CHAINS: readonly ["solana", "hood"];
@@ -94,7 +94,7 @@ export type HaccRiskSeverity = (typeof HACC_RISK_SEVERITIES)[number];
 /**
  * Every flag a signal's `context.flags` and `context.unknown` can name, and every name `exclude_flags`
  * takes on the list and the stream: the five standing flags, then the risk patterns. Per-flag rules
- * are in hacc's generated reference (Signal flags).
+ * are in Candle Data's generated reference (Signal flags).
  */
 export declare const HACC_SIGNAL_FLAGS: readonly ["serial_farm", "hood_payer_burst", "dev_dumped", "burst", "sell_refused", "dev_transferred_supply", "sell_route_refused", "farm_ring_detected", "payer_burst_detected", "pvp_leader_flipped", "bundle_share_high", "lp_draining"];
 export type HaccSignalFlag = (typeof HACC_SIGNAL_FLAGS)[number];
@@ -116,7 +116,7 @@ export interface HaccSignalContext {
     mcap_usd: number | null;
     liquidity_usd: number | null;
     born_at: string | null;
-    /** `launch` when the launch was on hacc's tape by the signal, else `first_seen`: never read `first_seen` as a launch. */
+    /** `launch` when the launch was on Candle Data's tape by the signal, else `first_seen`: never read `first_seen` as a launch. */
     born_source: HaccSignalBornSource | null;
     /** Minutes from `born_at` to the signal. */
     age_minutes: number | null;
@@ -233,7 +233,7 @@ export declare const HACC_SCORECARD_AFTER_2X_FROM = "2026-12-08T21:50:00Z";
 /** A risk pattern's role in the catalog: earned only while a cell it cites was confirmed, else `context`. */
 export declare const HACC_RISK_ROLES: readonly ["veto", "exit", "context"];
 export type HaccRiskRole = (typeof HACC_RISK_ROLES)[number];
-/** hacc refuses a customer `limit` above 200 outside its lab routes (ledger export, replays, slices). */
+/** Candle Data refuses a customer `limit` above 200 outside its lab routes (ledger export, replays, slices). */
 export declare const HACC_CUSTOMER_ROWS_MAX = 200;
 export declare const HACC_SCORECARD_LIMIT_MAX = 200;
 export declare const HACC_SLICE_WALLET_CAP = 1000;
@@ -246,7 +246,7 @@ export declare const HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX = 200;
 export declare const HACC_ALPHA_EXPORT_LIMIT_MAX = 200;
 /** Rows on the intel reads (developer trades, clusters, launch marks, Hood flows and venues, payer bursts, leaderboard). */
 export declare const HACC_INTEL_LIMIT_MAX = 200;
-/** Rows on the intel reads hacc caps lower: meta-clusters and Hood equity spreads. */
+/** Rows on the intel reads Candle Data caps lower: meta-clusters and Hood equity spreads. */
 export declare const HACC_INTEL_SHORT_LIMIT_MAX = 100;
 export declare const HACC_CLUSTER_MIN_SIZE_MAX = 1000;
 export declare const HACC_META_CLUSTER_SIZE_MIN = 2;
@@ -267,7 +267,7 @@ export declare const HACC_FIRST_BUYERS_MAX_DAYS = 90;
 export declare const HACC_HOUR_DATASETS: readonly ["flow_trades", "flow_liquidity", "flow_transfers", "flow_pools"];
 export type HaccHourDataset = (typeof HACC_HOUR_DATASETS)[number];
 /**
- * The datasets hacc publishes as files: settled day files, then the flow tape's hour files. hacc may
+ * The datasets Candle Data publishes as files: settled day files, then the flow tape's hour files. Candle Data may
  * add one; any name of this shape is passed through.
  */
 export declare const HACC_DATASETS: readonly ["ledger", "alpha", "launch_marks", "first_buyers", "flow_trades", "flow_liquidity", "flow_transfers", "flow_pools"];
@@ -296,7 +296,7 @@ export declare class PaymentRequiredError extends Error {
     readonly body: unknown;
     constructor(message: string, offer: X402Offer, code?: string);
 }
-/** hacc's 429 past a daily lab allowance: `allowance` names it, `resets_at` is the next 00:00 UTC. */
+/** Candle Data's 429 past a daily lab allowance: `allowance` names it, `resets_at` is the next 00:00 UTC. */
 export interface HaccLabQuota {
     error?: string;
     code: "lab_quota";
@@ -306,7 +306,7 @@ export interface HaccLabQuota {
     used?: number;
     resets_at?: string;
 }
-/** True for the body of hacc's 429 `lab_quota`, from `HaccApiError.body` or a lab refusal's `body`. */
+/** True for the body of Candle Data's 429 `lab_quota`, from `HaccApiError.body` or a lab refusal's `body`. */
 export declare function isHaccLabQuota(body: unknown): body is HaccLabQuota;
 export declare class HaccApiError extends Error {
     readonly status: number;
@@ -331,7 +331,7 @@ export interface HaccClientOptions {
     apiKey: string;
     /** Pass CANDLE_HACC_URL or HACC_API_URL here; must be HTTPS without credentials, query or fragment. */
     apiUrl?: string;
-    /** Auth header format. hacc authenticates `Authorization: Bearer <key>` by default. */
+    /** Auth header format. Candle Data authenticates `Authorization: Bearer <key>` by default. */
     authHeader?: "bearer" | "x-api-key";
     fetch?: typeof fetch;
     /** Optional custom WebSocket factory (primarily for tests or custom Node/Bun WS clients). */
@@ -342,13 +342,13 @@ export interface HaccClientOptions {
     /** The clock a stream measures a healthy connection by (primarily for tests); default `Date.now`. */
     now?: () => number;
     /**
-     * `"x402"` asks hacc for a payment offer past a plan's daily cap: every request carries
+     * `"x402"` asks Candle Data for a payment offer past a plan's daily cap: every request carries
      * `X-Hacc-Pay: x402`. Without it a caller on a plan gets the 429 `lab_quota` and is never offered
      * a payment. Asking pays nothing by itself: an offer still needs `onPaymentRequired`.
      */
     pay?: typeof HACC_PAY_X402;
     /**
-     * Optional x402 overflow hook. When hacc returns HTTP 402, this callback receives the parsed
+     * Optional x402 overflow hook. When Candle Data returns HTTP 402, this callback receives the parsed
      * offer. Returning a non-empty payment proof string retries the request once with `X-PAYMENT`.
      * Returning `null` (or omitting the callback) throws `PaymentRequiredError`.
      */
@@ -390,7 +390,7 @@ type Exhaustive<T, A extends readonly (keyof T)[]> = Exclude<keyof T, A[number]>
 declare const LIST_PARAMS: readonly ["chain", "pattern", "group", "slice", "asset", "min_score_1h", "exclude_flags", "event_kind", "after_id", "since", "until", "after", "order", "group_by", "rank_by", "quality", "limit", "offset", "min_mcap_usd", "max_mcap_usd", "min_age_minutes", "max_age_minutes", "age", "venues", "exclude_venues", "with_scores", "collapse"];
 /** Every query parameter `signals.list` sends, one per option; the type fails to compile on a missing one. */
 export declare const HACC_SIGNALS_LIST_PARAMS: Exhaustive<HaccSignalsListParams, typeof LIST_PARAMS>;
-/** One signal as the list and the stream serve it. Fields hacc adds later pass through. */
+/** One signal as the list and the stream serve it. Fields Candle Data adds later pass through. */
 export interface HaccSignalRow extends HaccRecord {
     id?: number | string;
     pattern?: string;
@@ -561,7 +561,7 @@ export interface HaccScorecardRuleAxis {
         rule_ids: number[];
     }>;
 }
-/** `GET /v1/signals/scorecard`, as hacc serves it. */
+/** `GET /v1/signals/scorecard`, as Candle Data serves it. */
 export interface HaccScorecardResponse extends HaccRecord {
     run: HaccScorecardRun | null;
     method?: HaccRecord & {
@@ -591,7 +591,7 @@ export interface HaccSignalCatalogResponse extends HaccRecord {
 /**
  * The round from which engine 4's measures are counted trials, while the run says they are not yet:
  * read from `method.measures` ("a counted trial from round N"), else the run's round plus one. Null
- * once `run.measures_tested` is true, so an untested label goes away when hacc starts testing them.
+ * once `run.measures_tested` is true, so an untested label goes away when Candle Data starts testing them.
  */
 export declare function haccScorecardTestedFromRound(body: HaccRecord): number | null;
 /** The engine 4 measures whose cells the run does not count as trials: `run.tested_by_measure`, else `run.measures_tested`. */
@@ -627,7 +627,7 @@ export type HaccSliceCountInput = {
     where: unknown;
     wallets?: never;
 });
-/** `POST /v1/slices/count`: how many members a slice would hold, and how many hacc does not track for you. */
+/** `POST /v1/slices/count`: how many members a slice would hold, and how many Candle Data does not track for you. */
 export interface HaccSliceCount extends HaccRecord {
     chain: HaccChain;
     as_of: string;
@@ -650,7 +650,7 @@ export interface HaccScaleOutStep {
     fraction: number;
 }
 /**
- * A strategy's exit, as hacc's strategy schema takes it (the authority; other fields pass through).
+ * A strategy's exit, as Candle Data's strategy schema takes it (the authority; other fields pass through).
  * At least one of take_profit_pct, stop_loss_pct, max_hold_hours, exit_on_signal or trailing must
  * close the position: `scale_out` never sells the remainder. It takes 1 to 4 steps with rising
  * multiples above 1, each fraction above 0 and below 1, their sum below 1, every multiple below the
@@ -667,7 +667,7 @@ export interface HaccStrategyExit extends HaccRecord {
     };
     scale_out?: HaccScaleOutStep[];
 }
-/** Why `scale_out` breaks hacc's strategy schema, or undefined when it holds. */
+/** Why `scale_out` breaks Candle Data's strategy schema, or undefined when it holds. */
 export declare function haccScaleOutProblem(steps: unknown, takeProfitPct?: unknown): string | undefined;
 export interface HaccSliceBacktestInput {
     from: string;
@@ -936,7 +936,7 @@ export interface HaccFlowDaysParams {
     chain?: HaccFlowChain;
 }
 /**
- * Summed over a set of tokens, and split by when the SOL came in against hacc's first live signal on
+ * Summed over a set of tokens, and split by when the SOL came in against Candle Data's first live signal on
  * the token. `broad_sol` is `accumulated_sol` less what each token's top wallet supplied; every
  * `broad_` figure is null while the period is provisional, when only the accumulated ones are known.
  */
@@ -958,7 +958,7 @@ export interface HaccFlowSplit {
 }
 /** The split as shares of `broad_sol` and, as `_all`, of `accumulated_sol` over the same tokens; null over nothing. */
 export interface HaccFlowShares extends HaccFlowSplit {
-    /** SOL recall: the share of broad SOL that came in after hacc's first live signal on the token. Null while provisional. */
+    /** SOL recall: the share of broad SOL that came in after Candle Data's first live signal on the token. Null while provisional. */
     share_after_signal: number | null;
     share_before_signal: number | null;
     share_never_flagged: number | null;
@@ -1007,7 +1007,7 @@ export interface HaccFlowCensusRow {
     in_launch_census: boolean;
     /** Null when the census of launches did not measure the token. */
     low_start_runner: boolean | null;
-    /** hacc's first live signal on the token, when it came before the end of the period. */
+    /** Candle Data's first live signal on the token, when it came before the end of the period. */
     first_signal_at: string | null;
     /** The part of `accumulated_sol` from the 5 minute mark after `first_signal_at`; can understate by up to 5 minutes of flow. */
     accumulated_after_signal_sol: number;
@@ -1240,7 +1240,7 @@ export interface HaccLedgerExportParams {
     source_kind?: string;
     pattern?: HaccSignalPattern;
     min_score_1h?: number;
-    /** Rows from any of these wallets, by hacc wallet id or address (up to 50 each). */
+    /** Rows from any of these wallets, by Candle Data wallet id or address (up to 50 each). */
     wallet_ids?: readonly number[];
     addresses?: readonly string[];
     /** Rows whose wallet was in this group (a shared group or one of yours) when the signal fired. */
@@ -1328,10 +1328,10 @@ export interface HaccDatasetFile {
     bytes: number;
     sha256: string;
     published_at: string;
-    /** The download route, relative to the hacc URL. */
+    /** The download route, relative to the Candle Data URL. */
     url: string;
 }
-/** One hour file. An hour hacc's reducer rewrites is listed again with its new `reducer_version` and `sha256`. */
+/** One hour file. An hour Candle Data's reducer rewrites is listed again with its new `reducer_version` and `sha256`. */
 export interface HaccDatasetHourFile extends Omit<HaccDatasetFile, "day"> {
     /** The UTC hour, `YYYY-MM-DDTHH`. */
     hour: string;
@@ -1430,7 +1430,7 @@ export interface HaccDatasetDownload extends HaccDatasetFileFacts {
 }
 /** One file as it arrives. Nothing here hashes `body`: hash what you keep and compare it with the manifest's sha256. */
 export interface HaccDatasetStream extends HaccDatasetFileFacts {
-    /** The sha256 hacc says the body has. */
+    /** The sha256 Candle Data says the body has. */
     sha256: string | null;
     bytes: number | null;
     /** Throws when the connection drops, stalls or ends short of `bytes`. */
@@ -1477,13 +1477,13 @@ export interface HaccClient {
         stream(id: number, opts?: HaccSliceStreamOptions): AsyncIterable<HaccSignalStreamEvent>;
     };
     groups: {
-        /** hacc's shared wallet groups: public, pro and max tiers. A user group is never listed here; see `mine`. */
+        /** Candle Data's shared wallet groups: public, pro and max tiers. A user group is never listed here; see `mine`. */
         list(params?: HaccGroupsListParams): Promise<HaccRecord>;
         get(id: number): Promise<HaccRecord>;
         /** Your own user groups (a live slice's group among them), each with its wallets: `{ groups }`. */
         mine(): Promise<HaccRecord>;
     };
-    /** Point-in-time wallet data: what hacc knew about a wallet at a past moment, and what a predicate is written against. */
+    /** Point-in-time wallet data: what Candle Data knew about a wallet at a past moment, and what a predicate is written against. */
     pit: {
         /** The wallet attribute catalogue, the quantile slice settings, and how far back each history reaches. */
         attributes(): Promise<HaccRecord>;
@@ -1500,7 +1500,7 @@ export interface HaccClient {
      * Settled history as files: one Parquet file per dataset, chain and UTC day. Day D publishes at
      * D+2 00:40 UTC or later and is never rewritten. The flow tape's datasets are one file per UTC
      * hour (Max and lab keys), published within about an hour of the hour's end and listed again with a new
-     * sha256 when the reducer rewrites it. Downloads spend no export pages; hacc issues one file to an
+     * sha256 when the reducer rewrites it. Downloads spend no export pages; Candle Data issues one file to an
      * account at most `issues_per_file_per_day` times a UTC day.
      */
     datasets: {
@@ -1569,7 +1569,7 @@ export interface HaccClient {
     };
     /**
      * The SOL census over every pool trade on the flow tape (Pro and Max, Solana): which tokens took
-     * SOL in and kept it, and how much of it came in after hacc's first live signal.
+     * SOL in and kept it, and how much of it came in after Candle Data's first live signal.
      */
     flow: {
         /** One hour, day or week, tokens ranked by broad SOL (default the newest day, 100 rows). */
@@ -1578,7 +1578,7 @@ export interface HaccClient {
         token(mint: string, params?: HaccFlowDaysParams): Promise<HaccFlowToken>;
         /**
          * SOL recall over at most 120 UTC days (default the 7 to the newest): the share of the broad
-         * SOL of each day's census tokens that came in after hacc's first live signal on the token. Not
+         * SOL of each day's census tokens that came in after Candle Data's first live signal on the token. Not
          * `runners.recall`, which counts launches flagged, not SOL.
          */
         recall(params?: HaccFlowDaysParams): Promise<HaccFlowRecall>;
@@ -1623,7 +1623,7 @@ export declare function isHaccSignalOrder(value: unknown): value is HaccSignalOr
 export declare function isHaccSignalAge(value: unknown): value is HaccSignalAge;
 export declare function isHaccSignalCollapse(value: unknown): value is HaccSignalCollapse;
 export declare function isHaccRunnerRecallSet(value: unknown): value is HaccRunnerRecallSet;
-/** Resolves the hacc base URL override from environment variables (CANDLE_HACC_URL first, then HACC_API_URL). */
+/** Resolves the Candle Data base URL override from environment variables (CANDLE_HACC_URL first, then HACC_API_URL). */
 export declare function resolveHaccApiUrl(env: Record<string, string | undefined>): string | undefined;
 /** Parses one SSE or WS payload into a typed `HaccSignalStreamEvent`. */
 export declare function parseSignalStreamPayload(eventName: string | undefined, rawData: string, eventId?: string): HaccSignalStreamEvent | null;

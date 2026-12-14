@@ -71,7 +71,7 @@ describe("candle flow", () => {
       "by broad SOL.",
       "80.00 of the 109 SOL those 2 accumulated",
       "one wallet a token supplied 40.2%",
-      "62.5% of broad SOL came in after hacc's first live signal",
+      "62.5% of broad SOL came in after Candle Data's first live signal",
       "12 pegged",
       "1 of its hours, which the source never published",
       "Buyers (at least)",

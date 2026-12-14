@@ -9061,7 +9061,7 @@ function generateClientLaunchId() {
 function generateClientTradeId() {
   return generateSdkId();
 }
-var SDK_VERSION = "0.6.64";
+var SDK_VERSION = "0.6.65";
 var sdkUpdateWarned = false;
 function noteLatestSdkVersion(value) {
   if (sdkUpdateWarned || !value || !/^\d+\.\d+\.\d+$/.test(value))
@@ -9651,7 +9651,7 @@ async function* readBody(response, idleMs, route) {
     while (reader) {
       let timer;
       const stalled = new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new HaccApiError(`hacc ${route} sent nothing for ${formatSeconds(idleMs)}.`, response.status, "DOWNLOAD_STALLED", undefined, route)), idleMs);
+        timer = setTimeout(() => reject(new HaccApiError(`Candle Data ${route} sent nothing for ${formatSeconds(idleMs)}.`, response.status, "DOWNLOAD_STALLED", undefined, route)), idleMs);
       });
       let next;
       try {
@@ -9659,7 +9659,7 @@ async function* readBody(response, idleMs, route) {
       } catch (err) {
         if (err instanceof HaccApiError)
           throw err;
-        throw new HaccApiError(`hacc ${route} was cut off after ${total} bytes${err instanceof Error && err.message ? `: ${err.message}` : ""}.`, response.status, "DOWNLOAD_INTERRUPTED", undefined, route);
+        throw new HaccApiError(`Candle Data ${route} was cut off after ${total} bytes${err instanceof Error && err.message ? `: ${err.message}` : ""}.`, response.status, "DOWNLOAD_INTERRUPTED", undefined, route);
       } finally {
         clearTimeout(timer);
       }
@@ -9672,7 +9672,7 @@ async function* readBody(response, idleMs, route) {
     await reader?.cancel().catch(() => {});
   }
   if (Number.isSafeInteger(length) && length !== total) {
-    throw new HaccApiError(`hacc ${route} was cut off at ${total} of ${length} bytes.`, response.status, "DOWNLOAD_INTERRUPTED", undefined, route);
+    throw new HaccApiError(`Candle Data ${route} was cut off at ${total} of ${length} bytes.`, response.status, "DOWNLOAD_INTERRUPTED", undefined, route);
   }
 }
 async function readWhole(body) {
@@ -10074,7 +10074,7 @@ function ledgerAddresses(addresses) {
 function createHaccClient(options) {
   const base = new URL(options.apiUrl ?? HACC_DEFAULT_URL);
   if (base.protocol !== "https:" || base.username || base.password || base.search || base.hash) {
-    throw new HaccValidationError("HACC_URL_INVALID", "hacc needs an HTTPS URL without credentials, query or fragment.");
+    throw new HaccValidationError("HACC_URL_INVALID", "Candle Data needs an HTTPS URL without credentials, query or fragment.");
   }
   const root = base.toString().replace(/\/+$/, "");
   const wsRoot = root.replace(/^https:/, "wss:");
@@ -10122,11 +10122,11 @@ function createHaccClient(options) {
       } catch (err) {
         const route = routeOf(method, path);
         if (timedOut) {
-          throw new HaccApiError(`hacc ${route} timed out after ${formatSeconds(opts.timeoutMs ?? 0)}.`, 0, "TIMEOUT", undefined, route);
+          throw new HaccApiError(`Candle Data ${route} timed out after ${formatSeconds(opts.timeoutMs ?? 0)}.`, 0, "TIMEOUT", undefined, route);
         }
         if (opts.signal?.aborted)
-          throw new HaccApiError(`hacc ${route} was aborted.`, 0, "ABORTED", undefined, route);
-        throw new HaccApiError(err instanceof Error && err.message ? `Could not reach hacc for ${route}: ${err.message}` : `Could not reach hacc for ${route}.`, 0, "NETWORK_ERROR", undefined, route);
+          throw new HaccApiError(`Candle Data ${route} was aborted.`, 0, "ABORTED", undefined, route);
+        throw new HaccApiError(err instanceof Error && err.message ? `Could not reach Candle Data for ${route}: ${err.message}` : `Could not reach Candle Data for ${route}.`, 0, "NETWORK_ERROR", undefined, route);
       } finally {
         if (timer !== undefined)
           clearTimeout(timer);
@@ -10158,7 +10158,7 @@ function createHaccClient(options) {
     try {
       return await doFetch(url, { method: "GET", redirect: "error", signal: controller.signal, headers: { accept } });
     } catch (err) {
-      throw new HaccApiError(controller.signal.aborted ? `The download hacc ${route} redirected to timed out after ${formatSeconds(callMs)}.` : `Could not reach the download hacc ${route} redirected to${err instanceof Error && err.message ? `: ${err.message}` : "."}`, 0, controller.signal.aborted ? "TIMEOUT" : "NETWORK_ERROR", undefined, route);
+      throw new HaccApiError(controller.signal.aborted ? `The download Candle Data ${route} redirected to timed out after ${formatSeconds(callMs)}.` : `Could not reach the download Candle Data ${route} redirected to${err instanceof Error && err.message ? `: ${err.message}` : "."}`, 0, controller.signal.aborted ? "TIMEOUT" : "NETWORK_ERROR", undefined, route);
     } finally {
       clearTimeout(timer);
     }
@@ -10175,11 +10175,11 @@ function createHaccClient(options) {
     });
     if (!response.ok) {
       const code = isRecord2(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
-      const message = isRecord2(received) && typeof received.error === "string" ? received.error : isRecord2(received) && typeof received.message === "string" ? received.message : `hacc ${route} failed (${response.status}).`;
+      const message = isRecord2(received) && typeof received.error === "string" ? received.error : isRecord2(received) && typeof received.message === "string" ? received.message : `Candle Data ${route} failed (${response.status}).`;
       throw new HaccApiError(message, response.status, code, received, route);
     }
     if (!isRecord2(received)) {
-      throw new HaccApiError(`hacc ${route} returned an unreadable JSON response.`, response.status, "BAD_RESPONSE", received, route);
+      throw new HaccApiError(`Candle Data ${route} returned an unreadable JSON response.`, response.status, "BAD_RESPONSE", received, route);
     }
     return received;
   }
@@ -10187,7 +10187,7 @@ function createHaccClient(options) {
     const body = await callJson("GET", `/v1/datasets${search}`);
     const manifest = asManifest(body, period);
     if (!manifest) {
-      throw new HaccApiError("hacc GET /v1/datasets returned a manifest without datasets and their files.", 200, "BAD_RESPONSE", body, "GET /v1/datasets");
+      throw new HaccApiError("Candle Data GET /v1/datasets returned a manifest without datasets and their files.", 200, "BAD_RESPONSE", body, "GET /v1/datasets");
     }
     return manifest;
   }
@@ -10213,7 +10213,7 @@ function createHaccClient(options) {
       const location = headers.get("location");
       const target = location ? new URL(location, `${root}${path}`) : null;
       if (target?.protocol !== "https:") {
-        throw new HaccApiError(`hacc ${route} redirected to a download that is not https.`, response.status, "BAD_REDIRECT", undefined, route);
+        throw new HaccApiError(`Candle Data ${route} redirected to a download that is not https.`, response.status, "BAD_REDIRECT", undefined, route);
       }
       response = await fetchPresigned(target.toString(), accept, route);
     }
@@ -10222,7 +10222,7 @@ function createHaccClient(options) {
         return;
       });
       const code = isRecord2(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
-      const message = isRecord2(received) && typeof received.error === "string" ? received.error : `hacc ${route} failed (${response.status}).`;
+      const message = isRecord2(received) && typeof received.error === "string" ? received.error : `Candle Data ${route} failed (${response.status}).`;
       throw new HaccApiError(message, response.status, code, received, route);
     }
     const whole = (value) => {
@@ -10329,7 +10329,7 @@ function createHaccClient(options) {
         return;
       });
       const code = isRecord2(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
-      const message = isRecord2(received) && typeof received.error === "string" ? received.error : `hacc GET ${path} failed (${response.status}).`;
+      const message = isRecord2(received) && typeof received.error === "string" ? received.error : `Candle Data GET ${path} failed (${response.status}).`;
       throw new HaccApiError(message, response.status, code, received, `GET ${path}`);
     }
     if (!response.body) {
@@ -10740,7 +10740,7 @@ function createHaccClient(options) {
         const sha256 = await sha256Hex(data);
         const want = expected ?? sent ?? undefined;
         if (want !== undefined && sha256 !== want) {
-          throw new HaccApiError(`hacc ${route} sent a file whose sha256 is ${sha256}, not ${want}.`, status, "DATASET_SHA256_MISMATCH", { expected: want, received: sha256, bytes: data.byteLength }, route);
+          throw new HaccApiError(`Candle Data ${route} sent a file whose sha256 is ${sha256}, not ${want}.`, status, "DATASET_SHA256_MISMATCH", { expected: want, received: sha256, bytes: data.byteLength }, route);
         }
         return { ...facts, sha256, data };
       }
@@ -11123,7 +11123,7 @@ function createHaccClient(options) {
             return;
           });
           const code = isRecord2(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
-          const message = isRecord2(received) && typeof received.error === "string" ? received.error : `hacc GET /v1/strategy-lab/alpha-export failed (${response.status}).`;
+          const message = isRecord2(received) && typeof received.error === "string" ? received.error : `Candle Data GET /v1/strategy-lab/alpha-export failed (${response.status}).`;
           throw new HaccApiError(message, response.status, code, received, "GET /v1/strategy-lab/alpha-export");
         }
         const contentType = response.headers.get("content-type") ?? (format === "parquet" ? "application/octet-stream" : "application/x-ndjson");
@@ -11186,7 +11186,7 @@ function createHaccClient(options) {
             return;
           });
           const code = isRecord2(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
-          const message = isRecord2(received) && typeof received.error === "string" ? received.error : `hacc ${route} failed (${response.status}).`;
+          const message = isRecord2(received) && typeof received.error === "string" ? received.error : `Candle Data ${route} failed (${response.status}).`;
           throw new HaccApiError(message, response.status, code, received, route);
         }
         const rows = [];
@@ -11198,7 +11198,7 @@ function createHaccClient(options) {
           try {
             parsed = JSON.parse(trimmed);
           } catch {
-            throw new HaccApiError(`hacc ${route} sent a malformed NDJSON row.`, 200, "BAD_RESPONSE", trimmed, route);
+            throw new HaccApiError(`Candle Data ${route} sent a malformed NDJSON row.`, 200, "BAD_RESPONSE", trimmed, route);
           }
           if (isRecord2(parsed))
             rows.push(parsed);

@@ -214,7 +214,7 @@ export async function intelRisk(args: string[], ctx: CommandContext): Promise<nu
           ["LP locked %", haccCell(body.lp_locked_pct)],
           ["Updated", haccCell(body.updated_at ?? body.fetched_at)],
         ],
-        "hacc risk report",
+        "Candle Data risk report",
       )
     }
     return 0

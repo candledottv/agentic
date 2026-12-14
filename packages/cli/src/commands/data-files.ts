@@ -106,8 +106,8 @@ export function publishedEntry<E extends { dataset: string; chains: HaccChain[] 
       code: "DATASET_NOT_PUBLISHED",
       message: terminalText(
         entry
-          ? `hacc publishes ${dataset} for ${entry.chains.join(" and ")} only.`
-          : `hacc publishes no dataset named ${dataset}${named.length ? `; it publishes ${named.join(", ")}` : ""}. candle data list shows them.`,
+          ? `Candle Data publishes ${dataset} for ${entry.chains.join(" and ")} only.`
+          : `Candle Data publishes no dataset named ${dataset}${named.length ? `; it publishes ${named.join(", ")}` : ""}. candle data list shows them.`,
       ),
     },
     ctx.json,

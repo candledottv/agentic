@@ -208,7 +208,7 @@ var init_api_key_file = __esm(() => {
 });
 
 // src/version.ts
-var CLI_VERSION = "0.13.88";
+var CLI_VERSION = "0.13.89";
 
 // src/client.ts
 function withCliClientSurface(doFetch) {
@@ -11040,7 +11040,7 @@ var init_chain_registry = __esm(() => {
 });
 
 // ../mcp/src/version.ts
-var SERVER_VERSION = "0.10.71";
+var SERVER_VERSION = "0.10.72";
 
 // ../mcp/src/client.ts
 function isLoopbackHost2(hostname) {
@@ -11620,7 +11620,7 @@ async function* readBody(response, idleMs, route) {
     while (reader) {
       let timer;
       const stalled = new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new HaccApiError(`hacc ${route} sent nothing for ${formatSeconds(idleMs)}.`, response.status, "DOWNLOAD_STALLED", undefined, route)), idleMs);
+        timer = setTimeout(() => reject(new HaccApiError(`Candle Data ${route} sent nothing for ${formatSeconds(idleMs)}.`, response.status, "DOWNLOAD_STALLED", undefined, route)), idleMs);
       });
       let next;
       try {
@@ -11628,7 +11628,7 @@ async function* readBody(response, idleMs, route) {
       } catch (err) {
         if (err instanceof HaccApiError)
           throw err;
-        throw new HaccApiError(`hacc ${route} was cut off after ${total} bytes${err instanceof Error && err.message ? `: ${err.message}` : ""}.`, response.status, "DOWNLOAD_INTERRUPTED", undefined, route);
+        throw new HaccApiError(`Candle Data ${route} was cut off after ${total} bytes${err instanceof Error && err.message ? `: ${err.message}` : ""}.`, response.status, "DOWNLOAD_INTERRUPTED", undefined, route);
       } finally {
         clearTimeout(timer);
       }
@@ -11641,7 +11641,7 @@ async function* readBody(response, idleMs, route) {
     await reader?.cancel().catch(() => {});
   }
   if (Number.isSafeInteger(length) && length !== total) {
-    throw new HaccApiError(`hacc ${route} was cut off at ${total} of ${length} bytes.`, response.status, "DOWNLOAD_INTERRUPTED", undefined, route);
+    throw new HaccApiError(`Candle Data ${route} was cut off at ${total} of ${length} bytes.`, response.status, "DOWNLOAD_INTERRUPTED", undefined, route);
   }
 }
 async function readWhole(body) {
@@ -12038,7 +12038,7 @@ function ledgerAddresses(addresses) {
 function createHaccClient(options) {
   const base = new URL(options.apiUrl ?? HACC_DEFAULT_URL);
   if (base.protocol !== "https:" || base.username || base.password || base.search || base.hash) {
-    throw new HaccValidationError("HACC_URL_INVALID", "hacc needs an HTTPS URL without credentials, query or fragment.");
+    throw new HaccValidationError("HACC_URL_INVALID", "Candle Data needs an HTTPS URL without credentials, query or fragment.");
   }
   const root = base.toString().replace(/\/+$/, "");
   const wsRoot = root.replace(/^https:/, "wss:");
@@ -12086,11 +12086,11 @@ function createHaccClient(options) {
       } catch (err) {
         const route = routeOf(method, path);
         if (timedOut) {
-          throw new HaccApiError(`hacc ${route} timed out after ${formatSeconds(opts.timeoutMs ?? 0)}.`, 0, "TIMEOUT", undefined, route);
+          throw new HaccApiError(`Candle Data ${route} timed out after ${formatSeconds(opts.timeoutMs ?? 0)}.`, 0, "TIMEOUT", undefined, route);
         }
         if (opts.signal?.aborted)
-          throw new HaccApiError(`hacc ${route} was aborted.`, 0, "ABORTED", undefined, route);
-        throw new HaccApiError(err instanceof Error && err.message ? `Could not reach hacc for ${route}: ${err.message}` : `Could not reach hacc for ${route}.`, 0, "NETWORK_ERROR", undefined, route);
+          throw new HaccApiError(`Candle Data ${route} was aborted.`, 0, "ABORTED", undefined, route);
+        throw new HaccApiError(err instanceof Error && err.message ? `Could not reach Candle Data for ${route}: ${err.message}` : `Could not reach Candle Data for ${route}.`, 0, "NETWORK_ERROR", undefined, route);
       } finally {
         if (timer !== undefined)
           clearTimeout(timer);
@@ -12122,7 +12122,7 @@ function createHaccClient(options) {
     try {
       return await doFetch(url, { method: "GET", redirect: "error", signal: controller.signal, headers: { accept } });
     } catch (err) {
-      throw new HaccApiError(controller.signal.aborted ? `The download hacc ${route} redirected to timed out after ${formatSeconds(callMs)}.` : `Could not reach the download hacc ${route} redirected to${err instanceof Error && err.message ? `: ${err.message}` : "."}`, 0, controller.signal.aborted ? "TIMEOUT" : "NETWORK_ERROR", undefined, route);
+      throw new HaccApiError(controller.signal.aborted ? `The download Candle Data ${route} redirected to timed out after ${formatSeconds(callMs)}.` : `Could not reach the download Candle Data ${route} redirected to${err instanceof Error && err.message ? `: ${err.message}` : "."}`, 0, controller.signal.aborted ? "TIMEOUT" : "NETWORK_ERROR", undefined, route);
     } finally {
       clearTimeout(timer);
     }
@@ -12139,11 +12139,11 @@ function createHaccClient(options) {
     });
     if (!response.ok) {
       const code = isRecord2(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
-      const message = isRecord2(received) && typeof received.error === "string" ? received.error : isRecord2(received) && typeof received.message === "string" ? received.message : `hacc ${route} failed (${response.status}).`;
+      const message = isRecord2(received) && typeof received.error === "string" ? received.error : isRecord2(received) && typeof received.message === "string" ? received.message : `Candle Data ${route} failed (${response.status}).`;
       throw new HaccApiError(message, response.status, code, received, route);
     }
     if (!isRecord2(received)) {
-      throw new HaccApiError(`hacc ${route} returned an unreadable JSON response.`, response.status, "BAD_RESPONSE", received, route);
+      throw new HaccApiError(`Candle Data ${route} returned an unreadable JSON response.`, response.status, "BAD_RESPONSE", received, route);
     }
     return received;
   }
@@ -12151,7 +12151,7 @@ function createHaccClient(options) {
     const body = await callJson("GET", `/v1/datasets${search}`);
     const manifest = asManifest(body, period);
     if (!manifest) {
-      throw new HaccApiError("hacc GET /v1/datasets returned a manifest without datasets and their files.", 200, "BAD_RESPONSE", body, "GET /v1/datasets");
+      throw new HaccApiError("Candle Data GET /v1/datasets returned a manifest without datasets and their files.", 200, "BAD_RESPONSE", body, "GET /v1/datasets");
     }
     return manifest;
   }
@@ -12177,7 +12177,7 @@ function createHaccClient(options) {
       const location = headers.get("location");
       const target = location ? new URL(location, `${root}${path}`) : null;
       if (target?.protocol !== "https:") {
-        throw new HaccApiError(`hacc ${route} redirected to a download that is not https.`, response.status, "BAD_REDIRECT", undefined, route);
+        throw new HaccApiError(`Candle Data ${route} redirected to a download that is not https.`, response.status, "BAD_REDIRECT", undefined, route);
       }
       response = await fetchPresigned(target.toString(), accept, route);
     }
@@ -12186,7 +12186,7 @@ function createHaccClient(options) {
         return;
       });
       const code = isRecord2(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
-      const message = isRecord2(received) && typeof received.error === "string" ? received.error : `hacc ${route} failed (${response.status}).`;
+      const message = isRecord2(received) && typeof received.error === "string" ? received.error : `Candle Data ${route} failed (${response.status}).`;
       throw new HaccApiError(message, response.status, code, received, route);
     }
     const whole = (value) => {
@@ -12293,7 +12293,7 @@ function createHaccClient(options) {
         return;
       });
       const code = isRecord2(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
-      const message = isRecord2(received) && typeof received.error === "string" ? received.error : `hacc GET ${path} failed (${response.status}).`;
+      const message = isRecord2(received) && typeof received.error === "string" ? received.error : `Candle Data GET ${path} failed (${response.status}).`;
       throw new HaccApiError(message, response.status, code, received, `GET ${path}`);
     }
     if (!response.body) {
@@ -12704,7 +12704,7 @@ function createHaccClient(options) {
         const sha256 = await sha256Hex(data);
         const want = expected ?? sent ?? undefined;
         if (want !== undefined && sha256 !== want) {
-          throw new HaccApiError(`hacc ${route} sent a file whose sha256 is ${sha256}, not ${want}.`, status, "DATASET_SHA256_MISMATCH", { expected: want, received: sha256, bytes: data.byteLength }, route);
+          throw new HaccApiError(`Candle Data ${route} sent a file whose sha256 is ${sha256}, not ${want}.`, status, "DATASET_SHA256_MISMATCH", { expected: want, received: sha256, bytes: data.byteLength }, route);
         }
         return { ...facts, sha256, data };
       }
@@ -13087,7 +13087,7 @@ function createHaccClient(options) {
             return;
           });
           const code = isRecord2(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
-          const message = isRecord2(received) && typeof received.error === "string" ? received.error : `hacc GET /v1/strategy-lab/alpha-export failed (${response.status}).`;
+          const message = isRecord2(received) && typeof received.error === "string" ? received.error : `Candle Data GET /v1/strategy-lab/alpha-export failed (${response.status}).`;
           throw new HaccApiError(message, response.status, code, received, "GET /v1/strategy-lab/alpha-export");
         }
         const contentType = response.headers.get("content-type") ?? (format === "parquet" ? "application/octet-stream" : "application/x-ndjson");
@@ -13150,7 +13150,7 @@ function createHaccClient(options) {
             return;
           });
           const code = isRecord2(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
-          const message = isRecord2(received) && typeof received.error === "string" ? received.error : `hacc ${route} failed (${response.status}).`;
+          const message = isRecord2(received) && typeof received.error === "string" ? received.error : `Candle Data ${route} failed (${response.status}).`;
           throw new HaccApiError(message, response.status, code, received, route);
         }
         const rows = [];
@@ -13162,7 +13162,7 @@ function createHaccClient(options) {
           try {
             parsed = JSON.parse(trimmed);
           } catch {
-            throw new HaccApiError(`hacc ${route} sent a malformed NDJSON row.`, 200, "BAD_RESPONSE", trimmed, route);
+            throw new HaccApiError(`Candle Data ${route} sent a malformed NDJSON row.`, 200, "BAD_RESPONSE", trimmed, route);
           }
           if (isRecord2(parsed))
             rows.push(parsed);
@@ -13402,7 +13402,7 @@ function errorToResult(err) {
       ...err.body !== undefined ? { body: err.body } : {}
     });
   }
-  return refusal("HACC_ERROR", err instanceof Error ? err.message : "Unexpected hacc error.");
+  return refusal("HACC_ERROR", err instanceof Error ? err.message : "Unexpected Candle Data error.");
 }
 async function executeHaccTool(name, args, cfg, env, doFetch) {
   const apiKey = cfg.apiKey;
@@ -13417,7 +13417,7 @@ async function executeHaccTool(name, args, cfg, env, doFetch) {
       fetch: doFetch
     });
   } catch {
-    return refusal("HACC_URL_INVALID", "hacc tools need a valid HTTPS CANDLE_HACC_URL without credentials, query or fragment.");
+    return refusal("HACC_URL_INVALID", "Candle Data tools need a valid HTTPS CANDLE_HACC_URL without credentials, query or fragment.");
   }
   try {
     switch (name) {
@@ -13895,7 +13895,7 @@ async function executeHaccTool(name, args, cfg, env, doFetch) {
     return errorToResult(err);
   }
 }
-var HACC_PRODUCTION_KEY_MESSAGE = "hacc tools need a production agent key. Create one with `candle keys create`.", KEY_NOTE = " Needs a production agent key (cndl_live_), sent to hacc as a Bearer; read-only and stdio only. Optional CANDLE_HACC_URL overrides https://api.hacc.fun (https only).", chainEnum, signalPatternEnum, catalogPatternEnum, riskSeverityEnum, streamExcludeFlagEnum, tradeSignalStatusEnum, tradeSignalSideEnum, metaClusterWindowEnum, hoodVenueEnum, payerBurstStateEnum, leaderboardSortEnum, HACC_SIGNALS_MODES, HACC_MARKET_INTEL_KINDS, HACC_SLICE_ACTIONS, enumOf = (values) => exports_external.enum(values), isoTime, haccShapes, SIGNALS_LIST_ARGS, HACC_TOOL_TITLES, HACC_TOOL_DESCRIPTIONS, LEDGER_FILTERS, DATASETS_ONLY, DATASETS_REFUSES;
+var HACC_PRODUCTION_KEY_MESSAGE = "Candle Data tools need a production agent key. Create one with `candle keys create`.", KEY_NOTE = " Needs a production agent key (cndl_live_), sent to Candle Data as a Bearer; read-only and stdio only. Optional CANDLE_HACC_URL overrides https://api.hacc.fun (https only).", chainEnum, signalPatternEnum, catalogPatternEnum, riskSeverityEnum, streamExcludeFlagEnum, tradeSignalStatusEnum, tradeSignalSideEnum, metaClusterWindowEnum, hoodVenueEnum, payerBurstStateEnum, leaderboardSortEnum, HACC_SIGNALS_MODES, HACC_MARKET_INTEL_KINDS, HACC_SLICE_ACTIONS, enumOf = (values) => exports_external.enum(values), isoTime, haccShapes, SIGNALS_LIST_ARGS, HACC_TOOL_TITLES, HACC_TOOL_DESCRIPTIONS, LEDGER_FILTERS, DATASETS_ONLY, DATASETS_REFUSES;
 var init_hacc_tools = __esm(() => {
   init_zod();
   init_hacc();
@@ -14018,7 +14018,7 @@ var init_hacc_tools = __esm(() => {
       })).min(1).max(HACC_BATCH_MAX).optional().describe("Batch preflight list (1 to 50 items); mutually exclusive with chain + mint")
     },
     candle_market_intel: {
-      kind: exports_external.enum(HACC_MARKET_INTEL_KINDS).describe("Dataset to query: prices, tokens_batch, developer_trades, risk_report, trade_fee, clusters, leaderboard_pnl, token_pnl, regime, meta_clusters, hood_equities, hood_flows, hood_venues, hood_payer_bursts, launch_marks, holder_quality, regime_history, groups, group, my_groups, pit_attributes, pit_wallet, first_buyers, wallet_clusters (one day's wallet clusters, largest first, or the one holding wallet; a signal's cluster_id names one), runner_scores (one day's runner ranking, Pro and Max), runner_wallet (one wallet's daily runner scores), runner_recall (launch-count recall: low-start runners flagged in time), runner_rerank (what following each ranked list paid, with the score-basis decision), flow_census (Solana tokens by broad SOL over one period: taken in and kept, less the top wallet's part), flow_token (one token's SOL in and out by the hour, with its census places) or flow_recall (SOL recall: the share of broad SOL that came in after hacc's first signal, not runner_recall's launch count)"),
+      kind: exports_external.enum(HACC_MARKET_INTEL_KINDS).describe("Dataset to query: prices, tokens_batch, developer_trades, risk_report, trade_fee, clusters, leaderboard_pnl, token_pnl, regime, meta_clusters, hood_equities, hood_flows, hood_venues, hood_payer_bursts, launch_marks, holder_quality, regime_history, groups, group, my_groups, pit_attributes, pit_wallet, first_buyers, wallet_clusters (one day's wallet clusters, largest first, or the one holding wallet; a signal's cluster_id names one), runner_scores (one day's runner ranking, Pro and Max), runner_wallet (one wallet's daily runner scores), runner_recall (launch-count recall: low-start runners flagged in time), runner_rerank (what following each ranked list paid, with the score-basis decision), flow_census (Solana tokens by broad SOL over one period: taken in and kept, less the top wallet's part), flow_token (one token's SOL in and out by the hour, with its census places) or flow_recall (SOL recall: the share of broad SOL that came in after Candle Data's first signal, not runner_recall's launch count)"),
       chain: chainEnum.optional().describe("Chain: solana or hood (required for prices and tokens_batch)"),
       mint: exports_external.string().min(1).optional().describe("Token mint/address (required for developer_trades, risk_report, trade_fee, token_pnl, holder_quality, flow_token; optional for launch_marks, hood_flows, hood_venues, hood_payer_bursts; first_buyers: the launch whose first 20 buyers to read, instead of wallet)"),
       addresses: exports_external.array(exports_external.string().min(1)).min(1).max(HACC_BATCH_MAX).optional().describe("1 to 50 token addresses (required for prices and tokens_batch; optional filter for leaderboard_pnl)"),
@@ -14073,7 +14073,7 @@ var init_hacc_tools = __esm(() => {
       since: isoTime.optional().describe("Window start (launch_marks; default the last 24 h, at most 90 days)"),
       until: isoTime.optional().describe("Window end (launch_marks)"),
       after_mint: exports_external.string().min(1).optional().describe("Cursor mint from the previous launch_marks page, with after_at"),
-      wallet_ids: exports_external.array(exports_external.number().int().positive()).min(1).max(HACC_LEDGER_EXPORT_WALLETS_MAX).optional().describe("Ledger rows from these hacc wallet ids (ledger; with addresses, rows from either)"),
+      wallet_ids: exports_external.array(exports_external.number().int().positive()).min(1).max(HACC_LEDGER_EXPORT_WALLETS_MAX).optional().describe("Ledger rows from these Candle Data wallet ids (ledger; with addresses, rows from either)"),
       addresses: exports_external.array(exports_external.string().min(32).max(44)).min(1).max(HACC_LEDGER_EXPORT_WALLETS_MAX).optional().describe("Ledger rows from these wallet addresses (ledger; 0x is Hood unless chain says)"),
       group: exports_external.string().min(1).max(80).optional().describe("Ledger rows whose wallet was in this group, shared or yours, when the signal fired (ledger)"),
       slice_id: exports_external.number().int().positive().optional().describe("Ledger rows whose wallet was a member of your slice on the signal's UTC day (ledger)"),
@@ -14102,20 +14102,20 @@ var init_hacc_tools = __esm(() => {
   };
   SIGNALS_LIST_ARGS = HACC_SIGNALS_LIST_PARAMS;
   HACC_TOOL_TITLES = {
-    candle_signals: "hacc signals",
-    candle_signal_catalog: "hacc signal catalog",
-    candle_preflight: "hacc execution & safety preflight",
-    candle_market_intel: "hacc market & wallet intelligence",
-    candle_lab_export: "hacc strategy lab dataset export",
-    candle_slices: "hacc custom wallet slices"
+    candle_signals: "Candle Data signals",
+    candle_signal_catalog: "Candle Data signal catalog",
+    candle_preflight: "Candle Data execution & safety preflight",
+    candle_market_intel: "Candle Data market & wallet intelligence",
+    candle_lab_export: "Candle Data strategy lab dataset export",
+    candle_slices: "Candle Data custom wallet slices"
   };
   HACC_TOOL_DESCRIPTIONS = {
-    candle_signals: "Query hacc signals on Solana and Hood Chain: list (every pattern, with exclude_flags, after_id, market cap and token age at the signal, a slice or user group of your own, venues, event kinds, collapse cluster for the first signal per token per wallet cluster, and rank_by wallets_effective for tokens ranked by effective wallets; every row names its wallet's cluster_id and cluster_size, and for Pro and Max carries context: mcap_usd, liquidity_usd, born_at, born_source, age_minutes, flags known true at the signal, unknown naming what could not be known then (never read as safe) and the wallet's runner rank, a stored measurement, not a measured edge on the newest data), risk (negative/abstain risk signals), scores (calibrated ML scores with 14d percentiles/quintiles), trade_signals (curated analyst calls), health (each pattern's rows, mints, tradeable and scored shares, and the red invariants), and scorecard (the cube: each pattern's lift by wallet group, age and market-cap band, chain, horizon and entry, selected on a discovery week over every counted trial and proven only when the next week confirms it; risk and exit cells score only tokens priced when the signal fired that have a trade to sell into by the entry, counting the rest per window in excluded, and a cell under the row floors is listed in suppressed with its n per week, suppressed_count in all, never dropped; engine 4 adds hit_5x and hit_20x cells, differences of the shares of rows whose 24 h peak reached 5x or 20x with runners tails shown and never tested, trail cells on signals emitted from 2026-12-09 12:27 UTC, and veto cells with both arms, each stored and shown untested until run.measures_tested, with run.by_measure counting trials per measure). Facts about what wallets did, not advice." + KEY_NOTE,
-    candle_signal_catalog: "What each hacc signal pattern means and how it measures: status (measured from data, with its reasons), proven_by (the measures whose confirmed cell proved it, and the rule where the cell is one rule's), and on a risk pattern its role (veto or exit only while a cell it cites in role_cells was confirmed, else context, which still fires), definition, inputs, delay, coverage and what its record shows. Read it before choosing a pattern to follow, backtest or explain." + KEY_NOTE,
+    candle_signals: "Query Candle Data signals on Solana and Hood Chain: list (every pattern, with exclude_flags, after_id, market cap and token age at the signal, a slice or user group of your own, venues, event kinds, collapse cluster for the first signal per token per wallet cluster, and rank_by wallets_effective for tokens ranked by effective wallets; every row names its wallet's cluster_id and cluster_size, and for Pro and Max carries context: mcap_usd, liquidity_usd, born_at, born_source, age_minutes, flags known true at the signal, unknown naming what could not be known then (never read as safe) and the wallet's runner rank, a stored measurement, not a measured edge on the newest data), risk (negative/abstain risk signals), scores (calibrated ML scores with 14d percentiles/quintiles), trade_signals (curated analyst calls), health (each pattern's rows, mints, tradeable and scored shares, and the red invariants), and scorecard (the cube: each pattern's lift by wallet group, age and market-cap band, chain, horizon and entry, selected on a discovery week over every counted trial and proven only when the next week confirms it; risk and exit cells score only tokens priced when the signal fired that have a trade to sell into by the entry, counting the rest per window in excluded, and a cell under the row floors is listed in suppressed with its n per week, suppressed_count in all, never dropped; engine 4 adds hit_5x and hit_20x cells, differences of the shares of rows whose 24 h peak reached 5x or 20x with runners tails shown and never tested, trail cells on signals emitted from 2026-12-09 12:27 UTC, and veto cells with both arms, each stored and shown untested until run.measures_tested, with run.by_measure counting trials per measure). Facts about what wallets did, not advice." + KEY_NOTE,
+    candle_signal_catalog: "What each Candle Data signal pattern means and how it measures: status (measured from data, with its reasons), proven_by (the measures whose confirmed cell proved it, and the rule where the cell is one rule's), and on a risk pattern its role (veto or exit only while a cell it cites in role_cells was confirmed, else context, which still fires), definition, inputs, delay, coverage and what its record shows. Read it before choosing a pattern to follow, backtest or explain." + KEY_NOTE,
     candle_preflight: "Single-call (chain + mint) or batch (items, up to 50) execution and safety preflight on hacc: two-sided executable quote and round-trip impact, trade fees, launch forensics, holder quality and freshness." + KEY_NOTE,
-    candle_market_intel: "Query hacc market, Hood alpha and wallet intelligence datasets: batch token prices (<= 50), batch token summaries (<= 50), developer trades, cached RugCheck risk reports, multi-DEX trade fees, funding clusters, snapshot leaderboard PnL (/v1/leaderboard/pnl), per-token wallet PnL (<= 50 wallets), rolling market regime, launch meta-clusters, Hood tokenized equity spreads, Solana/Hood cross-chain bridge flows, Hood launchpad venue mix and v4 hook safety, Hood payer-burst days, Solana launch marks, token holder quality, stored market regime history, wallet groups (groups lists hacc's shared groups, group reads one by id, my_groups lists your own user groups with their wallets, a live slice's among them), and point-in-time wallet data (pit_attributes: the attribute catalogue a slice predicate is written against, among them first20_hit_rate_2x_30d and first20_hit_rate_5x_30d, Wilson 95% lower bounds on the share of a wallet's first-20 entries that reached 2x or 5x, the quantile slice settings and how far back each history reaches; pit_wallet: one wallet's attributes and quantile slices as of a moment, from the latest daily cut at or before it; first_buyers: the first-buyer tape as of a moment, a launch's first 20 buyers by mint or a trader's first-20 entries by wallet, paged by cursor, each with its entry, 2x and 5x times and, once the launch settles, its 24-hour peak; a launch live before 2026-12-08 01:33 UTC has no peak, by design), wallet_clusters (one day's clusters of wallets that share a first funder, co-buy within 60 s or share an entity, largest first, or the one holding wallet), and runner scores (runner_scores: one day's ranking of who is early to launches that ran (a rank is a stored measurement, not a measured edge on the newest data; runner_rerank reads how each ranked list did the following week); runner_wallet: one wallet's daily rank, early buys and early wins; runner_recall: how many low-start runners hacc flagged by 60 s, 5 minutes and 1 hour, counted in launches; runner_rerank: what following each ranked list paid against the book, with the stored score-basis decision), and the SOL census on Solana, measured on every pool trade hacc's feed carried (flow_census: an hour's, a UTC day's or any seven days' tokens ranked by broad_sol, which is accumulated_sol (the smaller of buys minus sells and the rise in the token's pool reserves) less top_wallet_sol (the largest net buy of any one wallet), with totals over every stored rank whatever limit is and gaining over the whole market; flow_token: one mint's hourly rows over at most 35 days and its census places; flow_recall: SOL recall, share_after_signal, the share of broad SOL that came in after hacc's first live signal on the token, by age, venue and day; the _all shares count every wallet). In a day's or a week's census buyers is a floor, the distinct buyers of the token's busiest hour; age_s null is an age hacc does not know; excluded counts the tokens left out (pegged: priced outside their pools; unpriced: an impossible size); provisional true means the numbers can still move and a broad figure or SOL recall that is null is not known yet: read the accumulated ones there and say so. my_groups, pit_attributes, pit_wallet, first_buyers and the runner and flow kinds need Pro or Max; each returns the route's body unchanged." + KEY_NOTE,
-    candle_lab_export: "Export filtered strategy lab datasets from hacc: paged forward-return ledger rows (mode: ledger, default), 90-day point-in-time alpha-mining feature rows (mode: alpha, NDJSON bounded by limit), launch marks with outcomes (mode: launch_marks, paged by after_at + after_mint), or the datasets manifest (mode: datasets): hacc's settled history as one Parquet file per dataset (ledger, alpha, launch_marks on Solana, first_buyers), chain and UTC day, Max 90 days and Pro 30, day D published at D+2 00:40 UTC or later and never rewritten, each file listed with its rows, sha256, download route and every column's known_at; period hour lists the flow tape instead (flow_trades, flow_liquidity, flow_transfers, flow_pools: every Solana pool trade, liquidity move, transfer and pool, Max only), one file per UTC hour, listed from yesterday unless from_day says otherwise, where an hour hacc's reducer writes again is listed again with a new sha256. This tool never returns a file's bytes: download and verify the files with `candle data pull`, which spends no export pages, and split train and test by time, never at random. Ledger rows name their wallet_address and filter by wallet_ids, addresses, group, slice_id or min_max_x. Export pages have their own daily allowance, the size of the replay one (candle_lab_status shows both); past it hacc answers 429 lab_quota with resets_at, and nothing is charged. Backtests and historical datasets model the past and never trade." + KEY_NOTE,
-    candle_slices: "Custom wallet slices on hacc: a list of up to 1,000 addresses or a typed predicate over point-in-time wallet attributes. create (returns members now and how many hacc does not track), count (the same members as a dry run, optionally as of a moment, against the 1,000-member cap; stores nothing, counts no trial), list, get (members, optionally as of a moment), coverage (per-day ingest share, so no signals can be told from no data), scorecard (the slice on the scorecard cube with the trial count it adds), backtest (the slice's entry rule as a lab replay, sized by sizing, its exit optionally scaling out in up to 4 partial sells; returns a job_id for candle_lab_replay_result, whose result carries the slice coverage and each trade's held and 24-hour peaks), live (saves the slice as your user group and follows its members, listing in refused each member not followed and why: known_infra, exchange or plumbing; its signals then arrive on candle_signals with group set to that name) and delete. Never trades." + KEY_NOTE.replace("read-only and ", "")
+    candle_market_intel: "Query Candle Data market, Hood alpha and wallet intelligence datasets: batch token prices (<= 50), batch token summaries (<= 50), developer trades, cached RugCheck risk reports, multi-DEX trade fees, funding clusters, snapshot leaderboard PnL (/v1/leaderboard/pnl), per-token wallet PnL (<= 50 wallets), rolling market regime, launch meta-clusters, Hood tokenized equity spreads, Solana/Hood cross-chain bridge flows, Hood launchpad venue mix and v4 hook safety, Hood payer-burst days, Solana launch marks, token holder quality, stored market regime history, wallet groups (groups lists Candle Data's shared groups, group reads one by id, my_groups lists your own user groups with their wallets, a live slice's among them), and point-in-time wallet data (pit_attributes: the attribute catalogue a slice predicate is written against, among them first20_hit_rate_2x_30d and first20_hit_rate_5x_30d, Wilson 95% lower bounds on the share of a wallet's first-20 entries that reached 2x or 5x, the quantile slice settings and how far back each history reaches; pit_wallet: one wallet's attributes and quantile slices as of a moment, from the latest daily cut at or before it; first_buyers: the first-buyer tape as of a moment, a launch's first 20 buyers by mint or a trader's first-20 entries by wallet, paged by cursor, each with its entry, 2x and 5x times and, once the launch settles, its 24-hour peak; a launch live before 2026-12-08 01:33 UTC has no peak, by design), wallet_clusters (one day's clusters of wallets that share a first funder, co-buy within 60 s or share an entity, largest first, or the one holding wallet), and runner scores (runner_scores: one day's ranking of who is early to launches that ran (a rank is a stored measurement, not a measured edge on the newest data; runner_rerank reads how each ranked list did the following week); runner_wallet: one wallet's daily rank, early buys and early wins; runner_recall: how many low-start runners Candle Data flagged by 60 s, 5 minutes and 1 hour, counted in launches; runner_rerank: what following each ranked list paid against the book, with the stored score-basis decision), and the SOL census on Solana, measured on every pool trade Candle Data's feed carried (flow_census: an hour's, a UTC day's or any seven days' tokens ranked by broad_sol, which is accumulated_sol (the smaller of buys minus sells and the rise in the token's pool reserves) less top_wallet_sol (the largest net buy of any one wallet), with totals over every stored rank whatever limit is and gaining over the whole market; flow_token: one mint's hourly rows over at most 35 days and its census places; flow_recall: SOL recall, share_after_signal, the share of broad SOL that came in after Candle Data's first live signal on the token, by age, venue and day; the _all shares count every wallet). In a day's or a week's census buyers is a floor, the distinct buyers of the token's busiest hour; age_s null is an age Candle Data does not know; excluded counts the tokens left out (pegged: priced outside their pools; unpriced: an impossible size); provisional true means the numbers can still move and a broad figure or SOL recall that is null is not known yet: read the accumulated ones there and say so. my_groups, pit_attributes, pit_wallet, first_buyers and the runner and flow kinds need Pro or Max; each returns the route's body unchanged." + KEY_NOTE,
+    candle_lab_export: "Export filtered strategy lab datasets from hacc: paged forward-return ledger rows (mode: ledger, default), 90-day point-in-time alpha-mining feature rows (mode: alpha, NDJSON bounded by limit), launch marks with outcomes (mode: launch_marks, paged by after_at + after_mint), or the datasets manifest (mode: datasets): Candle Data's settled history as one Parquet file per dataset (ledger, alpha, launch_marks on Solana, first_buyers), chain and UTC day, Max 90 days and Pro 30, day D published at D+2 00:40 UTC or later and never rewritten, each file listed with its rows, sha256, download route and every column's known_at; period hour lists the flow tape instead (flow_trades, flow_liquidity, flow_transfers, flow_pools: every Solana pool trade, liquidity move, transfer and pool, Max only), one file per UTC hour, listed from yesterday unless from_day says otherwise, where an hour Candle Data's reducer writes again is listed again with a new sha256. This tool never returns a file's bytes: download and verify the files with `candle data pull`, which spends no export pages, and split train and test by time, never at random. Ledger rows name their wallet_address and filter by wallet_ids, addresses, group, slice_id or min_max_x. Export pages have their own daily allowance, the size of the replay one (candle_lab_status shows both); past it Candle Data answers 429 lab_quota with resets_at, and nothing is charged. Backtests and historical datasets model the past and never trade." + KEY_NOTE,
+    candle_slices: "Custom wallet slices on Candle Data: a list of up to 1,000 addresses or a typed predicate over point-in-time wallet attributes. create (returns members now and how many Candle Data does not track), count (the same members as a dry run, optionally as of a moment, against the 1,000-member cap; stores nothing, counts no trial), list, get (members, optionally as of a moment), coverage (per-day ingest share, so no signals can be told from no data), scorecard (the slice on the scorecard cube with the trial count it adds), backtest (the slice's entry rule as a lab replay, sized by sizing, its exit optionally scaling out in up to 4 partial sells; returns a job_id for candle_lab_replay_result, whose result carries the slice coverage and each trade's held and 24-hour peaks), live (saves the slice as your user group and follows its members, listing in refused each member not followed and why: known_infra, exchange or plumbing; its signals then arrive on candle_signals with group set to that name) and delete. Never trades." + KEY_NOTE.replace("read-only and ", "")
   };
   LEDGER_FILTERS = ["wallet_ids", "addresses", "group", "slice_id", "min_max_x"];
   DATASETS_ONLY = ["dataset", "period", "from_day", "to_day"];
@@ -14599,7 +14599,7 @@ async function executeLabTool(name, args, cfg, env, doFetch) {
 var LAB_PRODUCTION_KEY_MESSAGE = "The lab needs a production agent key. Create one with `candle keys create`.", LAB_DISCLOSURE = "Backtests are a model of the past. The lab never trades.", LAB_KEY, costBps, labShapes, LAB_DESCRIPTIONS;
 var init_lab_tools = __esm(() => {
   init_zod();
-  LAB_KEY = " Needs a production agent key (cndl_live_); hacc decides from the key's plan whether the lab is open to it and " + "refuses with code lab_plan when it is not. Optional CANDLE_HACC_URL overrides https://api.hacc.fun (https only).";
+  LAB_KEY = " Needs a production agent key (cndl_live_); Candle Data decides from the key's plan whether the lab is open to it and " + "refuses with code lab_plan when it is not. Optional CANDLE_HACC_URL overrides https://api.hacc.fun (https only).";
   costBps = exports_external.number().int().min(0).max(1000);
   labShapes = {
     candle_lab_status: {},
@@ -14608,8 +14608,8 @@ var init_lab_tools = __esm(() => {
       from: exports_external.string().min(1).describe("Window start, ISO 8601 with a zone, e.g. 2026-10-20T00:00:00Z"),
       to: exports_external.string().min(1).describe("Window end, ISO 8601 with a zone, after from; at most 14 days after it"),
       asset_ids: exports_external.array(exports_external.number().int().positive()).min(1).max(50).optional().describe("Up to 50 asset ids to overlay on the replay"),
-      fee_bps_per_side: costBps.optional().describe("Assumed fee in bps a side for the lead card's net. Omitted: your Candle plan fee, else hacc's default"),
-      slippage_bps_per_side: costBps.optional().describe("Assumed slippage in bps a side for the lead card's net. Omitted: hacc's default")
+      fee_bps_per_side: costBps.optional().describe("Assumed fee in bps a side for the lead card's net. Omitted: your Candle plan fee, else Candle Data's default"),
+      slippage_bps_per_side: costBps.optional().describe("Assumed slippage in bps a side for the lead card's net. Omitted: Candle Data's default")
     },
     candle_lab_replay_result: {
       job_id: exports_external.union([exports_external.string().min(1).max(128), exports_external.number().int().positive()]).describe("The job_id candle_lab_replay returned")
@@ -14624,7 +14624,7 @@ var init_lab_tools = __esm(() => {
     }
   };
   LAB_DESCRIPTIONS = {
-    candle_lab_status: "Your strategy lab access: plan, allowed, replays and export pages each used of today's allowance (the " + "same size) and when each resets (00:00 UTC), the active job, the longest window. Call it first. Past an " + "allowance hacc answers 429 lab_quota with allowance, cap, used and resets_at, and charges nothing. allowed false means this key's plan does not include the " + `lab (yet); that is the answer, not a fault.${LAB_KEY}`,
+    candle_lab_status: "Your strategy lab access: plan, allowed, replays and export pages each used of today's allowance (the " + "same size) and when each resets (00:00 UTC), the active job, the longest window. Call it first. Past an " + "allowance Candle Data answers 429 lab_quota with allowance, cap, used and resets_at, and charges nothing. allowed false means this key's plan does not include the " + `lab (yet); that is the answer, not a fault.${LAB_KEY}`,
     candle_lab_replay: "Submit a strategy replay (backtest) over a window of at most 14 days and return its job_id at once; it " + "never waits. A replay runs up to ten minutes: read it with candle_lab_replay_result, no more often than " + "every 5 seconds. Every submission counts against today's cap whatever becomes of it, and one job runs at a " + "time (lab_active names it). lab_quota carries resets_at; lab_busy carries retry_after_s. " + `${LAB_DISCLOSURE} Nothing is promoted to paper or live.${LAB_KEY}`,
     candle_lab_replay_result: "Read one replay job once: status pending, running, done or failed, and when done the result. Read " + "result.lead_card first when present: did the strategy beat the random-entry control arms, then is " + "break_even.cost_bps_per_side above your real cost a side, then the regime label (context only). Report its " + "evidence_limitations with any figure. An older result has no lead card; read the summary. Each trade " + "carries peak_multiple_held (highest mark from entry to exit, over entry) and peak_multiple_24h (highest " + "within 24 hours of entry); peak_multiple_by_entry_bucket groups them by entry multiple, and caught_by_tier " + "appears only for ladder exits. " + `${LAB_DISCLOSURE}${LAB_KEY}`,
     candle_lab_runners: `The lab's runners table: tokens tracked wallets bought that ran, with peak and current gain; age_s says how old the snapshot is (0 when this read computed it).${LAB_KEY}`,
@@ -82050,11 +82050,11 @@ reporting a token as safe.
 
 LAUNCHING A COPY: candle_vamp_candidates (a key with account:read) lists Solana tickers being copied near graduation, each with a launch draft for candle_launch_token or candle_launch_and_seed. Supply any draft field that is null (draftNotes says why), and launch with dryRun: true first. Where the deployment has not switched it on it answers 404.
 
-STRATEGY LAB (a production key, cndl_live_): candle_lab_status first, then candle_lab_replay returns a job_id at once and candle_lab_replay_result reads it (no more often than every 5 seconds; a replay runs up to ten minutes); candle_lab_runners and candle_lab_edges read its tables. The key's plan decides access and hacc refuses with code lab_plan, lab_quota, lab_active or lab_busy. Backtests are a model of the past; the lab never trades.
+STRATEGY LAB (a production key, cndl_live_): candle_lab_status first, then candle_lab_replay returns a job_id at once and candle_lab_replay_result reads it (no more often than every 5 seconds; a replay runs up to ten minutes); candle_lab_runners and candle_lab_edges read its tables. The key's plan decides access and Candle Data refuses with code lab_plan, lab_quota, lab_active or lab_busy. Backtests are a model of the past; the lab never trades.
 
-SIGNAL RECORDS (a production key, cndl_live_; read-only): candle_signal_scorecard reads hacc's daily scorecard, candle_signal_records a page of per-signal measured records (page with before = next_before), candle_signal_record one signal's record. Every result carries measure: "Measured record, not a forecast." Quote that line with any figure from it; never say a signal will win.
+SIGNAL RECORDS (a production key, cndl_live_; read-only): candle_signal_scorecard reads Candle Data's daily scorecard, candle_signal_records a page of per-signal measured records (page with before = next_before), candle_signal_record one signal's record. Every result carries measure: "Measured record, not a forecast." Quote that line with any figure from it; never say a signal will win.
 
-HACC SIGNALS, PREFLIGHT, INTEL & EXPORT (a production key, cndl_live_; read-only): candle_signals lists filtered tracked-wallet signals (mode health reads each pattern's health, mode scorecard the scorecard cube with its trial counts), candle_signal_catalog explains each pattern's measured status, definition and coverage, candle_preflight runs single-call or batch (<= 50) execution and safety preflight, candle_market_intel queries batch prices/tokens, dev trades, risk reports, trade fees, funding clusters, leaderboard PnL, per-token wallet PnL, regime history, wallet groups (my_groups: your own user groups) point-in-time wallet data (pit_attributes, pit_wallet as of a moment, first_buyers: the first-buyer tape by launch or trader), runner scores and the SOL census (flow_census, flow_token, flow_recall: broad SOL by token, taken in and kept less the top wallet's part, and the share of it that came after hacc's first signal), candle_lab_export pulls filtered ledger (by wallet, group, slice or min_max_x; each row names its wallet_address), 90-day alpha-mining or launch-marks dataset rows, or the datasets manifest of settled Parquet day files or the flow tape's hour files (download them with \`candle data pull\`; split train and test by time, never at random), and candle_slices builds custom wallet slices (a list or a typed predicate), counts one as a dry run, and reads their coverage, scorecard, sized backtest (a replay job for candle_lab_replay_result) and live group with its refusals. Past a daily lab allowance hacc answers 429 lab_quota with resets_at; nothing here ever pays.
+CANDLE DATA SIGNALS, PREFLIGHT, INTEL & EXPORT (a production key, cndl_live_; read-only): candle_signals lists filtered tracked-wallet signals (mode health reads each pattern's health, mode scorecard the scorecard cube with its trial counts), candle_signal_catalog explains each pattern's measured status, definition and coverage, candle_preflight runs single-call or batch (<= 50) execution and safety preflight, candle_market_intel queries batch prices/tokens, dev trades, risk reports, trade fees, funding clusters, leaderboard PnL, per-token wallet PnL, regime history, wallet groups (my_groups: your own user groups) point-in-time wallet data (pit_attributes, pit_wallet as of a moment, first_buyers: the first-buyer tape by launch or trader), runner scores and the SOL census (flow_census, flow_token, flow_recall: broad SOL by token, taken in and kept less the top wallet's part, and the share of it that came after Candle Data's first signal), candle_lab_export pulls filtered ledger (by wallet, group, slice or min_max_x; each row names its wallet_address), 90-day alpha-mining or launch-marks dataset rows, or the datasets manifest of settled Parquet day files or the flow tape's hour files (download them with \`candle data pull\`; split train and test by time, never at random), and candle_slices builds custom wallet slices (a list or a typed predicate), counts one as a dry run, and reads their coverage, scorecard, sized backtest (a replay job for candle_lab_replay_result) and live group with its refusals. Past a daily lab allowance Candle Data answers 429 lab_quota with resets_at; nothing here ever pays.
 
 WRITING (trade, launch, transfer, sweep, swap) needs a key. If a call returns an auth error, the fix is on the human's side: they run \`candle auth login\`, which authorizes a device in the browser and stores the credentials. Do not ask them to paste a key into a config file, and do not retry the call until they confirm.
 
@@ -84180,7 +84180,7 @@ async function* readBody2(response, idleMs, route) {
     while (reader) {
       let timer;
       const stalled = new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new HaccApiError2(`hacc ${route} sent nothing for ${formatSeconds2(idleMs)}.`, response.status, "DOWNLOAD_STALLED", undefined, route)), idleMs);
+        timer = setTimeout(() => reject(new HaccApiError2(`Candle Data ${route} sent nothing for ${formatSeconds2(idleMs)}.`, response.status, "DOWNLOAD_STALLED", undefined, route)), idleMs);
       });
       let next;
       try {
@@ -84188,7 +84188,7 @@ async function* readBody2(response, idleMs, route) {
       } catch (err) {
         if (err instanceof HaccApiError2)
           throw err;
-        throw new HaccApiError2(`hacc ${route} was cut off after ${total} bytes${err instanceof Error && err.message ? `: ${err.message}` : ""}.`, response.status, "DOWNLOAD_INTERRUPTED", undefined, route);
+        throw new HaccApiError2(`Candle Data ${route} was cut off after ${total} bytes${err instanceof Error && err.message ? `: ${err.message}` : ""}.`, response.status, "DOWNLOAD_INTERRUPTED", undefined, route);
       } finally {
         clearTimeout(timer);
       }
@@ -84201,7 +84201,7 @@ async function* readBody2(response, idleMs, route) {
     await reader?.cancel().catch(() => {});
   }
   if (Number.isSafeInteger(length) && length !== total) {
-    throw new HaccApiError2(`hacc ${route} was cut off at ${total} of ${length} bytes.`, response.status, "DOWNLOAD_INTERRUPTED", undefined, route);
+    throw new HaccApiError2(`Candle Data ${route} was cut off at ${total} of ${length} bytes.`, response.status, "DOWNLOAD_INTERRUPTED", undefined, route);
   }
 }
 async function readWhole2(body) {
@@ -84603,7 +84603,7 @@ function ledgerAddresses2(addresses) {
 function createHaccClient2(options) {
   const base2 = new URL(options.apiUrl ?? HACC_DEFAULT_URL2);
   if (base2.protocol !== "https:" || base2.username || base2.password || base2.search || base2.hash) {
-    throw new HaccValidationError2("HACC_URL_INVALID", "hacc needs an HTTPS URL without credentials, query or fragment.");
+    throw new HaccValidationError2("HACC_URL_INVALID", "Candle Data needs an HTTPS URL without credentials, query or fragment.");
   }
   const root = base2.toString().replace(/\/+$/, "");
   const wsRoot = root.replace(/^https:/, "wss:");
@@ -84651,11 +84651,11 @@ function createHaccClient2(options) {
       } catch (err) {
         const route = routeOf2(method, path);
         if (timedOut) {
-          throw new HaccApiError2(`hacc ${route} timed out after ${formatSeconds2(opts.timeoutMs ?? 0)}.`, 0, "TIMEOUT", undefined, route);
+          throw new HaccApiError2(`Candle Data ${route} timed out after ${formatSeconds2(opts.timeoutMs ?? 0)}.`, 0, "TIMEOUT", undefined, route);
         }
         if (opts.signal?.aborted)
-          throw new HaccApiError2(`hacc ${route} was aborted.`, 0, "ABORTED", undefined, route);
-        throw new HaccApiError2(err instanceof Error && err.message ? `Could not reach hacc for ${route}: ${err.message}` : `Could not reach hacc for ${route}.`, 0, "NETWORK_ERROR", undefined, route);
+          throw new HaccApiError2(`Candle Data ${route} was aborted.`, 0, "ABORTED", undefined, route);
+        throw new HaccApiError2(err instanceof Error && err.message ? `Could not reach Candle Data for ${route}: ${err.message}` : `Could not reach Candle Data for ${route}.`, 0, "NETWORK_ERROR", undefined, route);
       } finally {
         if (timer !== undefined)
           clearTimeout(timer);
@@ -84687,7 +84687,7 @@ function createHaccClient2(options) {
     try {
       return await doFetch(url, { method: "GET", redirect: "error", signal: controller.signal, headers: { accept } });
     } catch (err) {
-      throw new HaccApiError2(controller.signal.aborted ? `The download hacc ${route} redirected to timed out after ${formatSeconds2(callMs)}.` : `Could not reach the download hacc ${route} redirected to${err instanceof Error && err.message ? `: ${err.message}` : "."}`, 0, controller.signal.aborted ? "TIMEOUT" : "NETWORK_ERROR", undefined, route);
+      throw new HaccApiError2(controller.signal.aborted ? `The download Candle Data ${route} redirected to timed out after ${formatSeconds2(callMs)}.` : `Could not reach the download Candle Data ${route} redirected to${err instanceof Error && err.message ? `: ${err.message}` : "."}`, 0, controller.signal.aborted ? "TIMEOUT" : "NETWORK_ERROR", undefined, route);
     } finally {
       clearTimeout(timer);
     }
@@ -84704,11 +84704,11 @@ function createHaccClient2(options) {
     });
     if (!response.ok) {
       const code = isRecord5(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
-      const message = isRecord5(received) && typeof received.error === "string" ? received.error : isRecord5(received) && typeof received.message === "string" ? received.message : `hacc ${route} failed (${response.status}).`;
+      const message = isRecord5(received) && typeof received.error === "string" ? received.error : isRecord5(received) && typeof received.message === "string" ? received.message : `Candle Data ${route} failed (${response.status}).`;
       throw new HaccApiError2(message, response.status, code, received, route);
     }
     if (!isRecord5(received)) {
-      throw new HaccApiError2(`hacc ${route} returned an unreadable JSON response.`, response.status, "BAD_RESPONSE", received, route);
+      throw new HaccApiError2(`Candle Data ${route} returned an unreadable JSON response.`, response.status, "BAD_RESPONSE", received, route);
     }
     return received;
   }
@@ -84716,7 +84716,7 @@ function createHaccClient2(options) {
     const body = await callJson("GET", `/v1/datasets${search}`);
     const manifest = asManifest2(body, period);
     if (!manifest) {
-      throw new HaccApiError2("hacc GET /v1/datasets returned a manifest without datasets and their files.", 200, "BAD_RESPONSE", body, "GET /v1/datasets");
+      throw new HaccApiError2("Candle Data GET /v1/datasets returned a manifest without datasets and their files.", 200, "BAD_RESPONSE", body, "GET /v1/datasets");
     }
     return manifest;
   }
@@ -84742,7 +84742,7 @@ function createHaccClient2(options) {
       const location = headers2.get("location");
       const target = location ? new URL(location, `${root}${path}`) : null;
       if (target?.protocol !== "https:") {
-        throw new HaccApiError2(`hacc ${route} redirected to a download that is not https.`, response.status, "BAD_REDIRECT", undefined, route);
+        throw new HaccApiError2(`Candle Data ${route} redirected to a download that is not https.`, response.status, "BAD_REDIRECT", undefined, route);
       }
       response = await fetchPresigned(target.toString(), accept, route);
     }
@@ -84751,7 +84751,7 @@ function createHaccClient2(options) {
         return;
       });
       const code = isRecord5(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
-      const message = isRecord5(received) && typeof received.error === "string" ? received.error : `hacc ${route} failed (${response.status}).`;
+      const message = isRecord5(received) && typeof received.error === "string" ? received.error : `Candle Data ${route} failed (${response.status}).`;
       throw new HaccApiError2(message, response.status, code, received, route);
     }
     const whole = (value) => {
@@ -84858,7 +84858,7 @@ function createHaccClient2(options) {
         return;
       });
       const code = isRecord5(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
-      const message = isRecord5(received) && typeof received.error === "string" ? received.error : `hacc GET ${path} failed (${response.status}).`;
+      const message = isRecord5(received) && typeof received.error === "string" ? received.error : `Candle Data GET ${path} failed (${response.status}).`;
       throw new HaccApiError2(message, response.status, code, received, `GET ${path}`);
     }
     if (!response.body) {
@@ -85269,7 +85269,7 @@ function createHaccClient2(options) {
         const sha2564 = await sha256Hex2(data);
         const want = expected ?? sent ?? undefined;
         if (want !== undefined && sha2564 !== want) {
-          throw new HaccApiError2(`hacc ${route} sent a file whose sha256 is ${sha2564}, not ${want}.`, status, "DATASET_SHA256_MISMATCH", { expected: want, received: sha2564, bytes: data.byteLength }, route);
+          throw new HaccApiError2(`Candle Data ${route} sent a file whose sha256 is ${sha2564}, not ${want}.`, status, "DATASET_SHA256_MISMATCH", { expected: want, received: sha2564, bytes: data.byteLength }, route);
         }
         return { ...facts, sha256: sha2564, data };
       }
@@ -85652,7 +85652,7 @@ function createHaccClient2(options) {
             return;
           });
           const code = isRecord5(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
-          const message = isRecord5(received) && typeof received.error === "string" ? received.error : `hacc GET /v1/strategy-lab/alpha-export failed (${response.status}).`;
+          const message = isRecord5(received) && typeof received.error === "string" ? received.error : `Candle Data GET /v1/strategy-lab/alpha-export failed (${response.status}).`;
           throw new HaccApiError2(message, response.status, code, received, "GET /v1/strategy-lab/alpha-export");
         }
         const contentType = response.headers.get("content-type") ?? (format === "parquet" ? "application/octet-stream" : "application/x-ndjson");
@@ -85715,7 +85715,7 @@ function createHaccClient2(options) {
             return;
           });
           const code = isRecord5(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
-          const message = isRecord5(received) && typeof received.error === "string" ? received.error : `hacc ${route} failed (${response.status}).`;
+          const message = isRecord5(received) && typeof received.error === "string" ? received.error : `Candle Data ${route} failed (${response.status}).`;
           throw new HaccApiError2(message, response.status, code, received, route);
         }
         const rows = [];
@@ -85727,7 +85727,7 @@ function createHaccClient2(options) {
           try {
             parsed = JSON.parse(trimmed);
           } catch {
-            throw new HaccApiError2(`hacc ${route} sent a malformed NDJSON row.`, 200, "BAD_RESPONSE", trimmed, route);
+            throw new HaccApiError2(`Candle Data ${route} sent a malformed NDJSON row.`, 200, "BAD_RESPONSE", trimmed, route);
           }
           if (isRecord5(parsed))
             rows.push(parsed);
@@ -87628,7 +87628,7 @@ var ENVIRONMENT = [
   { name: "CANDLE_API_URL", description: "API base URL, when --api-url is not given" },
   {
     name: "CANDLE_HACC_URL",
-    description: "hacc base URL for the strategy lab and signal records (default https://api.hacc.fun); HTTPS only"
+    description: "Candle Data base URL for the strategy lab and signal records (default https://api.hacc.fun); HTTPS only"
   },
   {
     name: "CANDLE_UPDATES_URL",
@@ -88627,7 +88627,7 @@ var HELP = {
     group: "Account",
     intro: "Strategy replays, runners, edges and exports",
     summary: "Strategy lab: replay a definition, export datasets, and read measured runners and edges",
-    description: `The hacc strategy lab, using this profile's production agent key. Access and daily caps come from the server; Pro access depends on admission. Replays wait by default, polling every ${LAB_REPLAY_INTERVAL_MS2 / 1000} seconds for up to ${LAB_REPLAY_TIMEOUT_MS2 / 60000} minutes. The lead card compares random controls within the definition's priceable candidates, break-even cost and regime context. Its tick-mark limitations are printed with the card. Backtests are a model of the past. The lab never trades. export pulls filtered ledger rows (--ledger), ${HACC_EXPORT_MAX_DAYS2}-day alpha-mining datasets (--alpha, ndjson or parquet) or launch marks with their outcomes (--launch-marks, NDJSON pages with an --after-at and --after-mint cursor) to stdout or --out. Replays (slice backtests among them) and export pages each have their own daily allowance, the same size; status shows both and when they reset (00:00 UTC). Past an allowance hacc answers 429 with the reset time and nothing is charged. hacc offers an x402 payment only when you pass --pay x402 (ledger export, replay), and the CLI then prints the offer: it never pays one. --json preserves the server's body. A device token or test key cannot use the lab.`,
+    description: `The Candle Data strategy lab, using this profile's production agent key. Access and daily caps come from the server; Pro access depends on admission. Replays wait by default, polling every ${LAB_REPLAY_INTERVAL_MS2 / 1000} seconds for up to ${LAB_REPLAY_TIMEOUT_MS2 / 60000} minutes. The lead card compares random controls within the definition's priceable candidates, break-even cost and regime context. Its tick-mark limitations are printed with the card. Backtests are a model of the past. The lab never trades. export pulls filtered ledger rows (--ledger), ${HACC_EXPORT_MAX_DAYS2}-day alpha-mining datasets (--alpha, ndjson or parquet) or launch marks with their outcomes (--launch-marks, NDJSON pages with an --after-at and --after-mint cursor) to stdout or --out. Replays (slice backtests among them) and export pages each have their own daily allowance, the same size; status shows both and when they reset (00:00 UTC). Past an allowance Candle Data answers 429 with the reset time and nothing is charged. Candle Data offers an x402 payment only when you pass --pay x402 (ledger export, replay), and the CLI then prints the offer: it never pays one. --json preserves the server's body. A device token or test key cannot use the lab.`,
     usage: ["candle lab <status|replay|runners|edges|export> [flags]"],
     rows: [
       {
@@ -88658,7 +88658,7 @@ var HELP = {
       { invocation: "--asset-ids <a,b>", description: `Up to ${HACC_REPLAY_ASSET_IDS_MAX} positive asset ids` },
       {
         invocation: "--fee-bps <n>",
-        description: `Fee per side, ${haccFlagRanges("lab", "--fee-bps")} bps; otherwise read your fee from Candle's tier endpoint, or use hacc's default if that read fails`
+        description: `Fee per side, ${haccFlagRanges("lab", "--fee-bps")} bps; otherwise read your fee from Candle's tier endpoint, or use Candle Data's default if that read fails`
       },
       {
         invocation: "--slippage-bps <n>",
@@ -88667,7 +88667,7 @@ var HELP = {
       { invocation: "--no-wait", description: "Print the submitted job id immediately" },
       {
         invocation: "--pay <x402>",
-        description: "replay and ledger export: ask hacc for an x402 offer past your daily allowance instead of the 429. The CLI prints the offer and never pays it"
+        description: "replay and ledger export: ask Candle Data for an x402 offer past your daily allowance instead of the 429. The CLI prints the offer and never pays it"
       },
       { invocation: "--hours <n>", description: `runners window in hours, ${haccFlagRanges("lab", "--hours")}` },
       {
@@ -88701,7 +88701,7 @@ var HELP = {
       { invocation: "--after-key <key>", description: "Cursor key from the previous ledger export page" },
       {
         invocation: "--wallet-ids <a,b>",
-        description: `Ledger rows from these hacc wallet ids, up to ${HACC_LEDGER_EXPORT_WALLETS_MAX2}`
+        description: `Ledger rows from these Candle Data wallet ids, up to ${HACC_LEDGER_EXPORT_WALLETS_MAX2}`
       },
       {
         invocation: "--addresses <a,b>",
@@ -88738,9 +88738,9 @@ var HELP = {
   },
   signals: {
     group: "Account",
-    intro: "hacc's signal health, scorecard, tape and records",
-    summary: "hacc's signal health, scorecard cube, live list/risk/scores/trade-calls/stream/catalog and records",
-    description: "Reads hacc's signal tape and public signal records with this profile's production agent key: health (each pattern's rows, mints, tradeable and scored shares, and the invariants that are red), the scorecard cube (each pattern's lift by wallet group, age and market-cap band, chain, horizon and entry, selected on a discovery week with Benjamini-Hochberg over every counted trial and proven only when the following week confirms it), live signals (list, each row with its wallet's cluster and market cap at the signal, filtered by market cap, token age, venue, event kind and quality, collapsed to the first signal per token per wallet cluster with --collapse cluster, or ranked by effective wallets per token with --rank-by, risk abstain triggers, calibrated ML scores, curated trade calls, the catalog with each pattern's measured status, SSE/WS stream with server-side filters, --exclude-flags, --after-id cursor resume, --reconnect to resume from the last id printed when the server ends the stream (every hacc deploy does), --me personal stream, and score frames as a signal's scores land), plus the daily scorecard (--daily) (signal lift against the matched baseline, and per source, rule and horizon the count, coverage, conservative and priced mean net returns, tail counts and delay), a page of per-signal records newest first, or one signal's record (entry and per-horizon statuses, conservative and priced net returns, the 24 h path and the matched baseline). Returns on records are fractions on the wire and shown here as percents; the conservative figure counts a horizon with no print as a total loss, and a priced figure is blank unless the entry and that horizon were both priced. Backfilled rows are history recorded after the fact. Read-only: nothing written, traded or moved. Every scorecard/records/record output ends with, and every --json value carries as measure, the fixed line \"Measured record, not a forecast.\", on errors, empty pages and 404s too. A record is a fact about the past, never a forecast or advice. --json preserves hacc's body. A device token or test key cannot read them.",
+    intro: "Candle Data's signal health, scorecard, tape and records",
+    summary: "Candle Data's signal health, scorecard cube, live list/risk/scores/trade-calls/stream/catalog and records",
+    description: "Reads Candle Data's signal tape and public signal records with this profile's production agent key: health (each pattern's rows, mints, tradeable and scored shares, and the invariants that are red), the scorecard cube (each pattern's lift by wallet group, age and market-cap band, chain, horizon and entry, selected on a discovery week with Benjamini-Hochberg over every counted trial and proven only when the following week confirms it), live signals (list, each row with its wallet's cluster and market cap at the signal, filtered by market cap, token age, venue, event kind and quality, collapsed to the first signal per token per wallet cluster with --collapse cluster, or ranked by effective wallets per token with --rank-by, risk abstain triggers, calibrated ML scores, curated trade calls, the catalog with each pattern's measured status, SSE/WS stream with server-side filters, --exclude-flags, --after-id cursor resume, --reconnect to resume from the last id printed when the server ends the stream (every Candle Data deploy does), --me personal stream, and score frames as a signal's scores land), plus the daily scorecard (--daily) (signal lift against the matched baseline, and per source, rule and horizon the count, coverage, conservative and priced mean net returns, tail counts and delay), a page of per-signal records newest first, or one signal's record (entry and per-horizon statuses, conservative and priced net returns, the 24 h path and the matched baseline). Returns on records are fractions on the wire and shown here as percents; the conservative figure counts a horizon with no print as a total loss, and a priced figure is blank unless the entry and that horizon were both priced. Backfilled rows are history recorded after the fact. Read-only: nothing written, traded or moved. Every scorecard/records/record output ends with, and every --json value carries as measure, the fixed line \"Measured record, not a forecast.\", on errors, empty pages and 404s too. A record is a fact about the past, never a forecast or advice. --json preserves Candle Data's body. A device token or test key cannot read them.",
     usage: ["candle signals <health|scorecard|records|record|list|risk|scores|trade-calls|catalog|stream> [flags]"],
     rows: [
       { invocation: "health", description: "Each pattern's health and the red invariants" },
@@ -88774,11 +88774,11 @@ var HELP = {
       },
       {
         invocation: "catalog [--pattern <p>]",
-        description: "Read hacc's signal pattern catalog (status, definitions, inputs, delay and coverage)"
+        description: "Read Candle Data's signal pattern catalog (status, definitions, inputs, delay and coverage)"
       },
       {
         invocation: "stream [--chain solana|hood] [--pattern <p>] [--event-kind <k>] [--quality <q>] [--after-id <id>] [--reconnect] [--me] [--max-events n]",
-        description: "Stream live hacc signals over SSE or WebSocket with cursor resume, reconnect and gap events"
+        description: "Stream live Candle Data signals over SSE or WebSocket with cursor resume, reconnect and gap events"
       }
     ],
     flags: [
@@ -88931,7 +88931,7 @@ var HELP = {
     group: "Account",
     intro: "Custom wallet slices on hacc",
     summary: "Custom wallet slices: create, coverage, scorecard, backtest, live group and stream",
-    description: `A slice is a set of wallets on one chain: a list of up to ${HACC_SLICE_WALLET_CAP2.toLocaleString("en-US")} addresses, or a typed predicate over hacc's point-in-time wallet attributes (GET /v1/pit/attributes), for example '["and",[">=","win_rate_lb_30d",0.6],[">=","round_trips_30d",20]]'. A predicate slice's members move with the attributes; get --at reads them as of a moment, and count says how many members a list or predicate would hold (and how many hacc does not track) without storing anything or counting a trial. coverage reports how much of the slice hacc ingested each day, so no signals can be told from no data. score reads the slice on the scorecard cube; every read is a counted trial of the round, at most 20 a day. backtest runs the slice's entry rule (default its confluence) over a window as a lab replay, which spends one of the plan's daily replays, waits for the result and prints each trade's held and 24-hour peaks and the slice's coverage; --max-concurrent and --usd-per-trade size it (default 5 open at once, $100 a trade). live saves the slice as your user group (candle groups mine lists it) and follows its members on your Candle account, naming each member it refused and why (known_infra, exchange, plumbing); stream then reads that group's signals from your personal stream. Uses this profile's production agent key. Backtests are a model of the past; nothing here trades.`,
+    description: `A slice is a set of wallets on one chain: a list of up to ${HACC_SLICE_WALLET_CAP2.toLocaleString("en-US")} addresses, or a typed predicate over Candle Data's point-in-time wallet attributes (GET /v1/pit/attributes), for example '["and",[">=","win_rate_lb_30d",0.6],[">=","round_trips_30d",20]]'. A predicate slice's members move with the attributes; get --at reads them as of a moment, and count says how many members a list or predicate would hold (and how many Candle Data does not track) without storing anything or counting a trial. coverage reports how much of the slice Candle Data ingested each day, so no signals can be told from no data. score reads the slice on the scorecard cube; every read is a counted trial of the round, at most 20 a day. backtest runs the slice's entry rule (default its confluence) over a window as a lab replay, which spends one of the plan's daily replays, waits for the result and prints each trade's held and 24-hour peaks and the slice's coverage; --max-concurrent and --usd-per-trade size it (default 5 open at once, $100 a trade). live saves the slice as your user group (candle groups mine lists it) and follows its members on your Candle account, naming each member it refused and why (known_infra, exchange, plumbing); stream then reads that group's signals from your personal stream. Uses this profile's production agent key. Backtests are a model of the past; nothing here trades.`,
     usage: ["candle slices <create|count|list|get|coverage|score|backtest|live|stream|delete> [flags]"],
     rows: [
       {
@@ -89000,7 +89000,7 @@ var HELP = {
       },
       {
         invocation: "--pay <x402>",
-        description: "backtest: ask hacc for an x402 offer past your daily replay allowance instead of the 429. The CLI prints the offer and never pays it"
+        description: "backtest: ask Candle Data for an x402 offer past your daily replay allowance instead of the 429. The CLI prints the offer and never pays it"
       },
       {
         invocation: "--fee-bps <n>",
@@ -89040,14 +89040,14 @@ var HELP = {
   },
   groups: {
     group: "Account",
-    intro: "hacc's wallet groups, and your own",
-    summary: "List and read hacc's wallet groups and your own user groups, the names signals and slices filter by",
-    description: "Reads hacc's wallet groups with this profile's production agent key: their names (what signals list --group and a pattern's filters name), kind, wallet count and visibility. list defaults to 50 rows; page with --offset. list and get cover hacc's shared groups only; your own user groups, a live slice's among them, are listed by groups mine (Pro or Max). Read-only.",
+    intro: "Candle Data's wallet groups, and your own",
+    summary: "List and read Candle Data's wallet groups and your own user groups, the names signals and slices filter by",
+    description: "Reads Candle Data's wallet groups with this profile's production agent key: their names (what signals list --group and a pattern's filters name), kind, wallet count and visibility. list defaults to 50 rows; page with --offset. list and get cover Candle Data's shared groups only; your own user groups, a live slice's among them, are listed by groups mine (Pro or Max). Read-only.",
     usage: ["candle groups <list|get|mine> [flags]"],
     rows: [
       {
         invocation: "list [--q <text>] [--sort name|recent] [--limit n] [--offset n]",
-        description: "hacc's shared wallet groups (your user groups are under mine)"
+        description: "Candle Data's shared wallet groups (your user groups are under mine)"
       },
       { invocation: "get <id>", description: "One group with its stats" },
       { invocation: "mine", description: "Your own user groups, each with its wallets (Pro or Max)" }
@@ -89067,9 +89067,9 @@ var HELP = {
   },
   pit: {
     group: "Account",
-    intro: "hacc's point-in-time wallet data and first-buyer tape",
-    summary: "Read a wallet's attributes as hacc knew them at a past moment, and the first-buyer tape",
-    description: `Reads hacc's point-in-time wallet data with this profile's production agent key (Pro or Max). attributes is the catalogue a slices create --where predicate is written against: each attribute's type, unit, window and resolution, the quantile slice settings, and how far back each history reaches. Among them first20_hit_rate_2x_30d and first20_hit_rate_5x_30d, a Wilson 95% lower bound on the share of a wallet's first-20 entries that reached 2x or 5x, so many entries with few hits rank below fewer entries with more. wallet is one wallet's attributes and quantile slices as of --at, read from the latest daily cut at or before it, so a backtest sees only what was known then. first-buyers is the tape those attributes count: a launch's first 20 buyers by rank, or a trader's first-20 entries newest first, a page at a time (--cursor takes the previous page's next cursor). A peak shows once its launch settles, 24 hours after launch; launches live before 2026-12-08 01:33 UTC have no peak, by design, and their 2x and 5x times stand. The chain defaults from the address (0x is hood). --json prints the route's body unchanged. Read-only.`,
+    intro: "Candle Data's point-in-time wallet data and first-buyer tape",
+    summary: "Read a wallet's attributes as Candle Data knew them at a past moment, and the first-buyer tape",
+    description: `Reads Candle Data's point-in-time wallet data with this profile's production agent key (Pro or Max). attributes is the catalogue a slices create --where predicate is written against: each attribute's type, unit, window and resolution, the quantile slice settings, and how far back each history reaches. Among them first20_hit_rate_2x_30d and first20_hit_rate_5x_30d, a Wilson 95% lower bound on the share of a wallet's first-20 entries that reached 2x or 5x, so many entries with few hits rank below fewer entries with more. wallet is one wallet's attributes and quantile slices as of --at, read from the latest daily cut at or before it, so a backtest sees only what was known then. first-buyers is the tape those attributes count: a launch's first 20 buyers by rank, or a trader's first-20 entries newest first, a page at a time (--cursor takes the previous page's next cursor). A peak shows once its launch settles, 24 hours after launch; launches live before 2026-12-08 01:33 UTC have no peak, by design, and their 2x and 5x times stand. The chain defaults from the address (0x is hood). --json prints the route's body unchanged. Read-only.`,
     usage: ["candle pit <attributes|wallet|first-buyers> [flags]"],
     rows: [
       { invocation: "attributes", description: "The attribute catalogue, slice settings and history reach" },
@@ -89115,9 +89115,9 @@ var HELP = {
   },
   data: {
     group: "Account",
-    intro: "hacc's history as Parquet files, by day or by hour",
-    summary: "List and pull hacc's history files (ledger, alpha, launch marks, first buyers, the flow tape) to train on",
-    description: `Reads hacc's settled history as one Parquet file per dataset, chain and UTC day, with this profile's production agent key (Pro or Max). list is the manifest for your plan's window (Max 90 days, Pro 30): every file's rows, size and sha256, and with --dataset each column's known_at, when its value first existed. Only a column known at the event itself is safe as a model feature; the rest are outcomes or provenance. Day D publishes at D+2 00:40 UTC or later and is never rewritten. pull downloads the --days newest settled days of one dataset and chain into <out>/<dataset>/<schema version>/<chain>/<day>.parquet, with the columns in schema.json beside them. It hashes the files already there and asks only for the days that are missing or do not match the manifest, so a rerun on a complete folder sends no file request; every download is checked against the manifest's sha256 and fetched once more if it fails. Downloads spend no export pages; hacc issues each file to an account at most 3 times a UTC day. Split train and test by time, never at random. --json prints list's route body unchanged. The flow tape (${HACC_HOUR_DATASETS2.join(", ")}: every Solana pool trade, liquidity move, transfer and pool hacc's feed carried) is one file per UTC hour, for Max only. pull takes it with --hours, the newest n published, or --from and --to, and writes <hour>.parquet, such as 2026-12-11T16.parquet. An hour of flow_trades is 30 to 120 MB and can take minutes to arrive. An hour pull streams at most 2 files at once, asks for each file once a run, and starts no more files after hacc's first 429, saying what it has and what is left; run it again to carry on. hacc rewrites an hour when its reducer changes: the next pull replaces the copy here, and until it does names it as outdated.`,
+    intro: "Candle Data's history as Parquet files, by day or by hour",
+    summary: "List and pull Candle Data's history files (ledger, alpha, launch marks, first buyers, the flow tape) to train on",
+    description: `Reads Candle Data's settled history as one Parquet file per dataset, chain and UTC day, with this profile's production agent key (Pro or Max). list is the manifest for your plan's window (Max 90 days, Pro 30): every file's rows, size and sha256, and with --dataset each column's known_at, when its value first existed. Only a column known at the event itself is safe as a model feature; the rest are outcomes or provenance. Day D publishes at D+2 00:40 UTC or later and is never rewritten. pull downloads the --days newest settled days of one dataset and chain into <out>/<dataset>/<schema version>/<chain>/<day>.parquet, with the columns in schema.json beside them. It hashes the files already there and asks only for the days that are missing or do not match the manifest, so a rerun on a complete folder sends no file request; every download is checked against the manifest's sha256 and fetched once more if it fails. Downloads spend no export pages; Candle Data issues each file to an account at most 3 times a UTC day. Split train and test by time, never at random. --json prints list's route body unchanged. The flow tape (${HACC_HOUR_DATASETS2.join(", ")}: every Solana pool trade, liquidity move, transfer and pool Candle Data's feed carried) is one file per UTC hour, for Max only. pull takes it with --hours, the newest n published, or --from and --to, and writes <hour>.parquet, such as 2026-12-11T16.parquet. An hour of flow_trades is 30 to 120 MB and can take minutes to arrive. An hour pull streams at most 2 files at once, asks for each file once a run, and starts no more files after Candle Data's first 429, saying what it has and what is left; run it again to carry on. Candle Data rewrites an hour when its reducer changes: the next pull replaces the copy here, and until it does names it as outdated.`,
     usage: ["candle data <list|pull> [flags]"],
     rows: [
       {
@@ -89171,8 +89171,8 @@ var HELP = {
   preflight: {
     group: "Account",
     intro: "Single-call and batch execution & safety preflight on hacc",
-    summary: "Run hacc's single-call or batch execution and safety preflight, read-only",
-    description: `Calls hacc's single-call preflight endpoint (GET /v1/preflight/:chain/:mint) or batch endpoint (POST /v1/preflight/batch, up to ${HACC_BATCH_MAX2} items) with this profile's production agent key. Combines executable two-sided quote impact, trade fees, launch forensics, holder quality and freshness in one request. Read-only; never signs or trades.`,
+    summary: "Run Candle Data's single-call or batch execution and safety preflight, read-only",
+    description: `Calls Candle Data's single-call preflight endpoint (GET /v1/preflight/:chain/:mint) or batch endpoint (POST /v1/preflight/batch, up to ${HACC_BATCH_MAX2} items) with this profile's production agent key. Combines executable two-sided quote impact, trade fees, launch forensics, holder quality and freshness in one request. Read-only; never signs or trades.`,
     usage: [
       "candle preflight <solana|hood> <mint> [--usd <n>] [--fresh] [--pay x402]",
       "candle preflight --batch <file-or-csv> [--usd <n>] [--fresh] [--pay x402]"
@@ -89186,7 +89186,7 @@ var HELP = {
       { invocation: "--fresh", description: "Bypass cached preflight snapshot when permitted by plan or x402" },
       {
         invocation: "--pay <x402>",
-        description: "Ask hacc for an x402 offer instead of a refusal; the CLI prints the offer and never pays it"
+        description: "Ask Candle Data for an x402 offer instead of a refusal; the CLI prints the offer and never pays it"
       },
       {
         invocation: "--batch <file-or-csv>",
@@ -89202,9 +89202,9 @@ var HELP = {
   },
   runners: {
     group: "Account",
-    intro: "hacc's runner scores: who is early to launches that ran",
+    intro: "Candle Data ranks wallets by early entries",
     summary: "A day's runner ranking, one wallet's daily rank, recall of low-start runners, and the weekly re-rank",
-    description: `Reads hacc's runner scores (Pro and Max, Solana) with this profile's production agent key. top is one day's ranking (default the newest), eligible wallets by rank with the day's book; each wallet's score, signals, 5x hits and their lift over the book, early buys and early wins. wallet is one wallet's daily scores over a window. recall is how many low-start runners (launches under $50k at 60 s that ended the hour at $100k or more, at 1x, 5x and 10x) hacc flagged by 60 s, 5 minutes and 1 hour, pooled and by day: it counts launches, where candle flow recall measures SOL. rerank is the stored weekly re-rank: what following each ranked list paid against the book, pooled by list, with the stored score-basis decision. A rank is a stored measurement, not a measured edge on the newest data: rerank reads how each ranked list did the following week, so read it before reading anything into a rank. Every human answer ends with "Measured record, not a forecast." Windows are UTC days, at most ${HACC_RUNNER_MAX_DAYS2} long. Read-only. --json preserves hacc's body. A device token or test key cannot read them.`,
+    description: `Reads Candle Data's runner scores (Pro and Max, Solana) with this profile's production agent key. top is one day's ranking (default the newest), eligible wallets by rank with the day's book; each wallet's score, signals, 5x hits and their lift over the book, early buys and early wins. wallet is one wallet's daily scores over a window. recall is how many low-start runners (launches under $50k at 60 s that ended the hour at $100k or more, at 1x, 5x and 10x) Candle Data flagged by 60 s, 5 minutes and 1 hour, pooled and by day: it counts launches, where candle flow recall measures SOL. rerank is the stored weekly re-rank: what following each ranked list paid against the book, pooled by list, with the stored score-basis decision. A rank is a stored measurement, not a measured edge on the newest data: rerank reads how each ranked list did the following week, so read it before reading anything into a rank. Every human answer ends with "Measured record, not a forecast." Windows are UTC days, at most ${HACC_RUNNER_MAX_DAYS2} long. Read-only. --json preserves Candle Data's body. A device token or test key cannot read them.`,
     usage: ["candle runners <top|wallet|recall|rerank> [args] [flags]"],
     rows: [
       {
@@ -89217,7 +89217,7 @@ var HELP = {
       },
       {
         invocation: `recall [--set ${HACC_RUNNER_RECALL_SETS2.join("|")}] [--from <d>] [--to <d>]`,
-        description: "Launch-count recall: low-start runners hacc flagged in time, pooled and by day (default the last 7 days)"
+        description: "Launch-count recall: low-start runners Candle Data flagged in time, pooled and by day (default the last 7 days)"
       },
       {
         invocation: "rerank [--list <name>] [--from <d>] [--to <d>]",
@@ -89245,9 +89245,9 @@ var HELP = {
   },
   flow: {
     group: "Account",
-    intro: "hacc's SOL census: which tokens took SOL in and kept it",
-    summary: "Tokens by the SOL they took in and kept, one token's SOL flow by the hour, and hacc's SOL recall",
-    description: `Reads hacc's SOL census (Pro and Max, Solana) with this profile's production agent key. It is measured on every pool trade hacc's feed carried, on every venue and at every token age, not only on tokens hacc followed. Accumulated SOL is what came in and stayed: the smaller of traders' buys minus their sells (inflow) and the rise in the token's pool reserves (kept), never below 0. Broad SOL is that less what the token's top wallet supplied, the largest net buy of any one wallet, so a creator buying their own launch does not rank; several wallets of one person count apart. top ranks one period's tokens by broad SOL: the top 100 of an hour, or the top 1,000 of a UTC day or of any seven UTC days in a row, named by the first; its totals cover every stored rank whatever --limit is, and gaining the whole market, with the part one wallet a token supplied. A token one wallet funded has no rank. Buyers is the hour's distinct buyers; for a day or a week it is the distinct buyers of the token's busiest hour, so a floor, not a total. token is one mint's hourly rows over at most ${HACC_FLOW_TOKEN_MAX_DAYS2} UTC days, the range measured as one period, and its places in the census. recall is SOL recall: the share of the broad SOL of each day's census tokens that came in after hacc's first live signal on the token, with the share that came before it and the share on tokens never flagged, by token age, by venue and by day, over at most ${HACC_FLOW_RECALL_MAX_DAYS2} UTC days; beside it, the same share over all accumulated SOL, top wallets included (the _all fields in --json). It is not candle runners recall, which is launch-count recall: how many low-start runners hacc flagged in time, whatever SOL they took. Tokens priced outside their pools (stablecoins, staked SOL, other chains' coins, tokenized stocks) are left out and counted as pegged; a token given an impossible size by a pool quoted in another token is counted as unpriced. Provisional means an hour behind the numbers still waits to be redone by hacc's current reducer, so they can move; until then no broad figure or SOL recall is known, rank is by accumulated SOL, and the screen says so (token still shows broad SOL when none of the token's own hours waits). An age hacc does not know shows as unknown. Read-only. --json preserves hacc's body. A device token or test key cannot read them.`,
+    intro: "Candle Data's SOL census: which tokens took SOL in and kept it",
+    summary: "Tokens by the SOL they took in and kept, one token's SOL flow by the hour, and Candle Data's SOL recall",
+    description: `Reads Candle Data's SOL census (Pro and Max, Solana) with this profile's production agent key. It is measured on every pool trade Candle Data's feed carried, on every venue and at every token age, not only on tokens Candle Data followed. Accumulated SOL is what came in and stayed: the smaller of traders' buys minus their sells (inflow) and the rise in the token's pool reserves (kept), never below 0. Broad SOL is that less what the token's top wallet supplied, the largest net buy of any one wallet, so a creator buying their own launch does not rank; several wallets of one person count apart. top ranks one period's tokens by broad SOL: the top 100 of an hour, or the top 1,000 of a UTC day or of any seven UTC days in a row, named by the first; its totals cover every stored rank whatever --limit is, and gaining the whole market, with the part one wallet a token supplied. A token one wallet funded has no rank. Buyers is the hour's distinct buyers; for a day or a week it is the distinct buyers of the token's busiest hour, so a floor, not a total. token is one mint's hourly rows over at most ${HACC_FLOW_TOKEN_MAX_DAYS2} UTC days, the range measured as one period, and its places in the census. recall is SOL recall: the share of the broad SOL of each day's census tokens that came in after Candle Data's first live signal on the token, with the share that came before it and the share on tokens never flagged, by token age, by venue and by day, over at most ${HACC_FLOW_RECALL_MAX_DAYS2} UTC days; beside it, the same share over all accumulated SOL, top wallets included (the _all fields in --json). It is not candle runners recall, which is launch-count recall: how many low-start runners Candle Data flagged in time, whatever SOL they took. Tokens priced outside their pools (stablecoins, staked SOL, other chains' coins, tokenized stocks) are left out and counted as pegged; a token given an impossible size by a pool quoted in another token is counted as unpriced. Provisional means an hour behind the numbers still waits to be redone by Candle Data's current reducer, so they can move; until then no broad figure or SOL recall is known, rank is by accumulated SOL, and the screen says so (token still shows broad SOL when none of the token's own hours waits). An age Candle Data does not know shows as unknown. Read-only. --json preserves Candle Data's body. A device token or test key cannot read them.`,
     usage: ["candle flow <top|token|recall> [args] [flags]"],
     rows: [
       {
@@ -89260,7 +89260,7 @@ var HELP = {
       },
       {
         invocation: "recall [--from <YYYY-MM-DD>] [--to <YYYY-MM-DD>]",
-        description: "SOL recall, where runners recall counts launches: the share of broad SOL that came in after hacc's first signal (default the newest 7 days)"
+        description: "SOL recall, where runners recall counts launches: the share of broad SOL that came in after Candle Data's first signal (default the newest 7 days)"
       }
     ],
     flags: [
@@ -89292,9 +89292,9 @@ var HELP = {
   },
   intel: {
     group: "Account",
-    intro: "hacc market, Hood alpha and wallet intelligence reads",
-    summary: "Direct hacc market, regime, meta-clusters, Hood alpha, launch marks, holder quality and wallet PnL",
-    description: `Reads hacc's market, Hood alpha, and wallet intelligence endpoints with this profile's production agent key: batch prices and token summaries (up to ${HACC_BATCH_MAX2} addresses), developer trades, cached RugCheck risk reports, multi-DEX trade fees, funding clusters, the day's wallet clusters (shared first funder, co-buying within 60 s, or a shared entity; a signal's cluster_id names one), leaderboard PnL, per-token wallet PnL (up to ${HACC_BATCH_MAX2} wallets), rolling market regime, launch meta-clusters, Hood tokenized equity spreads, Solana/Hood cross-chain bridge flows, Hood launchpad venue mix and Uniswap v4 hook safety, Hood payer-burst days, Solana launch marks, and token holder quality. Read-only; never signs or moves funds.`,
+    intro: "Candle Data market, Hood alpha and wallet intelligence reads",
+    summary: "Direct Candle Data market, regime, meta-clusters, Hood alpha, launch marks, holder quality and wallet PnL",
+    description: `Reads Candle Data's market, Hood alpha, and wallet intelligence endpoints with this profile's production agent key: batch prices and token summaries (up to ${HACC_BATCH_MAX2} addresses), developer trades, cached RugCheck risk reports, multi-DEX trade fees, funding clusters, the day's wallet clusters (shared first funder, co-buying within 60 s, or a shared entity; a signal's cluster_id names one), leaderboard PnL, per-token wallet PnL (up to ${HACC_BATCH_MAX2} wallets), rolling market regime, launch meta-clusters, Hood tokenized equity spreads, Solana/Hood cross-chain bridge flows, Hood launchpad venue mix and Uniswap v4 hook safety, Hood payer-burst days, Solana launch marks, and token holder quality. Read-only; never signs or moves funds.`,
     usage: [
       "candle intel <prices|tokens|dev-trades|risk|trade-fee|clusters|wallet-clusters|leaderboard|token-pnl> [args] [flags]",
       "candle intel <regime|meta-clusters|hood-equities|hood-flows|hood-venues|hood-payer-bursts|launch-marks|holder-quality> [args] [flags]"
@@ -97046,7 +97046,7 @@ function publishedEntry(ctx, datasets, dataset, chain2) {
   const named = datasets.map((d) => d.dataset);
   writeLocalFailure(ctx.deps, {
     code: "DATASET_NOT_PUBLISHED",
-    message: terminalText(entry2 ? `hacc publishes ${dataset} for ${entry2.chains.join(" and ")} only.` : `hacc publishes no dataset named ${dataset}${named.length ? `; it publishes ${named.join(", ")}` : ""}. candle data list shows them.`)
+    message: terminalText(entry2 ? `Candle Data publishes ${dataset} for ${entry2.chains.join(" and ")} only.` : `Candle Data publishes no dataset named ${dataset}${named.length ? `; it publishes ${named.join(", ")}` : ""}. candle data list shows them.`)
   }, ctx.json);
   return null;
 }
@@ -97136,7 +97136,7 @@ init_render();
 // src/commands/hacc-support.ts
 init_deps();
 init_render();
-var HACC_PRODUCTION_KEY_MESSAGE2 = "hacc commands need a production agent key. Create one with `candle keys create`.";
+var HACC_PRODUCTION_KEY_MESSAGE2 = "Candle Data commands need a production agent key. Create one with `candle keys create`.";
 function haccObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
 }
@@ -97149,7 +97149,7 @@ function haccCell(value) {
     return terminalText(JSON.stringify(value));
   return terminalText(String(value));
 }
-var PAY_USAGE = `--pay takes only ${HACC_PAY_X4022}: it asks hacc for an x402 offer past your daily cap; the CLI never pays one.`;
+var PAY_USAGE = `--pay takes only ${HACC_PAY_X4022}: it asks Candle Data for an x402 offer past your daily cap; the CLI never pays one.`;
 function payFlag(value) {
   if (value === undefined)
     return {};
@@ -97188,7 +97188,7 @@ function offerMessage(offer) {
   const atomic = Number(first.maxAmountRequired);
   const price = Number.isFinite(atomic) && atomic > 0 ? ` for ${atomic / 1e6} USDC` : "";
   const what = typeof first.description === "string" ? ` (${first.description})` : "";
-  return terminalText(`hacc offers this request${price} over x402${what}, as --pay x402 asked. The CLI never pays hacc offers: pay with an x402 client, such as the agent SDK's onPaymentRequired, or wait for the daily reset.`);
+  return terminalText(`hacc offers this request${price} over x402${what}, as --pay x402 asked. The CLI never pays Candle Data offers: pay with an x402 client, such as the agent SDK's onPaymentRequired, or wait for the daily reset.`);
 }
 async function resolveHaccClient(ctx, opts = {}) {
   const apiKey = await resolveApiKey(ctx.deps, ctx.profile);
@@ -97211,7 +97211,7 @@ function haccClientFor(ctx, apiKey, opts = {}) {
   } catch {
     writeLocalFailure(ctx.deps, {
       code: "HACC_URL_INVALID",
-      message: "hacc needs a valid HTTPS CANDLE_HACC_URL without credentials, query or fragment."
+      message: "Candle Data needs a valid HTTPS CANDLE_HACC_URL without credentials, query or fragment."
     }, ctx.json);
     return;
   }
@@ -97249,7 +97249,7 @@ function handleHaccFailure(ctx, err) {
     }
     return 1;
   }
-  const message = err instanceof Error ? err.message : "Unexpected hacc error.";
+  const message = err instanceof Error ? err.message : "Unexpected Candle Data error.";
   writeLocalFailure(ctx.deps, { code: "HACC_ERROR", message: terminalText(message) }, ctx.json);
   return 1;
 }
@@ -97335,7 +97335,7 @@ async function fetchHour(hacc, dataset, file, path, on) {
       let at2 = 0;
       for await (const chunk of got.body) {
         if (got.sha256 !== null && got.sha256 !== file.sha256) {
-          throw new HaccApiError2(`hacc rewrote ${dataset} ${file.hour} after listing it. Run the pull again for the new file.`, 200, "DATASET_REWRITTEN", { listed: file.sha256, serving: got.sha256 });
+          throw new HaccApiError2(`Candle Data rewrote ${dataset} ${file.hour} after listing it. Run the pull again for the new file.`, 200, "DATASET_REWRITTEN", { listed: file.sha256, serving: got.sha256 });
         }
         for (let sent = 0;sent < chunk.byteLength; ) {
           const { bytesWritten } = await fh.write(chunk, sent, chunk.byteLength - sent, at2);
@@ -97381,7 +97381,7 @@ function runsOf(hours, most = 4) {
 function stopText(stopped, nowMs) {
   const body = haccObject(stopped.body);
   if (stopped.code === "archive_busy")
-    return `hacc's archive was already serving as many files as it can, so the pull stopped at ${stopped.hour}. That spent none of the file's issues: run the same pull again in ${haccCell(body.retry_after_s ?? 10)} s or more.`;
+    return `Candle Data's archive was already serving as many files as it can, so the pull stopped at ${stopped.hour}. That spent none of the file's issues: run the same pull again in ${haccCell(body.retry_after_s ?? 10)} s or more.`;
   if (stopped.code === "dataset_issue_limit")
     return `hacc has issued ${stopped.hour} to this account ${haccCell(body.limit ?? 3)} times today, so the pull stopped there. The count resets ${resetText(body.resets_at, nowMs)}.`;
   return `The pull stopped at ${stopped.hour}: ${terminalText(stopped.message)}`;
@@ -97417,7 +97417,7 @@ ${HOURS_USAGE}`, ctx.json);
     if (!asked || from > to) {
       writeLocalFailure(ctx.deps, {
         code: "HOURS_NOT_PUBLISHED",
-        message: newest ? `The newest ${terminalText(dataset)} hour hacc has published is ${newest} (UTC), before ${from}.` : `hacc has published no ${terminalText(dataset)} hour in that range yet. candle data list --period hour shows what it has.`
+        message: newest ? `The newest ${terminalText(dataset)} hour Candle Data has published is ${newest} (UTC), before ${from}.` : `Candle Data has published no ${terminalText(dataset)} hour in that range yet. candle data list --period hour shows what it has.`
       }, ctx.json);
       return 1;
     }
@@ -97578,11 +97578,11 @@ ${count2(held.length)} of ${count2(files.length)} files match the listing (${tal
     if (failed.length > (stop ? 1 : 0))
       notes.push(`Failed: ${runsOf(failed.map((r) => r.hour))}.`);
     if (outdated.length)
-      notes.push(`The copy here is not the listed one, so do not read it as current: ${runsOf(outdated)}. hacc rewrites an hour when its reducer changes.`);
+      notes.push(`The copy here is not the listed one, so do not read it as current: ${runsOf(outdated)}. Candle Data rewrites an hour when its reducer changes.`);
     if (outsideWindow.length)
       notes.push(`${count2(outsideWindow.length)} of the hours asked are before ${manifest.oldest_day}, outside the ${manifest.window_days}-day window of the ${manifest.plan} plan.`);
     if (unpublished.length)
-      notes.push(`Not published: ${runsOf(unpublished)}. An hour is published once its copy in hacc's archive verifies, usually within the hour after it ends.`);
+      notes.push(`Not published: ${runsOf(unpublished)}. An hour is published once its copy in Candle Data's archive verifies, usually within the hour after it ends.`);
     if (!ok && stop?.status !== 401 && stop?.status !== 403)
       notes.push("Run the same pull again: it asks only for the hours that are still missing.");
     notes.push(`Downloads spend no export pages. hacc issues each file to an account at most ${haccCell(manifest.issues_per_file_per_day)} times a UTC day; a file already here costs none.`);
@@ -97878,7 +97878,7 @@ ${count2(results.length - failed.length)} of ${count2(files.length)} files match
   if (unpublished.length)
     notes.push(`Not published: ${unpublished.join(", ")}. Day D publishes at D+2 00:40 UTC or later and is never rewritten.`);
   if (skipped2)
-    notes.push(`hacc refused this account, so ${count2(skipped2)} more days were not asked for.`);
+    notes.push(`Candle Data refused this account, so ${count2(skipped2)} more days were not asked for.`);
   if (failed.some((r) => r.removed_damaged_copy))
     notes.push("A local copy that did not match the manifest and could not be replaced was removed.");
   if (failed.length)
@@ -103770,7 +103770,7 @@ init_render();
 var TOP_USAGE = `Usage: candle flow top [--period ${HACC_FLOW_PERIODS2.join("|")}] [--start <YYYY-MM-DD, or YYYY-MM-DDTHH with --period hour>] [--limit 1-${HACC_FLOW_LIMIT_MAX2}]`;
 var TOKEN_USAGE = `Usage: candle flow token <mint> [--from <YYYY-MM-DD>] [--to <YYYY-MM-DD>] (at most ${HACC_FLOW_TOKEN_MAX_DAYS2} days)`;
 var RECALL_USAGE = `Usage: candle flow recall [--from <YYYY-MM-DD>] [--to <YYYY-MM-DD>] (at most ${HACC_FLOW_RECALL_MAX_DAYS2} days)`;
-var provisionalNote = (broad) => `Provisional: an hour behind these numbers still values pools quoted in other tokens by a rate that can be wrong${broad ? "" : ", and does not name its wallets, so broad SOL and SOL recall are not known yet"}. hacc writes the numbers again once the hour is redone.`;
+var provisionalNote = (broad) => `Provisional: an hour behind these numbers still values pools quoted in other tokens by a rate that can be wrong${broad ? "" : ", and does not name its wallets, so broad SOL and SOL recall are not known yet"}. Candle Data writes the numbers again once the hour is redone.`;
 var BROAD = "Accumulated is SOL that came in and stayed: the smaller of inflow (traders' buys minus their sells) and kept (pool reserve at the end minus the start). Broad is that less what the token's top wallet supplied; several wallets of one person count apart.";
 var AGES = {
   under_1d: "under 1 day",
@@ -103818,7 +103818,7 @@ function splitField(s) {
   const part = (known, all) => share(s.broad_sol !== null ? shareOf(known, s.broad_sol) : shareOf(all, s.accumulated_sol));
   return [
     broad ? "SOL recall" : "After signal",
-    `${part(s.broad_after_signal_sol, s.after_signal_sol)} of ${broad ? "broad SOL" : "all accumulated SOL, top wallets included,"} came in after hacc's first live signal on the token, ` + `${part(s.broad_before_signal_sol, s.before_signal_sol)} before that signal, ${part(s.broad_never_flagged_sol, s.never_flagged_sol)} on tokens never flagged.`
+    `${part(s.broad_after_signal_sol, s.after_signal_sol)} of ${broad ? "broad SOL" : "all accumulated SOL, top wallets included,"} came in after Candle Data's first live signal on the token, ` + `${part(s.broad_before_signal_sol, s.before_signal_sol)} before that signal, ${part(s.broad_never_flagged_sol, s.never_flagged_sol)} on tokens never flagged.`
   ];
 }
 var marketField = (g) => [
@@ -104109,7 +104109,7 @@ function printRecall(ctx, body) {
   }
   if (body.provisional)
     notice(ctx.deps, "stdout", "warning", provisionalNote(broad));
-  notice(ctx.deps, "stdout", "note", "SOL recall is the share of the census tokens' broad SOL that came in after hacc's first live signal on the token. It can understate by up to 5 minutes of flow a token. Broad SOL is accumulated SOL less what each token's top wallet supplied; the last columns count all of it, and the part one wallet supplied. It is not `candle runners recall`, which counts launches: how many low-start runners hacc flagged in time.");
+  notice(ctx.deps, "stdout", "note", "SOL recall is the share of the census tokens' broad SOL that came in after Candle Data's first live signal on the token. It can understate by up to 5 minutes of flow a token. Broad SOL is accumulated SOL less what each token's top wallet supplied; the last columns count all of it, and the part one wallet supplied. It is not `candle runners recall`, which counts launches: how many low-start runners Candle Data flagged in time.");
 }
 
 // src/commands/help.ts
@@ -104300,7 +104300,7 @@ ${RISK_USAGE}`);
         ["Insiders detected", haccCell(body.insiders_detected ?? body.total_insiders)],
         ["LP locked %", haccCell(body.lp_locked_pct)],
         ["Updated", haccCell(body.updated_at ?? body.fetched_at)]
-      ], "hacc risk report");
+      ], "Candle Data risk report");
     }
     return 0;
   } catch (err) {

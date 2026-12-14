@@ -14,6 +14,8 @@
 # combined metadata, this script syncs ALL existing packages from R2 so publishing one product never
 # wipes another.
 set -euo pipefail
+# Cloudflare R2 rejects AWS runner default regions (e.g. us-west-2) with InvalidRegionName (#4572).
+export AWS_REGION=auto AWS_DEFAULT_REGION=auto
 
 if [ "$#" -lt 2 ]; then
   echo "usage: publish-linux-repo.sh <version> <dist dir> [--stage-only <output dir>]" >&2
@@ -71,9 +73,175 @@ pkg_base_url="${PKG_BASE_URL:-https://pkg.candle.tv}"
 
 work="$(mktemp -d)"
 gnupg_home=""
+lock_key=".locks/linux-repo-publish.lock"
+lock_id=""
+lock_acquired=0
+
+release_r2_lock() {
+  if [ "$lock_acquired" -ne 1 ] || [ -z "$lock_id" ]; then
+    return 0
+  fi
+  local check_file="${work}/lock-release-check.json"
+  rm -f "$check_file"
+  if aws s3api get-object \
+    --endpoint-url "$PKG_R2_ENDPOINT" \
+    --bucket "$PKG_R2_BUCKET" \
+    --key "$lock_key" \
+    "$check_file" >/dev/null 2>&1; then
+    if python3 - "$check_file" "$lock_id" <<'PYEOF'
+import json
+import sys
+
+path, expected = sys.argv[1], sys.argv[2]
+try:
+    with open(path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    sys.exit(0 if isinstance(data, dict) and data.get("owner") == expected else 1)
+except Exception:
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            sys.exit(0 if expected in f.read() else 1)
+    except Exception:
+        sys.exit(1)
+PYEOF
+    then
+      aws s3api delete-object \
+        --endpoint-url "$PKG_R2_ENDPOINT" \
+        --bucket "$PKG_R2_BUCKET" \
+        --key "$lock_key" >/dev/null 2>&1 || true
+    fi
+  fi
+  lock_acquired=0
+}
+
+acquire_r2_lock() {
+  local timeout_s="${PKG_R2_LOCK_TIMEOUT_S:-900}"
+  local ttl_s="${PKG_R2_LOCK_TTL_S:-900}"
+  local poll_s="${PKG_R2_LOCK_POLL_S:-10}"
+  local jitter_max_s="${PKG_R2_LOCK_JITTER_MAX_S:-4}"
+  local started_s now_s elapsed_s lock_file existing_file put_err get_meta lock_info lock_owner is_stale sleep_s
+  started_s="$(date -u +%s)"
+  lock_id="candle-${version}-${GITHUB_RUN_ID:-local}-$$-${started_s}"
+  lock_file="${work}/lock-acquire.json"
+  existing_file="${work}/lock-existing.json"
+
+  while true; do
+    now_s="$(date -u +%s)"
+    printf '{"owner":"%s","product":"candle","version":"%s","acquiredAt":%s}\n' \
+      "$lock_id" "$version" "$now_s" > "$lock_file"
+
+    if put_err="$(aws s3api put-object \
+      --endpoint-url "$PKG_R2_ENDPOINT" \
+      --bucket "$PKG_R2_BUCKET" \
+      --key "$lock_key" \
+      --body "$lock_file" \
+      --content-type "application/json" \
+      --if-none-match "*" 2>&1)"; then
+      lock_acquired=1
+      echo "publish-linux-repo.sh: acquired R2 publish lock (${lock_id})"
+      return 0
+    fi
+
+    rm -f "$existing_file"
+    if get_meta="$(aws s3api get-object \
+      --endpoint-url "$PKG_R2_ENDPOINT" \
+      --bucket "$PKG_R2_BUCKET" \
+      --key "$lock_key" \
+      "$existing_file" 2>&1)"; then
+      lock_info="$(python3 - "$existing_file" "$get_meta" "$now_s" "$ttl_s" <<'PYEOF'
+import email.utils
+import json
+import sys
+from datetime import datetime, timezone
+
+path, meta_raw, now_s, ttl_s = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+owner = "unknown"
+ts = None
+try:
+    with open(path, "r", encoding="utf-8") as f:
+        body = json.load(f)
+    if isinstance(body, dict):
+        if isinstance(body.get("owner"), str):
+            owner = body["owner"]
+        acq = body.get("acquiredAt")
+        if isinstance(acq, (int, float)):
+            ts = int(acq)
+except Exception:
+    pass
+
+if ts is None:
+    try:
+        meta = json.loads(meta_raw)
+        lm = meta.get("LastModified") if isinstance(meta, dict) else None
+        if isinstance(lm, str):
+            try:
+                dt = datetime.fromisoformat(lm.replace("Z", "+00:00"))
+                ts = int(dt.timestamp())
+            except ValueError:
+                dt = email.utils.parsedate_to_datetime(lm)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                ts = int(dt.timestamp())
+    except Exception:
+        pass
+
+stale = "1" if (ts is not None and (now_s - ts) >= ttl_s) else "0"
+age = str(now_s - ts) if ts is not None else "unknown"
+print(f"{stale}\t{age}\t{owner}")
+PYEOF
+)"
+      is_stale="$(printf '%s' "$lock_info" | cut -f1)"
+      lock_age="$(printf '%s' "$lock_info" | cut -f2)"
+      lock_owner="$(printf '%s' "$lock_info" | cut -f3-)"
+      if [ "$is_stale" = "1" ]; then
+        echo "publish-linux-repo.sh: removing stale R2 publish lock held by ${lock_owner} (age ${lock_age}s >= ${ttl_s}s)" >&2
+        aws s3api delete-object \
+          --endpoint-url "$PKG_R2_ENDPOINT" \
+          --bucket "$PKG_R2_BUCKET" \
+          --key "$lock_key" >/dev/null 2>&1 || true
+        continue
+      fi
+      echo "publish-linux-repo.sh: waiting for R2 publish lock held by ${lock_owner} (age ${lock_age}s)" >&2
+    else
+      if printf '%s' "$put_err" | grep -Eqi 'PreconditionFailed|412|ConditionalRequestConflict|EntityAlreadyExists'; then
+        continue
+      fi
+      if printf '%s' "$get_meta" | grep -Eqi 'NoSuchKey|404|Not Found'; then
+        continue
+      fi
+      echo "publish-linux-repo.sh: failed to acquire R2 publish lock: ${put_err}" >&2
+      exit 1
+    fi
+
+    elapsed_s=$(( $(date -u +%s) - started_s ))
+    if [ "$elapsed_s" -ge "$timeout_s" ]; then
+      echo "publish-linux-repo.sh: timed out after ${elapsed_s}s waiting for R2 publish lock (${lock_key})" >&2
+      exit 1
+    fi
+
+    if [ "$jitter_max_s" -gt 0 ] 2>/dev/null; then
+      sleep_s="$(python3 - "$poll_s" "$jitter_max_s" "$RANDOM" <<'PYEOF'
+import sys
+poll = float(sys.argv[1])
+jitter_max = float(sys.argv[2])
+rand = int(sys.argv[3])
+jitter = (rand % int(jitter_max * 100 + 1)) / 100.0 if jitter_max > 0 else 0.0
+print(f"{poll + jitter:.2f}")
+PYEOF
+)"
+    else
+      sleep_s="$poll_s"
+    fi
+    sleep "$sleep_s"
+  done
+}
+
 cleanup() {
+  local exit_code=$?
+  release_r2_lock || true
   rm -rf "$work"
   if [ -n "$gnupg_home" ]; then rm -rf "$gnupg_home"; fi
+  return "$exit_code"
 }
 trap cleanup EXIT
 
@@ -98,6 +266,7 @@ if [ "$stage_only" -eq 0 ]; then
   for tool in aws dpkg-scanpackages apt-ftparchive createrepo_c rpmsign gpg gzip zstd python3; do
     command -v "$tool" >/dev/null 2>&1 || { echo "publish-linux-repo.sh: ${tool} is required" >&2; exit 1; }
   done
+  acquire_r2_lock
   # Pull ALL previously published packages across all products (candle, candle-harness,
   # candle-desktop, and older versions) before adding ours and regenerating combined metadata.
   aws s3 sync "s3://${PKG_R2_BUCKET}/apt/pool/" "${repo_root}/apt/pool/" --endpoint-url "$PKG_R2_ENDPOINT" || true
@@ -121,6 +290,8 @@ cat > "${repo_root}/apt/setup.sh" <<EOF
 #!/usr/bin/env bash
 # Configures the official Candle APT repository (${pkg_base_url}/apt).
 set -euo pipefail
+# Cloudflare R2 rejects AWS runner default regions (e.g. us-west-2) with InvalidRegionName (#4572).
+export AWS_REGION=auto AWS_DEFAULT_REGION=auto
 install -d -m 0755 /usr/share/keyrings
 curl -fsSL "${pkg_base_url}/apt/candle-archive-keyring.gpg" -o /usr/share/keyrings/candle-archive-keyring.gpg
 chmod 0644 /usr/share/keyrings/candle-archive-keyring.gpg
@@ -146,6 +317,8 @@ cat > "${repo_root}/rpm/setup.sh" <<EOF
 #!/usr/bin/env bash
 # Configures the official Candle RPM repository (${pkg_base_url}/rpm).
 set -euo pipefail
+# Cloudflare R2 rejects AWS runner default regions (e.g. us-west-2) with InvalidRegionName (#4572).
+export AWS_REGION=auto AWS_DEFAULT_REGION=auto
 curl -fsSL "${pkg_base_url}/rpm/candle.repo" -o /etc/yum.repos.d/candle.repo
 chmod 0644 /etc/yum.repos.d/candle.repo
 EOF
@@ -155,6 +328,8 @@ cat > "${repo_root}/arch/setup.sh" <<EOF
 #!/usr/bin/env bash
 # Configures the official Candle Arch Linux pacman repository (${pkg_base_url}/arch).
 set -euo pipefail
+# Cloudflare R2 rejects AWS runner default regions (e.g. us-west-2) with InvalidRegionName (#4572).
+export AWS_REGION=auto AWS_DEFAULT_REGION=auto
 tmp_key="\$(mktemp)"
 trap 'rm -f "\$tmp_key"' EXIT
 curl -fsSL "${pkg_base_url}/arch/candle-repo.asc" -o "\$tmp_key"

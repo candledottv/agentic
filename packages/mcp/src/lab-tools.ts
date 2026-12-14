@@ -1,16 +1,16 @@
 /**
- * The strategy lab tools (BE-2039, strategy lab spec R25): hacc's lab at `api.hacc.fun`, read with
+ * The strategy lab tools (BE-2039, strategy lab spec R25): Candle Data's lab at `api.hacc.fun`, read with
  * the configured agent key through `./lab`, the byte-identical copy of the SDK's lab client that
  * the CLI's `candle lab` also uses.
  *
- * Stdio only. The hosted server never registers these: it would make Candle's API call hacc for
+ * Stdio only. The hosted server never registers these: it would make Candle's API call Candle Data for
  * the member, which is a proxy Candle does not run (spec 1, non-goals).
  *
  * `candle_lab_replay` submits and returns the job id at once; it never waits out a replay of up to
  * ten minutes inside a tool call. `candle_lab_replay_result` reads the job once. Every success
- * body is hacc's own, lead card included, unchanged. A refusal is hacc's `error` and machine
+ * body is Candle Data's own, lead card included, unchanged. A refusal is Candle Data's `error` and machine
  * `code` (`lab_plan`, `lab_quota`, `lab_active`, `lab_busy`, `lab_window`) with its HTTP status
- * and complete body. Nothing here has a switch: who may use the lab, and its caps, are hacc's.
+ * and complete body. Nothing here has a switch: who may use the lab, and its caps, are Candle Data's.
  */
 import { z } from "zod"
 import type { RequestConfig } from "./client"
@@ -36,7 +36,7 @@ export const LAB_PRODUCTION_KEY_MESSAGE = "The lab needs a production agent key.
 export const LAB_DISCLOSURE = "Backtests are a model of the past. The lab never trades."
 
 const LAB_KEY =
-  " Needs a production agent key (cndl_live_); hacc decides from the key's plan whether the lab is open to it and " +
+  " Needs a production agent key (cndl_live_); Candle Data decides from the key's plan whether the lab is open to it and " +
   "refuses with code lab_plan when it is not. Optional CANDLE_HACC_URL overrides https://api.hacc.fun (https only)."
 
 const costBps = z.number().int().min(0).max(1000)
@@ -58,11 +58,11 @@ export const labShapes = {
     fee_bps_per_side: costBps
       .optional()
       .describe(
-        "Assumed fee in bps a side for the lead card's net. Omitted: your Candle plan fee, else hacc's default",
+        "Assumed fee in bps a side for the lead card's net. Omitted: your Candle plan fee, else Candle Data's default",
       ),
     slippage_bps_per_side: costBps
       .optional()
-      .describe("Assumed slippage in bps a side for the lead card's net. Omitted: hacc's default"),
+      .describe("Assumed slippage in bps a side for the lead card's net. Omitted: Candle Data's default"),
   },
   candle_lab_replay_result: {
     job_id: z
@@ -83,7 +83,7 @@ export const LAB_DESCRIPTIONS: Record<LabToolName, string> = {
   candle_lab_status:
     "Your strategy lab access: plan, allowed, replays and export pages each used of today's allowance (the " +
     "same size) and when each resets (00:00 UTC), the active job, the longest window. Call it first. Past an " +
-    "allowance hacc answers 429 lab_quota with allowance, cap, used and resets_at, and charges nothing. allowed false means this key's plan does not include the " +
+    "allowance Candle Data answers 429 lab_quota with allowance, cap, used and resets_at, and charges nothing. allowed false means this key's plan does not include the " +
     `lab (yet); that is the answer, not a fault.${LAB_KEY}`,
   candle_lab_replay:
     "Submit a strategy replay (backtest) over a window of at most 14 days and return its job_id at once; it " +

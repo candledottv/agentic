@@ -34,7 +34,7 @@ const RECALL_USAGE = `Usage: candle flow recall [--from <YYYY-MM-DD>] [--to <YYY
 
 /** `broad` is whether broad SOL is known: one token's can be while its range is provisional, when none of its own hours waits. */
 const provisionalNote = (broad: boolean) =>
-  `Provisional: an hour behind these numbers still values pools quoted in other tokens by a rate that can be wrong${broad ? "" : ", and does not name its wallets, so broad SOL and SOL recall are not known yet"}. hacc writes the numbers again once the hour is redone.`
+  `Provisional: an hour behind these numbers still values pools quoted in other tokens by a rate that can be wrong${broad ? "" : ", and does not name its wallets, so broad SOL and SOL recall are not known yet"}. Candle Data writes the numbers again once the hour is redone.`
 const BROAD =
   "Accumulated is SOL that came in and stayed: the smaller of inflow (traders' buys minus their sells) and kept (pool reserve at the end minus the start). Broad is that less what the token's top wallet supplied; several wallets of one person count apart."
 
@@ -98,7 +98,7 @@ function splitField(s: HaccFlowSplit): [string, string] {
     share(s.broad_sol !== null ? shareOf(known, s.broad_sol) : shareOf(all, s.accumulated_sol))
   return [
     broad ? "SOL recall" : "After signal",
-    `${part(s.broad_after_signal_sol, s.after_signal_sol)} of ${broad ? "broad SOL" : "all accumulated SOL, top wallets included,"} came in after hacc's first live signal on the token, ` +
+    `${part(s.broad_after_signal_sol, s.after_signal_sol)} of ${broad ? "broad SOL" : "all accumulated SOL, top wallets included,"} came in after Candle Data's first live signal on the token, ` +
       `${part(s.broad_before_signal_sol, s.before_signal_sol)} before that signal, ${part(s.broad_never_flagged_sol, s.never_flagged_sol)} on tokens never flagged.`,
   ]
 }
@@ -457,6 +457,6 @@ function printRecall(ctx: CommandContext, body: HaccFlowRecall): void {
     ctx.deps,
     "stdout",
     "note",
-    "SOL recall is the share of the census tokens' broad SOL that came in after hacc's first live signal on the token. It can understate by up to 5 minutes of flow a token. Broad SOL is accumulated SOL less what each token's top wallet supplied; the last columns count all of it, and the part one wallet supplied. It is not `candle runners recall`, which counts launches: how many low-start runners hacc flagged in time.",
+    "SOL recall is the share of the census tokens' broad SOL that came in after Candle Data's first live signal on the token. It can understate by up to 5 minutes of flow a token. Broad SOL is accumulated SOL less what each token's top wallet supplied; the last columns count all of it, and the part one wallet supplied. It is not `candle runners recall`, which counts launches: how many low-start runners Candle Data flagged in time.",
   )
 }

@@ -1,9 +1,9 @@
 ---
 name: candle-market-data-ingestion
-description: "[DATA] Consume hacc event feeds and Solana wallet or pool activity without silently losing events: durable cursors, receipt times, websocket plus reconciliation, transaction versions, gaps and pruning. Use when building or debugging a collector, a wallet watcher or a signal feed, when a feed seems to have gone quiet, and when signals appear late or not at all."
+description: "[DATA] Consume Candle Data event feeds and Solana wallet or pool activity without silently losing events: durable cursors, receipt times, websocket plus reconciliation, transaction versions, gaps and pruning. Use when building or debugging a collector, a wallet watcher or a signal feed, when a feed seems to have gone quiet, and when signals appear late or not at all."
 ---
 
-For detailed per-token signals and wallet intelligence, call `GET https://api.hacc.fun/v1/signals?asset=<mint>&chain=solana&limit=50` with `Authorization: Bearer <your cndl_live_ key>` (production only, rows filtered to your plan); see [Data and strategy API](https://docs.candle.tv/developers/data-and-strategy-api).
+For detailed per-token signals and wallet intelligence, call `GET https://api.hacc.fun/v1/signals?asset=<mint>&chain=solana&limit=50` with `Authorization: Bearer <your cndl_live_ key>` (production only, rows filtered to your plan); see [Candle Data](https://docs.candle.tv/developers/data-and-strategy-api).
 
 ## What this does
 
@@ -24,7 +24,7 @@ the chain produces, and record gaps as gaps.**
 
 ## Cursors
 
-For hacc `/v1/events` (and other feeds that expose `since_id`):
+For Candle Data `/v1/events` (and other feeds that expose `since_id`):
 
 1. Bootstrap once with an ordinary request (no `since_id`), and persist the largest `id` returned.
 2. From then on, request `since_id=<saved>` and follow `next_since_id` on every page.

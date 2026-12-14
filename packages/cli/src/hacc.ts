@@ -1,7 +1,7 @@
 /**
- * Dependency-free hacc client for external cndl_ agents (Waves 2 + 3).
+ * Dependency-free Candle Data client for external cndl_ agents (Waves 2 + 3).
  *
- * Covers the full hacc customer surface at `https://api.hacc.fun` (overridable via
+ * Covers the full Candle Data customer surface at `https://api.hacc.fun` (overridable via
  * `CANDLE_HACC_URL` / `HACC_API_URL`, HTTPS only):
  * - Signals: list (`GET /v1/signals`), risk (`GET /v1/signals/risk`), calibrated ML scores
  *   (`GET /v1/signals/scores`), curated analyst calls (`GET /v1/trade-signals`), catalog
@@ -46,11 +46,11 @@
  *   with `period=hour` and fetched by the same route.
  * - Flow: the SOL census (`GET /v1/flow/census`: tokens ranked by the SOL they took in and kept, per
  *   hour, day or week), one token's hours (`GET /v1/flow/token/:mint`) and SOL recall
- *   (`GET /v1/flow/recall`: the share of that SOL that came in after hacc's first live signal).
+ *   (`GET /v1/flow/recall`: the share of that SOL that came in after Candle Data's first live signal).
  * - Point-in-time wallet data: the attribute catalogue (`GET /v1/pit/attributes`), one wallet as of
  *   a moment (`GET /v1/pit/wallets/:address`) and the first-buyer tape by launch or by trader
  *   (`GET /v1/pit/first-buyers`).
- * - x402 overflow, opt-in only: a caller on a plan past a daily cap gets hacc's 429 `lab_quota`
+ * - x402 overflow, opt-in only: a caller on a plan past a daily cap gets Candle Data's 429 `lab_quota`
  *   (`isHaccLabQuota`) and no offer unless the client is built with `pay: "x402"`, which sends
  *   `X-Hacc-Pay: x402`. A 402 offer goes to the optional `onPaymentRequired` callback, which may
  *   return a payment proof to retry the request once with `X-PAYMENT`; without one it throws a typed
@@ -71,7 +71,7 @@ export const HACC_EXPORT_MAX_DAYS = 90
 export const HACC_LEDGER_EXPORT_WALLETS_MAX = 50
 /** The largest `min_max_x` a ledger export accepts. */
 export const HACC_LEDGER_EXPORT_MAX_X_MAX = 1_000_000
-/** The request header that asks hacc for an x402 offer past a plan's cap, and its one value. */
+/** The request header that asks Candle Data for an x402 offer past a plan's cap, and its one value. */
 export const HACC_PAY_HEADER = "X-Hacc-Pay"
 export const HACC_PAY_X402 = "x402"
 
@@ -134,7 +134,7 @@ export type HaccRiskSeverity = (typeof HACC_RISK_SEVERITIES)[number]
 /**
  * Every flag a signal's `context.flags` and `context.unknown` can name, and every name `exclude_flags`
  * takes on the list and the stream: the five standing flags, then the risk patterns. Per-flag rules
- * are in hacc's generated reference (Signal flags).
+ * are in Candle Data's generated reference (Signal flags).
  */
 export const HACC_SIGNAL_FLAGS = [
   "serial_farm",
@@ -172,7 +172,7 @@ export interface HaccSignalContext {
   mcap_usd: number | null
   liquidity_usd: number | null
   born_at: string | null
-  /** `launch` when the launch was on hacc's tape by the signal, else `first_seen`: never read `first_seen` as a launch. */
+  /** `launch` when the launch was on Candle Data's tape by the signal, else `first_seen`: never read `first_seen` as a launch. */
   born_source: HaccSignalBornSource | null
   /** Minutes from `born_at` to the signal. */
   age_minutes: number | null
@@ -320,7 +320,7 @@ export const HACC_SCORECARD_AFTER_2X_FROM = "2026-12-08T21:50:00Z"
 export const HACC_RISK_ROLES = ["veto", "exit", "context"] as const
 export type HaccRiskRole = (typeof HACC_RISK_ROLES)[number]
 
-/** hacc refuses a customer `limit` above 200 outside its lab routes (ledger export, replays, slices). */
+/** Candle Data refuses a customer `limit` above 200 outside its lab routes (ledger export, replays, slices). */
 export const HACC_CUSTOMER_ROWS_MAX = 200
 export const HACC_SCORECARD_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX
 export const HACC_SLICE_WALLET_CAP = 1_000
@@ -333,7 +333,7 @@ export const HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX
 export const HACC_ALPHA_EXPORT_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX
 /** Rows on the intel reads (developer trades, clusters, launch marks, Hood flows and venues, payer bursts, leaderboard). */
 export const HACC_INTEL_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX
-/** Rows on the intel reads hacc caps lower: meta-clusters and Hood equity spreads. */
+/** Rows on the intel reads Candle Data caps lower: meta-clusters and Hood equity spreads. */
 export const HACC_INTEL_SHORT_LIMIT_MAX = 100
 export const HACC_CLUSTER_MIN_SIZE_MAX = 1_000
 export const HACC_META_CLUSTER_SIZE_MIN = 2
@@ -355,7 +355,7 @@ export const HACC_FIRST_BUYERS_MAX_DAYS = 90
 export const HACC_HOUR_DATASETS = ["flow_trades", "flow_liquidity", "flow_transfers", "flow_pools"] as const
 export type HaccHourDataset = (typeof HACC_HOUR_DATASETS)[number]
 /**
- * The datasets hacc publishes as files: settled day files, then the flow tape's hour files. hacc may
+ * The datasets Candle Data publishes as files: settled day files, then the flow tape's hour files. Candle Data may
  * add one; any name of this shape is passed through.
  */
 export const HACC_DATASETS = ["ledger", "alpha", "launch_marks", "first_buyers", ...HACC_HOUR_DATASETS] as const
@@ -399,7 +399,7 @@ export class PaymentRequiredError extends Error {
   }
 }
 
-/** hacc's 429 past a daily lab allowance: `allowance` names it, `resets_at` is the next 00:00 UTC. */
+/** Candle Data's 429 past a daily lab allowance: `allowance` names it, `resets_at` is the next 00:00 UTC. */
 export interface HaccLabQuota {
   error?: string
   code: "lab_quota"
@@ -410,7 +410,7 @@ export interface HaccLabQuota {
   resets_at?: string
 }
 
-/** True for the body of hacc's 429 `lab_quota`, from `HaccApiError.body` or a lab refusal's `body`. */
+/** True for the body of Candle Data's 429 `lab_quota`, from `HaccApiError.body` or a lab refusal's `body`. */
 export function isHaccLabQuota(body: unknown): body is HaccLabQuota {
   return body !== null && typeof body === "object" && (body as { code?: unknown }).code === "lab_quota"
 }
@@ -455,7 +455,7 @@ export interface HaccClientOptions {
   apiKey: string
   /** Pass CANDLE_HACC_URL or HACC_API_URL here; must be HTTPS without credentials, query or fragment. */
   apiUrl?: string
-  /** Auth header format. hacc authenticates `Authorization: Bearer <key>` by default. */
+  /** Auth header format. Candle Data authenticates `Authorization: Bearer <key>` by default. */
   authHeader?: "bearer" | "x-api-key"
   fetch?: typeof fetch
   /** Optional custom WebSocket factory (primarily for tests or custom Node/Bun WS clients). */
@@ -466,13 +466,13 @@ export interface HaccClientOptions {
   /** The clock a stream measures a healthy connection by (primarily for tests); default `Date.now`. */
   now?: () => number
   /**
-   * `"x402"` asks hacc for a payment offer past a plan's daily cap: every request carries
+   * `"x402"` asks Candle Data for a payment offer past a plan's daily cap: every request carries
    * `X-Hacc-Pay: x402`. Without it a caller on a plan gets the 429 `lab_quota` and is never offered
    * a payment. Asking pays nothing by itself: an offer still needs `onPaymentRequired`.
    */
   pay?: typeof HACC_PAY_X402
   /**
-   * Optional x402 overflow hook. When hacc returns HTTP 402, this callback receives the parsed
+   * Optional x402 overflow hook. When Candle Data returns HTTP 402, this callback receives the parsed
    * offer. Returning a non-empty payment proof string retries the request once with `X-PAYMENT`.
    * Returning `null` (or omitting the callback) throws `PaymentRequiredError`.
    */
@@ -546,7 +546,7 @@ const LIST_PARAMS = [
 /** Every query parameter `signals.list` sends, one per option; the type fails to compile on a missing one. */
 export const HACC_SIGNALS_LIST_PARAMS: Exhaustive<HaccSignalsListParams, typeof LIST_PARAMS> = LIST_PARAMS
 
-/** One signal as the list and the stream serve it. Fields hacc adds later pass through. */
+/** One signal as the list and the stream serve it. Fields Candle Data adds later pass through. */
 export interface HaccSignalRow extends HaccRecord {
   id?: number | string
   pattern?: string
@@ -710,7 +710,7 @@ export interface HaccScorecardRuleAxis {
   off_axis: Array<{ pattern: string; rule_ids: number[] }>
 }
 
-/** `GET /v1/signals/scorecard`, as hacc serves it. */
+/** `GET /v1/signals/scorecard`, as Candle Data serves it. */
 export interface HaccScorecardResponse extends HaccRecord {
   run: HaccScorecardRun | null
   method?: HaccRecord & { record?: string; measures?: string; runners?: string; proven?: string }
@@ -738,7 +738,7 @@ export interface HaccSignalCatalogResponse extends HaccRecord {
 /**
  * The round from which engine 4's measures are counted trials, while the run says they are not yet:
  * read from `method.measures` ("a counted trial from round N"), else the run's round plus one. Null
- * once `run.measures_tested` is true, so an untested label goes away when hacc starts testing them.
+ * once `run.measures_tested` is true, so an untested label goes away when Candle Data starts testing them.
  */
 export function haccScorecardTestedFromRound(body: HaccRecord): number | null {
   const run = body.run as HaccRecord | null | undefined
@@ -785,7 +785,7 @@ export type HaccSliceCountInput = { chain: HaccChain; at?: string } & (
   | { where: unknown; wallets?: never }
 )
 
-/** `POST /v1/slices/count`: how many members a slice would hold, and how many hacc does not track for you. */
+/** `POST /v1/slices/count`: how many members a slice would hold, and how many Candle Data does not track for you. */
 export interface HaccSliceCount extends HaccRecord {
   chain: HaccChain
   as_of: string
@@ -808,7 +808,7 @@ export interface HaccScaleOutStep {
 }
 
 /**
- * A strategy's exit, as hacc's strategy schema takes it (the authority; other fields pass through).
+ * A strategy's exit, as Candle Data's strategy schema takes it (the authority; other fields pass through).
  * At least one of take_profit_pct, stop_loss_pct, max_hold_hours, exit_on_signal or trailing must
  * close the position: `scale_out` never sells the remainder. It takes 1 to 4 steps with rising
  * multiples above 1, each fraction above 0 and below 1, their sum below 1, every multiple below the
@@ -823,7 +823,7 @@ export interface HaccStrategyExit extends HaccRecord {
   scale_out?: HaccScaleOutStep[]
 }
 
-/** Why `scale_out` breaks hacc's strategy schema, or undefined when it holds. */
+/** Why `scale_out` breaks Candle Data's strategy schema, or undefined when it holds. */
 export function haccScaleOutProblem(steps: unknown, takeProfitPct?: unknown): string | undefined {
   if (!Array.isArray(steps) || steps.length < 1 || steps.length > HACC_SCALE_OUT_MAX_STEPS)
     return `scale_out takes 1 to ${HACC_SCALE_OUT_MAX_STEPS} steps.`
@@ -1147,7 +1147,7 @@ export interface HaccFlowDaysParams {
 }
 
 /**
- * Summed over a set of tokens, and split by when the SOL came in against hacc's first live signal on
+ * Summed over a set of tokens, and split by when the SOL came in against Candle Data's first live signal on
  * the token. `broad_sol` is `accumulated_sol` less what each token's top wallet supplied; every
  * `broad_` figure is null while the period is provisional, when only the accumulated ones are known.
  */
@@ -1170,7 +1170,7 @@ export interface HaccFlowSplit {
 
 /** The split as shares of `broad_sol` and, as `_all`, of `accumulated_sol` over the same tokens; null over nothing. */
 export interface HaccFlowShares extends HaccFlowSplit {
-  /** SOL recall: the share of broad SOL that came in after hacc's first live signal on the token. Null while provisional. */
+  /** SOL recall: the share of broad SOL that came in after Candle Data's first live signal on the token. Null while provisional. */
   share_after_signal: number | null
   share_before_signal: number | null
   share_never_flagged: number | null
@@ -1221,7 +1221,7 @@ export interface HaccFlowCensusRow {
   in_launch_census: boolean
   /** Null when the census of launches did not measure the token. */
   low_start_runner: boolean | null
-  /** hacc's first live signal on the token, when it came before the end of the period. */
+  /** Candle Data's first live signal on the token, when it came before the end of the period. */
   first_signal_at: string | null
   /** The part of `accumulated_sol` from the 5 minute mark after `first_signal_at`; can understate by up to 5 minutes of flow. */
   accumulated_after_signal_sol: number
@@ -1461,7 +1461,7 @@ export interface HaccLedgerExportParams {
   source_kind?: string
   pattern?: HaccSignalPattern
   min_score_1h?: number
-  /** Rows from any of these wallets, by hacc wallet id or address (up to 50 each). */
+  /** Rows from any of these wallets, by Candle Data wallet id or address (up to 50 each). */
   wallet_ids?: readonly number[]
   addresses?: readonly string[]
   /** Rows whose wallet was in this group (a shared group or one of yours) when the signal fired. */
@@ -1557,11 +1557,11 @@ export interface HaccDatasetFile {
   bytes: number
   sha256: string
   published_at: string
-  /** The download route, relative to the hacc URL. */
+  /** The download route, relative to the Candle Data URL. */
   url: string
 }
 
-/** One hour file. An hour hacc's reducer rewrites is listed again with its new `reducer_version` and `sha256`. */
+/** One hour file. An hour Candle Data's reducer rewrites is listed again with its new `reducer_version` and `sha256`. */
 export interface HaccDatasetHourFile extends Omit<HaccDatasetFile, "day"> {
   /** The UTC hour, `YYYY-MM-DDTHH`. */
   hour: string
@@ -1660,7 +1660,7 @@ export interface HaccDatasetDownload extends HaccDatasetFileFacts {
 
 /** One file as it arrives. Nothing here hashes `body`: hash what you keep and compare it with the manifest's sha256. */
 export interface HaccDatasetStream extends HaccDatasetFileFacts {
-  /** The sha256 hacc says the body has. */
+  /** The sha256 Candle Data says the body has. */
   sha256: string | null
   bytes: number | null
   /** Throws when the connection drops, stalls or ends short of `bytes`. */
@@ -1701,13 +1701,13 @@ export interface HaccClient {
     stream(id: number, opts?: HaccSliceStreamOptions): AsyncIterable<HaccSignalStreamEvent>
   }
   groups: {
-    /** hacc's shared wallet groups: public, pro and max tiers. A user group is never listed here; see `mine`. */
+    /** Candle Data's shared wallet groups: public, pro and max tiers. A user group is never listed here; see `mine`. */
     list(params?: HaccGroupsListParams): Promise<HaccRecord>
     get(id: number): Promise<HaccRecord>
     /** Your own user groups (a live slice's group among them), each with its wallets: `{ groups }`. */
     mine(): Promise<HaccRecord>
   }
-  /** Point-in-time wallet data: what hacc knew about a wallet at a past moment, and what a predicate is written against. */
+  /** Point-in-time wallet data: what Candle Data knew about a wallet at a past moment, and what a predicate is written against. */
   pit: {
     /** The wallet attribute catalogue, the quantile slice settings, and how far back each history reaches. */
     attributes(): Promise<HaccRecord>
@@ -1724,7 +1724,7 @@ export interface HaccClient {
    * Settled history as files: one Parquet file per dataset, chain and UTC day. Day D publishes at
    * D+2 00:40 UTC or later and is never rewritten. The flow tape's datasets are one file per UTC
    * hour (Max and lab keys), published within about an hour of the hour's end and listed again with a new
-   * sha256 when the reducer rewrites it. Downloads spend no export pages; hacc issues one file to an
+   * sha256 when the reducer rewrites it. Downloads spend no export pages; Candle Data issues one file to an
    * account at most `issues_per_file_per_day` times a UTC day.
    */
   datasets: {
@@ -1783,7 +1783,7 @@ export interface HaccClient {
   }
   /**
    * The SOL census over every pool trade on the flow tape (Pro and Max, Solana): which tokens took
-   * SOL in and kept it, and how much of it came in after hacc's first live signal.
+   * SOL in and kept it, and how much of it came in after Candle Data's first live signal.
    */
   flow: {
     /** One hour, day or week, tokens ranked by broad SOL (default the newest day, 100 rows). */
@@ -1792,7 +1792,7 @@ export interface HaccClient {
     token(mint: string, params?: HaccFlowDaysParams): Promise<HaccFlowToken>
     /**
      * SOL recall over at most 120 UTC days (default the 7 to the newest): the share of the broad
-     * SOL of each day's census tokens that came in after hacc's first live signal on the token. Not
+     * SOL of each day's census tokens that came in after Candle Data's first live signal on the token. Not
      * `runners.recall`, which counts launches flagged, not SOL.
      */
     recall(params?: HaccFlowDaysParams): Promise<HaccFlowRecall>
@@ -1922,7 +1922,7 @@ export function isHaccRunnerRecallSet(value: unknown): value is HaccRunnerRecall
   return typeof value === "string" && (HACC_RUNNER_RECALL_SETS as readonly string[]).includes(value)
 }
 
-/** Resolves the hacc base URL override from environment variables (CANDLE_HACC_URL first, then HACC_API_URL). */
+/** Resolves the Candle Data base URL override from environment variables (CANDLE_HACC_URL first, then HACC_API_URL). */
 export function resolveHaccApiUrl(env: Record<string, string | undefined>): string | undefined {
   return env.CANDLE_HACC_URL?.trim() || env.HACC_API_URL?.trim() || undefined
 }
@@ -2099,7 +2099,7 @@ function assertRunnerChain(chain: unknown): void {
   }
 }
 
-/** A UTC hour as hacc names an hour file or an hour's census: `YYYY-MM-DDTHH`. */
+/** A UTC hour as Candle Data names an hour file or an hour's census: `YYYY-MM-DDTHH`. */
 function assertUtcHour(value: unknown, label = "hour"): string {
   const ms = typeof value === "string" && UTC_HOUR.test(value) ? Date.parse(`${value}:00:00.000Z`) : Number.NaN
   if (!Number.isFinite(ms) || new Date(ms).toISOString().slice(0, 13) !== value) {
@@ -2202,7 +2202,7 @@ async function* readBody(response: Response, idleMs: number, route: string): Asy
           () =>
             reject(
               new HaccApiError(
-                `hacc ${route} sent nothing for ${formatSeconds(idleMs)}.`,
+                `Candle Data ${route} sent nothing for ${formatSeconds(idleMs)}.`,
                 response.status,
                 "DOWNLOAD_STALLED",
                 undefined,
@@ -2218,7 +2218,7 @@ async function* readBody(response: Response, idleMs: number, route: string): Asy
       } catch (err) {
         if (err instanceof HaccApiError) throw err
         throw new HaccApiError(
-          `hacc ${route} was cut off after ${total} bytes${err instanceof Error && err.message ? `: ${err.message}` : ""}.`,
+          `Candle Data ${route} was cut off after ${total} bytes${err instanceof Error && err.message ? `: ${err.message}` : ""}.`,
           response.status,
           "DOWNLOAD_INTERRUPTED",
           undefined,
@@ -2236,7 +2236,7 @@ async function* readBody(response: Response, idleMs: number, route: string): Asy
   }
   if (Number.isSafeInteger(length) && length !== total) {
     throw new HaccApiError(
-      `hacc ${route} was cut off at ${total} of ${length} bytes.`,
+      `Candle Data ${route} was cut off at ${total} of ${length} bytes.`,
       response.status,
       "DOWNLOAD_INTERRUPTED",
       undefined,
@@ -2665,7 +2665,7 @@ function ledgerWalletIds(ids: readonly number[] | undefined): string[] | undefin
   return ids.map((id, i) => String(assertId(id, `wallet_ids[${i}]`)))
 }
 
-/** A Solana address of 32 to 44 characters or a 0x Hood address, as hacc's ledger export reads them. */
+/** A Solana address of 32 to 44 characters or a 0x Hood address, as Candle Data's ledger export reads them. */
 const LEDGER_ADDRESS = /^(?:[1-9A-HJ-NP-Za-km-z]{32,44}|0x[0-9a-fA-F]{40})$/
 
 function ledgerAddresses(addresses: readonly string[] | undefined): string[] | undefined {
@@ -2688,7 +2688,10 @@ function ledgerAddresses(addresses: readonly string[] | undefined): string[] | u
 export function createHaccClient(options: HaccClientOptions): HaccClient {
   const base = new URL(options.apiUrl ?? HACC_DEFAULT_URL)
   if (base.protocol !== "https:" || base.username || base.password || base.search || base.hash) {
-    throw new HaccValidationError("HACC_URL_INVALID", "hacc needs an HTTPS URL without credentials, query or fragment.")
+    throw new HaccValidationError(
+      "HACC_URL_INVALID",
+      "Candle Data needs an HTTPS URL without credentials, query or fragment.",
+    )
   }
   const root = base.toString().replace(/\/+$/, "")
   const wsRoot = root.replace(/^https:/, "wss:")
@@ -2713,7 +2716,7 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
       extraHeaders?: Record<string, string>
       timeoutMs?: number
       signal?: AbortSignal
-      /** "manual" hands a redirect back to the caller; hacc's routes never redirect otherwise. */
+      /** "manual" hands a redirect back to the caller; Candle Data's routes never redirect otherwise. */
       redirect?: "manual"
     },
   ): Promise<Response> {
@@ -2752,18 +2755,19 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
         const route = routeOf(method, path)
         if (timedOut) {
           throw new HaccApiError(
-            `hacc ${route} timed out after ${formatSeconds(opts.timeoutMs ?? 0)}.`,
+            `Candle Data ${route} timed out after ${formatSeconds(opts.timeoutMs ?? 0)}.`,
             0,
             "TIMEOUT",
             undefined,
             route,
           )
         }
-        if (opts.signal?.aborted) throw new HaccApiError(`hacc ${route} was aborted.`, 0, "ABORTED", undefined, route)
+        if (opts.signal?.aborted)
+          throw new HaccApiError(`Candle Data ${route} was aborted.`, 0, "ABORTED", undefined, route)
         throw new HaccApiError(
           err instanceof Error && err.message
-            ? `Could not reach hacc for ${route}: ${err.message}`
-            : `Could not reach hacc for ${route}.`,
+            ? `Could not reach Candle Data for ${route}: ${err.message}`
+            : `Could not reach Candle Data for ${route}.`,
           0,
           "NETWORK_ERROR",
           undefined,
@@ -2794,7 +2798,7 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
     return response
   }
 
-  /** A short-lived download URL hacc redirected to: fetched with no key, since it carries its own grant. */
+  /** A short-lived download URL Candle Data redirected to: fetched with no key, since it carries its own grant. */
   async function fetchPresigned(url: string, accept: string, route: string): Promise<Response> {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), callMs)
@@ -2803,8 +2807,8 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
     } catch (err) {
       throw new HaccApiError(
         controller.signal.aborted
-          ? `The download hacc ${route} redirected to timed out after ${formatSeconds(callMs)}.`
-          : `Could not reach the download hacc ${route} redirected to${err instanceof Error && err.message ? `: ${err.message}` : "."}`,
+          ? `The download Candle Data ${route} redirected to timed out after ${formatSeconds(callMs)}.`
+          : `Could not reach the download Candle Data ${route} redirected to${err instanceof Error && err.message ? `: ${err.message}` : "."}`,
         0,
         controller.signal.aborted ? "TIMEOUT" : "NETWORK_ERROR",
         undefined,
@@ -2830,12 +2834,12 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
           ? received.error
           : isRecord(received) && typeof received.message === "string"
             ? received.message
-            : `hacc ${route} failed (${response.status}).`
+            : `Candle Data ${route} failed (${response.status}).`
       throw new HaccApiError(message, response.status, code, received, route)
     }
     if (!isRecord(received)) {
       throw new HaccApiError(
-        `hacc ${route} returned an unreadable JSON response.`,
+        `Candle Data ${route} returned an unreadable JSON response.`,
         response.status,
         "BAD_RESPONSE",
         received,
@@ -2850,7 +2854,7 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
     const manifest = asManifest(body, period)
     if (!manifest) {
       throw new HaccApiError(
-        "hacc GET /v1/datasets returned a manifest without datasets and their files.",
+        "Candle Data GET /v1/datasets returned a manifest without datasets and their files.",
         200,
         "BAD_RESPONSE",
         body,
@@ -2886,7 +2890,7 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
       const target = location ? new URL(location, `${root}${path}`) : null
       if (target?.protocol !== "https:") {
         throw new HaccApiError(
-          `hacc ${route} redirected to a download that is not https.`,
+          `Candle Data ${route} redirected to a download that is not https.`,
           response.status,
           "BAD_REDIRECT",
           undefined,
@@ -2901,7 +2905,7 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
       const message =
         isRecord(received) && typeof received.error === "string"
           ? received.error
-          : `hacc ${route} failed (${response.status}).`
+          : `Candle Data ${route} failed (${response.status}).`
       throw new HaccApiError(message, response.status, code, received, route)
     }
     const whole = (value: string | null) => {
@@ -3030,7 +3034,7 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
       const message =
         isRecord(received) && typeof received.error === "string"
           ? received.error
-          : `hacc GET ${path} failed (${response.status}).`
+          : `Candle Data GET ${path} failed (${response.status}).`
       throw new HaccApiError(message, response.status, code, received, `GET ${path}`)
     }
     if (!response.body) {
@@ -3535,7 +3539,7 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
         const want = expected ?? sent ?? undefined
         if (want !== undefined && sha256 !== want) {
           throw new HaccApiError(
-            `hacc ${route} sent a file whose sha256 is ${sha256}, not ${want}.`,
+            `Candle Data ${route} sent a file whose sha256 is ${sha256}, not ${want}.`,
             status,
             "DATASET_SHA256_MISMATCH",
             { expected: want, received: sha256, bytes: data.byteLength },
@@ -4060,7 +4064,7 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
           const message =
             isRecord(received) && typeof received.error === "string"
               ? received.error
-              : `hacc GET /v1/strategy-lab/alpha-export failed (${response.status}).`
+              : `Candle Data GET /v1/strategy-lab/alpha-export failed (${response.status}).`
           throw new HaccApiError(message, response.status, code, received, "GET /v1/strategy-lab/alpha-export")
         }
         const contentType =
@@ -4130,7 +4134,7 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
           const message =
             isRecord(received) && typeof received.error === "string"
               ? received.error
-              : `hacc ${route} failed (${response.status}).`
+              : `Candle Data ${route} failed (${response.status}).`
           throw new HaccApiError(message, response.status, code, received, route)
         }
         const rows: HaccRecord[] = []
@@ -4141,7 +4145,13 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
           try {
             parsed = JSON.parse(trimmed)
           } catch {
-            throw new HaccApiError(`hacc ${route} sent a malformed NDJSON row.`, 200, "BAD_RESPONSE", trimmed, route)
+            throw new HaccApiError(
+              `Candle Data ${route} sent a malformed NDJSON row.`,
+              200,
+              "BAD_RESPONSE",
+              trimmed,
+              route,
+            )
           }
           if (isRecord(parsed)) rows.push(parsed)
         }
