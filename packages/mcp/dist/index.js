@@ -205,7 +205,7 @@ function keyedRedirectGuard(doFetch) {
 }
 
 // src/version.ts
-var SERVER_VERSION = "0.10.72";
+var SERVER_VERSION = "0.10.73";
 
 // src/client.ts
 var DEFAULT_API_URL = "https://api.alpha.candle.tv";
@@ -5628,7 +5628,7 @@ function percentOfBalance(balanceRaw, percent) {
 import { z as z7 } from "zod";
 
 // ../sdk/src/hacc.ts
-var CANDLE_DATA_DEFAULT_URL = "https://api.hacc.fun";
+var CANDLE_DATA_DEFAULT_URL = "https://data.candle.tv";
 var HACC_CALL_TIMEOUT_MS = 15000;
 var HACC_BATCH_MAX = 50;
 var HACC_SIGNALS_LIMIT_MAX = 200;

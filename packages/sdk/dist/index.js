@@ -2,7 +2,7 @@ import { createRequire } from "node:module";
 var __require = /* @__PURE__ */ createRequire(import.meta.url);
 
 // src/hacc.ts
-var CANDLE_DATA_DEFAULT_URL = "https://api.hacc.fun";
+var CANDLE_DATA_DEFAULT_URL = "https://data.candle.tv";
 var HACC_DEFAULT_URL = CANDLE_DATA_DEFAULT_URL;
 var HACC_CALL_TIMEOUT_MS = 15000;
 var HACC_BATCH_MAX = 50;
@@ -12567,7 +12567,7 @@ function generateClientLaunchId() {
 function generateClientTradeId() {
   return generateSdkId();
 }
-var SDK_VERSION = "0.6.65";
+var SDK_VERSION = "0.6.66";
 var sdkUpdateWarned = false;
 function noteLatestSdkVersion(value) {
   if (sdkUpdateWarned || !value || !/^\d+\.\d+\.\d+$/.test(value))

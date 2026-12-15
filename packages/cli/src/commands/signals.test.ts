@@ -105,7 +105,7 @@ describe("candle signals: success carries the fixed line", () => {
       expect(await signalsScorecard(["--daily"], t.ctx)).toBe(0)
       expect(t.unmatched).toEqual([])
       const call = t.calls[0]
-      expect(new URL(call?.url ?? "").origin).toBe("https://api.hacc.fun")
+      expect(new URL(call?.url ?? "").origin).toBe("https://data.candle.tv")
       expect(call?.init.method).toBe("GET")
       expect(call?.init.redirect).toBe("error")
       expect(call?.init.body).toBeUndefined()

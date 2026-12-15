@@ -45,12 +45,12 @@ describe("hacc lab client", () => {
       expect(answer.ok && answer.body).toEqual(reply)
     }
     expect(calls.map((c) => c.url)).toEqual([
-      "https://api.hacc.fun/v1/strategy-lab/status",
-      "https://api.hacc.fun/v1/strategy-lab/replay",
-      "https://api.hacc.fun/v1/strategy-lab/replay/42%2F%3F",
-      "https://api.hacc.fun/v1/strategy-lab/replay/42/cancel",
-      "https://api.hacc.fun/v1/strategy-lab/runners?hours=12&min_wallets=3",
-      "https://api.hacc.fun/v1/strategy-lab/edges?days=7&min_n=15",
+      "https://data.candle.tv/v1/strategy-lab/status",
+      "https://data.candle.tv/v1/strategy-lab/replay",
+      "https://data.candle.tv/v1/strategy-lab/replay/42%2F%3F",
+      "https://data.candle.tv/v1/strategy-lab/replay/42/cancel",
+      "https://data.candle.tv/v1/strategy-lab/runners?hours=12&min_wallets=3",
+      "https://data.candle.tv/v1/strategy-lab/edges?days=7&min_n=15",
     ])
     for (const { init } of calls) {
       expect(init.redirect).toBe("error")

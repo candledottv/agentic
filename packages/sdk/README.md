@@ -557,7 +557,7 @@ that on these calls.
 
 ## Candle Data client (signals, preflight, intel, exports)
 
-From `@candledottv/agent-sdk` 0.6.42, `createHaccClient` reads Candle Data directly (default `https://api.hacc.fun`; pass `apiUrl: "https://data.candle.tv"` or another HTTPS URL. The client does not read the environment: use `apiUrl: resolveHaccApiUrl(process.env)` to honour `CANDLE_HACC_URL` or `HACC_API_URL`) with a production agent key (`cndl_live_`). It is separate from `CandleClient`, read-only, and never signs or trades.
+From `@candledottv/agent-sdk` 0.6.66, `CANDLE_DATA_DEFAULT_URL` defaults to `https://data.candle.tv`. Use `createCandleDataClient` or `CandleClient.data` (which default to `x-api-key`) for new code, or the legacy `createHaccClient` / `createLabClient` / `createSignalRecordsClient` entry points (which preserve `Authorization: Bearer` by default). The constructors do not read the environment implicitly: pass `apiUrl: resolveCandleDataUrl({ env: process.env })` (or `resolveHaccApiUrl(process.env)`) to honour `CANDLE_DATA_URL`, `CANDLE_HACC_URL`, or `HACC_API_URL`. To target the legacy host explicitly or roll back, pass `apiUrl: "https://api.hacc.fun"` or set `CANDLE_DATA_URL=https://api.hacc.fun`. All Candle Data calls require a production agent key (`cndl_live_`), are read-only for market/signal data, and never sign or trade.
 
 ```ts
 import { createHaccClient } from "@candledottv/agent-sdk"

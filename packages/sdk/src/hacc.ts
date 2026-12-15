@@ -61,7 +61,7 @@
  */
 
 /** Canonical default Candle Data API base URL. Single source of truth across SDK, CLI, and MCP. */
-export const CANDLE_DATA_DEFAULT_URL = "https://api.hacc.fun"
+export const CANDLE_DATA_DEFAULT_URL = "https://data.candle.tv"
 /** Compatibility alias for {@link CANDLE_DATA_DEFAULT_URL}. */
 export const HACC_DEFAULT_URL = CANDLE_DATA_DEFAULT_URL
 export const HACC_CALL_TIMEOUT_MS = 15_000

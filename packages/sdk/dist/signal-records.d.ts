@@ -15,7 +15,7 @@
  * Shared leaf module imported directly by the CLI and MCP server by relative source path.
  */
 import { type CandleDataAuthHeader } from "./hacc";
-export declare const SIGNAL_RECORDS_DEFAULT_URL = "https://api.hacc.fun";
+export declare const SIGNAL_RECORDS_DEFAULT_URL = "https://data.candle.tv";
 export declare const SIGNAL_RECORDS_TIMEOUT_MS = 10000;
 /** The fixed line (north-star spec 5.4). Every output of these reads carries it, exactly. */
 export declare const MEASURE = "Measured record, not a forecast.";

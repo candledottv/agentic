@@ -218,7 +218,7 @@ describe("BE-3411 signal record tools: reads", () => {
       expect(r.text).toContain(`"measure":"${MEASURE}"`)
       expect(r.requests).toHaveLength(1)
       const [req] = r.requests
-      expect(req?.url.origin).toBe("https://api.hacc.fun")
+      expect(req?.url.origin).toBe("https://data.candle.tv")
       expect(req?.url.pathname).toBe(path)
       expect(req?.init?.method).toBe("GET")
       expect(req?.init?.body).toBeUndefined()

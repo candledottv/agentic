@@ -165,7 +165,7 @@ describe("BE-2039 strategy lab tools: calls", () => {
     expect(r.body).toEqual(status)
     expect(r.requests).toHaveLength(1)
     const sent = hacc(r.requests[0])
-    expect(sent.url.href).toBe("https://api.hacc.fun/v1/strategy-lab/status")
+    expect(sent.url.href).toBe("https://data.candle.tv/v1/strategy-lab/status")
     expect(sent.method).toBe("GET")
     expect(sent.headers.get("authorization")).toBe(`Bearer ${LIVE_KEY}`)
     expect(sent.headers.has("x-api-key")).toBe(false)
@@ -202,7 +202,7 @@ describe("BE-2039 strategy lab tools: calls", () => {
     expect(r.body).toEqual({ job_id: 42, status: "pending" })
     expect(r.requests.map((request) => request.url)).toEqual([
       "https://api.test/api/v1/agent/tier",
-      "https://api.hacc.fun/v1/strategy-lab/replay",
+      "https://data.candle.tv/v1/strategy-lab/replay",
     ])
     // The Candle read carries the key the Candle way; hacc gets it only as a Bearer.
     expect(new Headers(r.requests[0]?.init?.headers).get("x-api-key")).toBe(LIVE_KEY)
@@ -224,7 +224,7 @@ describe("BE-2039 strategy lab tools: calls", () => {
     respondWith(() => Response.json({ job_id: "j1" }))
     const explicit = await call("candle_lab_replay", { ...base, fee_bps_per_side: 0 })
     if ("invalid" in explicit) throw new Error("schema refused")
-    expect(explicit.requests.map((request) => request.url)).toEqual(["https://api.hacc.fun/v1/strategy-lab/replay"])
+    expect(explicit.requests.map((request) => request.url)).toEqual(["https://data.candle.tv/v1/strategy-lab/replay"])
     expect(hacc(explicit.requests[0]).body.cost).toEqual({ fee_bps_per_side: 0 })
 
     respondWith((url) =>
@@ -274,7 +274,7 @@ describe("BE-2039 strategy lab tools: calls", () => {
     expect(Object.keys(r.body.result as object)[0]).toBe("lead_card")
     expect(r.text).toContain("Control arms are priced without tick marks outside the strategy's holding spans.")
     expect(r.requests).toHaveLength(1)
-    expect(hacc(r.requests[0]).url.href).toBe("https://api.hacc.fun/v1/strategy-lab/replay/42")
+    expect(hacc(r.requests[0]).url.href).toBe("https://data.candle.tv/v1/strategy-lab/replay/42")
     expect(hacc(r.requests[0]).method).toBe("GET")
   })
 
@@ -296,10 +296,10 @@ describe("BE-2039 strategy lab tools: calls", () => {
     const plain = await call("candle_lab_edges")
     if ("invalid" in runners || "invalid" in edges || "invalid" in plain) throw new Error("schema refused")
     expect(hacc(runners.requests[0]).url.href).toBe(
-      "https://api.hacc.fun/v1/strategy-lab/runners?hours=6&min_wallets=3",
+      "https://data.candle.tv/v1/strategy-lab/runners?hours=6&min_wallets=3",
     )
-    expect(hacc(edges.requests[0]).url.href).toBe("https://api.hacc.fun/v1/strategy-lab/edges?days=7")
-    expect(hacc(plain.requests[0]).url.href).toBe("https://api.hacc.fun/v1/strategy-lab/edges")
+    expect(hacc(edges.requests[0]).url.href).toBe("https://data.candle.tv/v1/strategy-lab/edges?days=7")
+    expect(hacc(plain.requests[0]).url.href).toBe("https://data.candle.tv/v1/strategy-lab/edges")
     expect(runners.body).toEqual({ leaderboard: [], edges: [] })
   })
 

@@ -186,7 +186,7 @@ before installed-package support can be claimed.
   to `testnet` to trade testnet.
 - `CANDLE_API_KEY` -- alias for `CANDLE_AGENT_API_KEY`, the same variable name the Candle CLI uses
   for this credential. Set either one; if both are set, `CANDLE_AGENT_API_KEY` takes precedence.
-- `CANDLE_HACC_URL` -- the strategy lab and signal record tools only: overrides hacc, `https://api.hacc.fun`. HTTPS only,
+- `CANDLE_DATA_URL` (and legacy aliases `CANDLE_HACC_URL` / `HACC_API_URL`) -- overrides the Candle Data API base URL, default `https://data.candle.tv` (set `CANDLE_DATA_URL=https://api.hacc.fun` to override to the legacy host). HTTPS only,
   without credentials, query or fragment; anything else is refused before the key is sent.
 
 ## Tools

@@ -416,7 +416,7 @@ describe("createHaccClient: SSE and WS signal streaming with after_id cursor res
     }
 
     expect(urls).toHaveLength(1)
-    expect(urls[0]).toBe("wss://api.hacc.fun/v1/me/signals/stream?chain=hood&after_id=5")
+    expect(urls[0]).toBe("wss://data.candle.tv/v1/me/signals/stream?chain=hood&after_id=5")
     expect(received.map((e) => e.type)).toEqual(["snapshot", "gap", "signal"])
     expect(closedCount).toBeGreaterThanOrEqual(1)
   })
@@ -1269,7 +1269,7 @@ describe("createHaccClient: dataset day files and the first-buyer tape", () => {
       fetch: asFetch(async (input, init) => {
         const url = new URL(String(input))
         seen.push([url.host, new Headers(init?.headers).get("authorization")])
-        if (url.host === "api.hacc.fun")
+        if (url.host === "data.candle.tv")
           return new Response(null, { status: 302, headers: { ...fileHeaders(), location } })
         return new Response(FILE, { status: 200, headers: { "content-type": "application/octet-stream" } })
       }),
@@ -1277,7 +1277,7 @@ describe("createHaccClient: dataset day files and the first-buyer tape", () => {
     const got = await client.datasets.download({ dataset: "ledger", chain: "hood", day: "2026-12-06", sha256: SHA })
     expect(got.rows).toBe(1527)
     expect(seen).toEqual([
-      ["api.hacc.fun", `Bearer ${KEY}`],
+      ["data.candle.tv", `Bearer ${KEY}`],
       ["bucket.example", null],
     ])
     location = "http://bucket.example/ledger.parquet"

@@ -128,7 +128,7 @@ function walkTsFiles(dir: string): string[] {
 
 describe("URL defaults and resolver precedence", () => {
   test("all default URL constants point to the single CANDLE_DATA_DEFAULT_URL", () => {
-    expect(CANDLE_DATA_DEFAULT_URL).toBe("https://api.hacc.fun")
+    expect(CANDLE_DATA_DEFAULT_URL).toBe("https://data.candle.tv")
     expect(HACC_DEFAULT_URL).toBe(CANDLE_DATA_DEFAULT_URL)
     expect(LAB_DEFAULT_URL).toBe(CANDLE_DATA_DEFAULT_URL)
     expect(SIGNAL_RECORDS_DEFAULT_URL).toBe(CANDLE_DATA_DEFAULT_URL)
@@ -187,7 +187,14 @@ describe("URL defaults and resolver precedence", () => {
     expect(resolveHaccApiUrl({})).toBeUndefined()
   })
 
-  test("drift guard: https://api.hacc.fun appears only once across sdk/cli/mcp non-test sources", () => {
+  test("rollback override resolves https://api.hacc.fun via explicit apiUrl or env vars", () => {
+    expect(resolveCandleDataUrl({ apiUrl: "https://api.hacc.fun" })).toBe("https://api.hacc.fun")
+    expect(resolveCandleDataUrl({ env: { CANDLE_DATA_URL: "https://api.hacc.fun" } })).toBe("https://api.hacc.fun")
+    expect(resolveCandleDataUrl({ env: { CANDLE_HACC_URL: "https://api.hacc.fun" } })).toBe("https://api.hacc.fun")
+    expect(resolveCandleDataUrl({ env: { HACC_API_URL: "https://api.hacc.fun" } })).toBe("https://api.hacc.fun")
+  })
+
+  test("drift guard: https://data.candle.tv appears only once and api.hacc.fun appears nowhere across sdk/cli/mcp non-test sources", () => {
     const packagesDir = join(import.meta.dir, "../..")
     const scannedDirs = [
       join(packagesDir, "sdk/src"),
@@ -195,21 +202,27 @@ describe("URL defaults and resolver precedence", () => {
       join(packagesDir, "mcp/src"),
     ].filter((d) => existsSync(d))
 
-    const hits: string[] = []
+    const canonicalHits: string[] = []
+    const legacyHits: string[] = []
     for (const dir of scannedDirs) {
       for (const file of walkTsFiles(dir)) {
         const text = readFileSync(file, "utf8")
         const lines = text.split("\n")
         for (let i = 0; i < lines.length; i++) {
-          if (lines[i]?.includes("api.hacc.fun")) {
-            hits.push(`${file.slice(packagesDir.length + 1)}:${i + 1}:${lines[i]?.trim()}`)
+          const line = lines[i] ?? ""
+          if (line.includes("data.candle.tv")) {
+            canonicalHits.push(`${file.slice(packagesDir.length + 1)}:${i + 1}:${line.trim()}`)
+          }
+          if (line.includes("api.hacc.fun")) {
+            legacyHits.push(`${file.slice(packagesDir.length + 1)}:${i + 1}:${line.trim()}`)
           }
         }
       }
     }
-    expect(hits).toHaveLength(1)
-    expect(hits[0]).toMatch(
-      /^sdk\/src\/hacc\.ts:\d+:export const CANDLE_DATA_DEFAULT_URL = "https:\/\/api\.hacc\.fun"$/,
+    expect(legacyHits).toEqual([])
+    expect(canonicalHits).toHaveLength(1)
+    expect(canonicalHits[0]).toMatch(
+      /^sdk\/src\/hacc\.ts:\d+:export const CANDLE_DATA_DEFAULT_URL = "https:\/\/data\.candle\.tv"$/,
     )
   })
 })

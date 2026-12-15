@@ -60,9 +60,9 @@
  * source path so all three distributions execute one implementation.
  */
 /** Canonical default Candle Data API base URL. Single source of truth across SDK, CLI, and MCP. */
-export declare const CANDLE_DATA_DEFAULT_URL = "https://api.hacc.fun";
+export declare const CANDLE_DATA_DEFAULT_URL = "https://data.candle.tv";
 /** Compatibility alias for {@link CANDLE_DATA_DEFAULT_URL}. */
-export declare const HACC_DEFAULT_URL = "https://api.hacc.fun";
+export declare const HACC_DEFAULT_URL = "https://data.candle.tv";
 export declare const HACC_CALL_TIMEOUT_MS = 15000;
 export declare const HACC_BATCH_MAX = 50;
 export declare const HACC_SIGNALS_LIMIT_MAX = 200;

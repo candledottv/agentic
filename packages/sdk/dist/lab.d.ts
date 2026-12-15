@@ -6,7 +6,7 @@
  * client built with `pay: "x402"`, and this client never pays: a 402 is a refusal carrying the offer.
  */
 import { type CandleDataAuthHeader, type HaccDatasetManifest } from "./hacc";
-export declare const LAB_DEFAULT_URL = "https://api.hacc.fun";
+export declare const LAB_DEFAULT_URL = "https://data.candle.tv";
 export declare const LAB_PATH = "/v1/strategy-lab";
 export declare const LAB_CALL_TIMEOUT_MS = 10000;
 export declare const LAB_REPLAY_INTERVAL_MS = 5000;

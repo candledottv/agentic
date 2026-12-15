@@ -16,6 +16,7 @@
 
 import { describe, expect, test } from "bun:test"
 import { existsSync } from "node:fs"
+import { CANDLE_DATA_DEFAULT_URL } from "../../sdk/src/hacc"
 import type { CommandContext } from "./deps"
 import { BASE } from "./hacc-invocations.test-support"
 import { routedHandler } from "./index"
@@ -28,7 +29,7 @@ const tempDir = tempDirs()
 const KEY = "cndl_live_pay_dst_fixture"
 const SEEDS = 60
 const REQUEST_BUDGET = 12
-const HACC_HOST = "api.hacc.fun"
+const HACC_HOST = new URL(CANDLE_DATA_DEFAULT_URL).host
 const PRICED = new Set(["lab replay", "lab export --ledger", "slices backtest", "preflight"])
 const PAYMENT_HEADERS = ["x-payment", "payment-signature", "x-payment-signature"]
 
