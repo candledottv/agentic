@@ -5,8 +5,7 @@
  * scorecard read is a counted trial of the cube's round, and `live` follows the members. `count`
  * is a dry run: it stores nothing and counts no trial.
  */
-import { parseArgs } from "../args"
-import type { CommandContext } from "../deps"
+
 import {
   HACC_CHAINS,
   HACC_GROUP_SORTS,
@@ -21,7 +20,9 @@ import {
   haccScorecardTestedFromRound,
   isHaccChain,
   isHaccGroupSort,
-} from "../hacc"
+} from "../../../sdk/src/hacc"
+import { parseArgs } from "../args"
+import type { CommandContext } from "../deps"
 import { haccFlag } from "../hacc-flags"
 import { writeFields, writeTable } from "../human-output"
 import { notice } from "../presentation"

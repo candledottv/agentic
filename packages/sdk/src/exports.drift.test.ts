@@ -52,3 +52,17 @@ test("hacc client is exported from the SDK root", () => {
   const missing = declared.filter((name) => !new RegExp(`\\b${name}\\b`).test(index)).sort()
   expect(missing).toEqual([])
 })
+
+// Phase 2B: unified Candle Data client and Signal Records leaf module are public exports.
+test("candle-data and signal-records clients are exported from the SDK root", () => {
+  const index = readFileSync(join(import.meta.dir, "index.ts"), "utf8")
+  for (const file of ["candle-data.ts", "signal-records.ts"]) {
+    const source = readFileSync(join(import.meta.dir, file), "utf8")
+    const declared = [...source.matchAll(/^export (?:async )?(?:interface|type|const|class|function\*?) (\w+)/gm)].map(
+      (m) => m[1] as string,
+    )
+    expect(declared.length).toBeGreaterThan(0)
+    const missing = declared.filter((name) => !new RegExp(`\\b${name}\\b`).test(index)).sort()
+    expect(missing).toEqual([])
+  }
+})

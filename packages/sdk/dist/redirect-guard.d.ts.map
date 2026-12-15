@@ -1,0 +1,1 @@
+{"version":3,"file":"redirect-guard.d.ts","sourceRoot":"","sources":["../src/redirect-guard.ts"],"names":[],"mappings":"AAAA;;;;GAIG;AAMH,qBAAa,wBAAyB,SAAQ,KAAK;IAE/C,QAAQ,CAAC,IAAI,EAAE,MAAM;IACrB,QAAQ,CAAC,EAAE,EAAE,MAAM;gBADV,IAAI,EAAE,MAAM,EACZ,EAAE,EAAE,MAAM;CAKtB;AAUD;;;;;;;;;;;GAWG;AACH,wBAAgB,kBAAkB,CAAC,OAAO,EAAE,OAAO,KAAK,GAAG,OAAO,KAAK,CAwFtE"}

@@ -13,8 +13,6 @@
  */
 import { mkdir, open, rename, rm } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
-import { parseArgs } from "../args"
-import type { CommandContext } from "../deps"
 import {
   HACC_CHAINS,
   HACC_DATASETS,
@@ -25,7 +23,9 @@ import {
   type HaccDatasetHourManifest,
   type HaccDatasetManifest,
   isHaccChain,
-} from "../hacc"
+} from "../../../sdk/src/hacc"
+import { parseArgs } from "../args"
+import type { CommandContext } from "../deps"
 import { haccFlag } from "../hacc-flags"
 import { writeFields, writeHeading, writeTable } from "../human-output"
 import { notice } from "../presentation"

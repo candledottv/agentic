@@ -1,10 +1,9 @@
 /**
  * `candle flow <top|token|recall>`: hacc's SOL census over every pool trade on the flow tape (Pro and
  * Max, Solana). Which tokens took SOL in and kept it, one token's hours, and SOL recall, read with
- * this profile's production agent key. Read-only GETs to `api.hacc.fun`.
+ * this profile's production agent key. Read-only GETs to Candle Data.
  */
-import { parseArgs } from "../args"
-import type { CommandContext } from "../deps"
+
 import {
   HACC_FLOW_LIMIT_MAX,
   HACC_FLOW_PERIODS,
@@ -21,7 +20,9 @@ import {
   type HaccFlowShares,
   type HaccFlowSplit,
   type HaccFlowToken,
-} from "../hacc"
+} from "../../../sdk/src/hacc"
+import { parseArgs } from "../args"
+import type { CommandContext } from "../deps"
 import { haccFlag } from "../hacc-flags"
 import { writeDataTable, writeFields, writeHeading } from "../human-output"
 import { notice } from "../presentation"

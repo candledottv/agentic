@@ -1,5 +1,6 @@
 import type { HoodTeeOperation } from "./hood-tee";
 import { type OwnTransferBuild } from "./hyperliquid-transfer";
+import { type CandleDataClient, type CandleDataTransportOptions } from "./candle-data";
 import { type SignedTradeLeg } from "./errors";
 import { type AgentHolderExitRequest, type AgentHolderExitResult, type AgentHolderExitSubmitRequest, type HolderExit, type HolderExitBuild, type HolderExitBuildRequest, type HolderExitList, type HolderExitRead, type HolderExitRecord, type HolderExitRecordRequest } from "./holder-exit";
 import { type HyperliquidNetwork, type HyperliquidSubmitOutcome, type HyperliquidTypedData } from "./hyperliquid";
@@ -12,6 +13,7 @@ import type { GeneratedLaunchFields } from "./launch-definition";
 import { type LaunchCheckRequest, type LaunchCheckResult } from "./launch-preflight";
 import { type PerpsFillsPage, type PerpsFundingPage, type PerpsHistoryOptions } from "./perps-history";
 import type { AgentPlansResult, PlanPrice, PlanTable } from "./plans";
+import { CrossOriginRedirectError, keyedRedirectGuard } from "./redirect-guard";
 import type { SecretStore } from "./secret-store";
 import type { CandleStaking } from "./staking";
 import { type ClusterResult } from "./token-clusters";
@@ -31,11 +33,17 @@ export type LaunchTier = "open" | "exclusive" | "exp-a" | "exp-b" | "exp-c" | "e
  * `bluechip` is deprecated and will be removed.
  */
 export type FeedBucket = "new" | "graduated" | "onfire" | "bluechip" | "finalstretch";
+/** Default base URL of the Candle Agent API when `CandleClientOptions.apiUrl` is omitted. */
+export declare const CANDLE_DEFAULT_API_URL = "https://api.alpha.candle.tv";
 export interface CandleClientOptions {
-    /** Base URL of the Candle API, e.g. "https://api.alpha.candle.tv" (the alpha deployment). Trailing slashes are trimmed. */
-    apiUrl: string;
-    /** Agent API key (cndl_live_... / cndl_test_...). Required for launch, jobs, activity, uploads. */
+    /** Base URL of the Candle API, e.g. "https://api.alpha.candle.tv". Defaults to {@link CANDLE_DEFAULT_API_URL}. Trailing slashes are trimmed. */
+    apiUrl?: string;
+    /** Agent API key (cndl_live_... / cndl_test_...). Required for launch, jobs, activity, uploads, and Candle Data (production keys only). */
     apiKey?: string;
+    /** Explicit Candle Data API base URL override (HTTPS only). Defaults to CANDLE_DATA_DEFAULT_URL. */
+    dataApiUrl?: string;
+    /** Independent Candle Data transport, endpoint, authHeader, timeout, WebSocket, and x402 settings for `client.data` and `client.data.lab`. */
+    data?: CandleDataTransportOptions;
     /** Injectable fetch for tests; defaults to the global. */
     fetch?: typeof fetch;
     /**
@@ -4259,24 +4267,10 @@ export type LaunchAtomicRequest = Omit<BuildAtomicLaunchRequest, "payer" | "firs
     payer: LaunchAtomicPayer;
     firstBuys: LaunchAtomicFirstBuyRequest[];
 };
-/** A keyed request was redirected to another origin; the key was not sent there. */
-export declare class CrossOriginRedirectError extends Error {
-    readonly from: string;
-    readonly to: string;
-    constructor(from: string, to: string);
-}
-/**
- * Wraps the client's fetch so a request that carries `x-api-key` never follows a redirect off its
- * own origin. fetch's own redirect handling forwards custom headers such as `x-api-key` to
- * wherever a Location points, another host included, so a redirect from the API (or anything
- * between it and the caller) would hand the key to a third party. A keyed request goes out with
- * `redirect: "manual"`: a Location on the same origin is re-issued with the same headers (the
- * API's legacy routes redirect that way), and any other origin throws
- * {@link CrossOriginRedirectError} without a request being made to it. 303, and 301/302 after a
- * POST, continue as a body-less GET, as fetch would. Requests without the key pass through.
- */
-export declare function keyedRedirectGuard(doFetch: typeof fetch): typeof fetch;
+export { CrossOriginRedirectError, keyedRedirectGuard };
 export declare class CandleClient {
+    /** Candle Data, Strategy Lab (`client.data.lab`), and Signal Records (`client.data.signalRecords`). */
+    readonly data: CandleDataClient;
     /** About reads and scoped writes. No implicit signing, claiming or conflict resolution. */
     readonly tokenPages: import("./token-pages").CandleTokenPages;
     private readonly apiUrl;
@@ -4305,7 +4299,7 @@ export declare class CandleClient {
     /** Solana staking. The server supplies the pool wait and wallet eligibility notes. */
     readonly staking: CandleStaking;
     private stakingBuild;
-    constructor(opts: CandleClientOptions);
+    constructor(opts?: CandleClientOptions);
     getQuotePairs(chain?: Chain): Promise<QuotePairsPayload>;
     getPresets(): Promise<PresetsPayload>;
     /**
@@ -5595,5 +5589,4 @@ export declare function __setEvmReceiptWaitForTest(opts: {
 export declare const SDK_VERSION = "0.6.65";
 /** Test seam: the once-per-process latch would otherwise weld the suite's first case to the rest. */
 export declare function __resetSdkUpdateNoticeForTest(): void;
-export {};
 //# sourceMappingURL=client.d.ts.map

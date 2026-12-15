@@ -4,9 +4,10 @@
  * past moment; `first-buyers` is the first-buyer tape those attributes count, by launch or by
  * trader. `--json` prints the route's body unchanged.
  */
+
+import { HACC_CHAINS, type HaccRecord, isHaccChain } from "../../../sdk/src/hacc"
 import { parseArgs } from "../args"
 import type { CommandContext } from "../deps"
-import { HACC_CHAINS, type HaccRecord, isHaccChain } from "../hacc"
 import { haccFlag } from "../hacc-flags"
 import { writeFields, writeHeading, writeTable } from "../human-output"
 import { notice } from "../presentation"

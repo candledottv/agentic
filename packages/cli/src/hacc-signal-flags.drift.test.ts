@@ -14,9 +14,13 @@
  */
 
 import { describe, expect, test } from "bun:test"
+import type {
+  HACC_SIGNALS_LIST_PARAMS,
+  HACC_SIGNALS_STREAM_CONTROLS,
+  HACC_SIGNALS_STREAM_FILTERS,
+} from "../../sdk/src/hacc"
 import { SIGNALS_LIST_FLAGS, SIGNALS_STREAM_FLAGS } from "./commands/signals"
 import type { CommandContext } from "./deps"
-import type { HACC_SIGNALS_LIST_PARAMS, HACC_SIGNALS_STREAM_CONTROLS, HACC_SIGNALS_STREAM_FILTERS } from "./hacc"
 import { HELP, type Topic } from "./help"
 import { routedHandler } from "./index"
 import { createCapture, createFakeStore, createTestDeps } from "./test-support"

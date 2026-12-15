@@ -1,3 +1,10 @@
+export {
+  type CandleDataClient,
+  type CandleDataClientOptions,
+  type CandleDataLabClient,
+  type CandleDataTransportOptions,
+  createCandleDataClient,
+} from "./candle-data"
 export type {
   AcceptedJob,
   AgentChainSpotPosition,
@@ -266,7 +273,7 @@ export type {
   VerifyResult,
   WalletKind,
 } from "./client"
-export { CandleClient, CrossOriginRedirectError, perpsDepositProblem } from "./client"
+export { CANDLE_DEFAULT_API_URL, CandleClient, CrossOriginRedirectError, perpsDepositProblem } from "./client"
 export type {
   BridgeErrorCode,
   CandleErrorPayload,
@@ -296,6 +303,8 @@ export {
   TradeLegOutcomeError,
 } from "./errors"
 export {
+  CANDLE_DATA_DEFAULT_URL,
+  type CandleDataAuthHeader,
   createHaccClient,
   HACC_ALPHA_EXPORT_FORMATS,
   HACC_ALPHA_EXPORT_LIMIT_MAX,
@@ -559,6 +568,8 @@ export {
   parseNdjsonStream,
   parseSignalStreamPayload,
   parseSseStream,
+  type ResolveCandleDataUrlOptions,
+  resolveCandleDataUrl,
   resolveHaccApiUrl,
   type X402Offer,
 } from "./hacc"
@@ -717,6 +728,26 @@ export {
 } from "./quant"
 export type { SecretStore } from "./secret-store"
 export { EncryptedFileSecretStore, InMemorySecretStore } from "./secret-store"
+export {
+  createSignalRecordsClient,
+  isRecordSource,
+  isScorecardDate,
+  localRefusal,
+  MEASURE,
+  type MeasuredBody,
+  RECORD_SOURCES,
+  RECORDS_LIMIT_MAX,
+  type RecordSource,
+  SIGNAL_RECORDS_DEFAULT_URL,
+  SIGNAL_RECORDS_TIMEOUT_MS,
+  type SignalRecordsAnswer,
+  type SignalRecordsClient,
+  type SignalRecordsClientOptions,
+  type SignalRecordsQuery,
+  type SignalRecordsRefusal,
+  SOURCE_ID_MAX,
+  withMeasure,
+} from "./signal-records"
 export type * from "./staking"
 // BE-2006: the optional cluster read's union, shared word for word with the CLI and the API.
 export {

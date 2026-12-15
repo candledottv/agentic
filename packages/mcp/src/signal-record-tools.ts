@@ -5,8 +5,8 @@
  * schemas (strict, as the catalog's `additionalProperties: false`) and annotations are the
  * catalog's; the descriptions are the catalog's with the key requirement appended.
  *
- * Read with the configured production key through `./signal-records`, the byte-identical copy of
- * the CLI's client that `candle signals` also uses. Three GETs; nothing written, traded or moved.
+ * Read with the configured production key through `../../sdk/src/signal-records`, the shared
+ * dependency-free client that `candle signals` also uses. Three GETs; nothing written, traded or moved.
  *
  * Stdio only, as the strategy lab tools are: the hosted server never registers these, since it
  * would make Candle's API call hacc for the member (apps/api/src/mcp/hosted.ts).
@@ -16,8 +16,7 @@
  * `{ error, code, status?, body?, measure }`.
  */
 import { z } from "zod"
-import type { RequestConfig } from "./client"
-import type { FetchLike } from "./orchestrate"
+import { CANDLE_DATA_DEFAULT_URL, resolveCandleDataUrl } from "../../sdk/src/hacc"
 import {
   createSignalRecordsClient,
   MEASURE,
@@ -27,7 +26,9 @@ import {
   type SignalRecordsAnswer,
   type SignalRecordsClient,
   SOURCE_ID_MAX,
-} from "./signal-records"
+} from "../../sdk/src/signal-records"
+import type { RequestConfig } from "./client"
+import type { FetchLike } from "./orchestrate"
 
 export type SignalRecordToolName = "candle_signal_scorecard" | "candle_signal_records" | "candle_signal_record"
 
@@ -94,9 +95,7 @@ export const signalRecordShapes = {
 const FIXED_LINE_NOTE =
   ' Every response carries measure: "Measured record, not a forecast." Quote that line with any figure you take from ' +
   "it. A record is a fact, never a forecast or advice."
-const KEY_NOTE =
-  " Needs a production agent key (cndl_live_), sent to hacc as a Bearer; read-only. Optional CANDLE_HACC_URL " +
-  "overrides https://api.hacc.fun (https only)."
+const KEY_NOTE = ` Needs a production agent key (cndl_live_), sent to hacc as a Bearer; read-only. Optional CANDLE_DATA_URL / CANDLE_HACC_URL overrides ${CANDLE_DATA_DEFAULT_URL} (https only).`
 
 /** The catalog's descriptions, word for word, then the key requirement. */
 export const SIGNAL_RECORD_DESCRIPTIONS: Record<SignalRecordToolName, string> = {
@@ -137,7 +136,7 @@ export async function executeSignalRecordTool(
   try {
     hacc = createSignalRecordsClient({
       apiKey,
-      apiUrl: env.CANDLE_HACC_URL?.trim() || undefined,
+      apiUrl: resolveCandleDataUrl({ env }),
       fetch: doFetch as unknown as typeof fetch,
     })
   } catch {

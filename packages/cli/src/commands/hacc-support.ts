@@ -7,7 +7,6 @@
  * sends `X-Hacc-Pay: x402` only when the user passed `--pay x402`; without it a plan past a daily
  * cap gets Candle Data's 429 `lab_quota`, printed with its reset time.
  */
-import { type CommandContext, resolveApiKey } from "../deps"
 import {
   createHaccClient,
   HACC_PAY_X402,
@@ -17,8 +16,9 @@ import {
   HaccValidationError,
   isHaccLabQuota,
   PaymentRequiredError,
-  resolveHaccApiUrl,
-} from "../hacc"
+  resolveCandleDataUrl,
+} from "../../../sdk/src/hacc"
+import { type CommandContext, resolveApiKey } from "../deps"
 import { terminalText, writeLocalFailure, writeUsageFailure } from "../render"
 
 export const HACC_PRODUCTION_KEY_MESSAGE =
@@ -111,7 +111,7 @@ export function haccClientFor(ctx: CommandContext, apiKey: string, opts: HaccPay
   try {
     return createHaccClient({
       apiKey,
-      apiUrl: resolveHaccApiUrl(ctx.deps.env),
+      apiUrl: resolveCandleDataUrl({ env: ctx.deps.env }),
       fetch: ctx.deps.fetch,
       sleep: ctx.deps.sleep,
       now: ctx.deps.now,

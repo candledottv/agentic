@@ -26,9 +26,17 @@ import {
   intelTokens,
   intelTradeFee,
 } from "./intel"
-import { labExport } from "./lab"
+import { labExport, labStatus } from "./lab"
 import { preflight } from "./preflight"
-import { signalsCatalog, signalsList, signalsRisk, signalsScores, signalsStream, signalsTradeCalls } from "./signals"
+import {
+  signalsCatalog,
+  signalsList,
+  signalsRisk,
+  signalsScorecard,
+  signalsScores,
+  signalsStream,
+  signalsTradeCalls,
+} from "./signals"
 
 const KEY = "cndl_live_wave2_cli_fixture"
 
@@ -575,5 +583,38 @@ describe("candle intel subcommands", () => {
     expect(await intelLaunchMarks(["--offset-s", "120"], refused.ctx)).toBe(2)
     expect(await intelHoodFlows(["--exclude-payer-burst", "--include-payer-burst"], refused.ctx)).toBe(2)
     expect(refused.calls).toHaveLength(0)
+  })
+
+  test("CANDLE_DATA_URL overrides CANDLE_HACC_URL and HACC_API_URL across signals, lab, and signal records", async () => {
+    const t = setup(
+      {
+        "/v1/signals": () => jsonResponse(200, { signals: [] }),
+        "/v1/strategy-lab/status": () =>
+          jsonResponse(200, {
+            plan: "pro",
+            allowed: true,
+            replays: { cap: 5, used: 0, resets_at: "2026-12-16T00:00:00Z" },
+            active_job_id: null,
+          }),
+        "/v1/public/scorecard": () =>
+          jsonResponse(200, { date: "2026-12-15", measure: "Measured record, not a forecast." }),
+      },
+      {
+        env: {
+          CANDLE_DATA_URL: "https://data-cli.example",
+          CANDLE_HACC_URL: "https://hacc-cli.example",
+          HACC_API_URL: "https://legacy-cli.example",
+        },
+      },
+      true,
+    )
+    expect(await signalsList([], t.ctx)).toBe(0)
+    expect(await labStatus([], t.ctx)).toBe(0)
+    expect(await signalsScorecard(["--daily"], t.ctx)).toBe(0)
+    expect(t.calls.map((c) => new URL(c.url).origin)).toEqual([
+      "https://data-cli.example",
+      "https://data-cli.example",
+      "https://data-cli.example",
+    ])
   })
 })

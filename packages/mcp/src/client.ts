@@ -159,20 +159,79 @@ export function withClientSurface<R>(doFetch: GuardableFetch<R>, apiUrl: () => s
 }
 
 /**
- * Wraps a fetch so a request that carries `x-api-key` never follows a redirect off its own origin.
- * fetch's own redirect handling forwards custom headers such as `x-api-key` to wherever a Location
- * points, another host included, so a redirect from the API (or anything between it and this
- * server) would hand the key to a third party. A keyed request goes out with `redirect: "manual"`:
- * a Location on the same origin is re-issued with the same headers (the API's legacy routes
- * redirect that way), and any other origin throws {@link CrossOriginRedirectError} without a
- * request being made to it. 303, and 301/302 after a POST, continue as a body-less GET, as fetch
- * would. Requests without the key pass through untouched. Every tool's fetch is wrapped once, where
- * the tools are registered.
+ * Wraps a fetch so a request that carries `x-api-key` or `Authorization` (including effective
+ * headers on `Request` objects and `RequestInit` overrides) never follows a redirect off its own
+ * origin. Explicit `redirect: "error"` and `redirect: "manual"` modes pass through untouched so
+ * Candle Data's redirect refusal and manual signed-download flow keep their exact semantics.
+ * For default (`"follow"`) keyed requests, every hop goes out with `redirect: "manual"`: a
+ * Location on the same origin is re-issued with the same headers (303, and 301/302 after POST,
+ * continue as a body-less GET), and any other origin throws {@link CrossOriginRedirectError}
+ * without a request being made to it. Requests without credentials pass through untouched.
  */
 export function keyedRedirectGuard<R extends { status: number }>(doFetch: GuardableFetch<R>): GuardableFetch<R> {
   return async (url, init) => {
-    if (!init?.headers || !new Headers(init.headers).has("x-api-key")) return doFetch(url, init)
-    let current = url
+    const reqInput = (url as unknown) instanceof Request ? (url as unknown as Request) : undefined
+    const effectiveRedirect = init?.redirect ?? (reqInput ? reqInput.redirect : "follow")
+    if (effectiveRedirect === "manual") return doFetch(url, init)
+
+    const effectiveHeaders =
+      init?.headers !== undefined ? new Headers(init.headers) : reqInput ? new Headers(reqInput.headers) : undefined
+    if (!effectiveHeaders || (!effectiveHeaders.has("x-api-key") && !effectiveHeaders.has("authorization"))) {
+      return doFetch(url, init)
+    }
+
+    if (effectiveRedirect === "error") {
+      const response = await doFetch(url, init)
+      const headers = (response as { headers?: { get?: (name: string) => string | null } }).headers
+      const location = REDIRECT_STATUSES.has(response.status) ? headers?.get?.("location") : null
+      if (location) {
+        const from = new URL(reqInput ? reqInput.url : String(url))
+        const target = new URL(location, from)
+        if (target.origin !== from.origin) throw new CrossOriginRedirectError(from.origin, target.origin)
+        throw new Error(`Redirect from ${from.href} to ${target.href} refused (redirect: "error").`)
+      }
+      return response
+    }
+
+    if (reqInput) {
+      const firstReq = new Request(reqInput, { ...init, redirect: "manual" })
+      const originalUrl = firstReq.url
+      let currentReq = firstReq
+      let currentMethod = currentReq.method.toUpperCase()
+      let retryBody: ArrayBuffer | undefined
+      for (let hops = 0; ; hops++) {
+        const cloneForRetry =
+          hops === 0 && currentMethod !== "GET" && currentMethod !== "HEAD" && currentReq.body !== null
+            ? currentReq.clone()
+            : null
+        const response = await (doFetch as unknown as (input: Request) => Promise<R>)(currentReq)
+        const headers = (response as { headers?: { get?: (name: string) => string | null } }).headers
+        const location = REDIRECT_STATUSES.has(response.status) ? headers?.get?.("location") : null
+        if (!location) return response
+        const from = new URL(currentReq.url)
+        const target = new URL(location, from)
+        if (target.origin !== from.origin) throw new CrossOriginRedirectError(from.origin, target.origin)
+        if (hops >= MAX_REDIRECTS) throw new Error(`More than ${MAX_REDIRECTS} redirects from ${originalUrl}`)
+        const switchToGet =
+          (response.status === 303 && currentMethod !== "GET" && currentMethod !== "HEAD") ||
+          ((response.status === 301 || response.status === 302) && currentMethod === "POST")
+        if (switchToGet) {
+          currentMethod = "GET"
+          retryBody = undefined
+        } else if (cloneForRetry !== null && retryBody === undefined) {
+          retryBody = await cloneForRetry.arrayBuffer()
+        }
+        currentReq = new Request(target.href, {
+          method: currentMethod,
+          headers: effectiveHeaders,
+          ...(retryBody !== undefined ? { body: retryBody } : {}),
+          signal: currentReq.signal,
+          redirect: "manual",
+        })
+      }
+    }
+
+    let current = String(url)
     let next: RequestInit = { ...init, redirect: "manual" }
     for (let hops = 0; ; hops++) {
       const response = await doFetch(current, next)

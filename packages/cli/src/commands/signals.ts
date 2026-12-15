@@ -2,15 +2,14 @@
  * `candle signals scorecard|records|record` (BE-3411, hacc north-star CL1): hacc's scorecard cube
  * (`/v1/signals/scorecard`), its daily public scorecard (`--daily`) and per-signal measured
  * records, read with this profile's production agent key. `candle signals health` reads each
- * pattern's health. Read-only GETs to `api.hacc.fun` and nothing else.
+ * pattern's health. Read-only GETs to Candle Data and nothing else.
  *
  * Every output carries the fixed line "Measured record, not a forecast." exactly: the last line of
  * a human answer (stdout on success, stderr on a refusal), and `measure` in every `--json` value,
  * success, empty page, 404, usage error and transport failure alike. The command never adds a
  * verdict, a ranking or advice: it prints what hacc measured.
  */
-import { parseArgs } from "../args"
-import { type CommandContext, resolveApiKey } from "../deps"
+
 import {
   HACC_CATALOG_PATTERNS,
   HACC_CHAINS,
@@ -67,10 +66,8 @@ import {
   isHaccStreamExcludeFlag,
   isHaccTradeSignalSide,
   isHaccTradeSignalStatus,
-} from "../hacc"
-import { haccFlag } from "../hacc-flags"
-import { writeDataTable, writeFields } from "../human-output"
-import { type TableColumn, terminalText, writeUsageFailure } from "../render"
+  resolveCandleDataUrl,
+} from "../../../sdk/src/hacc"
 import {
   createSignalRecordsClient,
   isRecordSource,
@@ -81,7 +78,12 @@ import {
   RECORDS_LIMIT_MAX,
   type SignalRecordsAnswer,
   type SignalRecordsClient,
-} from "../signal-records"
+} from "../../../sdk/src/signal-records"
+import { parseArgs } from "../args"
+import { type CommandContext, resolveApiKey } from "../deps"
+import { haccFlag } from "../hacc-flags"
+import { writeDataTable, writeFields } from "../human-output"
+import { type TableColumn, terminalText, writeUsageFailure } from "../render"
 import { terminalLines } from "../terminal-text"
 import { formatUsd } from "../usd"
 import { haccCell, haccObject, handleHaccFailure, parseCsvList, resolveHaccClient } from "./hacc-support"
@@ -151,7 +153,7 @@ async function client(ctx: CommandContext): Promise<SignalRecordsClient | undefi
   try {
     return createSignalRecordsClient({
       apiKey,
-      apiUrl: ctx.deps.env.CANDLE_HACC_URL?.trim() || undefined,
+      apiUrl: resolveCandleDataUrl({ env: ctx.deps.env }),
       fetch: ctx.deps.fetch,
     })
   } catch {

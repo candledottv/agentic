@@ -197,9 +197,63 @@ function withClientSurface(doFetch, apiUrl) {
 }
 function keyedRedirectGuard(doFetch) {
   return async (url, init) => {
-    if (!init?.headers || !new Headers(init.headers).has("x-api-key"))
+    const reqInput = url instanceof Request ? url : undefined;
+    const effectiveRedirect = init?.redirect ?? (reqInput ? reqInput.redirect : "follow");
+    if (effectiveRedirect === "manual")
       return doFetch(url, init);
-    let current = url;
+    const effectiveHeaders = init?.headers !== undefined ? new Headers(init.headers) : reqInput ? new Headers(reqInput.headers) : undefined;
+    if (!effectiveHeaders || !effectiveHeaders.has("x-api-key") && !effectiveHeaders.has("authorization")) {
+      return doFetch(url, init);
+    }
+    if (effectiveRedirect === "error") {
+      const response = await doFetch(url, init);
+      const headers = response.headers;
+      const location = REDIRECT_STATUSES.has(response.status) ? headers?.get?.("location") : null;
+      if (location) {
+        const from = new URL(reqInput ? reqInput.url : String(url));
+        const target = new URL(location, from);
+        if (target.origin !== from.origin)
+          throw new CrossOriginRedirectError(from.origin, target.origin);
+        throw new Error(`Redirect from ${from.href} to ${target.href} refused (redirect: "error").`);
+      }
+      return response;
+    }
+    if (reqInput) {
+      const firstReq = new Request(reqInput, { ...init, redirect: "manual" });
+      const originalUrl = firstReq.url;
+      let currentReq = firstReq;
+      let currentMethod = currentReq.method.toUpperCase();
+      let retryBody;
+      for (let hops = 0;; hops++) {
+        const cloneForRetry = hops === 0 && currentMethod !== "GET" && currentMethod !== "HEAD" && currentReq.body !== null ? currentReq.clone() : null;
+        const response = await doFetch(currentReq);
+        const headers = response.headers;
+        const location = REDIRECT_STATUSES.has(response.status) ? headers?.get?.("location") : null;
+        if (!location)
+          return response;
+        const from = new URL(currentReq.url);
+        const target = new URL(location, from);
+        if (target.origin !== from.origin)
+          throw new CrossOriginRedirectError(from.origin, target.origin);
+        if (hops >= MAX_REDIRECTS)
+          throw new Error(`More than ${MAX_REDIRECTS} redirects from ${originalUrl}`);
+        const switchToGet = response.status === 303 && currentMethod !== "GET" && currentMethod !== "HEAD" || (response.status === 301 || response.status === 302) && currentMethod === "POST";
+        if (switchToGet) {
+          currentMethod = "GET";
+          retryBody = undefined;
+        } else if (cloneForRetry !== null && retryBody === undefined) {
+          retryBody = await cloneForRetry.arrayBuffer();
+        }
+        currentReq = new Request(target.href, {
+          method: currentMethod,
+          headers: effectiveHeaders,
+          ...retryBody !== undefined ? { body: retryBody } : {},
+          signal: currentReq.signal,
+          redirect: "manual"
+        });
+      }
+    }
+    let current = String(url);
     let next = { ...init, redirect: "manual" };
     for (let hops = 0;; hops++) {
       const response = await doFetch(current, next);
@@ -5480,8 +5534,8 @@ function percentOfBalance(balanceRaw, percent) {
 // src/hacc-tools.ts
 import { z as z7 } from "zod";
 
-// src/hacc.ts
-var HACC_DEFAULT_URL = "https://api.hacc.fun";
+// ../sdk/src/hacc.ts
+var CANDLE_DATA_DEFAULT_URL = "https://api.hacc.fun";
 var HACC_CALL_TIMEOUT_MS = 15000;
 var HACC_BATCH_MAX = 50;
 var HACC_SIGNALS_LIMIT_MAX = 200;
@@ -5777,8 +5831,8 @@ function isHaccTradeSignalSide(value) {
 function isHaccAlphaExportFormat(value) {
   return typeof value === "string" && HACC_ALPHA_EXPORT_FORMATS.includes(value);
 }
-function resolveHaccApiUrl(env) {
-  return env.CANDLE_HACC_URL?.trim() || env.HACC_API_URL?.trim() || undefined;
+function resolveCandleDataUrl(options = {}) {
+  return options.apiUrl?.trim() || options.env?.CANDLE_DATA_URL?.trim() || options.env?.CANDLE_HACC_URL?.trim() || options.env?.HACC_API_URL?.trim() || CANDLE_DATA_DEFAULT_URL;
 }
 function isRecord2(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -6393,7 +6447,7 @@ function ledgerAddresses(addresses) {
   });
 }
 function createHaccClient(options) {
-  const base = new URL(options.apiUrl ?? HACC_DEFAULT_URL);
+  const base = new URL(options.apiUrl ?? CANDLE_DATA_DEFAULT_URL);
   if (base.protocol !== "https:" || base.username || base.password || base.search || base.hash) {
     throw new HaccValidationError("HACC_URL_INVALID", "Candle Data needs an HTTPS URL without credentials, query or fragment.");
   }
@@ -7541,7 +7595,7 @@ function createHaccClient(options) {
 
 // src/hacc-tools.ts
 var HACC_PRODUCTION_KEY_MESSAGE = "Candle Data tools need a production agent key. Create one with `candle keys create`.";
-var KEY_NOTE = " Needs a production agent key (cndl_live_), sent to Candle Data as a Bearer; read-only and stdio only. Optional CANDLE_HACC_URL overrides https://api.hacc.fun (https only).";
+var KEY_NOTE = ` Needs a production agent key (cndl_live_), sent to Candle Data as a Bearer; read-only and stdio only. Optional CANDLE_DATA_URL / CANDLE_HACC_URL overrides ${CANDLE_DATA_DEFAULT_URL} (https only).`;
 var chainEnum = z7.enum(HACC_CHAINS);
 var signalPatternEnum = z7.enum(HACC_SIGNAL_PATTERNS);
 var catalogPatternEnum = z7.enum(HACC_CATALOG_PATTERNS);
@@ -7808,7 +7862,7 @@ async function executeHaccTool(name, args, cfg, env, doFetch) {
   try {
     hacc = createHaccClient({
       apiKey,
-      apiUrl: resolveHaccApiUrl(env),
+      apiUrl: resolveCandleDataUrl({ env }),
       fetch: doFetch
     });
   } catch {
@@ -8584,8 +8638,8 @@ function uploadedFields(image) {
 // src/lab-tools.ts
 import { z as z8 } from "zod";
 
-// src/lab.ts
-var LAB_DEFAULT_URL = "https://api.hacc.fun";
+// ../sdk/src/lab.ts
+var LAB_DEFAULT_URL = CANDLE_DATA_DEFAULT_URL;
 var LAB_PATH = "/v1/strategy-lab";
 var LAB_CALL_TIMEOUT_MS = 1e4;
 var LAB_REPLAY_INTERVAL_MS = 5000;
@@ -8613,6 +8667,8 @@ function createLabClient(options) {
   const root = base.toString().replace(/\/+$/, "");
   const doFetch = options.fetch ?? globalThis.fetch;
   const callMs = options.callTimeoutMs ?? LAB_CALL_TIMEOUT_MS;
+  const authMode = options.authHeader ?? "bearer";
+  const authHeaders = authMode === "x-api-key" ? { "x-api-key": options.apiKey } : { authorization: `Bearer ${options.apiKey}` };
   const now = options.now ?? Date.now;
   const sleep = options.sleep ?? ((ms) => new Promise((resolve2) => setTimeout(resolve2, ms)));
   async function call2(method, path, valid = () => true, body, timeoutMs = callMs) {
@@ -8630,7 +8686,7 @@ function createLabClient(options) {
         redirect: "error",
         signal: controller.signal,
         headers: {
-          authorization: `Bearer ${options.apiKey}`,
+          ...authHeaders,
           accept: "application/json",
           ...body !== undefined ? { "content-type": "application/json" } : {},
           ...options.pay === "x402" ? { "X-Hacc-Pay": "x402" } : {}
@@ -8694,7 +8750,7 @@ function createLabClient(options) {
 // src/lab-tools.ts
 var LAB_PRODUCTION_KEY_MESSAGE = "The lab needs a production agent key. Create one with `candle keys create`.";
 var LAB_DISCLOSURE = "Backtests are a model of the past. The lab never trades.";
-var LAB_KEY = " Needs a production agent key (cndl_live_); Candle Data decides from the key's plan whether the lab is open to it and " + "refuses with code lab_plan when it is not. Optional CANDLE_HACC_URL overrides https://api.hacc.fun (https only).";
+var LAB_KEY = " Needs a production agent key (cndl_live_); Candle Data decides from the key's plan whether the lab is open to it and " + `refuses with code lab_plan when it is not. Optional CANDLE_DATA_URL / CANDLE_HACC_URL overrides ${CANDLE_DATA_DEFAULT_URL} (https only).`;
 var costBps = z8.number().int().min(0).max(1000);
 var labShapes = {
   candle_lab_status: {},
@@ -8758,7 +8814,7 @@ async function executeLabTool(name, args, cfg, env, doFetch) {
   try {
     lab = createLabClient({
       apiKey,
-      apiUrl: env.CANDLE_HACC_URL?.trim() || undefined,
+      apiUrl: resolveCandleDataUrl({ env }),
       fetch: doFetch
     });
   } catch {
@@ -11286,8 +11342,8 @@ function planTableMarkdown(table) {
 // src/signal-record-tools.ts
 import { z as z11 } from "zod";
 
-// src/signal-records.ts
-var SIGNAL_RECORDS_DEFAULT_URL = "https://api.hacc.fun";
+// ../sdk/src/signal-records.ts
+var SIGNAL_RECORDS_DEFAULT_URL = CANDLE_DATA_DEFAULT_URL;
 var SIGNAL_RECORDS_TIMEOUT_MS = 1e4;
 var MEASURE = "Measured record, not a forecast.";
 var RECORD_SOURCES = ["pattern", "quant_call", "holder_band", "launch_read"];
@@ -11319,6 +11375,8 @@ function createSignalRecordsClient(options) {
   const root = base2.toString().replace(/\/+$/, "");
   const doFetch = options.fetch ?? globalThis.fetch;
   const timeoutMs = options.timeoutMs ?? SIGNAL_RECORDS_TIMEOUT_MS;
+  const authMode = options.authHeader ?? "bearer";
+  const authHeaders = authMode === "x-api-key" ? { "x-api-key": options.apiKey } : { authorization: `Bearer ${options.apiKey}` };
   async function get(path) {
     const controller = new AbortController;
     let timedOut = false;
@@ -11331,7 +11389,7 @@ function createSignalRecordsClient(options) {
         method: "GET",
         redirect: "error",
         signal: controller.signal,
-        headers: { authorization: `Bearer ${options.apiKey}`, accept: "application/json" }
+        headers: { ...authHeaders, accept: "application/json" }
       });
       const received = await response.json().catch(() => {
         return;
@@ -11437,7 +11495,7 @@ var signalRecordShapes = {
   }
 };
 var FIXED_LINE_NOTE = ' Every response carries measure: "Measured record, not a forecast." Quote that line with any figure you take from ' + "it. A record is a fact, never a forecast or advice.";
-var KEY_NOTE2 = " Needs a production agent key (cndl_live_), sent to hacc as a Bearer; read-only. Optional CANDLE_HACC_URL " + "overrides https://api.hacc.fun (https only).";
+var KEY_NOTE2 = ` Needs a production agent key (cndl_live_), sent to hacc as a Bearer; read-only. Optional CANDLE_DATA_URL / CANDLE_HACC_URL overrides ${CANDLE_DATA_DEFAULT_URL} (https only).`;
 var SIGNAL_RECORD_DESCRIPTIONS = {
   candle_signal_scorecard: "The daily hacc scorecard's signal aggregates: signal lift against the matched baseline, and per source, rule " + `and horizon counts, mean net returns, tails and delay.${FIXED_LINE_NOTE}${KEY_NOTE2}`,
   candle_signal_records: "Per-signal measured records, newest first: marks, conservative and priced net returns, the 24 h path and the " + `matched baseline.${FIXED_LINE_NOTE}${KEY_NOTE2}`,
@@ -11464,7 +11522,7 @@ async function executeSignalRecordTool(name, args, cfg, env, doFetch) {
   try {
     hacc = createSignalRecordsClient({
       apiKey,
-      apiUrl: env.CANDLE_HACC_URL?.trim() || undefined,
+      apiUrl: resolveCandleDataUrl({ env }),
       fetch: doFetch
     });
   } catch {

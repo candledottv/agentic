@@ -20,6 +20,7 @@
  */
 
 import {
+  CANDLE_DATA_DEFAULT_URL,
   HACC_BATCH_MAX,
   HACC_CHAINS,
   HACC_DATASETS,
@@ -47,9 +48,9 @@ import {
   HACC_SLICE_COVERAGE_MAX_DAYS,
   HACC_SLICE_WALLET_CAP,
   HACC_STREAM_MAX_RECONNECTS,
-} from "./hacc"
+} from "../../sdk/src/hacc"
+import { LAB_REPLAY_INTERVAL_MS, LAB_REPLAY_TIMEOUT_MS } from "../../sdk/src/lab"
 import { HACC_REPLAY_ASSET_IDS_MAX, haccFlagRanges } from "./hacc-flags"
-import { LAB_REPLAY_INTERVAL_MS, LAB_REPLAY_TIMEOUT_MS } from "./lab"
 import { LAUNCH_DEFINITION } from "./launch-definition"
 import { LAUNCH_USAGE, launchFlagRows } from "./launch-options"
 import { accent, brandHeader, type TerminalStyle, wrapText } from "./presentation"
@@ -118,9 +119,12 @@ export const ENVIRONMENT: EnvVar[] = [
   { name: "CANDLE_PROFILE", description: "The profile to act as, when --profile is not given" },
   { name: "CANDLE_API_URL", description: "API base URL, when --api-url is not given" },
   {
+    name: "CANDLE_DATA_URL",
+    description: `Candle Data base URL override (default ${CANDLE_DATA_DEFAULT_URL}; beats CANDLE_HACC_URL and HACC_API_URL); HTTPS only`,
+  },
+  {
     name: "CANDLE_HACC_URL",
-    description:
-      "Candle Data base URL for the strategy lab and signal records (default https://api.hacc.fun); HTTPS only",
+    description: `Candle Data base URL for the strategy lab and signal records (default ${CANDLE_DATA_DEFAULT_URL}); HTTPS only`,
   },
   {
     name: "CANDLE_UPDATES_URL",

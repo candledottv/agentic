@@ -1,7 +1,7 @@
 /**
- * The strategy lab tools (BE-2039, strategy lab spec R25): Candle Data's lab at `api.hacc.fun`, read with
- * the configured agent key through `./lab`, the byte-identical copy of the SDK's lab client that
- * the CLI's `candle lab` also uses.
+ * The strategy lab tools (BE-2039, strategy lab spec R25): Candle Data's lab, read with the
+ * configured agent key through `../../sdk/src/lab`, the shared dependency-free lab client that the
+ * CLI's `candle lab` also uses.
  *
  * Stdio only. The hosted server never registers these: it would make Candle's API call Candle Data for
  * the member, which is a proxy Candle does not run (spec 1, non-goals).
@@ -13,8 +13,9 @@
  * and complete body. Nothing here has a switch: who may use the lab, and its caps, are Candle Data's.
  */
 import { z } from "zod"
+import { CANDLE_DATA_DEFAULT_URL, resolveCandleDataUrl } from "../../sdk/src/hacc"
+import { createLabClient, type LabAnswer, type LabClient, type LabRecord, type LabReplayInput } from "../../sdk/src/lab"
 import type { RequestConfig } from "./client"
-import { createLabClient, type LabAnswer, type LabClient, type LabRecord, type LabReplayInput } from "./lab"
 import type { FetchLike } from "./orchestrate"
 
 export type LabToolName =
@@ -37,7 +38,7 @@ export const LAB_DISCLOSURE = "Backtests are a model of the past. The lab never 
 
 const LAB_KEY =
   " Needs a production agent key (cndl_live_); Candle Data decides from the key's plan whether the lab is open to it and " +
-  "refuses with code lab_plan when it is not. Optional CANDLE_HACC_URL overrides https://api.hacc.fun (https only)."
+  `refuses with code lab_plan when it is not. Optional CANDLE_DATA_URL / CANDLE_HACC_URL overrides ${CANDLE_DATA_DEFAULT_URL} (https only).`
 
 const costBps = z.number().int().min(0).max(1000)
 
@@ -146,7 +147,7 @@ export async function executeLabTool(
   try {
     lab = createLabClient({
       apiKey,
-      apiUrl: env.CANDLE_HACC_URL?.trim() || undefined,
+      apiUrl: resolveCandleDataUrl({ env }),
       fetch: doFetch as unknown as typeof fetch,
     })
   } catch {

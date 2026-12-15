@@ -1,8 +1,8 @@
 /**
  * Dependency-free Candle Data client for external cndl_ agents (Waves 2 + 3).
  *
- * Covers the full Candle Data customer surface at `https://api.hacc.fun` (overridable via
- * `CANDLE_HACC_URL` / `HACC_API_URL`, HTTPS only):
+ * Covers the full Candle Data customer surface at {@link CANDLE_DATA_DEFAULT_URL} (overridable via
+ * `CANDLE_DATA_URL` / `CANDLE_HACC_URL` / `HACC_API_URL`, HTTPS only):
  * - Signals: list (`GET /v1/signals`), risk (`GET /v1/signals/risk`), calibrated ML scores
  *   (`GET /v1/signals/scores`), curated analyst calls (`GET /v1/trade-signals`), catalog
  *   (`GET /v1/signals/catalog`), and live streaming over SSE (`GET /v1/signals/events` or
@@ -56,10 +56,12 @@
  *   return a payment proof to retry the request once with `X-PAYMENT`; without one it throws a typed
  *   `PaymentRequiredError`. Nothing here signs or pays.
  *
- * The CLI and MCP server carry byte-identical copies. Copy changes verbatim:
- *   `cp packages/sdk/src/hacc.ts packages/cli/src/hacc.ts`
- *   `cp packages/sdk/src/hacc.ts packages/mcp/src/hacc.ts`
+ * Shared dependency-free leaf module imported directly by the CLI and MCP server by relative
+ * source path so all three distributions execute one implementation.
  */
+/** Canonical default Candle Data API base URL. Single source of truth across SDK, CLI, and MCP. */
+export declare const CANDLE_DATA_DEFAULT_URL = "https://api.hacc.fun";
+/** Compatibility alias for {@link CANDLE_DATA_DEFAULT_URL}. */
 export declare const HACC_DEFAULT_URL = "https://api.hacc.fun";
 export declare const HACC_CALL_TIMEOUT_MS = 15000;
 export declare const HACC_BATCH_MAX = 50;
@@ -327,12 +329,13 @@ export interface HaccWebSocketLike {
     close(code?: number, reason?: string): void;
 }
 export type HaccWebSocketFactory = (url: string, headers: Record<string, string>) => HaccWebSocketLike;
+export type CandleDataAuthHeader = "bearer" | "x-api-key";
 export interface HaccClientOptions {
     apiKey: string;
-    /** Pass CANDLE_HACC_URL or HACC_API_URL here; must be HTTPS without credentials, query or fragment. */
+    /** Pass CANDLE_DATA_URL, CANDLE_HACC_URL or HACC_API_URL here; must be HTTPS without credentials, query or fragment. */
     apiUrl?: string;
-    /** Auth header format. Candle Data authenticates `Authorization: Bearer <key>` by default. */
-    authHeader?: "bearer" | "x-api-key";
+    /** Auth header format. `createHaccClient` defaults to `Authorization: Bearer <key>`. */
+    authHeader?: CandleDataAuthHeader;
     fetch?: typeof fetch;
     /** Optional custom WebSocket factory (primarily for tests or custom Node/Bun WS clients). */
     webSocket?: HaccWebSocketFactory;
@@ -1623,7 +1626,19 @@ export declare function isHaccSignalOrder(value: unknown): value is HaccSignalOr
 export declare function isHaccSignalAge(value: unknown): value is HaccSignalAge;
 export declare function isHaccSignalCollapse(value: unknown): value is HaccSignalCollapse;
 export declare function isHaccRunnerRecallSet(value: unknown): value is HaccRunnerRecallSet;
-/** Resolves the Candle Data base URL override from environment variables (CANDLE_HACC_URL first, then HACC_API_URL). */
+export interface ResolveCandleDataUrlOptions {
+    /** Explicit Candle Data base URL (highest priority when non-empty). */
+    apiUrl?: string;
+    /** Environment map to read (`CANDLE_DATA_URL` -> `CANDLE_HACC_URL` -> `HACC_API_URL`). */
+    env?: Record<string, string | undefined>;
+}
+/**
+ * Resolves the Candle Data base URL in precedence order:
+ * explicit `apiUrl` -> `CANDLE_DATA_URL` -> `CANDLE_HACC_URL` -> `HACC_API_URL` -> `CANDLE_DATA_DEFAULT_URL`.
+ * Does not read `process.env` implicitly; pass `env` when opting into environment resolution.
+ */
+export declare function resolveCandleDataUrl(options?: ResolveCandleDataUrlOptions): string;
+/** Resolves the Candle Data base URL override from environment variables (CANDLE_DATA_URL, CANDLE_HACC_URL, then HACC_API_URL). */
 export declare function resolveHaccApiUrl(env: Record<string, string | undefined>): string | undefined;
 /** Parses one SSE or WS payload into a typed `HaccSignalStreamEvent`. */
 export declare function parseSignalStreamPayload(eventName: string | undefined, rawData: string, eventId?: string): HaccSignalStreamEvent | null;

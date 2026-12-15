@@ -5,8 +5,7 @@
  * Direct hacc market, Hood alpha, and wallet intelligence commands using the profile's production agent key.
  * Read-only; never signs or moves funds.
  */
-import { parseArgs } from "../args"
-import type { CommandContext } from "../deps"
+
 import {
   HACC_BATCH_MAX,
   HACC_CHAINS,
@@ -26,7 +25,9 @@ import {
   isHaccLeaderboardWindow,
   isHaccMetaClusterWindow,
   isHaccPayerBurstState,
-} from "../hacc"
+} from "../../../sdk/src/hacc"
+import { parseArgs } from "../args"
+import type { CommandContext } from "../deps"
 import { haccFlag } from "../hacc-flags"
 import { writeFields, writeTable } from "../human-output"
 import { terminalText, writeUsageFailure } from "../render"

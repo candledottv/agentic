@@ -3,8 +3,8 @@ import { createHash } from "node:crypto"
 import { createReadStream } from "node:fs"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
+import { HaccApiError, type HaccChain, type HaccDatasetEntry } from "../../../sdk/src/hacc"
 import type { CommandContext } from "../deps"
-import { HaccApiError, type HaccChain, type HaccDatasetEntry } from "../hacc"
 import { terminalText, writeLocalFailure } from "../render"
 
 export function size(bytes: number): string {

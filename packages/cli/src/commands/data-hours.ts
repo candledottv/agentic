@@ -18,7 +18,6 @@
  */
 import { mkdir, open, rename, rm, stat } from "node:fs/promises"
 import { dirname, join } from "node:path"
-import type { CommandContext } from "../deps"
 import {
   HACC_DATASET_MAX_HOURS,
   HACC_HOUR_DATASETS,
@@ -27,7 +26,8 @@ import {
   type HaccClient,
   type HaccDatasetHourFile,
   type HaccDatasetHourManifest,
-} from "../hacc"
+} from "../../../sdk/src/hacc"
+import type { CommandContext } from "../deps"
 import { haccFlag } from "../hacc-flags"
 import { writeFields, writeTable } from "../human-output"
 import { notice, terminalStyle } from "../presentation"

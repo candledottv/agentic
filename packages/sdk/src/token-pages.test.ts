@@ -148,7 +148,7 @@ test("claim, edit, restore and flag send the exact DTO, explicit key and one req
     expect(JSON.parse(String(c.init.body))).toEqual(bodies[i])
     expect(new Headers(c.init.headers).get("idempotency-key")).toBe(options.idempotencyKey)
     expect(new Headers(c.init.headers).get("x-api-key")).toBe(key)
-    expect(c.init.redirect).toBe("manual")
+    expect(c.init.redirect).toBe("error")
   })
 })
 

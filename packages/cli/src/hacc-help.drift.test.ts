@@ -15,8 +15,8 @@
 
 import { describe, expect, test } from "bun:test"
 import { join } from "node:path"
+import { HACC_SCORECARD_MEASURES, HACC_SCORECARD_VETOES } from "../../sdk/src/hacc"
 import type { CommandContext } from "./deps"
-import { HACC_SCORECARD_MEASURES, HACC_SCORECARD_VETOES } from "./hacc"
 import { HACC_FLAGS, type HaccFlagRule, haccRuleText } from "./hacc-flags"
 import { BASE, MINT } from "./hacc-invocations.test-support"
 import { HELP, type Topic } from "./help"

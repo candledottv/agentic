@@ -1,12 +1,13 @@
 /**
- * Dependency-free hacc strategy lab client (BE-2038, strategy lab spec R18).
- * The CLI carries a byte-identical copy. Copy changes verbatim:
- * `cp packages/sdk/src/lab.ts packages/cli/src/lab.ts`.
+ * Dependency-free Candle Data strategy lab client (BE-2038, strategy lab spec R18).
+ * Shared leaf module imported directly by the CLI and MCP server by relative source path.
  * Bodies, including refusals and older results without a lead card, are kept unchanged.
- * A caller on a plan past a daily cap gets the 429 `lab_quota`; hacc offers x402 only to a client
- * built with `pay: "x402"`, and this client never pays: a 402 is a refusal carrying the offer.
+ * A caller on a plan past a daily cap gets the 429 `lab_quota`; Candle Data offers x402 only to a
+ * client built with `pay: "x402"`, and this client never pays: a 402 is a refusal carrying the offer.
  */
-export const LAB_DEFAULT_URL = "https://api.hacc.fun"
+import { CANDLE_DATA_DEFAULT_URL, type CandleDataAuthHeader } from "./hacc"
+
+export const LAB_DEFAULT_URL = CANDLE_DATA_DEFAULT_URL
 export const LAB_PATH = "/v1/strategy-lab"
 export const LAB_CALL_TIMEOUT_MS = 10_000
 export const LAB_REPLAY_INTERVAL_MS = 5_000
@@ -62,8 +63,10 @@ export type LabAnswer<T> = { ok: true; status: number; body: T } | { ok: false; 
 
 export interface LabClientOptions {
   apiKey: string
-  /** Pass CANDLE_HACC_URL here; it must be HTTPS, including for local servers. */
+  /** Pass CANDLE_DATA_URL, CANDLE_HACC_URL or HACC_API_URL here; it must be HTTPS, including for local servers. */
   apiUrl?: string
+  /** Auth header format. `createLabClient` defaults to `Authorization: Bearer <key>`. */
+  authHeader?: CandleDataAuthHeader
   fetch?: typeof fetch
   callTimeoutMs?: number
   /** `"x402"` sends `X-Hacc-Pay: x402`, asking for a payment offer past a plan's cap; it pays nothing. */
@@ -105,6 +108,9 @@ export function createLabClient(options: LabClientOptions): LabClient {
   const root = base.toString().replace(/\/+$/, "")
   const doFetch = options.fetch ?? globalThis.fetch
   const callMs = options.callTimeoutMs ?? LAB_CALL_TIMEOUT_MS
+  const authMode = options.authHeader ?? "bearer"
+  const authHeaders: Record<string, string> =
+    authMode === "x-api-key" ? { "x-api-key": options.apiKey } : { authorization: `Bearer ${options.apiKey}` }
   const now = options.now ?? Date.now
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
 
@@ -129,7 +135,7 @@ export function createLabClient(options: LabClientOptions): LabClient {
         redirect: "error",
         signal: controller.signal,
         headers: {
-          authorization: `Bearer ${options.apiKey}`,
+          ...authHeaders,
           accept: "application/json",
           ...(body !== undefined ? { "content-type": "application/json" } : {}),
           ...(options.pay === "x402" ? { "X-Hacc-Pay": "x402" } : {}),

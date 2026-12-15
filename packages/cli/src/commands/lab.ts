@@ -1,7 +1,4 @@
 import { writeFile as writeFileBytes } from "node:fs/promises"
-import { parseArgs } from "../args"
-import { apiRequest } from "../client"
-import { type CommandContext, resolveApiKey } from "../deps"
 import {
   HACC_ALPHA_EXPORT_FORMATS,
   HACC_ALPHA_EXPORT_LIMIT_MAX,
@@ -16,9 +13,8 @@ import {
   isHaccChain,
   isHaccLabQuota,
   isHaccSignalPattern,
-} from "../hacc"
-import { HACC_COST_BPS_MAX, HACC_REPLAY_ASSET_IDS_MAX, type HaccFlagKey, haccFlag } from "../hacc-flags"
-import { writeFields, writeTable } from "../human-output"
+  resolveCandleDataUrl,
+} from "../../../sdk/src/hacc"
 import {
   createLabClient,
   type LabAllowance,
@@ -26,7 +22,12 @@ import {
   type LabClient,
   type LabRecord,
   type LabReplayInput,
-} from "../lab"
+} from "../../../sdk/src/lab"
+import { parseArgs } from "../args"
+import { apiRequest } from "../client"
+import { type CommandContext, resolveApiKey } from "../deps"
+import { HACC_COST_BPS_MAX, HACC_REPLAY_ASSET_IDS_MAX, type HaccFlagKey, haccFlag } from "../hacc-flags"
+import { writeFields, writeTable } from "../human-output"
 import { notice } from "../presentation"
 import { terminalText, writeLocalFailure, writeUsageFailure } from "../render"
 import {
@@ -74,7 +75,7 @@ export async function labConnection(
       apiKey,
       lab: createLabClient({
         apiKey,
-        apiUrl: ctx.deps.env.CANDLE_HACC_URL?.trim() || undefined,
+        apiUrl: resolveCandleDataUrl({ env: ctx.deps.env }),
         fetch: ctx.deps.fetch,
         now: ctx.deps.now,
         sleep: ctx.deps.sleep,

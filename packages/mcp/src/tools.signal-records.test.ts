@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js"
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
-import { MEASURE } from "./signal-records"
+import { MEASURE } from "../../sdk/src/signal-records"
 import { registerToolSubset, resolveToolAllowlist, SIGNAL_RECORD_TOOL_NAMES, TOOL_NAMES } from "./tools"
 
 /*

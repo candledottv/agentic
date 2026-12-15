@@ -1,23 +1,25 @@
 /**
- * Dependency-free client for hacc's public signal records (BE-3411, hacc north-star CL1): the
- * daily scorecard and per-signal measured records at `api.hacc.fun/v1/public/...`, read with the
- * profile's production Candle key as a Bearer. GET only: nothing here writes, trades or moves funds.
+ * Dependency-free client for Candle Data public signal records (BE-3411, north-star CL1): the
+ * daily scorecard and per-signal measured records at `/v1/public/...`, read with the caller's
+ * production Candle key. GET only: nothing here writes, trades or moves funds.
  *
- * Routes, filters and fields follow hacc's generated `docs/openapi.yaml` and the
+ * Routes, filters and fields follow the generated `docs/openapi.yaml` and the
  * `candle_signal_scorecard`, `candle_signal_records` and `candle_signal_record` entries of
  * `docs/generated/mcp-tools.json` (wallet-track C2, 321723e5).
  *
  * Every answer, success or refusal, carries the fixed line `measure: "Measured record, not a
- * forecast."`. hacc sends it on its own record bodies; `withMeasure` sets it on everything else
- * (an auth or server error, an unreadable body, a transport failure) so no rendering is without it.
+ * forecast."`. Candle Data sends it on its own record bodies; `withMeasure` sets it on everything
+ * else (an auth or server error, an unreadable body, a transport failure) so no rendering is
+ * without it.
  *
- * The MCP server carries a byte-identical copy (`packages/mcp/src/signal-records.drift.test.ts`).
- * Copy changes verbatim: `cp packages/cli/src/signal-records.ts packages/mcp/src/signal-records.ts`.
+ * Shared leaf module imported directly by the CLI and MCP server by relative source path.
  */
-export const SIGNAL_RECORDS_DEFAULT_URL = "https://api.hacc.fun"
+import { CANDLE_DATA_DEFAULT_URL, type CandleDataAuthHeader } from "./hacc"
+
+export const SIGNAL_RECORDS_DEFAULT_URL = CANDLE_DATA_DEFAULT_URL
 export const SIGNAL_RECORDS_TIMEOUT_MS = 10_000
 
-/** The fixed line (hacc north-star spec 5.4). Every output of these reads carries it, exactly. */
+/** The fixed line (north-star spec 5.4). Every output of these reads carries it, exactly. */
 export const MEASURE = "Measured record, not a forecast."
 
 export const RECORD_SOURCES = ["pattern", "quant_call", "holder_band", "launch_read"] as const
@@ -33,7 +35,7 @@ export interface SignalRecordsRefusal {
   status: number
   code: string
   message: string
-  /** hacc's complete body, kept for `--json`; always carries the fixed line. */
+  /** Candle Data's complete body, kept for `--json`; always carries the fixed line. */
   body: MeasuredBody
 }
 
@@ -49,8 +51,10 @@ export interface SignalRecordsQuery {
 
 export interface SignalRecordsClientOptions {
   apiKey: string
-  /** CANDLE_HACC_URL; it must be HTTPS, including for local servers. */
+  /** CANDLE_DATA_URL, CANDLE_HACC_URL or HACC_API_URL; it must be HTTPS, including for local servers. */
   apiUrl?: string
+  /** Auth header format. `createSignalRecordsClient` defaults to `Authorization: Bearer <key>`. */
+  authHeader?: CandleDataAuthHeader
   fetch?: typeof fetch
   timeoutMs?: number
 }
@@ -65,7 +69,7 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value)
 }
 
-/** The body with the fixed line set, whatever hacc sent (an object is kept field for field). */
+/** The body with the fixed line set, whatever the server sent (an object is kept field for field). */
 export function withMeasure(body: unknown): MeasuredBody {
   return { ...(isObject(body) ? body : {}), measure: MEASURE }
 }
@@ -81,7 +85,7 @@ export function isRecordSource(value: unknown): value is RecordSource {
   return typeof value === "string" && (RECORD_SOURCES as readonly string[]).includes(value)
 }
 
-/** A local refusal, decided before anything is sent. Same shape as hacc's, fixed line included. */
+/** A local refusal, decided before anything is sent. Same shape as server answers, fixed line included. */
 export function localRefusal(code: string, message: string): { ok: false; refusal: SignalRecordsRefusal } {
   return { ok: false, refusal: { status: 0, code, message, body: withMeasure({ error: message, code }) } }
 }
@@ -94,6 +98,9 @@ export function createSignalRecordsClient(options: SignalRecordsClientOptions): 
   const root = base.toString().replace(/\/+$/, "")
   const doFetch = options.fetch ?? globalThis.fetch
   const timeoutMs = options.timeoutMs ?? SIGNAL_RECORDS_TIMEOUT_MS
+  const authMode = options.authHeader ?? "bearer"
+  const authHeaders: Record<string, string> =
+    authMode === "x-api-key" ? { "x-api-key": options.apiKey } : { authorization: `Bearer ${options.apiKey}` }
 
   async function get(path: string): Promise<SignalRecordsAnswer> {
     const controller = new AbortController()
@@ -107,7 +114,7 @@ export function createSignalRecordsClient(options: SignalRecordsClientOptions): 
         method: "GET",
         redirect: "error",
         signal: controller.signal,
-        headers: { authorization: `Bearer ${options.apiKey}`, accept: "application/json" },
+        headers: { ...authHeaders, accept: "application/json" },
       })
       const received: unknown = await response.json().catch(() => undefined)
       if (timedOut) return localRefusal("TIMEOUT", "The signal records request timed out.")

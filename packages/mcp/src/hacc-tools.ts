@@ -16,11 +16,11 @@
  *
  * Stdio only, like the strategy lab and signal record tools: the hosted server never registers
  * these because Candle's API does not proxy Candle Data for the member (`apps/api/src/mcp/hosted.ts`).
- * Uses `./hacc`, the byte-identical copy of `packages/sdk/src/hacc.ts` (`hacc.drift.test.ts`).
+ * Uses `../../sdk/src/hacc`, the shared dependency-free Candle Data leaf module.
  */
 import { z } from "zod"
-import type { RequestConfig } from "./client"
 import {
+  CANDLE_DATA_DEFAULT_URL,
   createHaccClient,
   HACC_BATCH_MAX,
   HACC_CATALOG_PATTERNS,
@@ -85,8 +85,9 @@ import {
   isHaccLeaderboardWindow,
   isHaccRiskPattern,
   PaymentRequiredError,
-  resolveHaccApiUrl,
-} from "./hacc"
+  resolveCandleDataUrl,
+} from "../../sdk/src/hacc"
+import type { RequestConfig } from "./client"
 import type { FetchLike } from "./orchestrate"
 
 export type HaccToolName =
@@ -105,8 +106,7 @@ export interface HaccToolResult {
 export const HACC_PRODUCTION_KEY_MESSAGE =
   "Candle Data tools need a production agent key. Create one with `candle keys create`."
 
-const KEY_NOTE =
-  " Needs a production agent key (cndl_live_), sent to Candle Data as a Bearer; read-only and stdio only. Optional CANDLE_HACC_URL overrides https://api.hacc.fun (https only)."
+const KEY_NOTE = ` Needs a production agent key (cndl_live_), sent to Candle Data as a Bearer; read-only and stdio only. Optional CANDLE_DATA_URL / CANDLE_HACC_URL overrides ${CANDLE_DATA_DEFAULT_URL} (https only).`
 
 const chainEnum = z.enum(HACC_CHAINS as unknown as [HaccChain, ...HaccChain[]])
 const signalPatternEnum = z.enum(HACC_SIGNAL_PATTERNS as unknown as [HaccSignalPattern, ...HaccSignalPattern[]])
@@ -689,7 +689,7 @@ export async function executeHaccTool(
   try {
     hacc = createHaccClient({
       apiKey,
-      apiUrl: resolveHaccApiUrl(env),
+      apiUrl: resolveCandleDataUrl({ env }),
       fetch: doFetch as unknown as typeof fetch,
     })
   } catch {

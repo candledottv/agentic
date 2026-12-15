@@ -3,5 +3,5 @@
   "compilerOptions": {
     "outDir": "./dist"
   },
-  "include": ["src", "../mcp/src"]
+  "include": ["src", "../mcp/src", "../sdk/src/hacc.ts", "../sdk/src/lab.ts", "../sdk/src/signal-records.ts"]
 }

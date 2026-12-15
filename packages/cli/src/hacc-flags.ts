@@ -32,8 +32,8 @@ import {
   HACC_RUNNER_TOP_LIMIT_MAX,
   HACC_SCORECARD_LIMIT_MAX,
   HACC_SIGNALS_LIMIT_MAX,
-} from "./hacc"
-import { RECORDS_LIMIT_MAX } from "./signal-records"
+} from "../../sdk/src/hacc"
+import { RECORDS_LIMIT_MAX } from "../../sdk/src/signal-records"
 
 export type HaccFlagRule =
   | { kind: "int"; min: number; max: number }

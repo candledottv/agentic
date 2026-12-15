@@ -5,9 +5,16 @@
  * Single-call execution and safety preflight against hacc (`/v1/preflight/:chain/:mint` and
  * `/v1/preflight/batch`). Read-only; never signs or trades.
  */
+
+import {
+  HACC_BATCH_MAX,
+  HACC_CHAINS,
+  type HaccChain,
+  type HaccPreflightBatchItem,
+  isHaccChain,
+} from "../../../sdk/src/hacc"
 import { parseArgs, refuseUnexpandedTilde } from "../args"
 import type { CommandContext } from "../deps"
-import { HACC_BATCH_MAX, HACC_CHAINS, type HaccChain, type HaccPreflightBatchItem, isHaccChain } from "../hacc"
 import { haccFlag } from "../hacc-flags"
 import { writeFields, writeTable } from "../human-output"
 import { writeUsageFailure } from "../render"

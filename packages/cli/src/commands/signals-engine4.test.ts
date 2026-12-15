@@ -1,14 +1,14 @@
 import { describe, expect, test } from "bun:test"
-import recorded from "../__fixtures__/hacc-scorecard-engine4.json"
-import type { CommandContext } from "../deps"
 import {
   HACC_SCORECARD_ENGINE4_MEASURES,
   isHaccRiskRole,
   isHaccScorecardMeasure,
   isHaccScorecardStatus,
   isHaccScorecardVeto,
-} from "../hacc"
-import { MEASURE } from "../signal-records"
+} from "../../../sdk/src/hacc"
+import { MEASURE } from "../../../sdk/src/signal-records"
+import recorded from "../__fixtures__/hacc-scorecard-engine4.json"
+import type { CommandContext } from "../deps"
 import { createCapture, createFakeStore, createRoutedFetch, createTestDeps, jsonResponse } from "../test-support"
 import { signalsCatalog, signalsScorecard } from "./signals"
 

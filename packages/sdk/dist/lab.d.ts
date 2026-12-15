@@ -1,11 +1,11 @@
 /**
- * Dependency-free hacc strategy lab client (BE-2038, strategy lab spec R18).
- * The CLI carries a byte-identical copy. Copy changes verbatim:
- * `cp packages/sdk/src/lab.ts packages/cli/src/lab.ts`.
+ * Dependency-free Candle Data strategy lab client (BE-2038, strategy lab spec R18).
+ * Shared leaf module imported directly by the CLI and MCP server by relative source path.
  * Bodies, including refusals and older results without a lead card, are kept unchanged.
- * A caller on a plan past a daily cap gets the 429 `lab_quota`; hacc offers x402 only to a client
- * built with `pay: "x402"`, and this client never pays: a 402 is a refusal carrying the offer.
+ * A caller on a plan past a daily cap gets the 429 `lab_quota`; Candle Data offers x402 only to a
+ * client built with `pay: "x402"`, and this client never pays: a 402 is a refusal carrying the offer.
  */
+import { type CandleDataAuthHeader } from "./hacc";
 export declare const LAB_DEFAULT_URL = "https://api.hacc.fun";
 export declare const LAB_PATH = "/v1/strategy-lab";
 export declare const LAB_CALL_TIMEOUT_MS = 10000;
@@ -63,8 +63,10 @@ export type LabAnswer<T> = {
 };
 export interface LabClientOptions {
     apiKey: string;
-    /** Pass CANDLE_HACC_URL here; it must be HTTPS, including for local servers. */
+    /** Pass CANDLE_DATA_URL, CANDLE_HACC_URL or HACC_API_URL here; it must be HTTPS, including for local servers. */
     apiUrl?: string;
+    /** Auth header format. `createLabClient` defaults to `Authorization: Bearer <key>`. */
+    authHeader?: CandleDataAuthHeader;
     fetch?: typeof fetch;
     callTimeoutMs?: number;
     /** `"x402"` sends `X-Hacc-Pay: x402`, asking for a payment offer past a plan's cap; it pays nothing. */

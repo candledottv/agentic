@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
+import { MEASURE } from "../../../sdk/src/signal-records"
 import type { CommandContext, Deps } from "../deps"
-import { MEASURE } from "../signal-records"
 import {
   createCapture,
   createFakeStore,

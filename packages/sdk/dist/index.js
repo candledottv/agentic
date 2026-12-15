@@ -1,6 +1,2641 @@
 import { createRequire } from "node:module";
 var __require = /* @__PURE__ */ createRequire(import.meta.url);
 
+// src/hacc.ts
+var CANDLE_DATA_DEFAULT_URL = "https://api.hacc.fun";
+var HACC_DEFAULT_URL = CANDLE_DATA_DEFAULT_URL;
+var HACC_CALL_TIMEOUT_MS = 15000;
+var HACC_BATCH_MAX = 50;
+var HACC_SIGNALS_LIMIT_MAX = 200;
+var HACC_LEDGER_EXPORT_LIMIT_MAX = 500;
+var HACC_EXPORT_MAX_DAYS = 90;
+var HACC_LEDGER_EXPORT_WALLETS_MAX = 50;
+var HACC_LEDGER_EXPORT_MAX_X_MAX = 1e6;
+var HACC_PAY_HEADER = "X-Hacc-Pay";
+var HACC_PAY_X402 = "x402";
+var HACC_CHAINS = ["solana", "hood"];
+var HACC_RISK_PATTERNS = [
+  "dev_dumped",
+  "dev_transferred_supply",
+  "sell_route_refused",
+  "farm_ring_detected",
+  "payer_burst_detected",
+  "pvp_leader_flipped",
+  "bundle_share_high",
+  "lp_draining"
+];
+var HACC_SCORECARD_VETOES = [...HACC_RISK_PATTERNS, "farm_ring_detected:older"];
+var HACC_SMART_MONEY_PATTERNS = [
+  "exit_confluence",
+  "hidden_distribution",
+  "capital_rotation",
+  "smart_accumulation_silent",
+  "retail_mania_smart_exit"
+];
+var HACC_SIGNAL_PATTERNS = [
+  "confluence",
+  "deployer",
+  "large_move",
+  "dormancy",
+  "intra_book",
+  "new_ticker",
+  "distribution",
+  "kol_mention",
+  ...HACC_RISK_PATTERNS,
+  ...HACC_SMART_MONEY_PATTERNS
+];
+var HACC_CATALOG_PATTERNS = [
+  ...HACC_SIGNAL_PATTERNS,
+  "discovery_promote",
+  "discovery_dismiss",
+  "winner_promote"
+];
+var HACC_RISK_SEVERITIES = ["medium", "high", "critical"];
+var HACC_SIGNAL_FLAGS = [
+  "serial_farm",
+  "hood_payer_burst",
+  "dev_dumped",
+  "burst",
+  "sell_refused",
+  "dev_transferred_supply",
+  "sell_route_refused",
+  "farm_ring_detected",
+  "payer_burst_detected",
+  "pvp_leader_flipped",
+  "bundle_share_high",
+  "lp_draining"
+];
+var HACC_STREAM_EXCLUDE_FLAGS = HACC_SIGNAL_FLAGS;
+var HACC_SIGNAL_CONTEXT_VALUES = ["mcap_usd", "liquidity_usd", "born_at", "age_minutes", "wallet"];
+var HACC_SIGNAL_BORN_SOURCES = ["launch", "first_seen"];
+function haccSignalFlagNotClear(row, flag) {
+  const context = row.context;
+  if (!context)
+    return true;
+  return context.flags.includes(flag) || context.unknown.includes(flag);
+}
+var HACC_SIGNAL_EVENT_KINDS = ["swap", "transfer", "deploy", "risk"];
+var HACC_SIGNAL_QUALITIES = ["curated", "all"];
+var HACC_SIGNAL_ORDERS = ["asc", "desc"];
+var HACC_SIGNAL_AGES = ["<1h", "1-24h", ">24h"];
+var HACC_SIGNAL_COLLAPSES = ["cluster"];
+var HACC_RUNNER_RECALL_SETS = ["low_start", "low_start_5x", "low_start_10x"];
+var HACC_RUNNER_CHAINS = ["solana"];
+var HACC_RUNNER_TOP_LIMIT_MAX = 1000;
+var HACC_RUNNER_MAX_DAYS = 120;
+var HACC_RUNNER_LIST_NAME_MAX = 40;
+var HACC_FLOW_CHAINS = ["solana"];
+var HACC_FLOW_PERIODS = ["hour", "day", "week"];
+var HACC_FLOW_LIMIT_MAX = 1000;
+var HACC_FLOW_TOKEN_MAX_DAYS = 35;
+var HACC_FLOW_RECALL_MAX_DAYS = 120;
+var HACC_FLOW_AGES = ["under_1d", "1d_7d", "7d_30d", "over_30d", "unknown"];
+var HACC_FLOW_PEGGED_REASONS = ["stable", "staked_sol", "other_chain", "security", "leveraged"];
+var HACC_STREAM_MAX_RECONNECTS = 10;
+var HACC_SCALE_OUT_MAX_STEPS = 4;
+var SCALE_OUT_SUM_EPSILON = 0.000000001;
+var HACC_META_CLUSTER_WINDOWS = ["15m", "1h", "6h"];
+var HACC_LAUNCH_MARK_OFFSETS = [60, 300, 900, 3600];
+var HACC_PAYER_BURST_STATES = ["pending", "burst", "clear", "unread"];
+var HACC_HOOD_VENUES = ["pons", "candle", "bankr", "pools-trade", "other"];
+var HACC_LEADERBOARD_WINDOWS = [7, 14, 30];
+var HACC_LEADERBOARD_SORTS = ["pnl", "return_pct", "win_rate", "win_rate_lb", "all_in"];
+var HACC_TRADE_SIGNAL_STATUSES = ["open", "consumed", "expired"];
+var HACC_TRADE_SIGNAL_SIDES = ["buy", "sell"];
+var HACC_ALPHA_EXPORT_FORMATS = ["ndjson", "parquet"];
+var HACC_SCORECARD_STATUSES = [
+  "proven",
+  "candidate",
+  "failed_confirmation",
+  "retired",
+  "unproven",
+  "untested"
+];
+var HACC_SCORECARD_HORIZONS = ["15m", "1h", "4h", "24h"];
+var HACC_SCORECARD_ENTRIES = ["e60", "e30", "e120"];
+var HACC_SCORECARD_ENGINE4_MEASURES = ["hit_5x", "hit_20x", "trail", "veto"];
+var HACC_SCORECARD_MEASURES = ["lift", "avoided_loss", ...HACC_SCORECARD_ENGINE4_MEASURES];
+var HACC_SCORECARD_HIT_MEASURES = ["hit_5x", "hit_20x"];
+var HACC_SCORECARD_RUNNER_MULTIPLES = [2, 5, 10, 20, 50, 100];
+var HACC_SCORECARD_TRAIL_FROM = "2026-12-09T12:27:00Z";
+var HACC_SCORECARD_AFTER_2X_FROM = "2026-12-08T21:50:00Z";
+var HACC_RISK_ROLES = ["veto", "exit", "context"];
+var HACC_CUSTOMER_ROWS_MAX = 200;
+var HACC_SCORECARD_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX;
+var HACC_SLICE_WALLET_CAP = 1000;
+var HACC_SLICE_COVERAGE_MAX_DAYS = 90;
+var HACC_GROUPS_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX;
+var HACC_GROUP_SORTS = ["name", "recent"];
+var HACC_REGIME_HISTORY_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX;
+var HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX;
+var HACC_ALPHA_EXPORT_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX;
+var HACC_INTEL_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX;
+var HACC_INTEL_SHORT_LIMIT_MAX = 100;
+var HACC_CLUSTER_MIN_SIZE_MAX = 1000;
+var HACC_META_CLUSTER_SIZE_MIN = 2;
+var HACC_META_CLUSTER_SIZE_MAX = 50;
+var HACC_HOOD_HOURS_MAX = 168;
+var HACC_HOOD_VENUE_HOURS_MAX = 720;
+var HACC_NAME_MAX = 80;
+var HACC_PIT_ADDRESS_MIN = 20;
+var HACC_PIT_ADDRESS_MAX = 80;
+var HACC_FIRST_BUYERS_LIMIT_MAX = 500;
+var HACC_FIRST_BUYERS_MAX_DAYS = 90;
+var HACC_HOUR_DATASETS = ["flow_trades", "flow_liquidity", "flow_transfers", "flow_pools"];
+var HACC_DATASETS = ["ledger", "alpha", "launch_marks", "first_buyers", ...HACC_HOUR_DATASETS];
+var DATASET_NAME = /^[a-z][a-z0-9_]{0,31}$/;
+var HACC_DATASET_MAX_DAYS = 90;
+var HACC_DATASET_MAX_HOURS = HACC_DATASET_MAX_DAYS * 24;
+var SHA256_HEX = /^[0-9a-f]{64}$/;
+var UTC_HOUR = /^\d{4}-\d{2}-\d{2}T\d{2}$/;
+var SOLANA_MINT = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+
+class PaymentRequiredError extends Error {
+  status = 402;
+  code;
+  offer;
+  body;
+  constructor(message, offer, code = "PAYMENT_REQUIRED") {
+    super(message);
+    this.name = "PaymentRequiredError";
+    this.code = code;
+    this.offer = offer;
+    this.body = offer.body;
+  }
+}
+function isHaccLabQuota(body) {
+  return body !== null && typeof body === "object" && body.code === "lab_quota";
+}
+
+class HaccApiError extends Error {
+  status;
+  code;
+  body;
+  route;
+  constructor(message, status, code, body, route) {
+    super(message);
+    this.name = "HaccApiError";
+    this.status = status;
+    this.code = code;
+    this.body = body;
+    if (route !== undefined)
+      this.route = route;
+  }
+}
+
+class HaccValidationError extends Error {
+  code;
+  constructor(code, message) {
+    super(message);
+    this.name = "HaccValidationError";
+    this.code = code;
+  }
+}
+var LIST_PARAMS = [
+  "chain",
+  "pattern",
+  "group",
+  "slice",
+  "asset",
+  "min_score_1h",
+  "exclude_flags",
+  "event_kind",
+  "after_id",
+  "since",
+  "until",
+  "after",
+  "order",
+  "group_by",
+  "rank_by",
+  "quality",
+  "limit",
+  "offset",
+  "min_mcap_usd",
+  "max_mcap_usd",
+  "min_age_minutes",
+  "max_age_minutes",
+  "age",
+  "venues",
+  "exclude_venues",
+  "with_scores",
+  "collapse"
+];
+var HACC_SIGNALS_LIST_PARAMS = LIST_PARAMS;
+function haccScorecardTestedFromRound(body) {
+  const run = body.run;
+  if (!run || run.measures_tested === true)
+    return null;
+  const method = body.method;
+  const named = typeof method?.measures === "string" ? /counted trial from round (\d+)/.exec(method.measures) : null;
+  if (named)
+    return Number(named[1]);
+  return typeof run.round === "number" ? run.round + 1 : null;
+}
+function haccScorecardUntestedMeasures(run) {
+  const flags = run?.tested_by_measure;
+  return HACC_SCORECARD_ENGINE4_MEASURES.filter((m) => (flags?.[m] ?? run?.measures_tested) !== true);
+}
+function haccScorecardUntestedLabel(cell, testedFrom, run) {
+  if (testedFrom === null || cell.status !== undefined && cell.status !== "untested")
+    return null;
+  if (!haccScorecardUntestedMeasures(run).includes(cell.measure))
+    return null;
+  return `untested until round ${testedFrom}`;
+}
+function haccScaleOutProblem(steps, takeProfitPct) {
+  if (!Array.isArray(steps) || steps.length < 1 || steps.length > HACC_SCALE_OUT_MAX_STEPS)
+    return `scale_out takes 1 to ${HACC_SCALE_OUT_MAX_STEPS} steps.`;
+  let sold = 0;
+  for (const [i, step] of steps.entries()) {
+    if (!isRecord(step) || Object.keys(step).some((k) => k !== "at_multiple" && k !== "fraction"))
+      return "each scale_out step is { at_multiple, fraction } and nothing else.";
+    const { at_multiple: at, fraction } = step;
+    if (typeof at !== "number" || !Number.isFinite(at) || at <= 1)
+      return "each scale_out at_multiple must be a number above 1.";
+    if (typeof fraction !== "number" || !Number.isFinite(fraction) || fraction <= 0 || fraction >= 1)
+      return "each scale_out fraction must be above 0 and below 1.";
+    const prev = steps[i - 1];
+    if (prev && !(at > prev.at_multiple))
+      return "scale_out multiples must rise strictly.";
+    if (typeof takeProfitPct === "number" && !(at < 1 + takeProfitPct / 100))
+      return "every scale_out at_multiple must be below the take-profit multiple.";
+    sold += fraction;
+  }
+  if (!(sold < 1 - SCALE_OUT_SUM_EPSILON))
+    return "scale_out fractions must sum below 1, so part of the position rides the other exit rules.";
+  return;
+}
+var STREAM_FILTERS = [
+  "chain",
+  "pattern",
+  "group",
+  "asset",
+  "min_score_1h",
+  "exclude_flags",
+  "event_kind",
+  "quality",
+  "min_mcap_usd",
+  "max_mcap_usd",
+  "min_age_minutes",
+  "max_age_minutes",
+  "after_id"
+];
+var STREAM_CONTROLS = [
+  "transport",
+  "me",
+  "maxEvents",
+  "reconnect",
+  "maxReconnects"
+];
+var STREAM_HOOKS = [
+  "signal",
+  "onGap",
+  "onReconnect",
+  "webSocket"
+];
+var STREAM_OPTIONS = [...STREAM_FILTERS, ...STREAM_CONTROLS, ...STREAM_HOOKS];
+var HACC_SIGNALS_STREAM_FILTERS = STREAM_FILTERS;
+var HACC_SIGNALS_STREAM_CONTROLS = STREAM_CONTROLS;
+var HACC_SIGNALS_STREAM_HOOKS = STREAM_HOOKS;
+var HACC_SIGNALS_STREAM_OPTIONS = STREAM_OPTIONS;
+function isHaccChain(value) {
+  return typeof value === "string" && HACC_CHAINS.includes(value);
+}
+function isHaccRiskPattern(value) {
+  return typeof value === "string" && HACC_RISK_PATTERNS.includes(value);
+}
+function isHaccSignalPattern(value) {
+  return typeof value === "string" && HACC_SIGNAL_PATTERNS.includes(value);
+}
+function isHaccCatalogPattern(value) {
+  return typeof value === "string" && HACC_CATALOG_PATTERNS.includes(value);
+}
+function isHaccRiskSeverity(value) {
+  return typeof value === "string" && HACC_RISK_SEVERITIES.includes(value);
+}
+function isHaccStreamExcludeFlag(value) {
+  return typeof value === "string" && HACC_STREAM_EXCLUDE_FLAGS.includes(value);
+}
+function isHaccMetaClusterWindow(value) {
+  return typeof value === "string" && HACC_META_CLUSTER_WINDOWS.includes(value);
+}
+function isHaccLaunchMarkOffset(value) {
+  return typeof value === "number" && HACC_LAUNCH_MARK_OFFSETS.includes(value);
+}
+function isHaccPayerBurstState(value) {
+  return typeof value === "string" && HACC_PAYER_BURST_STATES.includes(value);
+}
+function isHaccHoodVenue(value) {
+  return typeof value === "string" && HACC_HOOD_VENUES.includes(value);
+}
+function isHaccLeaderboardWindow(value) {
+  return typeof value === "number" && HACC_LEADERBOARD_WINDOWS.includes(value);
+}
+function isHaccLeaderboardSort(value) {
+  return typeof value === "string" && HACC_LEADERBOARD_SORTS.includes(value);
+}
+function isHaccTradeSignalStatus(value) {
+  return typeof value === "string" && HACC_TRADE_SIGNAL_STATUSES.includes(value);
+}
+function isHaccTradeSignalSide(value) {
+  return typeof value === "string" && HACC_TRADE_SIGNAL_SIDES.includes(value);
+}
+function isHaccAlphaExportFormat(value) {
+  return typeof value === "string" && HACC_ALPHA_EXPORT_FORMATS.includes(value);
+}
+function isHaccScorecardStatus(value) {
+  return typeof value === "string" && HACC_SCORECARD_STATUSES.includes(value);
+}
+function isHaccScorecardHorizon(value) {
+  return typeof value === "string" && HACC_SCORECARD_HORIZONS.includes(value);
+}
+function isHaccScorecardEntry(value) {
+  return typeof value === "string" && HACC_SCORECARD_ENTRIES.includes(value);
+}
+function isHaccScorecardMeasure(value) {
+  return typeof value === "string" && HACC_SCORECARD_MEASURES.includes(value);
+}
+function isHaccScorecardVeto(value) {
+  return typeof value === "string" && HACC_SCORECARD_VETOES.includes(value);
+}
+function isHaccRiskRole(value) {
+  return typeof value === "string" && HACC_RISK_ROLES.includes(value);
+}
+function isHaccGroupSort(value) {
+  return typeof value === "string" && HACC_GROUP_SORTS.includes(value);
+}
+function isHaccSignalEventKind(value) {
+  return typeof value === "string" && HACC_SIGNAL_EVENT_KINDS.includes(value);
+}
+function isHaccSignalQuality(value) {
+  return typeof value === "string" && HACC_SIGNAL_QUALITIES.includes(value);
+}
+function isHaccSignalOrder(value) {
+  return typeof value === "string" && HACC_SIGNAL_ORDERS.includes(value);
+}
+function isHaccSignalAge(value) {
+  return typeof value === "string" && HACC_SIGNAL_AGES.includes(value);
+}
+function isHaccSignalCollapse(value) {
+  return typeof value === "string" && HACC_SIGNAL_COLLAPSES.includes(value);
+}
+function isHaccRunnerRecallSet(value) {
+  return typeof value === "string" && HACC_RUNNER_RECALL_SETS.includes(value);
+}
+function resolveCandleDataUrl(options = {}) {
+  return options.apiUrl?.trim() || options.env?.CANDLE_DATA_URL?.trim() || options.env?.CANDLE_HACC_URL?.trim() || options.env?.HACC_API_URL?.trim() || CANDLE_DATA_DEFAULT_URL;
+}
+function resolveHaccApiUrl(env) {
+  return env.CANDLE_DATA_URL?.trim() || env.CANDLE_HACC_URL?.trim() || env.HACC_API_URL?.trim() || undefined;
+}
+function isRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function assertChain(chain, label = "chain") {
+  if (!isHaccChain(chain)) {
+    throw new HaccValidationError("INVALID_CHAIN", `${label} must be one of: ${HACC_CHAINS.join(", ")}.`);
+  }
+}
+function assertNonEmptyString(value, code, label) {
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new HaccValidationError(code, `${label} must be a non-empty string.`);
+  }
+  return value.trim();
+}
+function assertBatchList(values, label) {
+  if (!Array.isArray(values) || values.length === 0) {
+    throw new HaccValidationError("BATCH_EMPTY", `${label} must contain at least 1 item.`);
+  }
+  if (values.length > HACC_BATCH_MAX) {
+    throw new HaccValidationError("BATCH_LIMIT_EXCEEDED", `${label} supports at most ${HACC_BATCH_MAX} items per request (received ${values.length}).`);
+  }
+  return values.map((v, i) => assertNonEmptyString(v, "INVALID_ITEM", `${label}[${i}]`));
+}
+function assertRangeNumber(value, min, max, code, label, integer = false) {
+  if (value === undefined)
+    return;
+  if (!Number.isFinite(value) || value < min || value > max || integer && !Number.isInteger(value)) {
+    throw new HaccValidationError(code, `${label} must be ${integer ? "an integer" : "a number"} between ${min} and ${max}.`);
+  }
+}
+function assertPositiveNumber(value, code, label) {
+  if (value === undefined)
+    return;
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new HaccValidationError(code, `${label} must be a positive finite number.`);
+  }
+}
+function assertCapAndAge(params) {
+  for (const name of ["min_mcap_usd", "max_mcap_usd"])
+    assertPositiveNumber(params[name], "INVALID_MCAP", name);
+  for (const name of ["min_age_minutes", "max_age_minutes"])
+    assertRangeNumber(params[name], 0, Number.MAX_SAFE_INTEGER, "INVALID_AGE", name);
+}
+function normalizeExcludeFlags(value) {
+  if (value === undefined)
+    return;
+  const rawList = Array.isArray(value) ? value : [value];
+  const out = [];
+  for (const item of rawList) {
+    for (const part of String(item).split(",").map((s) => s.trim()).filter(Boolean)) {
+      if (!isHaccStreamExcludeFlag(part)) {
+        throw new HaccValidationError("INVALID_EXCLUDE_FLAGS", `exclude_flags must be one or more of: ${HACC_STREAM_EXCLUDE_FLAGS.join(", ")}.`);
+      }
+      out.push(part);
+    }
+  }
+  if (out.length === 0) {
+    throw new HaccValidationError("INVALID_EXCLUDE_FLAGS", `exclude_flags must be one or more of: ${HACC_STREAM_EXCLUDE_FLAGS.join(", ")}.`);
+  }
+  return out;
+}
+function assertStreamPatterns(value) {
+  if (value === undefined)
+    return;
+  const list = Array.isArray(value) ? value : [value];
+  if (list.length === 0) {
+    throw new HaccValidationError("INVALID_PATTERN", `pattern must be one of: ${HACC_SIGNAL_PATTERNS.join(", ")}.`);
+  }
+  for (const entry of list) {
+    if (!isHaccSignalPattern(entry)) {
+      throw new HaccValidationError("INVALID_PATTERN", `pattern must be one of: ${HACC_SIGNAL_PATTERNS.join(", ")}.`);
+    }
+  }
+}
+function assertId(value, label) {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1) {
+    throw new HaccValidationError("INVALID_ID", `${label} must be a positive integer.`);
+  }
+  return value;
+}
+function assertOneOf(value, allowed, code, label) {
+  if (value !== undefined && !allowed.includes(value)) {
+    throw new HaccValidationError(code, `${label} must be one of: ${allowed.join(", ")}.`);
+  }
+}
+function assertMoment(value, label) {
+  if (value === undefined)
+    return;
+  if (!/^\d{4}-\d{2}-\d{2}(T[\d:.]+(Z|[+-]\d{2}:\d{2})?)?$/.test(value) || Number.isNaN(Date.parse(value))) {
+    throw new HaccValidationError("INVALID_AT", `${label} must be an ISO date or date-time.`);
+  }
+}
+function assertIsoDay(value, label) {
+  if (value === undefined)
+    return;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    throw new HaccValidationError("INVALID_DAY", `${label} must be YYYY-MM-DD.`);
+  }
+}
+function assertPitAddress(value, label) {
+  const clean = assertNonEmptyString(value, "INVALID_ADDRESS", label);
+  if (clean.length < HACC_PIT_ADDRESS_MIN || clean.length > HACC_PIT_ADDRESS_MAX) {
+    throw new HaccValidationError("INVALID_ADDRESS", `${label} must be ${HACC_PIT_ADDRESS_MIN} to ${HACC_PIT_ADDRESS_MAX} characters.`);
+  }
+  return clean;
+}
+function assertDatasetName(value) {
+  if (typeof value !== "string" || !DATASET_NAME.test(value)) {
+    throw new HaccValidationError("INVALID_DATASET", `dataset must be a dataset name such as ${HACC_DATASETS.join(", ")}.`);
+  }
+  return value;
+}
+function assertUtcDay(value, label = "day") {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    throw new HaccValidationError("INVALID_DAY", `${label} must be a UTC day, YYYY-MM-DD.`);
+  }
+  const ms = Date.parse(`${value}T00:00:00.000Z`);
+  if (!Number.isFinite(ms) || new Date(ms).toISOString().slice(0, 10) !== value) {
+    throw new HaccValidationError("INVALID_DAY", `${label} must be a UTC day, YYYY-MM-DD.`);
+  }
+  return value;
+}
+function assertRunnerChain(chain) {
+  if (chain !== undefined && !HACC_RUNNER_CHAINS.includes(chain)) {
+    throw new HaccValidationError("INVALID_CHAIN", `runner scores are on ${HACC_RUNNER_CHAINS.join(", ")} only.`);
+  }
+}
+function assertUtcHour(value, label = "hour") {
+  const ms = typeof value === "string" && UTC_HOUR.test(value) ? Date.parse(`${value}:00:00.000Z`) : Number.NaN;
+  if (!Number.isFinite(ms) || new Date(ms).toISOString().slice(0, 13) !== value) {
+    throw new HaccValidationError("INVALID_HOUR", `${label} must be a UTC hour, YYYY-MM-DDTHH.`);
+  }
+  return value;
+}
+function dayRange(params, maxDays, what) {
+  const from = params.from !== undefined ? assertUtcDay(params.from, "from") : undefined;
+  const to = params.to !== undefined ? assertUtcDay(params.to, "to") : undefined;
+  if (from !== undefined && to !== undefined) {
+    if (from > to)
+      throw new HaccValidationError("INVALID_WINDOW", "from must not be after to.");
+    if (Date.parse(to) - Date.parse(from) >= maxDays * 86400000) {
+      throw new HaccValidationError("INVALID_WINDOW", `${what} is at most ${maxDays} days.`);
+    }
+  }
+  return { from, to };
+}
+function runnerWindow(params, extra = {}) {
+  assertRunnerChain(params.chain);
+  return buildSearch({
+    chain: params.chain,
+    ...dayRange(params, HACC_RUNNER_MAX_DAYS, "a runner window"),
+    ...extra
+  });
+}
+function assertFlowChain(chain) {
+  if (chain !== undefined && !HACC_FLOW_CHAINS.includes(chain)) {
+    throw new HaccValidationError("INVALID_CHAIN", `flow is on ${HACC_FLOW_CHAINS.join(", ")} only.`);
+  }
+}
+function assertFlowStart(params) {
+  if (params.start === undefined)
+    return;
+  if (params.period === "hour")
+    return assertUtcHour(params.start, "start (period hour)");
+  if (UTC_HOUR.test(params.start)) {
+    throw new HaccValidationError("INVALID_DAY", "start names an hour, which needs period hour; a day or a week starts at YYYY-MM-DD.");
+  }
+  return assertUtcDay(params.start, "start");
+}
+var isDatasetFile = (f, period) => isRecord(f) && isHaccChain(f.chain) && typeof f[period] === "string" && (period === "day" || typeof f.reducer_version === "string") && typeof f.schema_version === "string" && typeof f.sha256 === "string" && SHA256_HEX.test(f.sha256) && Number.isSafeInteger(f.rows) && Number.isSafeInteger(f.bytes) && typeof f.url === "string";
+function asManifest(body, period) {
+  if (!Array.isArray(body.datasets))
+    return null;
+  for (const d of body.datasets) {
+    if (!isRecord(d) || typeof d.dataset !== "string" || !Array.isArray(d.files) || !d.files.every((f) => isDatasetFile(f, period))) {
+      return null;
+    }
+  }
+  return body;
+}
+async function sha256Hex(data) {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", data));
+  return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+async function* readBody(response, idleMs, route) {
+  const length = Number(response.headers.get("content-length") ?? Number.NaN);
+  const reader = response.body?.getReader();
+  let total = 0;
+  try {
+    while (reader) {
+      let timer;
+      const stalled = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new HaccApiError(`Candle Data ${route} sent nothing for ${formatSeconds(idleMs)}.`, response.status, "DOWNLOAD_STALLED", undefined, route)), idleMs);
+      });
+      let next;
+      try {
+        next = await Promise.race([reader.read(), stalled]);
+      } catch (err) {
+        if (err instanceof HaccApiError)
+          throw err;
+        throw new HaccApiError(`Candle Data ${route} was cut off after ${total} bytes${err instanceof Error && err.message ? `: ${err.message}` : ""}.`, response.status, "DOWNLOAD_INTERRUPTED", undefined, route);
+      } finally {
+        clearTimeout(timer);
+      }
+      if (next.done)
+        break;
+      total += next.value.byteLength;
+      yield next.value;
+    }
+  } finally {
+    await reader?.cancel().catch(() => {});
+  }
+  if (Number.isSafeInteger(length) && length !== total) {
+    throw new HaccApiError(`Candle Data ${route} was cut off at ${total} of ${length} bytes.`, response.status, "DOWNLOAD_INTERRUPTED", undefined, route);
+  }
+}
+async function readWhole(body) {
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of body) {
+    chunks.push(chunk);
+    total += chunk.byteLength;
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return out;
+}
+var REDIRECTS = new Set([301, 302, 303, 307, 308]);
+function buildSearch(entries) {
+  const search = new URLSearchParams;
+  for (const [key, value] of Object.entries(entries)) {
+    if (value === undefined)
+      continue;
+    if (Array.isArray(value)) {
+      if (value.length > 0)
+        search.set(key, value.join(","));
+    } else {
+      search.set(key, String(value));
+    }
+  }
+  return search.size ? `?${search}` : "";
+}
+function routeOf(method, path) {
+  const q = path.indexOf("?");
+  return `${method} ${q === -1 ? path : path.slice(0, q)}`;
+}
+function formatSeconds(ms) {
+  return `${Number((ms / 1000).toFixed(3))} s`;
+}
+function tryDecodeBase64Json(raw) {
+  if (!raw || raw.trim().length === 0)
+    return null;
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      return isRecord(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const decoded = typeof Buffer !== "undefined" ? Buffer.from(trimmed, "base64").toString("utf8") : atob(trimmed.replace(/-/g, "+").replace(/_/g, "/"));
+    const parsed = JSON.parse(decoded);
+    return isRecord(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+function collectHeaders(headers) {
+  const out = {};
+  headers.forEach((value, key) => {
+    out[key.toLowerCase()] = value;
+  });
+  return out;
+}
+async function parseX402Offer(response, url, method) {
+  const headers = collectHeaders(response.headers);
+  const paymentRequiredHeader = headers["payment-required"] ?? headers["x-payment-required"] ?? headers["x-402-offer"] ?? null;
+  const rawText = await response.text().catch(() => "");
+  let body;
+  if (rawText.length > 0) {
+    try {
+      body = JSON.parse(rawText);
+    } catch {
+      body = rawText;
+    }
+  }
+  const offer = tryDecodeBase64Json(paymentRequiredHeader) ?? (isRecord(body) ? body : null);
+  return {
+    status: 402,
+    url,
+    method,
+    paymentRequiredHeader,
+    offer,
+    body,
+    headers
+  };
+}
+function paymentErrorFromOffer(offer) {
+  const body = isRecord(offer.body) ? offer.body : null;
+  const code = body && typeof body.code === "string" ? body.code : "PAYMENT_REQUIRED";
+  const message = body && typeof body.error === "string" ? body.error : body && typeof body.message === "string" ? body.message : "Payment required (HTTP 402). Supply onPaymentRequired to pay via x402.";
+  return new PaymentRequiredError(message, offer, code);
+}
+function extractEventId(event) {
+  if (event.id !== undefined && event.id !== "")
+    return event.id;
+  if (event.type === "signal") {
+    const id = event.signal.id;
+    if (typeof id === "string" || typeof id === "number")
+      return String(id);
+  }
+  if (event.type === "snapshot" && event.signals.length > 0) {
+    const last = event.signals[event.signals.length - 1];
+    const id = last?.id;
+    if (typeof id === "string" || typeof id === "number")
+      return String(id);
+  }
+  if (event.type === "gap" && event.to_id !== undefined) {
+    return String(event.to_id);
+  }
+  return;
+}
+var STREAM_SEEN_IDS = 20000;
+var STREAM_BACKOFF_MAX_MS = 30000;
+var STREAM_HEALTHY_MS = 60000;
+
+class RecentIds {
+  cap;
+  ids = new Set;
+  constructor(cap) {
+    this.cap = cap;
+  }
+  has(id) {
+    return this.ids.has(id);
+  }
+  add(id) {
+    if (this.ids.has(id))
+      return;
+    this.ids.add(id);
+    if (this.ids.size > this.cap)
+      this.ids.delete(this.ids.values().next().value);
+  }
+}
+function signalIdOf(signal) {
+  return typeof signal.id === "number" || typeof signal.id === "string" ? String(signal.id) : undefined;
+}
+function unseen(event, seen) {
+  if (event.type === "signal") {
+    const id = signalIdOf(event.signal) ?? event.id;
+    if (id === undefined)
+      return event;
+    if (seen.has(id))
+      return null;
+    seen.add(id);
+    return event;
+  }
+  if (event.type === "snapshot") {
+    const fresh = event.signals.filter((s) => {
+      const id = signalIdOf(s);
+      return id === undefined || !seen.has(id);
+    });
+    for (const s of fresh) {
+      const id = signalIdOf(s);
+      if (id !== undefined)
+        seen.add(id);
+    }
+    if (fresh.length === event.signals.length)
+      return event;
+    return fresh.length ? { ...event, signals: fresh } : null;
+  }
+  return event;
+}
+function retryableStreamError(err) {
+  if (err instanceof HaccValidationError || err instanceof PaymentRequiredError)
+    return false;
+  if (err instanceof HaccApiError) {
+    if (err.status === 429 || err.status >= 500)
+      return true;
+    return err.status === 0 && ["NETWORK_ERROR", "TIMEOUT", "WEBSOCKET_ERROR"].includes(err.code);
+  }
+  return true;
+}
+function parseSignalStreamPayload(eventName, rawData, eventId) {
+  const trimmed = rawData.trim();
+  if (trimmed.length === 0 && (!eventName || eventName === "message"))
+    return null;
+  let parsed;
+  if (trimmed.length > 0) {
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      parsed = trimmed;
+    }
+  }
+  const kind = (eventName && eventName !== "message" ? eventName : isRecord(parsed) && typeof parsed.type === "string" ? parsed.type : isRecord(parsed) && typeof parsed.event === "string" ? parsed.event : undefined)?.toLowerCase();
+  if (kind === "ping" || kind === "heartbeat") {
+    return { type: kind, ...eventId ? { id: eventId } : {}, ...parsed !== undefined ? { raw: parsed } : {} };
+  }
+  if (kind === "gap") {
+    const rec = isRecord(parsed) ? parsed : { detail: parsed };
+    return {
+      type: "gap",
+      ...eventId ? { id: eventId } : {},
+      ...typeof rec.from_id === "string" || typeof rec.from_id === "number" ? { from_id: rec.from_id } : {},
+      ...typeof rec.to_id === "string" || typeof rec.to_id === "number" ? { to_id: rec.to_id } : {},
+      ...typeof rec.dropped === "number" ? { dropped: rec.dropped } : {},
+      ...typeof rec.reason === "string" ? { reason: rec.reason } : {},
+      raw: rec
+    };
+  }
+  if (kind === "score") {
+    const rec = isRecord(parsed) ? parsed : {};
+    const score = (v) => typeof v === "number" && Number.isFinite(v) ? v : null;
+    return {
+      type: "score",
+      ...eventId ? { id: eventId } : {},
+      ...typeof rec.signal_id === "string" || typeof rec.signal_id === "number" ? { signal_id: rec.signal_id } : {},
+      score_1h: score(rec.score_1h),
+      score_24h: score(rec.score_24h),
+      raw: rec
+    };
+  }
+  if (kind === "error") {
+    const message = isRecord(parsed) && typeof parsed.error === "string" ? parsed.error : isRecord(parsed) && typeof parsed.message === "string" ? parsed.message : typeof parsed === "string" && parsed.length > 0 ? parsed : "Signal stream error.";
+    return { type: "error", ...eventId ? { id: eventId } : {}, message, raw: parsed };
+  }
+  if (kind === "snapshot" || isRecord(parsed) && Array.isArray(parsed.signals)) {
+    const signals = isRecord(parsed) && Array.isArray(parsed.signals) ? parsed.signals.filter(isRecord) : [];
+    return { type: "snapshot", ...eventId ? { id: eventId } : {}, signals };
+  }
+  if (isRecord(parsed)) {
+    const signal = isRecord(parsed.signal) ? parsed.signal : parsed;
+    const id = eventId ?? (typeof signal.id === "string" || typeof signal.id === "number" ? String(signal.id) : typeof parsed.id === "string" || typeof parsed.id === "number" ? String(parsed.id) : undefined);
+    return { type: "signal", ...id ? { id } : {}, signal };
+  }
+  return {
+    type: "error",
+    ...eventId ? { id: eventId } : {},
+    message: "Unparseable signal stream frame.",
+    raw: parsed
+  };
+}
+async function* parseSseStream(body, signal) {
+  const reader = body.getReader();
+  const decoder = new TextDecoder;
+  let buffer = "";
+  let eventName;
+  let eventId;
+  let dataLines = [];
+  const flush = () => {
+    if (dataLines.length === 0 && eventName === undefined && eventId === undefined)
+      return null;
+    const data = dataLines.join(`
+`);
+    const name = eventName;
+    const id = eventId;
+    eventName = undefined;
+    eventId = undefined;
+    dataLines = [];
+    return parseSignalStreamPayload(name, data, id);
+  };
+  try {
+    while (true) {
+      if (signal?.aborted)
+        break;
+      const { value, done } = await reader.read();
+      if (done)
+        break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        if (line === "") {
+          const ev = flush();
+          if (ev)
+            yield ev;
+          continue;
+        }
+        if (line.startsWith(":"))
+          continue;
+        const colon = line.indexOf(":");
+        const field = colon === -1 ? line : line.slice(0, colon);
+        let val = colon === -1 ? "" : line.slice(colon + 1);
+        if (val.startsWith(" "))
+          val = val.slice(1);
+        if (field === "event")
+          eventName = val;
+        else if (field === "id" && !val.includes("\x00"))
+          eventId = val;
+        else if (field === "data")
+          dataLines.push(val);
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.length > 0) {
+      const colon = buffer.indexOf(":");
+      if (!buffer.startsWith(":")) {
+        const field = colon === -1 ? buffer : buffer.slice(0, colon);
+        let val = colon === -1 ? "" : buffer.slice(colon + 1);
+        if (val.startsWith(" "))
+          val = val.slice(1);
+        if (field === "event")
+          eventName = val;
+        else if (field === "id" && !val.includes("\x00"))
+          eventId = val;
+        else if (field === "data")
+          dataLines.push(val);
+      }
+    }
+    const trailing = flush();
+    if (trailing)
+      yield trailing;
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+async function* parseNdjsonStream(body) {
+  const reader = body.getReader();
+  const decoder = new TextDecoder;
+  let buffer = "";
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done)
+        break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (trimmed.length === 0)
+          continue;
+        let parsed;
+        try {
+          parsed = JSON.parse(trimmed);
+        } catch {
+          throw new HaccApiError("Malformed NDJSON row in alpha export.", 200, "BAD_RESPONSE", trimmed);
+        }
+        if (!isRecord(parsed)) {
+          throw new HaccApiError("Expected JSON object row in alpha export.", 200, "BAD_RESPONSE", parsed);
+        }
+        yield parsed;
+      }
+    }
+    buffer += decoder.decode();
+    const tail = buffer.trim();
+    if (tail.length > 0) {
+      let parsed;
+      try {
+        parsed = JSON.parse(tail);
+      } catch {
+        throw new HaccApiError("Malformed NDJSON row in alpha export.", 200, "BAD_RESPONSE", tail);
+      }
+      if (!isRecord(parsed)) {
+        throw new HaccApiError("Expected JSON object row in alpha export.", 200, "BAD_RESPONSE", parsed);
+      }
+      yield parsed;
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+function sliceMembers(input) {
+  if (input.wallets !== undefined === (input.where !== undefined)) {
+    throw new HaccValidationError("INVALID_SLICE", "A slice takes exactly one of wallets or where.");
+  }
+  if (input.wallets === undefined)
+    return { where: input.where };
+  const wallets = input.wallets;
+  if (!Array.isArray(wallets) || wallets.length === 0 || wallets.length > HACC_SLICE_WALLET_CAP) {
+    throw new HaccValidationError("INVALID_WALLETS", `wallets must hold 1 to ${HACC_SLICE_WALLET_CAP} addresses.`);
+  }
+  return {
+    wallets: wallets.map((w, i) => {
+      const address = assertNonEmptyString(w, "INVALID_WALLETS", `wallets[${i}]`);
+      if (address.length > 64)
+        throw new HaccValidationError("INVALID_WALLETS", `wallets[${i}] is longer than 64.`);
+      return address;
+    })
+  };
+}
+function ledgerWalletIds(ids) {
+  if (ids === undefined)
+    return;
+  if (!Array.isArray(ids) || ids.length === 0 || ids.length > HACC_LEDGER_EXPORT_WALLETS_MAX) {
+    throw new HaccValidationError("INVALID_WALLET_IDS", `wallet_ids must hold 1 to ${HACC_LEDGER_EXPORT_WALLETS_MAX} wallet ids.`);
+  }
+  return ids.map((id, i) => String(assertId(id, `wallet_ids[${i}]`)));
+}
+var LEDGER_ADDRESS = /^(?:[1-9A-HJ-NP-Za-km-z]{32,44}|0x[0-9a-fA-F]{40})$/;
+function ledgerAddresses(addresses) {
+  if (addresses === undefined)
+    return;
+  if (!Array.isArray(addresses) || addresses.length === 0 || addresses.length > HACC_LEDGER_EXPORT_WALLETS_MAX) {
+    throw new HaccValidationError("INVALID_ADDRESSES", `addresses must hold 1 to ${HACC_LEDGER_EXPORT_WALLETS_MAX} wallet addresses.`);
+  }
+  return addresses.map((raw, i) => {
+    const address = typeof raw === "string" ? raw.trim() : "";
+    if (!LEDGER_ADDRESS.test(address)) {
+      throw new HaccValidationError("INVALID_ADDRESSES", `addresses[${i}] is not a Solana or 0x wallet address.`);
+    }
+    return address;
+  });
+}
+function createHaccClient(options) {
+  const base = new URL(options.apiUrl ?? CANDLE_DATA_DEFAULT_URL);
+  if (base.protocol !== "https:" || base.username || base.password || base.search || base.hash) {
+    throw new HaccValidationError("HACC_URL_INVALID", "Candle Data needs an HTTPS URL without credentials, query or fragment.");
+  }
+  const root = base.toString().replace(/\/+$/, "");
+  const wsRoot = root.replace(/^https:/, "wss:");
+  const doFetch = options.fetch ?? globalThis.fetch;
+  const callMs = options.callTimeoutMs ?? HACC_CALL_TIMEOUT_MS;
+  const authMode = options.authHeader ?? "bearer";
+  if (options.pay !== undefined && options.pay !== HACC_PAY_X402) {
+    throw new HaccValidationError("INVALID_PAY", `pay takes only "${HACC_PAY_X402}".`);
+  }
+  const payHeaders = options.pay === HACC_PAY_X402 ? { [HACC_PAY_HEADER]: HACC_PAY_X402 } : {};
+  function authHeaders() {
+    return authMode === "x-api-key" ? { "x-api-key": options.apiKey } : { authorization: `Bearer ${options.apiKey}` };
+  }
+  async function fetchWithX402(method, path, opts) {
+    const url = `${root}${path}`;
+    const executeOnce = async (paymentHeader) => {
+      const controller = new AbortController;
+      let timedOut = false;
+      const onExternalAbort = () => controller.abort();
+      if (opts.signal) {
+        if (opts.signal.aborted)
+          controller.abort();
+        else
+          opts.signal.addEventListener("abort", onExternalAbort, { once: true });
+      }
+      const timer = opts.timeoutMs !== undefined && opts.timeoutMs > 0 ? setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, opts.timeoutMs) : undefined;
+      try {
+        return await doFetch(url, {
+          method,
+          redirect: opts.redirect ?? "error",
+          signal: controller.signal,
+          headers: {
+            ...authHeaders(),
+            accept: opts.accept,
+            ...opts.body !== undefined ? { "content-type": "application/json" } : {},
+            ...opts.extraHeaders ?? {},
+            ...payHeaders,
+            ...paymentHeader !== undefined ? { "X-PAYMENT": paymentHeader } : {}
+          },
+          ...opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}
+        });
+      } catch (err) {
+        const route = routeOf(method, path);
+        if (timedOut) {
+          throw new HaccApiError(`Candle Data ${route} timed out after ${formatSeconds(opts.timeoutMs ?? 0)}.`, 0, "TIMEOUT", undefined, route);
+        }
+        if (opts.signal?.aborted)
+          throw new HaccApiError(`Candle Data ${route} was aborted.`, 0, "ABORTED", undefined, route);
+        throw new HaccApiError(err instanceof Error && err.message ? `Could not reach Candle Data for ${route}: ${err.message}` : `Could not reach Candle Data for ${route}.`, 0, "NETWORK_ERROR", undefined, route);
+      } finally {
+        if (timer !== undefined)
+          clearTimeout(timer);
+        if (opts.signal)
+          opts.signal.removeEventListener("abort", onExternalAbort);
+      }
+    };
+    let response = await executeOnce();
+    if (response.status === 402) {
+      const offer = await parseX402Offer(response, url, method);
+      if (!options.onPaymentRequired) {
+        throw paymentErrorFromOffer(offer);
+      }
+      const payment = await options.onPaymentRequired(offer);
+      if (!payment || payment.trim().length === 0) {
+        throw paymentErrorFromOffer(offer);
+      }
+      response = await executeOnce(payment.trim());
+      if (response.status === 402) {
+        const secondOffer = await parseX402Offer(response, url, method);
+        throw paymentErrorFromOffer(secondOffer);
+      }
+    }
+    return response;
+  }
+  async function fetchPresigned(url, accept, route) {
+    const controller = new AbortController;
+    const timer = setTimeout(() => controller.abort(), callMs);
+    try {
+      return await doFetch(url, { method: "GET", redirect: "error", signal: controller.signal, headers: { accept } });
+    } catch (err) {
+      throw new HaccApiError(controller.signal.aborted ? `The download Candle Data ${route} redirected to timed out after ${formatSeconds(callMs)}.` : `Could not reach the download Candle Data ${route} redirected to${err instanceof Error && err.message ? `: ${err.message}` : "."}`, 0, controller.signal.aborted ? "TIMEOUT" : "NETWORK_ERROR", undefined, route);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  async function callJson(method, path, body) {
+    const route = routeOf(method, path);
+    const response = await fetchWithX402(method, path, {
+      accept: "application/json",
+      body,
+      timeoutMs: callMs
+    });
+    const received = await response.json().catch(() => {
+      return;
+    });
+    if (!response.ok) {
+      const code = isRecord(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
+      const message = isRecord(received) && typeof received.error === "string" ? received.error : isRecord(received) && typeof received.message === "string" ? received.message : `Candle Data ${route} failed (${response.status}).`;
+      throw new HaccApiError(message, response.status, code, received, route);
+    }
+    if (!isRecord(received)) {
+      throw new HaccApiError(`Candle Data ${route} returned an unreadable JSON response.`, response.status, "BAD_RESPONSE", received, route);
+    }
+    return received;
+  }
+  async function datasetManifest(search, period) {
+    const body = await callJson("GET", `/v1/datasets${search}`);
+    const manifest = asManifest(body, period);
+    if (!manifest) {
+      throw new HaccApiError("Candle Data GET /v1/datasets returned a manifest without datasets and their files.", 200, "BAD_RESPONSE", body, "GET /v1/datasets");
+    }
+    return manifest;
+  }
+  async function openDatasetFile(params) {
+    const dataset = assertDatasetName(params.dataset);
+    assertChain(params.chain);
+    if (params.hour !== undefined && params.day !== undefined) {
+      throw new HaccValidationError("INVALID_DAY", "name a file by its day or its hour, not both.");
+    }
+    const hour = params.hour === undefined ? undefined : assertUtcHour(params.hour);
+    const day = hour === undefined ? assertUtcDay(params.day) : hour.slice(0, 10);
+    if (params.schema_version !== undefined && !/^[\w.-]{1,64}$/.test(params.schema_version)) {
+      throw new HaccValidationError("INVALID_SCHEMA_VERSION", "schema_version must be 1 to 64 characters.");
+    }
+    const path = `/v1/datasets/${dataset}/${params.chain}/${hour ?? day}${buildSearch({
+      schema_version: params.schema_version
+    })}`;
+    const route = routeOf("GET", path);
+    const accept = "application/vnd.apache.parquet, application/octet-stream, application/json";
+    let response = await fetchWithX402("GET", path, { accept, timeoutMs: callMs, redirect: "manual" });
+    const headers = response.headers;
+    if (REDIRECTS.has(response.status)) {
+      const location = headers.get("location");
+      const target = location ? new URL(location, `${root}${path}`) : null;
+      if (target?.protocol !== "https:") {
+        throw new HaccApiError(`Candle Data ${route} redirected to a download that is not https.`, response.status, "BAD_REDIRECT", undefined, route);
+      }
+      response = await fetchPresigned(target.toString(), accept, route);
+    }
+    if (!response.ok) {
+      const received = await response.json().catch(() => {
+        return;
+      });
+      const code = isRecord(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
+      const message = isRecord(received) && typeof received.error === "string" ? received.error : `Candle Data ${route} failed (${response.status}).`;
+      throw new HaccApiError(message, response.status, code, received, route);
+    }
+    const whole = (value) => {
+      const n = Number(value ?? Number.NaN);
+      return Number.isSafeInteger(n) ? n : null;
+    };
+    const reducer = headers.get("x-dataset-reducer-version");
+    return {
+      route,
+      status: response.status,
+      file: {
+        dataset,
+        chain: params.chain,
+        day,
+        ...hour !== undefined ? { hour } : {},
+        schema_version: headers.get("x-dataset-schema-version") ?? params.schema_version ?? null,
+        ...reducer !== null ? { reducer_version: reducer } : {},
+        rows: whole(headers.get("x-dataset-rows")),
+        sha256: headers.get("x-dataset-sha256")?.toLowerCase() ?? null,
+        bytes: whole(response.headers.get("content-length")),
+        body: readBody(response, callMs, route)
+      }
+    };
+  }
+  function streamQuery(opts, cursor) {
+    const query = {};
+    for (const name of HACC_SIGNALS_STREAM_FILTERS) {
+      query[name] = name === "after_id" ? cursor : opts[name];
+    }
+    return buildSearch(query);
+  }
+  async function* wsConnection(opts, cursor) {
+    const factory = opts.webSocket ?? options.webSocket ?? ((url, headers) => {
+      const WsCtor = globalThis.WebSocket;
+      if (typeof WsCtor !== "function") {
+        throw new HaccApiError("WebSocket is not available in this runtime.", 0, "WEBSOCKET_UNAVAILABLE");
+      }
+      return new WsCtor(url, { headers });
+    });
+    const path = opts.me ? "/v1/me/signals/stream" : "/v1/signals/stream";
+    const ws = factory(`${wsRoot}${path}${streamQuery(opts, cursor)}`, authHeaders());
+    const queue = [];
+    let wake = null;
+    const push = (item) => {
+      queue.push(item);
+      const fn = wake;
+      wake = null;
+      fn?.();
+    };
+    const onMessage = (rawEvent) => {
+      const data = isRecord(rawEvent) && "data" in rawEvent ? rawEvent.data : rawEvent;
+      const text = typeof data === "string" ? data : data instanceof Uint8Array ? new TextDecoder().decode(data) : String(data ?? "");
+      const parsed = parseSignalStreamPayload(undefined, text);
+      if (parsed)
+        push(parsed);
+    };
+    const onError = (err) => {
+      const message = isRecord(err) && typeof err.message === "string" ? err.message : "Signal WebSocket connection error.";
+      push({ __done: true, error: new HaccApiError(message, 0, "WEBSOCKET_ERROR") });
+    };
+    const onClose = () => push({ __done: true });
+    const onAbort = () => {
+      ws.close(1000, "aborted");
+      push({ __done: true });
+    };
+    ws.addEventListener("message", onMessage);
+    ws.addEventListener("error", onError);
+    ws.addEventListener("close", onClose);
+    opts.signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      while (true) {
+        if (queue.length === 0) {
+          await new Promise((resolve) => {
+            wake = resolve;
+          });
+        }
+        const next = queue.shift();
+        if (!next)
+          continue;
+        if ("__done" in next) {
+          if (next.error)
+            throw next.error;
+          return;
+        }
+        yield next;
+      }
+    } finally {
+      opts.signal?.removeEventListener("abort", onAbort);
+      ws.removeEventListener?.("message", onMessage);
+      ws.removeEventListener?.("error", onError);
+      ws.removeEventListener?.("close", onClose);
+      ws.close(1000, "done");
+    }
+  }
+  async function* sseConnection(opts, cursor) {
+    const path = opts.me ? "/v1/me/signals/events" : "/v1/signals/events";
+    const response = await fetchWithX402("GET", `${path}${streamQuery(opts, cursor)}`, {
+      accept: "text/event-stream",
+      extraHeaders: cursor !== undefined ? { "last-event-id": String(cursor) } : undefined,
+      signal: opts.signal
+    });
+    if (!response.ok) {
+      const received = await response.json().catch(() => {
+        return;
+      });
+      const code = isRecord(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
+      const message = isRecord(received) && typeof received.error === "string" ? received.error : `Candle Data GET ${path} failed (${response.status}).`;
+      throw new HaccApiError(message, response.status, code, received, `GET ${path}`);
+    }
+    if (!response.body) {
+      throw new HaccApiError("Signal stream response had no body.", response.status, "BAD_RESPONSE");
+    }
+    yield* parseSseStream(response.body, opts.signal);
+  }
+  async function* streamResumable(opts, connect) {
+    const maxEvents = opts.maxEvents;
+    const maxReconnects = opts.reconnect ? opts.maxReconnects ?? HACC_STREAM_MAX_RECONNECTS : 0;
+    const seen = opts.reconnect ? new RecentIds(STREAM_SEEN_IDS) : undefined;
+    const now = options.now ?? Date.now;
+    let emitted = 0;
+    let attempt = 0;
+    let cursor = opts.after_id;
+    while (true) {
+      if (opts.signal?.aborted)
+        return;
+      if (maxEvents !== undefined && emitted >= maxEvents)
+        return;
+      let failure;
+      const openedAt = now();
+      try {
+        for await (const raw of connect(cursor)) {
+          const ev = seen ? unseen(raw, seen) : raw;
+          if (!ev)
+            continue;
+          const nextId = extractEventId(ev);
+          if (nextId !== undefined)
+            cursor = nextId;
+          attempt = 0;
+          if (ev.type === "gap")
+            opts.onGap?.(ev);
+          yield ev;
+          emitted++;
+          if (maxEvents !== undefined && emitted >= maxEvents)
+            return;
+        }
+      } catch (err) {
+        if (opts.signal?.aborted)
+          return;
+        if (!opts.reconnect || !retryableStreamError(err))
+          throw err;
+        failure = err instanceof Error ? err : new Error(String(err));
+      }
+      if (opts.signal?.aborted)
+        return;
+      if (now() - openedAt >= STREAM_HEALTHY_MS)
+        attempt = 0;
+      if (attempt >= maxReconnects) {
+        if (failure)
+          throw failure;
+        return;
+      }
+      attempt++;
+      const delayMs = attempt === 1 && !failure ? 0 : Math.min(STREAM_BACKOFF_MAX_MS, 1000 * 2 ** (attempt - 1));
+      opts.onReconnect?.({
+        attempt,
+        ...cursor !== undefined ? { after_id: cursor } : {},
+        delay_ms: delayMs,
+        ...failure ? { error: failure } : {}
+      });
+      if (delayMs > 0)
+        await sleep(delayMs, opts.signal);
+    }
+  }
+  async function sleep(ms, signal) {
+    if (options.sleep)
+      return options.sleep(ms);
+    await new Promise((resolve) => {
+      const timer = setTimeout(done, ms);
+      function done() {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", done);
+        resolve();
+      }
+      signal?.addEventListener("abort", done, { once: true });
+    });
+  }
+  function streamFor(opts) {
+    if (opts.chain !== undefined)
+      assertChain(opts.chain);
+    assertStreamPatterns(opts.pattern);
+    const excludeFlags = normalizeExcludeFlags(opts.exclude_flags);
+    assertRangeNumber(opts.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
+    assertRangeNumber(opts.maxEvents, 1, Number.MAX_SAFE_INTEGER, "INVALID_MAX_EVENTS", "maxEvents", true);
+    assertOneOf(opts.quality, HACC_SIGNAL_QUALITIES, "INVALID_QUALITY", "quality");
+    assertCapAndAge(opts);
+    if (opts.maxReconnects !== undefined && opts.maxReconnects !== Number.POSITIVE_INFINITY && !(Number.isSafeInteger(opts.maxReconnects) && opts.maxReconnects >= 0)) {
+      throw new HaccValidationError("INVALID_MAX_RECONNECTS", "maxReconnects must be a whole number or Infinity.");
+    }
+    const normalizedOpts = excludeFlags !== undefined ? { ...opts, exclude_flags: excludeFlags } : opts;
+    return streamResumable(normalizedOpts, (cursor) => normalizedOpts.transport === "ws" ? wsConnection(normalizedOpts, cursor) : sseConnection(normalizedOpts, cursor));
+  }
+  return {
+    signals: {
+      list(params = {}) {
+        if (params.chain !== undefined)
+          assertChain(params.chain);
+        if (params.pattern !== undefined && !isHaccSignalPattern(params.pattern)) {
+          throw new HaccValidationError("INVALID_PATTERN", `pattern must be one of: ${HACC_SIGNAL_PATTERNS.join(", ")}.`);
+        }
+        const excludeFlags = normalizeExcludeFlags(params.exclude_flags);
+        assertRangeNumber(params.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
+        assertRangeNumber(params.limit, 1, HACC_SIGNALS_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
+        assertOneOf(params.quality, HACC_SIGNAL_QUALITIES, "INVALID_QUALITY", "quality");
+        assertOneOf(params.order, HACC_SIGNAL_ORDERS, "INVALID_ORDER", "order");
+        assertOneOf(params.age, HACC_SIGNAL_AGES, "INVALID_AGE", "age");
+        assertOneOf(params.collapse, HACC_SIGNAL_COLLAPSES, "INVALID_COLLAPSE", "collapse");
+        assertCapAndAge(params);
+        assertRangeNumber(params.slice, 1, Number.MAX_SAFE_INTEGER, "INVALID_SLICE", "slice", true);
+        if (params.collapse !== undefined && (params.group_by !== undefined || params.after_id !== undefined)) {
+          throw new HaccValidationError("INVALID_COLLAPSE", "collapse cannot be combined with group_by or after_id.");
+        }
+        const query = {};
+        for (const name of HACC_SIGNALS_LIST_PARAMS) {
+          query[name] = name === "exclude_flags" ? excludeFlags : name === "with_scores" ? params.with_scores || undefined : params[name];
+        }
+        return callJson("GET", `/v1/signals${buildSearch(query)}`);
+      },
+      risk(params = {}) {
+        if (params.chain !== undefined)
+          assertChain(params.chain);
+        if (params.pattern !== undefined && !isHaccRiskPattern(params.pattern)) {
+          throw new HaccValidationError("INVALID_PATTERN", `pattern must be one of: ${HACC_RISK_PATTERNS.join(", ")}.`);
+        }
+        if (params.severity !== undefined && !isHaccRiskSeverity(params.severity)) {
+          throw new HaccValidationError("INVALID_SEVERITY", `severity must be one of: ${HACC_RISK_SEVERITIES.join(", ")}.`);
+        }
+        const excludeFlags = normalizeExcludeFlags(params.exclude_flags);
+        assertRangeNumber(params.limit, 1, HACC_SIGNALS_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
+        return callJson("GET", `/v1/signals/risk${buildSearch({
+          chain: params.chain,
+          pattern: params.pattern,
+          asset: params.asset,
+          severity: params.severity,
+          exclude_flags: excludeFlags,
+          since: params.since,
+          until: params.until,
+          after: params.after,
+          after_id: params.after_id,
+          order: params.order,
+          limit: params.limit,
+          offset: params.offset
+        })}`);
+      },
+      scores(params = {}) {
+        if (params.chain !== undefined)
+          assertChain(params.chain);
+        if (params.pattern !== undefined && !isHaccSignalPattern(params.pattern)) {
+          throw new HaccValidationError("INVALID_PATTERN", `pattern must be one of: ${HACC_SIGNAL_PATTERNS.join(", ")}.`);
+        }
+        assertRangeNumber(params.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
+        assertRangeNumber(params.signal_id, 1, Number.MAX_SAFE_INTEGER, "INVALID_SIGNAL_ID", "signal_id", true);
+        assertRangeNumber(params.limit, 1, HACC_SIGNALS_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
+        return callJson("GET", `/v1/signals/scores${buildSearch({
+          since: params.since,
+          until: params.until,
+          chain: params.chain,
+          pattern: params.pattern,
+          min_score_1h: params.min_score_1h,
+          model_version: params.model_version,
+          signal_id: params.signal_id,
+          limit: params.limit,
+          offset: params.offset
+        })}`);
+      },
+      tradeSignals(params = {}) {
+        if (params.chain !== undefined)
+          assertChain(params.chain);
+        if (params.status !== undefined && !isHaccTradeSignalStatus(params.status)) {
+          throw new HaccValidationError("INVALID_STATUS", `status must be one of: ${HACC_TRADE_SIGNAL_STATUSES.join(", ")}.`);
+        }
+        if (params.side !== undefined && !isHaccTradeSignalSide(params.side)) {
+          throw new HaccValidationError("INVALID_SIDE", `side must be one of: ${HACC_TRADE_SIGNAL_SIDES.join(", ")}.`);
+        }
+        assertRangeNumber(params.limit, 1, HACC_SIGNALS_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
+        return callJson("GET", `/v1/trade-signals${buildSearch({
+          status: params.status,
+          side: params.side,
+          source_agent: params.source_agent,
+          chain: params.chain,
+          asset_address: params.asset_address,
+          since: params.since,
+          limit: params.limit,
+          offset: params.offset
+        })}`);
+      },
+      catalog(params = {}) {
+        if (params.pattern !== undefined && !isHaccCatalogPattern(params.pattern)) {
+          throw new HaccValidationError("INVALID_PATTERN", `pattern must be one of: ${HACC_CATALOG_PATTERNS.join(", ")}.`);
+        }
+        return callJson("GET", `/v1/signals/catalog${buildSearch({ pattern: params.pattern })}`);
+      },
+      stream(opts = {}) {
+        return streamFor(opts);
+      },
+      health() {
+        return callJson("GET", "/v1/signals/health");
+      },
+      scorecard(params = {}) {
+        if (params.chain !== undefined)
+          assertChain(params.chain);
+        assertOneOf(params.horizon, HACC_SCORECARD_HORIZONS, "INVALID_HORIZON", "horizon");
+        assertOneOf(params.entry, HACC_SCORECARD_ENTRIES, "INVALID_ENTRY", "entry");
+        assertOneOf(params.status, HACC_SCORECARD_STATUSES, "INVALID_STATUS", "status");
+        assertOneOf(params.measure, HACC_SCORECARD_MEASURES, "INVALID_MEASURE", "measure");
+        assertOneOf(params.veto, HACC_SCORECARD_VETOES, "INVALID_VETO", "veto");
+        assertRangeNumber(params.rule_id, 1, Number.MAX_SAFE_INTEGER, "INVALID_RULE", "rule_id", true);
+        assertRangeNumber(params.limit, 1, HACC_SCORECARD_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
+        return callJson("GET", `/v1/signals/scorecard${buildSearch({
+          pattern: params.pattern,
+          rule_id: params.rule_id,
+          wallet_group: params.wallet_group,
+          age_band: params.age_band,
+          mcap_band: params.mcap_band,
+          chain: params.chain,
+          horizon: params.horizon,
+          entry: params.entry,
+          status: params.status,
+          measure: params.measure,
+          veto: params.veto,
+          limit: params.limit,
+          offset: params.offset
+        })}`);
+      }
+    },
+    slices: {
+      count(input) {
+        assertChain(input?.chain);
+        if (input.at !== undefined && (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/.test(input.at) || Number.isNaN(Date.parse(input.at)))) {
+          throw new HaccValidationError("INVALID_AT", "at must be an ISO date-time with a zone, e.g. 2026-12-01T00:00:00Z.");
+        }
+        const body = sliceMembers(input);
+        return callJson("POST", "/v1/slices/count", {
+          chain: input.chain,
+          ...body,
+          ...input.at !== undefined ? { at: input.at } : {}
+        });
+      },
+      create(input) {
+        const name = assertNonEmptyString(input?.name, "INVALID_NAME", "name");
+        if (name.length > HACC_NAME_MAX) {
+          throw new HaccValidationError("INVALID_NAME", `name must be at most ${HACC_NAME_MAX} characters.`);
+        }
+        assertChain(input.chain);
+        return callJson("POST", "/v1/slices", { name, chain: input.chain, ...sliceMembers(input) });
+      },
+      list() {
+        return callJson("GET", "/v1/slices");
+      },
+      get(id, opts = {}) {
+        const sliceId = assertId(id, "id");
+        return callJson("GET", `/v1/slices/${sliceId}${buildSearch({ at: opts.at })}`);
+      },
+      delete(id) {
+        const sliceId = assertId(id, "id");
+        return callJson("DELETE", `/v1/slices/${sliceId}`);
+      },
+      coverage(id, opts = {}) {
+        const sliceId = assertId(id, "id");
+        return callJson("GET", `/v1/slices/${sliceId}/coverage${buildSearch({ from: opts.from, to: opts.to })}`);
+      },
+      backtest(id, input) {
+        const sliceId = assertId(id, "id");
+        const from = assertNonEmptyString(input?.from, "INVALID_WINDOW", "from");
+        const to = assertNonEmptyString(input?.to, "INVALID_WINDOW", "to");
+        if (!isRecord(input.exit))
+          throw new HaccValidationError("INVALID_EXIT", "exit must be an object.");
+        if (input.exit.scale_out !== undefined) {
+          const problem = haccScaleOutProblem(input.exit.scale_out, input.exit.take_profit_pct);
+          if (problem)
+            throw new HaccValidationError("INVALID_SCALE_OUT", problem);
+        }
+        if (input.sizing !== undefined) {
+          if (!isRecord(input.sizing))
+            throw new HaccValidationError("INVALID_SIZING", "sizing must be an object.");
+          assertRangeNumber(input.sizing.max_concurrent, 1, Number.MAX_SAFE_INTEGER, "INVALID_SIZING", "sizing.max_concurrent", true);
+          assertPositiveNumber(input.sizing.usd_per_trade, "INVALID_SIZING", "sizing.usd_per_trade");
+        }
+        return callJson("POST", `/v1/slices/${sliceId}/backtest`, {
+          from,
+          to,
+          exit: input.exit,
+          ...input.entry !== undefined ? { entry: input.entry } : {},
+          ...input.sizing !== undefined ? { sizing: input.sizing } : {},
+          ...input.cost !== undefined ? { cost: input.cost } : {}
+        });
+      },
+      scorecard(id) {
+        const sliceId = assertId(id, "id");
+        return callJson("POST", `/v1/slices/${sliceId}/scorecard`, {});
+      },
+      live(id, opts = {}) {
+        const sliceId = assertId(id, "id");
+        const groupName = opts.group_name?.trim();
+        if (opts.group_name !== undefined && (!groupName || groupName.length > HACC_NAME_MAX)) {
+          throw new HaccValidationError("INVALID_NAME", `group_name must be 1 to ${HACC_NAME_MAX} characters.`);
+        }
+        return callJson("POST", `/v1/slices/${sliceId}/live`, groupName ? { group_name: groupName } : {});
+      },
+      stream(id, opts = {}) {
+        const sliceId = assertId(id, "id");
+        return async function* sliceStream() {
+          const got = await callJson("GET", `/v1/slices/${sliceId}`);
+          const slice = isRecord(got.slice) ? got.slice : {};
+          const groupId = slice.group_id;
+          if (typeof groupId !== "number") {
+            throw new HaccApiError(`Slice ${sliceId} is not live. Take it live first; its signals then arrive on your personal stream.`, 409, "SLICE_NOT_LIVE", got, `GET /v1/slices/${sliceId}`);
+          }
+          const mine = await callJson("GET", "/v1/me/groups");
+          const groups = Array.isArray(mine.groups) ? mine.groups.filter(isRecord) : [];
+          const group = groups.find((g) => Number(g.id) === groupId);
+          if (!group || typeof group.name !== "string") {
+            throw new HaccApiError(`Slice ${sliceId}'s group ${groupId} is not among your groups.`, 404, "SLICE_GROUP_NOT_FOUND", mine, "GET /v1/me/groups");
+          }
+          yield* streamFor({ ...opts, me: true, group: group.name });
+        }();
+      }
+    },
+    groups: {
+      list(params = {}) {
+        if (params.q !== undefined && (params.q.length < 1 || params.q.length > HACC_NAME_MAX)) {
+          throw new HaccValidationError("INVALID_QUERY", `q must be 1 to ${HACC_NAME_MAX} characters.`);
+        }
+        assertOneOf(params.sort, HACC_GROUP_SORTS, "INVALID_SORT", "sort");
+        assertRangeNumber(params.limit, 1, HACC_GROUPS_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
+        return callJson("GET", `/v1/groups${buildSearch({ q: params.q, sort: params.sort, limit: params.limit, offset: params.offset })}`);
+      },
+      get(id) {
+        const groupId = assertId(id, "id");
+        return callJson("GET", `/v1/groups/${groupId}`);
+      },
+      mine() {
+        return callJson("GET", "/v1/me/groups");
+      }
+    },
+    pit: {
+      attributes() {
+        return callJson("GET", "/v1/pit/attributes");
+      },
+      wallet(address, opts = {}) {
+        const clean = assertPitAddress(address, "address");
+        if (opts.chain !== undefined)
+          assertChain(opts.chain);
+        assertMoment(opts.at, "at");
+        return callJson("GET", `/v1/pit/wallets/${encodeURIComponent(clean)}${buildSearch({ chain: opts.chain, as_of: opts.at })}`);
+      },
+      firstBuyers(params) {
+        if (params.mint === undefined === (params.wallet === undefined)) {
+          throw new HaccValidationError("INVALID_FIRST_BUYERS", "first buyers take exactly one of mint or wallet.");
+        }
+        const mint = params.mint === undefined ? undefined : assertPitAddress(params.mint, "mint");
+        const wallet = params.wallet === undefined ? undefined : assertPitAddress(params.wallet, "wallet");
+        if (mint !== undefined && (params.since !== undefined || params.cursor !== undefined)) {
+          throw new HaccValidationError("INVALID_FIRST_BUYERS", "since and cursor page a wallet's entries; a launch has at most 20 buyers.");
+        }
+        if (params.chain !== undefined)
+          assertChain(params.chain);
+        assertMoment(params.at, "at");
+        assertMoment(params.since, "since");
+        assertRangeNumber(params.limit, 1, HACC_FIRST_BUYERS_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
+        if (params.cursor !== undefined && (params.cursor.length < 1 || params.cursor.length > 1024)) {
+          throw new HaccValidationError("INVALID_CURSOR", "cursor must be 1 to 1024 characters.");
+        }
+        return callJson("GET", `/v1/pit/first-buyers${buildSearch({
+          mint,
+          wallet,
+          chain: params.chain,
+          as_of: params.at,
+          since: params.since,
+          limit: params.limit,
+          cursor: params.cursor
+        })}`);
+      }
+    },
+    datasets: {
+      async list(params = {}) {
+        const dataset = params.dataset === undefined ? undefined : assertDatasetName(params.dataset);
+        if (params.chain !== undefined)
+          assertChain(params.chain);
+        return datasetManifest(buildSearch({ dataset, chain: params.chain }), "day");
+      },
+      async hours(params = {}) {
+        const dataset = params.dataset === undefined ? undefined : assertDatasetName(params.dataset);
+        if (params.chain !== undefined)
+          assertChain(params.chain);
+        const { from, to } = dayRange(params, Number.POSITIVE_INFINITY, "a range");
+        return datasetManifest(buildSearch({ period: "hour", dataset, chain: params.chain, from, to }), "hour");
+      },
+      async open(params) {
+        return (await openDatasetFile(params)).file;
+      },
+      async download(params) {
+        const expected = params.sha256?.toLowerCase();
+        if (expected !== undefined && !SHA256_HEX.test(expected)) {
+          throw new HaccValidationError("INVALID_SHA256", "sha256 must be 64 hex characters.");
+        }
+        const { file, route, status } = await openDatasetFile(params);
+        const { body, bytes: _bytes, sha256: sent, ...facts } = file;
+        const data = await readWhole(body);
+        const sha256 = await sha256Hex(data);
+        const want = expected ?? sent ?? undefined;
+        if (want !== undefined && sha256 !== want) {
+          throw new HaccApiError(`Candle Data ${route} sent a file whose sha256 is ${sha256}, not ${want}.`, status, "DATASET_SHA256_MISMATCH", { expected: want, received: sha256, bytes: data.byteLength }, route);
+        }
+        return { ...facts, sha256, data };
+      }
+    },
+    preflight: {
+      get(chain, mint, opts = {}) {
+        assertChain(chain);
+        const cleanMint = assertNonEmptyString(mint, "INVALID_MINT", "mint");
+        assertPositiveNumber(opts.usd, "INVALID_USD", "usd");
+        return callJson("GET", `/v1/preflight/${encodeURIComponent(chain)}/${encodeURIComponent(cleanMint)}${buildSearch({
+          usd: opts.usd,
+          fresh: opts.fresh ? "true" : undefined
+        })}`);
+      },
+      batch(items, opts = {}) {
+        if (!Array.isArray(items) || items.length === 0) {
+          throw new HaccValidationError("BATCH_EMPTY", "preflight batch requires at least 1 item.");
+        }
+        if (items.length > HACC_BATCH_MAX) {
+          throw new HaccValidationError("BATCH_LIMIT_EXCEEDED", `preflight batch supports at most ${HACC_BATCH_MAX} items per request (received ${items.length}).`);
+        }
+        assertPositiveNumber(opts.usd, "INVALID_USD", "usd");
+        const normalized = items.map((item, i) => {
+          assertChain(item.chain, `items[${i}].chain`);
+          const cleanMint = assertNonEmptyString(item.mint, "INVALID_MINT", `items[${i}].mint`);
+          assertPositiveNumber(item.usd, "INVALID_USD", `items[${i}].usd`);
+          return {
+            chain: item.chain,
+            mint: cleanMint,
+            ...item.usd !== undefined ? { usd: item.usd } : opts.usd !== undefined ? { usd: opts.usd } : {}
+          };
+        });
+        return callJson("POST", "/v1/preflight/batch", {
+          items: normalized,
+          ...opts.fresh ? { fresh: true } : {}
+        });
+      }
+    },
+    market: {
+      prices(chain, addresses) {
+        assertChain(chain);
+        const list = assertBatchList(addresses, "addresses");
+        return callJson("GET", `/v1/market/prices${buildSearch({ chain, addresses: list })}`);
+      },
+      tokensBatch(chain, addresses) {
+        assertChain(chain);
+        const list = assertBatchList(addresses, "addresses");
+        return callJson("POST", "/v1/tokens/batch", { chain, addresses: list });
+      },
+      developerTrades(mint, opts = {}) {
+        const cleanMint = assertNonEmptyString(mint, "INVALID_MINT", "mint");
+        if (opts.chain !== undefined)
+          assertChain(opts.chain);
+        assertRangeNumber(opts.limit, 1, HACC_INTEL_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
+        return callJson("GET", `/v1/tokens/${encodeURIComponent(cleanMint)}/developer-trades${buildSearch({
+          chain: opts.chain,
+          limit: opts.limit
+        })}`);
+      },
+      riskReport(mint, opts = {}) {
+        const cleanMint = assertNonEmptyString(mint, "INVALID_MINT", "mint");
+        if (opts.chain !== undefined)
+          assertChain(opts.chain);
+        return callJson("GET", `/v1/tokens/${encodeURIComponent(cleanMint)}/risk-report${buildSearch({
+          chain: opts.chain,
+          fresh: opts.fresh ? "true" : undefined
+        })}`);
+      },
+      tradeFee(mint, opts = {}) {
+        const cleanMint = assertNonEmptyString(mint, "INVALID_MINT", "mint");
+        if (opts.chain !== undefined)
+          assertChain(opts.chain);
+        return callJson("GET", `/v1/tokens/${encodeURIComponent(cleanMint)}/trade-fee${buildSearch({ chain: opts.chain })}`);
+      },
+      clusters(params = {}) {
+        if (params.chain !== undefined)
+          assertChain(params.chain);
+        assertRangeNumber(params.min_size, 1, HACC_CLUSTER_MIN_SIZE_MAX, "INVALID_MIN_SIZE", "min_size", true);
+        assertRangeNumber(params.limit, 1, HACC_INTEL_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
+        return callJson("GET", `/v1/discovery/clusters${buildSearch({
+          chain: params.chain,
+          wallet: params.wallet,
+          min_size: params.min_size,
+          limit: params.limit,
+          offset: params.offset
+        })}`);
+      },
+      regime(params = {}) {
+        if (params.chain !== undefined)
+          assertChain(params.chain);
+        return callJson("GET", `/v1/market/regime${buildSearch({ chain: params.chain })}`);
+      },
+      regimeHistory(params = {}) {
+        if (params.chain !== undefined)
+          assertChain(params.chain);
+        assertRangeNumber(params.limit, 1, HACC_REGIME_HISTORY_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
+        return callJson("GET", `/v1/market/regime/history${buildSearch({
+          chain: params.chain,
+          since: params.since,
+          until: params.until,
+          limit: params.limit
+        })}`);
+      },
+      metaClusters(params = {}) {
+        if (params.chain !== undefined)
+          assertChain(params.chain);
+        if (params.window !== undefined && !isHaccMetaClusterWindow(params.window)) {
+          throw new HaccValidationError("INVALID_WINDOW", `window must be one of: ${HACC_META_CLUSTER_WINDOWS.join(", ")}.`);
+        }
+        assertRangeNumber(params.min_cluster_size, HACC_META_CLUSTER_SIZE_MIN, HACC_META_CLUSTER_SIZE_MAX, "INVALID_MIN_SIZE", "min_cluster_size", true);
+        assertRangeNumber(params.limit, 1, HACC_INTEL_SHORT_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
+        return callJson("GET", `/v1/launches/meta-clusters${buildSearch({
+          chain: params.chain,
+          window: params.window,
+          min_cluster_size: params.min_cluster_size,
+          limit: params.limit
+        })}`);
+      },
+      launchMarks(params = {}) {
+        if (params.offset_s !== undefined && !isHaccLaunchMarkOffset(params.offset_s)) {
+          throw new HaccValidationError("INVALID_OFFSET_S", `offset_s must be one of: ${HACC_LAUNCH_MARK_OFFSETS.join(", ")}.`);
+        }
+        if (params.coverage !== undefined && params.coverage !== "full" && params.coverage !== "partial") {
+          throw new HaccValidationError("INVALID_COVERAGE", "coverage must be one of: full, partial.");
+        }
+        assertRangeNumber(params.limit, 1, HACC_INTEL_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
+        return callJson("GET", `/v1/launches/marks${buildSearch({
+          mint: params.mint,
+          offset_s: params.offset_s,
+          pool: params.pool,
+          coverage: params.coverage,
+          since: params.since,
+          until: params.until,
+          limit: params.limit,
+          offset: params.offset
+        })}`);
+      },
+      tokenLaunchMarks(mint) {
+        const cleanMint = assertNonEmptyString(mint, "INVALID_MINT", "mint");
+        return callJson("GET", `/v1/tokens/${encodeURIComponent(cleanMint)}/launch-marks`);
+      },
+      holderQuality(mint) {
+        const cleanMint = assertNonEmptyString(mint, "INVALID_MINT", "mint");
+        return callJson("GET", `/v1/tokens/${encodeURIComponent(cleanMint)}/holder-quality`);
+      }
+    },
+    hood: {
+      equitySpreads(params = {}) {
+        assertRangeNumber(params.min_abs_spread_bps, 0, 1e5, "INVALID_SPREAD_BPS", "min_abs_spread_bps", true);
+        assertRangeNumber(params.dislocation_threshold_bps, 1, 50000, "INVALID_DISLOCATION_BPS", "dislocation_threshold_bps", true);
+        assertRangeNumber(params.hours, 1, HACC_HOOD_HOURS_MAX, "INVALID_HOURS", "hours", true);
+        assertRangeNumber(params.limit, 1, HACC_INTEL_SHORT_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
+        return callJson("GET", `/v1/hood/equities/spreads${buildSearch({
+          symbol: params.symbol,
+          min_abs_spread_bps: params.min_abs_spread_bps,
+          dislocated_only: params.dislocated_only,
+          dislocation_threshold_bps: params.dislocation_threshold_bps,
+          hours: params.hours,
+          include_history: params.include_history,
+          limit: params.limit
+        })}`);
+      },
+      crossChainFlows(params = {}) {
+        assertRangeNumber(params.hours, 1, HACC_HOOD_HOURS_MAX, "INVALID_HOURS", "hours", true);
+        if (params.min_net_inflow_usd !== undefined && !Number.isFinite(params.min_net_inflow_usd)) {
+          throw new HaccValidationError("INVALID_MIN_INFLOW", "min_net_inflow_usd must be a finite number.");
+        }
+        assertRangeNumber(params.limit, 1, HACC_INTEL_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
+        return callJson("GET", `/v1/hood/cross-chain-flows${buildSearch({
+          hours: params.hours,
+          token: params.token,
+          exclude_payer_burst: params.exclude_payer_burst,
+          min_net_inflow_usd: params.min_net_inflow_usd,
+          include_mirrors: params.include_mirrors,
+          limit: params.limit
+        })}`);
+      },
+      venueMix(params = {}) {
+        const effectiveHours = params.hours ?? params.window_hours;
+        assertRangeNumber(effectiveHours, 1, HACC_HOOD_VENUE_HOURS_MAX, "INVALID_HOURS", "hours", true);
+        if (params.venue !== undefined && !isHaccHoodVenue(params.venue)) {
+          throw new HaccValidationError("INVALID_VENUE", `venue must be one of: ${HACC_HOOD_VENUES.join(", ")}.`);
+        }
+        assertRangeNumber(params.limit, 1, HACC_INTEL_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
+        return callJson("GET", `/v1/hood/venue-mix${buildSearch({
+          hours: effectiveHours,
+          token: params.token,
+          venue: params.venue,
+          include_hooks: params.include_hooks,
+          limit: params.limit
+        })}`);
+      },
+      payerBurstDays(params = {}) {
+        if (params.state !== undefined && !isHaccPayerBurstState(params.state)) {
+          throw new HaccValidationError("INVALID_STATE", `state must be one of: ${HACC_PAYER_BURST_STATES.join(", ")}.`);
+        }
+        assertIsoDay(params.from_day, "from_day");
+        assertIsoDay(params.to_day, "to_day");
+        assertRangeNumber(params.days, 1, HACC_EXPORT_MAX_DAYS, "INVALID_DAYS", "days", true);
+        assertRangeNumber(params.limit, 1, HACC_INTEL_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
+        return callJson("GET", `/v1/hood/payer-burst-days${buildSearch({
+          asset: params.asset,
+          state: params.state,
+          from_day: params.from_day,
+          to_day: params.to_day,
+          days: params.days,
+          limit: params.limit,
+          offset: params.offset
+        })}`);
+      }
+    },
+    wallet: {
+      leaderboardPnl(params = {}) {
+        if (params.chain !== undefined)
+          assertChain(params.chain);
+        const effectiveDays = params.days ?? params.window_days;
+        if (effectiveDays !== undefined && !isHaccLeaderboardWindow(effectiveDays)) {
+          throw new HaccValidationError("INVALID_DAYS", `days must be one of: ${HACC_LEADERBOARD_WINDOWS.join(", ")}.`);
+        }
+        if (params.sort !== undefined && !isHaccLeaderboardSort(params.sort)) {
+          throw new HaccValidationError("INVALID_SORT", `sort must be one of: ${HACC_LEADERBOARD_SORTS.join(", ")}.`);
+        }
+        const addresses = params.addresses !== undefined ? assertBatchList(params.addresses, "addresses") : undefined;
+        assertRangeNumber(params.limit, 1, HACC_INTEL_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
+        return callJson("GET", `/v1/leaderboard/pnl${buildSearch({
+          chain: params.chain,
+          days: effectiveDays,
+          watch_level: params.watch_level,
+          sort: params.sort,
+          addresses,
+          limit: params.limit,
+          offset: params.offset
+        })}`);
+      },
+      tokenPnl(address, wallets, opts = {}) {
+        const cleanAddress = assertNonEmptyString(address, "INVALID_ADDRESS", "address");
+        if (opts.chain !== undefined)
+          assertChain(opts.chain);
+        const list = assertBatchList(wallets, "wallets");
+        return callJson("GET", `/v1/market/token/${encodeURIComponent(cleanAddress)}/wallet-pnl${buildSearch({
+          chain: opts.chain,
+          wallets: list
+        })}`);
+      },
+      clusters(params = {}) {
+        if (params.chain !== undefined)
+          assertChain(params.chain);
+        assertIsoDay(params.as_of, "as_of");
+        const wallet = params.wallet !== undefined ? assertPitAddress(params.wallet, "wallet") : undefined;
+        assertRangeNumber(params.min_size, 1, Number.MAX_SAFE_INTEGER, "INVALID_MIN_SIZE", "min_size", true);
+        assertRangeNumber(params.limit, 1, HACC_INTEL_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
+        return callJson("GET", `/v1/wallet-clusters${buildSearch({
+          chain: params.chain,
+          as_of: params.as_of,
+          wallet,
+          min_size: params.min_size,
+          limit: params.limit,
+          offset: params.offset
+        })}`);
+      }
+    },
+    runners: {
+      scores(params = {}) {
+        assertRunnerChain(params.chain);
+        assertIsoDay(params.as_of, "as_of");
+        assertRangeNumber(params.limit, 1, HACC_RUNNER_TOP_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
+        return callJson("GET", `/v1/runner-scores${buildSearch({ chain: params.chain, as_of: params.as_of, limit: params.limit })}`);
+      },
+      wallet(address, params = {}) {
+        const clean = assertPitAddress(address, "address");
+        return callJson("GET", `/v1/runner-scores/wallets/${encodeURIComponent(clean)}${runnerWindow(params)}`);
+      },
+      recall(params = {}) {
+        assertOneOf(params.set, HACC_RUNNER_RECALL_SETS, "INVALID_SET", "set");
+        return callJson("GET", `/v1/runner-scores/recall${runnerWindow(params, { set: params.set })}`);
+      },
+      rerank(params = {}) {
+        if (params.list !== undefined && (params.list.length < 1 || params.list.length > HACC_RUNNER_LIST_NAME_MAX)) {
+          throw new HaccValidationError("INVALID_LIST", `list must be 1 to ${HACC_RUNNER_LIST_NAME_MAX} characters.`);
+        }
+        return callJson("GET", `/v1/runner-scores/rerank${runnerWindow(params, { list: params.list })}`);
+      }
+    },
+    flow: {
+      census(params = {}) {
+        assertFlowChain(params.chain);
+        assertOneOf(params.period, HACC_FLOW_PERIODS, "INVALID_PERIOD", "period");
+        assertRangeNumber(params.limit, 1, HACC_FLOW_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
+        const start = assertFlowStart(params);
+        return callJson("GET", `/v1/flow/census${buildSearch({ period: params.period, start, limit: params.limit, chain: params.chain })}`);
+      },
+      token(mint, params = {}) {
+        assertFlowChain(params.chain);
+        const clean = typeof mint === "string" ? mint.trim() : "";
+        if (!SOLANA_MINT.test(clean)) {
+          throw new HaccValidationError("INVALID_ADDRESS", "mint must be a Solana token address.");
+        }
+        const range = dayRange(params, HACC_FLOW_TOKEN_MAX_DAYS, "a token's flow");
+        return callJson("GET", `/v1/flow/token/${clean}${buildSearch({ ...range, chain: params.chain })}`);
+      },
+      recall(params = {}) {
+        assertFlowChain(params.chain);
+        const range = dayRange(params, HACC_FLOW_RECALL_MAX_DAYS, "a recall range");
+        return callJson("GET", `/v1/flow/recall${buildSearch({ ...range, chain: params.chain })}`);
+      }
+    },
+    lab: {
+      ledgerExport(params = {}) {
+        if (params.chain !== undefined)
+          assertChain(params.chain);
+        if (params.pattern !== undefined && !isHaccSignalPattern(params.pattern)) {
+          throw new HaccValidationError("INVALID_PATTERN", `pattern must be one of: ${HACC_SIGNAL_PATTERNS.join(", ")}.`);
+        }
+        assertRangeNumber(params.days, 1, HACC_EXPORT_MAX_DAYS, "INVALID_DAYS", "days", true);
+        assertRangeNumber(params.limit, 1, HACC_LEDGER_EXPORT_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
+        assertRangeNumber(params.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
+        const walletIds = ledgerWalletIds(params.wallet_ids);
+        const addresses = ledgerAddresses(params.addresses);
+        const group = params.group === undefined ? undefined : params.group.trim();
+        if (group !== undefined && (!group || group.length > HACC_NAME_MAX)) {
+          throw new HaccValidationError("INVALID_GROUP", `group must be 1 to ${HACC_NAME_MAX} characters.`);
+        }
+        if (params.slice_id !== undefined)
+          assertId(params.slice_id, "slice_id");
+        if (params.min_max_x !== undefined && !(Number.isFinite(params.min_max_x) && params.min_max_x > 0 && params.min_max_x <= HACC_LEDGER_EXPORT_MAX_X_MAX)) {
+          throw new HaccValidationError("INVALID_MIN_MAX_X", `min_max_x must be above 0, up to ${HACC_LEDGER_EXPORT_MAX_X_MAX.toLocaleString("en-US")}.`);
+        }
+        return callJson("GET", `/v1/strategy-lab/ledger-export${buildSearch({
+          days: params.days,
+          limit: params.limit,
+          after_at: params.after_at,
+          after_key: params.after_key,
+          chain: params.chain,
+          source_kind: params.source_kind,
+          pattern: params.pattern,
+          min_score_1h: params.min_score_1h,
+          wallet_ids: walletIds,
+          addresses,
+          group,
+          slice_id: params.slice_id,
+          min_max_x: params.min_max_x
+        })}`);
+      },
+      async alphaExport(params = {}) {
+        const format = params.format ?? "ndjson";
+        if (!isHaccAlphaExportFormat(format)) {
+          throw new HaccValidationError("INVALID_FORMAT", `format must be one of: ${HACC_ALPHA_EXPORT_FORMATS.join(", ")}.`);
+        }
+        if (params.chain !== undefined)
+          assertChain(params.chain);
+        if (params.pattern !== undefined && !isHaccSignalPattern(params.pattern)) {
+          throw new HaccValidationError("INVALID_PATTERN", `pattern must be one of: ${HACC_SIGNAL_PATTERNS.join(", ")}.`);
+        }
+        assertRangeNumber(params.days, 1, HACC_EXPORT_MAX_DAYS, "INVALID_DAYS", "days", true);
+        assertRangeNumber(params.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
+        assertRangeNumber(params.after_id, 1, Number.MAX_SAFE_INTEGER, "INVALID_AFTER_ID", "after_id", true);
+        assertRangeNumber(params.limit, 1, HACC_ALPHA_EXPORT_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
+        const response = await fetchWithX402("GET", `/v1/strategy-lab/alpha-export${buildSearch({
+          days: params.days,
+          from: params.from,
+          to: params.to,
+          format,
+          chain: params.chain,
+          source_kind: params.source_kind,
+          pattern: params.pattern,
+          min_score_1h: params.min_score_1h,
+          after_id: params.after_id,
+          limit: params.limit
+        })}`, {
+          accept: format === "parquet" ? "application/vnd.apache.parquet, application/octet-stream" : "application/x-ndjson, application/json",
+          timeoutMs: callMs
+        });
+        if (!response.ok) {
+          const received = await response.json().catch(() => {
+            return;
+          });
+          const code = isRecord(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
+          const message = isRecord(received) && typeof received.error === "string" ? received.error : `Candle Data GET /v1/strategy-lab/alpha-export failed (${response.status}).`;
+          throw new HaccApiError(message, response.status, code, received, "GET /v1/strategy-lab/alpha-export");
+        }
+        const contentType = response.headers.get("content-type") ?? (format === "parquet" ? "application/octet-stream" : "application/x-ndjson");
+        return {
+          status: response.status,
+          format,
+          contentType,
+          async bytes() {
+            return new Uint8Array(await response.arrayBuffer());
+          },
+          async text() {
+            return await response.text();
+          },
+          lines() {
+            if (format !== "ndjson") {
+              throw new HaccValidationError("NOT_NDJSON", "alphaExport().lines() is only available when format is ndjson.");
+            }
+            if (!response.body) {
+              return async function* empty() {
+                const raw = await response.text();
+                for (const line of raw.split(/\r?\n/)) {
+                  const trimmed = line.trim();
+                  if (!trimmed)
+                    continue;
+                  const parsed = JSON.parse(trimmed);
+                  if (isRecord(parsed))
+                    yield parsed;
+                }
+              }();
+            }
+            return parseNdjsonStream(response.body);
+          }
+        };
+      },
+      async* alphaExportLines(params = {}) {
+        const res = await this.alphaExport({ ...params, format: "ndjson" });
+        for await (const row of res.lines()) {
+          yield row;
+        }
+      },
+      async launchMarksExport(params = {}) {
+        assertRangeNumber(params.limit, 1, HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
+        if (params.after_at === undefined !== (params.after_mint === undefined)) {
+          throw new HaccValidationError("INVALID_CURSOR", "after_at and after_mint go together.");
+        }
+        const path = `/v1/strategy-lab/launch-marks-export${buildSearch({
+          since: params.since,
+          until: params.until,
+          limit: params.limit,
+          after_at: params.after_at,
+          after_mint: params.after_mint
+        })}`;
+        const route = routeOf("GET", path);
+        const response = await fetchWithX402("GET", path, {
+          accept: "application/x-ndjson, application/json",
+          timeoutMs: callMs
+        });
+        if (!response.ok) {
+          const received = await response.json().catch(() => {
+            return;
+          });
+          const code = isRecord(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
+          const message = isRecord(received) && typeof received.error === "string" ? received.error : `Candle Data ${route} failed (${response.status}).`;
+          throw new HaccApiError(message, response.status, code, received, route);
+        }
+        const rows = [];
+        for (const line of (await response.text()).split(/\r?\n/)) {
+          const trimmed = line.trim();
+          if (!trimmed)
+            continue;
+          let parsed;
+          try {
+            parsed = JSON.parse(trimmed);
+          } catch {
+            throw new HaccApiError(`Candle Data ${route} sent a malformed NDJSON row.`, 200, "BAD_RESPONSE", trimmed, route);
+          }
+          if (isRecord(parsed))
+            rows.push(parsed);
+        }
+        const header = (name) => response.headers.get(`x-launch-marks-export-${name}`);
+        const nextAt = header("next-after-at");
+        const nextMint = header("next-after-mint");
+        return {
+          schema_version: header("schema-version"),
+          row_count: rows.length,
+          truncated: header("truncated") === "true",
+          ...nextAt && nextMint ? { next_after_at: nextAt, next_after_mint: nextMint } : {},
+          rows
+        };
+      }
+    }
+  };
+}
+
+// src/lab.ts
+var LAB_DEFAULT_URL = CANDLE_DATA_DEFAULT_URL;
+var LAB_PATH = "/v1/strategy-lab";
+var LAB_CALL_TIMEOUT_MS = 1e4;
+var LAB_REPLAY_INTERVAL_MS = 5000;
+var LAB_REPLAY_TIMEOUT_MS = 660000;
+function record(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function transportRefusal(code, message) {
+  return { ok: false, refusal: { status: 0, code, message } };
+}
+function query(values) {
+  const search = new URLSearchParams;
+  for (const [key, value] of Object.entries(values))
+    if (value !== undefined)
+      search.set(key, String(value));
+  return search.size ? `?${search}` : "";
+}
+function createLabClient(options) {
+  const base = new URL(options.apiUrl ?? LAB_DEFAULT_URL);
+  if (base.protocol !== "https:" || base.username || base.password || base.search || base.hash) {
+    throw new Error("The lab needs an HTTPS CANDLE_HACC_URL without credentials, query or fragment.");
+  }
+  if (options.pay !== undefined && options.pay !== "x402")
+    throw new Error('pay takes only "x402".');
+  const root = base.toString().replace(/\/+$/, "");
+  const doFetch = options.fetch ?? globalThis.fetch;
+  const callMs = options.callTimeoutMs ?? LAB_CALL_TIMEOUT_MS;
+  const authMode = options.authHeader ?? "bearer";
+  const authHeaders = authMode === "x-api-key" ? { "x-api-key": options.apiKey } : { authorization: `Bearer ${options.apiKey}` };
+  const now = options.now ?? Date.now;
+  const sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  async function call(method, path, valid = () => true, body, timeoutMs = callMs) {
+    const route = `${method} ${LAB_PATH}${path.split("?")[0]}`;
+    const timedOutMessage = `hacc ${route} timed out after ${Number((timeoutMs / 1000).toFixed(3))} s.`;
+    const controller = new AbortController;
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+    try {
+      const response = await doFetch(`${root}${LAB_PATH}${path}`, {
+        method,
+        redirect: "error",
+        signal: controller.signal,
+        headers: {
+          ...authHeaders,
+          accept: "application/json",
+          ...body !== undefined ? { "content-type": "application/json" } : {},
+          ...options.pay === "x402" ? { "X-Hacc-Pay": "x402" } : {}
+        },
+        ...body !== undefined ? { body: JSON.stringify(body) } : {}
+      });
+      const received = await response.json().catch(() => {
+        return;
+      });
+      if (timedOut)
+        return transportRefusal("TIMEOUT", timedOutMessage);
+      if (!response.ok) {
+        return {
+          ok: false,
+          refusal: {
+            status: response.status,
+            code: record(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`,
+            message: record(received) && typeof received.error === "string" ? received.error : `hacc ${route} failed (${response.status}).`,
+            body: received
+          }
+        };
+      }
+      if (!record(received) || !valid(received)) {
+        return transportRefusal("BAD_RESPONSE", "The lab returned an unreadable response.");
+      }
+      return { ok: true, status: response.status, body: received };
+    } catch {
+      return transportRefusal(timedOut ? "TIMEOUT" : "NETWORK_ERROR", timedOut ? timedOutMessage : `Could not reach hacc for ${route}.`);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  const jobPath = (id) => `/replay/${encodeURIComponent(String(id))}`;
+  const validId = (id) => typeof id === "string" && id.length > 0 || typeof id === "number" && Number.isSafeInteger(id) && id > 0;
+  const validJob = (body) => validId(body.job_id) && typeof body.status === "string";
+  return {
+    status: () => call("GET", "/status", (b) => typeof b.plan === "string" && typeof b.allowed === "boolean" && record(b.replays)),
+    replay: (body) => call("POST", "/replay", (b) => validId(b.job_id), body),
+    replayGet: (id) => call("GET", jobPath(id), validJob),
+    replayCancel: (id) => call("POST", `${jobPath(id)}/cancel`),
+    runners: (q = {}) => call("GET", `/runners${query(q)}`),
+    edges: (q = {}) => call("GET", `/edges${query(q)}`),
+    async waitForReplay(id, wait = {}) {
+      const intervalMs = wait.intervalMs ?? LAB_REPLAY_INTERVAL_MS;
+      const timeoutMs = wait.timeoutMs ?? LAB_REPLAY_TIMEOUT_MS;
+      if (!Number.isFinite(intervalMs) || intervalMs <= 0 || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+        throw new Error("Replay polling interval and timeout must be positive finite numbers.");
+      }
+      const deadline = now() + timeoutMs;
+      while (now() < deadline) {
+        const answer = await call("GET", jobPath(id), validJob, undefined, Math.min(callMs, deadline - now()));
+        if (!answer.ok || !["pending", "running"].includes(answer.body.status))
+          return answer;
+        await sleep(Math.min(intervalMs, Math.max(0, deadline - now())));
+      }
+      return transportRefusal("REPLAY_TIMEOUT", `Replay ${id} is still pending or running. Read it with candle lab replay get ${id}.`);
+    }
+  };
+}
+
+// src/redirect-guard.ts
+var REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+var MAX_REDIRECTS = 5;
+var CREDENTIAL_HEADERS = ["x-api-key", "authorization"];
+
+class CrossOriginRedirectError extends Error {
+  from;
+  to;
+  constructor(from, to) {
+    super(`The API at ${from} redirected to ${to}, another origin. Not followed, so the API key was not sent there.`);
+    this.from = from;
+    this.to = to;
+    this.name = "CrossOriginRedirectError";
+  }
+}
+function hasCredentialHeader(headers) {
+  if (!headers)
+    return false;
+  for (const name of CREDENTIAL_HEADERS) {
+    if (headers.has(name))
+      return true;
+  }
+  return false;
+}
+function keyedRedirectGuard(doFetch) {
+  const guarded = async (input, init) => {
+    const effectiveRedirect = init?.redirect ?? (input instanceof Request ? input.redirect : "follow");
+    if (effectiveRedirect === "manual") {
+      return doFetch(input, init);
+    }
+    const effectiveHeaders = init?.headers !== undefined ? new Headers(init.headers) : input instanceof Request ? new Headers(input.headers) : undefined;
+    if (!hasCredentialHeader(effectiveHeaders)) {
+      return doFetch(input, init);
+    }
+    if (effectiveRedirect === "error") {
+      const response = await doFetch(input, init);
+      const location = REDIRECT_STATUSES.has(response.status) ? response.headers?.get?.("location") : null;
+      if (location) {
+        const from = new URL(input instanceof Request ? input.url : input.toString());
+        const target = new URL(location, from);
+        if (target.origin !== from.origin)
+          throw new CrossOriginRedirectError(from.origin, target.origin);
+        throw new Error(`Redirect from ${from.href} to ${target.href} refused (redirect: "error").`);
+      }
+      return response;
+    }
+    if (input instanceof Request) {
+      const firstReq = new Request(input, { ...init, redirect: "manual" });
+      const originalUrl = firstReq.url;
+      let currentReq = firstReq;
+      let currentMethod = currentReq.method.toUpperCase();
+      let retryBody;
+      for (let hops = 0;; hops++) {
+        const cloneForRetry = hops === 0 && currentMethod !== "GET" && currentMethod !== "HEAD" && currentReq.body !== null ? currentReq.clone() : null;
+        const response = await doFetch(currentReq);
+        const location = REDIRECT_STATUSES.has(response.status) ? response.headers?.get?.("location") : null;
+        if (!location)
+          return response;
+        const from = new URL(currentReq.url);
+        const target = new URL(location, from);
+        if (target.origin !== from.origin)
+          throw new CrossOriginRedirectError(from.origin, target.origin);
+        if (hops >= MAX_REDIRECTS)
+          throw new Error(`More than ${MAX_REDIRECTS} redirects from ${originalUrl}`);
+        const switchToGet = response.status === 303 && currentMethod !== "GET" && currentMethod !== "HEAD" || (response.status === 301 || response.status === 302) && currentMethod === "POST";
+        if (switchToGet) {
+          currentMethod = "GET";
+          retryBody = undefined;
+        } else if (cloneForRetry !== null && retryBody === undefined) {
+          retryBody = await cloneForRetry.arrayBuffer();
+        }
+        currentReq = new Request(target.href, {
+          method: currentMethod,
+          headers: effectiveHeaders,
+          ...retryBody !== undefined ? { body: retryBody } : {},
+          signal: currentReq.signal,
+          redirect: "manual"
+        });
+      }
+    }
+    const url = input.toString();
+    let current = url;
+    let next = { ...init, redirect: "manual" };
+    for (let hops = 0;; hops++) {
+      const response = await doFetch(current, next);
+      const location = REDIRECT_STATUSES.has(response.status) ? response.headers?.get?.("location") : null;
+      if (!location)
+        return response;
+      const from = new URL(current);
+      const target = new URL(location, from);
+      if (target.origin !== from.origin)
+        throw new CrossOriginRedirectError(from.origin, target.origin);
+      if (hops >= MAX_REDIRECTS)
+        throw new Error(`More than ${MAX_REDIRECTS} redirects from ${url}`);
+      const method = (next.method ?? "GET").toUpperCase();
+      if (response.status === 303 && method !== "GET" && method !== "HEAD" || (response.status === 301 || response.status === 302) && method === "POST") {
+        next = { ...next, method: "GET", body: undefined };
+      }
+      current = target.href;
+    }
+  };
+  return guarded;
+}
+
+// src/signal-records.ts
+var SIGNAL_RECORDS_DEFAULT_URL = CANDLE_DATA_DEFAULT_URL;
+var SIGNAL_RECORDS_TIMEOUT_MS = 1e4;
+var MEASURE = "Measured record, not a forecast.";
+var RECORD_SOURCES = ["pattern", "quant_call", "holder_band", "launch_read"];
+var RECORDS_LIMIT_MAX = 100;
+var SOURCE_ID_MAX = 128;
+function isObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function withMeasure(body) {
+  return { ...isObject(body) ? body : {}, measure: MEASURE };
+}
+function isScorecardDate(value) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value))
+    return false;
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+function isRecordSource(value) {
+  return typeof value === "string" && RECORD_SOURCES.includes(value);
+}
+function localRefusal(code, message) {
+  return { ok: false, refusal: { status: 0, code, message, body: withMeasure({ error: message, code }) } };
+}
+function createSignalRecordsClient(options) {
+  const base = new URL(options.apiUrl ?? SIGNAL_RECORDS_DEFAULT_URL);
+  if (base.protocol !== "https:" || base.username || base.password || base.search || base.hash) {
+    throw new Error("Signal records need an HTTPS CANDLE_HACC_URL without credentials, query or fragment.");
+  }
+  const root = base.toString().replace(/\/+$/, "");
+  const doFetch = options.fetch ?? globalThis.fetch;
+  const timeoutMs = options.timeoutMs ?? SIGNAL_RECORDS_TIMEOUT_MS;
+  const authMode = options.authHeader ?? "bearer";
+  const authHeaders = authMode === "x-api-key" ? { "x-api-key": options.apiKey } : { authorization: `Bearer ${options.apiKey}` };
+  async function get(path) {
+    const controller = new AbortController;
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+    try {
+      const response = await doFetch(`${root}${path}`, {
+        method: "GET",
+        redirect: "error",
+        signal: controller.signal,
+        headers: { ...authHeaders, accept: "application/json" }
+      });
+      const received = await response.json().catch(() => {
+        return;
+      });
+      if (timedOut)
+        return localRefusal("TIMEOUT", "The signal records request timed out.");
+      if (!response.ok) {
+        const message = isObject(received) && typeof received.error === "string" ? received.error : `Signal records request failed (${response.status}).`;
+        const code = isObject(received) && typeof received.code === "string" ? received.code : response.status === 404 ? "NOT_FOUND" : `HTTP_${response.status}`;
+        return {
+          ok: false,
+          refusal: {
+            status: response.status,
+            code,
+            message,
+            body: withMeasure(isObject(received) ? received : { error: message })
+          }
+        };
+      }
+      if (!isObject(received))
+        return localRefusal("BAD_RESPONSE", "hacc returned an unreadable response.");
+      return { ok: true, status: response.status, body: withMeasure(received) };
+    } catch {
+      return timedOut ? localRefusal("TIMEOUT", "The signal records request timed out.") : localRefusal("NETWORK_ERROR", "Could not reach hacc.");
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return {
+    scorecard(date) {
+      if (date !== undefined && !isScorecardDate(date)) {
+        return Promise.resolve(localRefusal("INVALID_DATE", "date must be YYYY-MM-DD."));
+      }
+      return get(date === undefined ? "/v1/public/scorecard" : `/v1/public/scorecard/${date}`);
+    },
+    records(query2 = {}) {
+      const search = new URLSearchParams;
+      if (query2.source !== undefined) {
+        if (!isRecordSource(query2.source)) {
+          return Promise.resolve(localRefusal("INVALID_SOURCE", `source must be one of ${RECORD_SOURCES.join(", ")}.`));
+        }
+        search.set("source", query2.source);
+      }
+      if (query2.before !== undefined) {
+        if (!Number.isSafeInteger(query2.before) || query2.before < 1) {
+          return Promise.resolve(localRefusal("INVALID_BEFORE", "before must be a positive integer."));
+        }
+        search.set("before", String(query2.before));
+      }
+      if (query2.limit !== undefined) {
+        if (!Number.isInteger(query2.limit) || query2.limit < 1 || query2.limit > RECORDS_LIMIT_MAX) {
+          return Promise.resolve(localRefusal("INVALID_LIMIT", `limit must be an integer from 1 to ${RECORDS_LIMIT_MAX}.`));
+        }
+        search.set("limit", String(query2.limit));
+      }
+      return get(`/v1/public/signal-records${search.size ? `?${search}` : ""}`);
+    },
+    record(source, sourceId) {
+      if (!isRecordSource(source)) {
+        return Promise.resolve(localRefusal("INVALID_SOURCE", `source must be one of ${RECORD_SOURCES.join(", ")}.`));
+      }
+      if (typeof sourceId !== "string" || sourceId.length < 1 || sourceId.length > SOURCE_ID_MAX) {
+        return Promise.resolve(localRefusal("INVALID_SOURCE_ID", `source_id must be 1 to ${SOURCE_ID_MAX} characters.`));
+      }
+      return get(`/v1/public/signal-records/${source}/${encodeURIComponent(sourceId)}`);
+    }
+  };
+}
+
+// src/candle-data.ts
+function assertProductionDataKey(apiKey) {
+  const trimmed = apiKey?.trim() ?? "";
+  if (trimmed.length === 0) {
+    throw new HaccValidationError("PRODUCTION_KEY_REQUIRED", "Candle Data requires a production API key (cndl_live_). Provide apiKey on CandleClient or createCandleDataClient.");
+  }
+  if (trimmed.startsWith("cndl_test_")) {
+    throw new HaccValidationError("TEST_KEY_UNSUPPORTED", "Candle Data does not accept test keys (cndl_test_). Use a production Candle API key (cndl_live_).");
+  }
+  return trimmed;
+}
+function guardAsync(check, fn) {
+  return async (...args) => {
+    check();
+    return fn(...args);
+  };
+}
+function guardSync(check, fn) {
+  return (...args) => {
+    check();
+    return fn(...args);
+  };
+}
+function createCandleDataClient(options = {}) {
+  const authHeader = options.authHeader ?? "x-api-key";
+  const apiUrl = options.apiUrl ?? CANDLE_DATA_DEFAULT_URL;
+  const rawKey = options.apiKey?.trim() ?? "";
+  const guardedFetch = keyedRedirectGuard(options.fetch ?? globalThis.fetch);
+  const hacc = createHaccClient({
+    apiKey: rawKey,
+    apiUrl,
+    authHeader,
+    fetch: guardedFetch,
+    ...options.webSocket !== undefined ? { webSocket: options.webSocket } : {},
+    ...options.callTimeoutMs !== undefined ? { callTimeoutMs: options.callTimeoutMs } : {},
+    ...options.sleep !== undefined ? { sleep: options.sleep } : {},
+    ...options.now !== undefined ? { now: options.now } : {},
+    ...options.pay !== undefined ? { pay: options.pay } : {},
+    ...options.onPaymentRequired !== undefined ? { onPaymentRequired: options.onPaymentRequired } : {}
+  });
+  const labClient = createLabClient({
+    apiKey: rawKey,
+    apiUrl,
+    authHeader,
+    fetch: guardedFetch,
+    ...options.callTimeoutMs !== undefined ? { callTimeoutMs: options.callTimeoutMs } : {},
+    ...options.pay !== undefined ? { pay: options.pay } : {},
+    ...options.now !== undefined ? { now: options.now } : {},
+    ...options.sleep !== undefined ? { sleep: options.sleep } : {}
+  });
+  const signalRecordsClient = createSignalRecordsClient({
+    apiKey: rawKey,
+    apiUrl,
+    authHeader,
+    fetch: guardedFetch,
+    ...options.signalRecordsTimeoutMs !== undefined ? { timeoutMs: options.signalRecordsTimeoutMs } : options.callTimeoutMs !== undefined ? { timeoutMs: options.callTimeoutMs } : {}
+  });
+  const checkKey = () => {
+    assertProductionDataKey(options.apiKey);
+  };
+  return {
+    signals: {
+      list: guardAsync(checkKey, hacc.signals.list),
+      risk: guardAsync(checkKey, hacc.signals.risk),
+      scores: guardAsync(checkKey, hacc.signals.scores),
+      tradeSignals: guardAsync(checkKey, hacc.signals.tradeSignals),
+      catalog: guardAsync(checkKey, hacc.signals.catalog),
+      stream: guardSync(checkKey, hacc.signals.stream),
+      health: guardAsync(checkKey, hacc.signals.health),
+      scorecard: guardAsync(checkKey, hacc.signals.scorecard)
+    },
+    slices: {
+      create: guardAsync(checkKey, hacc.slices.create),
+      count: guardAsync(checkKey, hacc.slices.count),
+      list: guardAsync(checkKey, hacc.slices.list),
+      get: guardAsync(checkKey, hacc.slices.get),
+      delete: guardAsync(checkKey, hacc.slices.delete),
+      coverage: guardAsync(checkKey, hacc.slices.coverage),
+      backtest: guardAsync(checkKey, hacc.slices.backtest),
+      scorecard: guardAsync(checkKey, hacc.slices.scorecard),
+      live: guardAsync(checkKey, hacc.slices.live),
+      stream: guardSync(checkKey, hacc.slices.stream)
+    },
+    groups: {
+      list: guardAsync(checkKey, hacc.groups.list),
+      get: guardAsync(checkKey, hacc.groups.get),
+      mine: guardAsync(checkKey, hacc.groups.mine)
+    },
+    pit: {
+      attributes: guardAsync(checkKey, hacc.pit.attributes),
+      wallet: guardAsync(checkKey, hacc.pit.wallet),
+      firstBuyers: guardAsync(checkKey, hacc.pit.firstBuyers)
+    },
+    datasets: {
+      list: guardAsync(checkKey, hacc.datasets.list),
+      hours: guardAsync(checkKey, hacc.datasets.hours),
+      download: guardAsync(checkKey, hacc.datasets.download),
+      open: guardAsync(checkKey, hacc.datasets.open)
+    },
+    preflight: {
+      get: guardAsync(checkKey, hacc.preflight.get),
+      batch: guardAsync(checkKey, hacc.preflight.batch)
+    },
+    market: {
+      prices: guardAsync(checkKey, hacc.market.prices),
+      tokensBatch: guardAsync(checkKey, hacc.market.tokensBatch),
+      developerTrades: guardAsync(checkKey, hacc.market.developerTrades),
+      riskReport: guardAsync(checkKey, hacc.market.riskReport),
+      tradeFee: guardAsync(checkKey, hacc.market.tradeFee),
+      clusters: guardAsync(checkKey, hacc.market.clusters),
+      regime: guardAsync(checkKey, hacc.market.regime),
+      regimeHistory: guardAsync(checkKey, hacc.market.regimeHistory),
+      metaClusters: guardAsync(checkKey, hacc.market.metaClusters),
+      launchMarks: guardAsync(checkKey, hacc.market.launchMarks),
+      tokenLaunchMarks: guardAsync(checkKey, hacc.market.tokenLaunchMarks),
+      holderQuality: guardAsync(checkKey, hacc.market.holderQuality)
+    },
+    hood: {
+      equitySpreads: guardAsync(checkKey, hacc.hood.equitySpreads),
+      crossChainFlows: guardAsync(checkKey, hacc.hood.crossChainFlows),
+      venueMix: guardAsync(checkKey, hacc.hood.venueMix),
+      payerBurstDays: guardAsync(checkKey, hacc.hood.payerBurstDays)
+    },
+    wallet: {
+      leaderboardPnl: guardAsync(checkKey, hacc.wallet.leaderboardPnl),
+      tokenPnl: guardAsync(checkKey, hacc.wallet.tokenPnl),
+      clusters: guardAsync(checkKey, hacc.wallet.clusters)
+    },
+    runners: {
+      scores: guardAsync(checkKey, hacc.runners.scores),
+      wallet: guardAsync(checkKey, hacc.runners.wallet),
+      recall: guardAsync(checkKey, hacc.runners.recall),
+      rerank: guardAsync(checkKey, hacc.runners.rerank)
+    },
+    flow: {
+      census: guardAsync(checkKey, hacc.flow.census),
+      token: guardAsync(checkKey, hacc.flow.token),
+      recall: guardAsync(checkKey, hacc.flow.recall)
+    },
+    lab: {
+      ledgerExport: guardAsync(checkKey, hacc.lab.ledgerExport),
+      alphaExport: guardAsync(checkKey, hacc.lab.alphaExport),
+      alphaExportLines: guardSync(checkKey, hacc.lab.alphaExportLines),
+      launchMarksExport: guardAsync(checkKey, hacc.lab.launchMarksExport),
+      status: guardAsync(checkKey, labClient.status),
+      replay: guardAsync(checkKey, labClient.replay),
+      replayGet: guardAsync(checkKey, labClient.replayGet),
+      replayCancel: guardAsync(checkKey, labClient.replayCancel),
+      runners: guardAsync(checkKey, labClient.runners),
+      edges: guardAsync(checkKey, labClient.edges),
+      waitForReplay: guardAsync(checkKey, labClient.waitForReplay)
+    },
+    signalRecords: {
+      scorecard: guardAsync(checkKey, signalRecordsClient.scorecard),
+      records: guardAsync(checkKey, signalRecordsClient.records),
+      record: guardAsync(checkKey, signalRecordsClient.record)
+    }
+  };
+}
 // src/hyperliquid-transfer.ts
 function transferAmountMicros(value) {
   if (typeof value !== "string" || !/^(0|[1-9][0-9]{0,11})(\.[0-9]{1,6})?$/.test(value))
@@ -15,8 +2650,8 @@ function verifyOwnTransferBuild(build, expect) {
   if (!Number.isSafeInteger(build.nonce) || Number(build.nonce) <= 0)
     return "invalid nonce";
   const typed = build.typedData;
-  const record = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
-  if (!typed || !build.action || !record(build.action) || !record(typed.domain) || !record(typed.types) || !record(typed.message))
+  const record2 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+  if (!typed || !build.action || !record2(build.action) || !record2(typed.domain) || !record2(typed.types) || !record2(typed.message))
     return "missing or malformed typed data or action";
   const d = typed.domain;
   if (Object.keys(d).sort().join() !== "chainId,name,verifyingContract,version" || d.name !== "HyperliquidSignTransaction" || d.version !== "1" || Number(d.chainId) !== 42161 || d.verifyingContract !== `0x${"0".repeat(40)}`)
@@ -150,10 +2785,10 @@ function withHeader(headers, name, value) {
       return headers;
     return [...headers, [name, value]];
   }
-  const record = headers;
-  if (Object.keys(record).some((key) => key.toLowerCase() === name))
-    return record;
-  return { ...record, [name]: value };
+  const record2 = headers;
+  if (Object.keys(record2).some((key) => key.toLowerCase() === name))
+    return record2;
+  return { ...record2, [name]: value };
 }
 function withClientSurface(doFetch, apiUrl, value) {
   let apiOrigin = null;
@@ -741,9 +3376,9 @@ class HolderExitError extends CandleApiError {
     this.body = args.body;
   }
 }
-var isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+var isObject2 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 var stringRecord = (value) => {
-  if (!isObject(value))
+  if (!isObject2(value))
     return;
   const out = {};
   for (const [key, entry] of Object.entries(value))
@@ -760,7 +3395,7 @@ function holderExitErrorFromResponse(status, text, requestId) {
     body = undefined;
   }
   const fallback = { code: `HTTP_${status}`, message: text || `HTTP ${status}`, status, retryable: false, body, ...rid };
-  if (!isObject(body))
+  if (!isObject2(body))
     return new HolderExitError(fallback);
   const top = body;
   const sequence = {
@@ -768,7 +3403,7 @@ function holderExitErrorFromResponse(status, text, requestId) {
     ...Array.isArray(top.calls) ? { calls: top.calls } : {},
     ...Array.isArray(top.warnings) ? { warnings: top.warnings.filter((w) => typeof w === "string") } : {}
   };
-  if (isObject(top.error) && typeof top.error.code === "string" && typeof top.error.message === "string") {
+  if (isObject2(top.error) && typeof top.error.code === "string" && typeof top.error.message === "string") {
     const error = top.error;
     const details = stringRecord(error.details);
     return new HolderExitError({
@@ -1773,8 +4408,8 @@ function canonical(value) {
     return JSON.stringify(value);
   if (Array.isArray(value))
     return `[${value.map(canonical).join(",")}]`;
-  const record = value;
-  return `{${Object.keys(record).sort().map((key) => `${JSON.stringify(key)}:${canonical(record[key])}`).join(",")}}`;
+  const record2 = value;
+  return `{${Object.keys(record2).sort().map((key) => `${JSON.stringify(key)}:${canonical(record2[key])}`).join(",")}}`;
 }
 function sameValue(a, b) {
   return canonical(a) === canonical(b);
@@ -3324,15 +5959,15 @@ function perpsRiskProblem(t) {
   return null;
 }
 function perpsRiskFromLimits(body) {
-  const record = isRecord(body) ? body : {};
-  const reported = "perpsRisk" in record || "perpsRiskEffective" in record;
-  const stored = isRecord(record.perpsRisk) ? pickSettings(record.perpsRisk) : null;
+  const record2 = isRecord2(body) ? body : {};
+  const reported = "perpsRisk" in record2 || "perpsRiskEffective" in record2;
+  const stored = isRecord2(record2.perpsRisk) ? pickSettings(record2.perpsRisk) : null;
   if (!reported)
     return {
       thresholds: { ...HYPERLIQUID_RISK_DEFAULTS, source: "defaults (server did not report)" },
       stored
     };
-  const effective = isRecord(record.perpsRiskEffective) ? effectivePerpsRisk(pickSettings(record.perpsRiskEffective)) : effectivePerpsRisk(stored);
+  const effective = isRecord2(record2.perpsRiskEffective) ? effectivePerpsRisk(pickSettings(record2.perpsRiskEffective)) : effectivePerpsRisk(stored);
   if (perpsRiskProblem(effective) !== null)
     return {
       thresholds: { ...HYPERLIQUID_RISK_DEFAULTS, source: "defaults (server did not report)" },
@@ -3623,10 +6258,10 @@ function unifiedHeadroom(driver) {
 }
 function parseUnifiedSpotBalances(body) {
   const bad = (what) => new HyperliquidReadError(`Unexpected spotClearinghouseState shape (${what})`);
-  if (!isRecord(body) || !Array.isArray(body.balances))
+  if (!isRecord2(body) || !Array.isArray(body.balances))
     throw bad("balances");
   return body.balances.map((entry) => {
-    if (!isRecord(entry) || typeof entry.coin !== "string" || entry.coin === "")
+    if (!isRecord2(entry) || typeof entry.coin !== "string" || entry.coin === "")
       throw bad("entry");
     if (!isDecString(entry.total) || !isDecString(entry.hold))
       throw bad("entry amount");
@@ -3656,7 +6291,7 @@ async function readHyperliquidDexCollaterals(fetcher, network, opts = {}) {
   const names = dexs.flatMap((dex, index) => {
     if (dex === null && index === 0)
       return [];
-    if (!isRecord(dex) || typeof dex.name !== "string" || !/^[A-Za-z0-9]{1,16}$/.test(dex.name))
+    if (!isRecord2(dex) || typeof dex.name !== "string" || !/^[A-Za-z0-9]{1,16}$/.test(dex.name))
       throw bad("perpDexs entry");
     return [dex.name];
   });
@@ -3665,9 +6300,9 @@ async function readHyperliquidDexCollaterals(fetcher, network, opts = {}) {
   return ["", ...names].map((name, index) => {
     const entry = metas[index];
     const meta = Array.isArray(entry) ? entry[0] : entry;
-    if (!isRecord(meta) || !Number.isSafeInteger(meta.collateralToken) || meta.collateralToken < 0 || !Array.isArray(meta.universe))
+    if (!isRecord2(meta) || !Number.isSafeInteger(meta.collateralToken) || meta.collateralToken < 0 || !Array.isArray(meta.universe))
       throw bad("missing collateral metadata");
-    if (name !== "" && !meta.universe.every((asset) => isRecord(asset) && typeof asset.name === "string" && asset.name.startsWith(`${name}:`)))
+    if (name !== "" && !meta.universe.every((asset) => isRecord2(asset) && typeof asset.name === "string" && asset.name.startsWith(`${name}:`)))
       throw bad("ordering mismatch");
     return { name, index, collateralToken: meta.collateralToken };
   });
@@ -3680,16 +6315,16 @@ async function readHyperliquidDexMarkets(fetcher, network, dex, opts = {}) {
   if (!Array.isArray(body) || body.length !== 2)
     throw new HyperliquidReadError("Unexpected metaAndAssetCtxs shape");
   const [meta, ctxs] = body;
-  if (!isRecord(meta) || !Array.isArray(meta.universe) || !Array.isArray(ctxs) || meta.universe.length !== ctxs.length)
+  if (!isRecord2(meta) || !Array.isArray(meta.universe) || !Array.isArray(ctxs) || meta.universe.length !== ctxs.length)
     throw new HyperliquidReadError("Unexpected metaAndAssetCtxs shape");
   return { universe: meta.universe, ctxs };
 }
 function parseClearinghouse(body) {
   const bad = (what) => new HyperliquidReadError(`Unexpected clearinghouseState shape (${what})`);
-  if (!isRecord(body))
+  if (!isRecord2(body))
     throw bad("not an object");
   const summary = (value, name) => {
-    if (!isRecord(value) || !isDecString(value.accountValue) || !isDecString(value.totalMarginUsed))
+    if (!isRecord2(value) || !isDecString(value.accountValue) || !isDecString(value.totalMarginUsed))
       throw bad(name);
     return { accountValue: value.accountValue, totalMarginUsed: value.totalMarginUsed };
   };
@@ -3702,19 +6337,19 @@ function parseClearinghouse(body) {
   if (!Array.isArray(body.assetPositions))
     throw bad("assetPositions");
   const positions = body.assetPositions.map((entry) => {
-    const p = isRecord(entry) ? entry.position : undefined;
-    if (!isRecord(p) || typeof p.coin !== "string" || p.coin === "")
+    const p = isRecord2(entry) ? entry.position : undefined;
+    if (!isRecord2(p) || typeof p.coin !== "string" || p.coin === "")
       throw bad("position");
     for (const field of ["szi", "entryPx", "positionValue", "unrealizedPnl", "returnOnEquity", "marginUsed"])
       if (!isDecString(p[field]))
         throw bad(`position ${field}`);
     const leverage = p.leverage;
-    if (!isRecord(leverage) || typeof leverage.type !== "string" || typeof leverage.value !== "number")
+    if (!isRecord2(leverage) || typeof leverage.type !== "string" || typeof leverage.value !== "number")
       throw bad("position leverage");
     if (p.liquidationPx !== null && p.liquidationPx !== undefined && !isDecString(p.liquidationPx))
       throw bad("position liquidationPx");
     const funding = p.cumFunding;
-    if (!isRecord(funding) || !isDecString(funding.sinceOpen))
+    if (!isRecord2(funding) || !isDecString(funding.sinceOpen))
       throw bad("position cumFunding");
     return {
       coin: p.coin,
@@ -3980,7 +6615,7 @@ function summarizePerpsRecent(fills, funding, window) {
   let fillCount = 0;
   let fundingCount = 0;
   for (const row of fills) {
-    if (!isRecord(row))
+    if (!isRecord2(row))
       throw new HyperliquidReadError("Unexpected fill row");
     if (!isMainPerpCoin(row.coin))
       continue;
@@ -3993,8 +6628,8 @@ function summarizePerpsRecent(fills, funding, window) {
     fillCount++;
   }
   for (const row of funding) {
-    const delta = isRecord(row) ? row.delta : undefined;
-    if (!isRecord(delta))
+    const delta = isRecord2(row) ? row.delta : undefined;
+    if (!isRecord2(delta))
       throw new HyperliquidReadError("Unexpected funding row");
     if (delta.type !== "funding" || !isMainPerpCoin(delta.coin))
       continue;
@@ -4324,11 +6959,11 @@ function ratioNumber(num, den) {
   const micro = num * 1000000000000n / den;
   return Number(micro) / 1000000000000;
 }
-function isRecord(value) {
+function isRecord2(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function isParsedClearinghouse(value) {
-  return isRecord(value) && Array.isArray(value.positions) && !("assetPositions" in value);
+  return isRecord2(value) && Array.isArray(value.positions) && !("assetPositions" in value);
 }
 
 // src/hyperliquid-withdraw.ts
@@ -4381,7 +7016,7 @@ function parseSendAssetAmount(value, form) {
     return null;
   return BigInt(whole) * 1000000n + BigInt(frac.padEnd(6, "0"));
 }
-function isObject2(value) {
+function isObject3(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function exactKeys2(value, keys) {
@@ -4392,15 +7027,15 @@ function sameEvm(a, b) {
   return typeof a === "string" && EVM_ADDRESS_RE2.test(a) && a.toLowerCase() === b.toLowerCase();
 }
 function typesMatch(types, expected) {
-  if (!isObject2(types) || !exactKeys2(types, Object.keys(expected)))
+  if (!isObject3(types) || !exactKeys2(types, Object.keys(expected)))
     return false;
   return Object.entries(expected).every(([key, want]) => {
     const fields = types[key];
-    return Array.isArray(fields) && fields.length === want.length && fields.every((field, i) => isObject2(field) && exactKeys2(field, ["name", "type"]) && field.name === want[i]?.name && field.type === want[i]?.type);
+    return Array.isArray(fields) && fields.length === want.length && fields.every((field, i) => isObject3(field) && exactKeys2(field, ["name", "type"]) && field.name === want[i]?.name && field.type === want[i]?.type);
   });
 }
 function domainMatches(domain, expected) {
-  return isObject2(domain) && exactKeys2(domain, ["name", "version", "chainId", "verifyingContract"]) && domain.name === expected.name && domain.version === expected.version && domain.chainId === expected.chainId && typeof domain.verifyingContract === "string" && domain.verifyingContract.toLowerCase() === ZERO;
+  return isObject3(domain) && exactKeys2(domain, ["name", "version", "chainId", "verifyingContract"]) && domain.name === expected.name && domain.version === expected.version && domain.chainId === expected.chainId && typeof domain.verifyingContract === "string" && domain.verifyingContract.toLowerCase() === ZERO;
 }
 function verifyWithdrawMapping(build, expect) {
   const refuse = (reason) => ({ ok: false, reason });
@@ -4419,14 +7054,14 @@ function verifyWithdrawMapping(build, expect) {
   if (parseWithdrawAmount(build.amountUsdc) !== expect.amountMicros)
     return refuse("the build is for another amount");
   const typed = build.typedData;
-  if (!isObject2(typed) || typed.primary_type !== "NonceMapping")
+  if (!isObject3(typed) || typed.primary_type !== "NonceMapping")
     return refuse("the typed data is not a NonceMapping");
   if (!domainMatches(typed.domain, { name: "RelayNonceMapping", version: "2", chainId: 1 }))
     return refuse("the NonceMapping domain is not Relay's");
   if (!typesMatch(typed.types, RELAY_NONCE_MAPPING_TYPES))
     return refuse("the NonceMapping type list differs");
   const message = typed.message;
-  if (!isObject2(message) || !exactKeys2(message, ["chainId", "wallet", "depositor", "id", "nonce"]))
+  if (!isObject3(message) || !exactKeys2(message, ["chainId", "wallet", "depositor", "id", "nonce"]))
     return refuse("the NonceMapping message has other fields");
   if (message.chainId !== "hyperliquid")
     return refuse("the NonceMapping names another chain");
@@ -4448,14 +7083,14 @@ function verifyWithdrawSendAsset(authorization, expect) {
   if (pins === null)
     return refuse("no withdrawal pins are set");
   const typed = authorization.typedData;
-  if (!isObject2(typed) || typed.primary_type !== "HyperliquidTransaction:SendAsset")
+  if (!isObject3(typed) || typed.primary_type !== "HyperliquidTransaction:SendAsset")
     return refuse("the typed data is not a SendAsset");
   if (!domainMatches(typed.domain, { name: "HyperliquidSignTransaction", version: "1", chainId: 42161 }))
     return refuse("the SendAsset domain is not Hyperliquid's user-signed domain");
   if (!typesMatch(typed.types, HYPERLIQUID_SEND_ASSET_TYPES))
     return refuse("the SendAsset type list differs");
   const m = typed.message;
-  if (!isObject2(m) || !exactKeys2(m, SEND_ASSET_KEYS))
+  if (!isObject3(m) || !exactKeys2(m, SEND_ASSET_KEYS))
     return refuse("the SendAsset message has other fields");
   if (m.hyperliquidChain !== "Mainnet")
     return refuse("the SendAsset is not on Mainnet");
@@ -4474,7 +7109,7 @@ function verifyWithdrawSendAsset(authorization, expect) {
   if (typeof m.destination !== "string" || !pins.depositories.includes(m.destination.toLowerCase()))
     return refuse("the SendAsset destination is not a Relay depository on the allow-list");
   const action = authorization.action;
-  if (!isObject2(action) || !exactKeys2(action, ["type", "signatureChainId", ...SEND_ASSET_KEYS]))
+  if (!isObject3(action) || !exactKeys2(action, ["type", "signatureChainId", ...SEND_ASSET_KEYS]))
     return refuse("the action has other fields");
   if (action.type !== "sendAsset" || action.signatureChainId !== "0xa4b1")
     return refuse("the action is not a sendAsset");
@@ -5733,16 +8368,16 @@ function launchCheckPath(input) {
     throw new LaunchCheckError("VALIDATION_FAILED", "Pass check or dryRun, never both.", "check");
   if (input.quote !== undefined && input.quoteAsset !== undefined)
     throw new LaunchCheckError("VALIDATION_FAILED", "Pass quote or quoteAsset, never both.", "quote");
-  const query = new URLSearchParams;
+  const query2 = new URLSearchParams;
   if (input.quote !== undefined) {
     if (typeof input.quote !== "string" || !input.quote.trim() || input.quote.trim().length > 120)
       throw new LaunchCheckError("VALIDATION_FAILED", "quote needs a symbol or token address.", "quote");
-    query.set("quote", input.quote.trim());
+    query2.set("quote", input.quote.trim());
     for (const key of ["chain", "mode", "stakerAllocationBps", "dexVersion"])
       if (input[key] !== undefined)
-        query.set(key, String(input[key]));
+        query2.set(key, String(input[key]));
   }
-  return `/api/v1/launch/preflight${query.size ? `?${query}` : ""}`;
+  return `/api/v1/launch/preflight${query2.size ? `?${query2}` : ""}`;
 }
 function object2(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -6011,8 +8646,8 @@ function canonical2(value) {
     return JSON.stringify(value);
   if (Array.isArray(value))
     return `[${value.map(canonical2).join(",")}]`;
-  const record = value;
-  return `{${Object.keys(record).sort().map((key) => `${JSON.stringify(key)}:${canonical2(record[key])}`).join(",")}}`;
+  const record2 = value;
+  return `{${Object.keys(record2).sort().map((key) => `${JSON.stringify(key)}:${canonical2(record2[key])}`).join(",")}}`;
 }
 function isDecimalString(value) {
   return typeof value === "string" && /^-?[0-9]+(\.[0-9]+)?$/.test(value);
@@ -6316,7 +8951,7 @@ function createTokenPagesClient(io) {
   function path(token, suffix = "") {
     return `/api/v1/token-pages/${encodeURIComponent(token.chain)}/${encodeURIComponent(token.address)}${suffix}`;
   }
-  function query(options = {}) {
+  function query2(options = {}) {
     const params = new URLSearchParams;
     if (options.limit !== undefined)
       params.set("limit", String(options.limit));
@@ -6401,17 +9036,17 @@ function createTokenPagesClient(io) {
   }
   const sectionPath = (section) => `/sections/${encodeURIComponent(section)}`;
   return {
-    updates: (token, options) => request("GET", path(token, `/updates${query(options)}`), false),
+    updates: (token, options) => request("GET", path(token, `/updates${query2(options)}`), false),
     postUpdate: (token, body, options) => write("POST", path(token, "/updates"), body, options),
     deletePost: (token, id, options) => write("DELETE", path(token, `/posts/${encodeURIComponent(id)}`), {}, options),
-    comments: (token, options) => request("GET", path(token, `/comments${query(options)}`), false),
+    comments: (token, options) => request("GET", path(token, `/comments${query2(options)}`), false),
     postComment: (token, body, options) => write("POST", path(token, "/comments"), body, options),
     seen: (token) => request("GET", path(token, "/seen"), true),
     markSeen: (token, visibleUpdateSequence, options) => write("POST", path(token, "/seen"), { visibleUpdateSequence }, options),
     about: (token) => request("GET", path(token), false),
     capabilities: (token) => request("GET", path(token, "/capabilities"), true),
-    burns: (token, options) => request("GET", path(token, `/burns${query(options)}`), false),
-    history: (token, section, options) => request("GET", path(token, `${sectionPath(section)}/history${query(options)}`), false),
+    burns: (token, options) => request("GET", path(token, `/burns${query2(options)}`), false),
+    history: (token, section, options) => request("GET", path(token, `${sectionPath(section)}/history${query2(options)}`), false),
     creatorChallenge: (token) => request("POST", path(token, "/creator-challenges"), true, {}),
     claim: (token, body, options) => write("POST", path(token, "/claims"), body, options),
     setSection: (token, section, body, options) => write("PUT", path(token, sectionPath(section)), body, options),
@@ -6501,6 +9136,7 @@ ${lines.join(`
 }
 
 // src/client.ts
+var CANDLE_DEFAULT_API_URL = "https://api.alpha.candle.tv";
 function historyTime(value) {
   return value instanceof Date ? String(value.getTime()) : String(value);
 }
@@ -6697,49 +9333,8 @@ function assertTransportSecurity(apiUrl, allowInsecureHttp) {
     return;
   throw new Error(`CandleClient: refusing to send credentials in the clear to ${parsed.origin}. Use https://.` + (isPrivateHost(parsed.hostname) ? " Pass allowInsecureHttp: true if this really is a trusted local endpoint." : " allowInsecureHttp does not apply here: it covers private networks only, and this is a public address."));
 }
-var REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
-var MAX_REDIRECTS = 5;
-
-class CrossOriginRedirectError extends Error {
-  from;
-  to;
-  constructor(from, to) {
-    super(`The API at ${from} redirected to ${to}, another origin. Not followed, so the API key was not sent there.`);
-    this.from = from;
-    this.to = to;
-    this.name = "CrossOriginRedirectError";
-  }
-}
-function keyedRedirectGuard(doFetch) {
-  const guarded = async (input, init) => {
-    if (input instanceof Request || !init?.headers || !new Headers(init.headers).has("x-api-key")) {
-      return doFetch(input, init);
-    }
-    const url = input.toString();
-    let current = url;
-    let next = { ...init, redirect: "manual" };
-    for (let hops = 0;; hops++) {
-      const response = await doFetch(current, next);
-      const location = REDIRECT_STATUSES.has(response.status) ? response.headers?.get?.("location") : null;
-      if (!location)
-        return response;
-      const from = new URL(current);
-      const target = new URL(location, from);
-      if (target.origin !== from.origin)
-        throw new CrossOriginRedirectError(from.origin, target.origin);
-      if (hops >= MAX_REDIRECTS)
-        throw new Error(`More than ${MAX_REDIRECTS} redirects from ${url}`);
-      const method = (next.method ?? "GET").toUpperCase();
-      if (response.status === 303 && method !== "GET" && method !== "HEAD" || (response.status === 301 || response.status === 302) && method === "POST") {
-        next = { ...next, method: "GET", body: undefined };
-      }
-      current = target.href;
-    }
-  };
-  return guarded;
-}
-
 class CandleClient {
+  data;
   tokenPages = createTokenPagesClient({
     fetch: (input, init) => this.fetchImpl(input, init),
     apiUrl: () => this.apiUrl,
@@ -6813,8 +9408,8 @@ class CandleClient {
         params.set("mints", opts.mints.join(","));
       if (opts.cursor !== undefined)
         params.set("cursor", opts.cursor);
-      const query = params.size ? `?${params}` : "";
-      return this.requestJson("GET", `/api/v1/agent/wallets/self/balances${query}`);
+      const query2 = params.size ? `?${params}` : "";
+      return this.requestJson("GET", `/api/v1/agent/wallets/self/balances${query2}`);
     }
   };
   fees = {
@@ -6825,8 +9420,8 @@ class CandleClient {
         params.set("cursor", opts.cursor);
       if (opts.limit !== undefined)
         params.set("limit", String(opts.limit));
-      const query = params.size ? `?${params}` : "";
-      return this.requestJson("GET", `/api/v1/agent/fees${query}`);
+      const query2 = params.size ? `?${params}` : "";
+      return this.requestJson("GET", `/api/v1/agent/fees${query2}`);
     },
     claim: async (mint, opts = {}) => {
       this.requireKey("fees.claim()");
@@ -6854,12 +9449,20 @@ class CandleClient {
     this.requireKey(`staking.${action}()`);
     return this.requestJson("POST", `/api/v1/agent/staking/${action === "submit" || action === "confirm" ? action : `${action}/build`}`, request);
   }
-  constructor(opts) {
-    assertTransportSecurity(opts.apiUrl, opts.allowInsecureHttp === true);
-    this.apiUrl = opts.apiUrl.replace(/\/+$/, "");
+  constructor(opts = {}) {
+    const apiUrl = opts.apiUrl ?? CANDLE_DEFAULT_API_URL;
+    assertTransportSecurity(apiUrl, opts.allowInsecureHttp === true);
+    this.apiUrl = apiUrl.replace(/\/+$/, "");
     if (opts.apiKey !== undefined)
       this.apiKey = opts.apiKey;
-    this.fetchImpl = keyedRedirectGuard(withClientSurface(opts.fetch ?? fetch, this.apiUrl, `sdk/${SDK_VERSION}`));
+    const baseFetch = opts.fetch ?? fetch;
+    this.fetchImpl = keyedRedirectGuard(withClientSurface(baseFetch, this.apiUrl, `sdk/${SDK_VERSION}`));
+    this.data = createCandleDataClient({
+      ...opts.data ?? {},
+      ...this.apiKey !== undefined ? { apiKey: this.apiKey } : {},
+      ...opts.data?.apiUrl !== undefined ? { apiUrl: opts.data.apiUrl } : opts.dataApiUrl !== undefined ? { apiUrl: opts.dataApiUrl } : {},
+      fetch: opts.data?.fetch ?? baseFetch
+    });
     if (opts.maxRetries !== undefined && (!Number.isInteger(opts.maxRetries) || opts.maxRetries < 0)) {
       throw new Error(`CandleClient: maxRetries must be a non-negative integer, got ${opts.maxRetries}`);
     }
@@ -6882,8 +9485,8 @@ class CandleClient {
       this.hyperliquidBuilder = opts.hyperliquidBuilder;
   }
   async getQuotePairs(chain) {
-    const query = chain ? `?chain=${chain}` : "";
-    const body = await this.requestJson("GET", `/api/v1/launch/quote-pairs${query}`);
+    const query2 = chain ? `?chain=${chain}` : "";
+    const body = await this.requestJson("GET", `/api/v1/launch/quote-pairs${query2}`);
     return body.payload;
   }
   async getPresets() {
@@ -6913,8 +9516,8 @@ class CandleClient {
     return body.market;
   }
   async getHolderExit(curve, account) {
-    const query = account === undefined ? "" : `?account=${encodeURIComponent(account)}`;
-    const body = await this.holderExitJson("GET", `/api/v1/hood/curves/${encodeURIComponent(curve)}/holder-exit${query}`);
+    const query2 = account === undefined ? "" : `?account=${encodeURIComponent(account)}`;
+    const body = await this.holderExitJson("GET", `/api/v1/hood/curves/${encodeURIComponent(curve)}/holder-exit${query2}`);
     return body.payload;
   }
   async getHolderExits(account) {
@@ -6977,16 +9580,16 @@ class CandleClient {
       params.set("limit", String(opts.limit));
     if (opts.before !== undefined)
       params.set("before", opts.before);
-    const query = params.toString();
-    const body = await this.requestJson("GET", `/api/v1/tokens/${chain}/${encodeURIComponent(mint)}/events${query ? `?${query}` : ""}`);
+    const query2 = params.toString();
+    const body = await this.requestJson("GET", `/api/v1/tokens/${chain}/${encodeURIComponent(mint)}/events${query2 ? `?${query2}` : ""}`);
     return {
       events: opts.kind === undefined ? body.events : body.events.filter((event) => event.kind === opts.kind),
       nextCursor: body.nextCursor
     };
   }
   async getTokenCard(chain, mint, opts = {}) {
-    const query = opts.tag !== undefined ? `?${new URLSearchParams({ cst: opts.tag }).toString()}` : "";
-    const body = await this.requestJson("GET", `/api/v1/tokens/${chain}/${encodeURIComponent(mint)}/card${query}`);
+    const query2 = opts.tag !== undefined ? `?${new URLSearchParams({ cst: opts.tag }).toString()}` : "";
+    const body = await this.requestJson("GET", `/api/v1/tokens/${chain}/${encodeURIComponent(mint)}/card${query2}`);
     return body.card;
   }
   async editTokenMetadata(request, opts = {}) {
@@ -7003,11 +9606,11 @@ class CandleClient {
     return (await this.parseResponse(res)).payload;
   }
   async tokenMetadataHistory(params) {
-    const query = new URLSearchParams({
+    const query2 = new URLSearchParams({
       ...params.limit !== undefined ? { limit: String(params.limit) } : {},
       ...params.cursor !== undefined ? { cursor: params.cursor } : {}
     }).toString();
-    const body = await this.requestJson("GET", `/api/v1/tokens/${params.chain}/${encodeURIComponent(params.mint)}/metadata/history${query ? `?${query}` : ""}`);
+    const body = await this.requestJson("GET", `/api/v1/tokens/${params.chain}/${encodeURIComponent(params.mint)}/metadata/history${query2 ? `?${query2}` : ""}`);
     return body.payload;
   }
   async verify(chain, mint) {
@@ -7279,8 +9882,8 @@ class CandleClient {
   }
   async listWallets(opts = {}) {
     this.requireKey("listWallets()");
-    const query = opts.includeRevoked === true ? "?includeRevoked=true" : "";
-    return this.requestJson("GET", `/api/v1/agent/wallets${query}`);
+    const query2 = opts.includeRevoked === true ? "?includeRevoked=true" : "";
+    return this.requestJson("GET", `/api/v1/agent/wallets${query2}`);
   }
   async getProfileWallets(keyPrefix) {
     this.requireKey("getProfileWallets()");
@@ -7297,13 +9900,13 @@ class CandleClient {
       params.set("until", historyTime(opts.until));
     if (opts.cursor !== undefined)
       params.set("cursor", opts.cursor);
-    const query = params.toString() === "" ? "" : `?${params.toString()}`;
-    return this.requestJson("GET", `/api/v1/agent/keys/${encodeURIComponent(keyPrefix)}/trades${query}`);
+    const query2 = params.toString() === "" ? "" : `?${params.toString()}`;
+    return this.requestJson("GET", `/api/v1/agent/keys/${encodeURIComponent(keyPrefix)}/trades${query2}`);
   }
   async getProfilePnl(keyPrefix, options = {}) {
     this.requireKey("getProfilePnl()");
-    const query = options.sinceMs !== undefined ? `?sinceMs=${encodeURIComponent(String(options.sinceMs))}` : "";
-    return this.requestJson("GET", `/api/v1/agent/keys/${encodeURIComponent(keyPrefix)}/pnl${query}`);
+    const query2 = options.sinceMs !== undefined ? `?sinceMs=${encodeURIComponent(String(options.sinceMs))}` : "";
+    return this.requestJson("GET", `/api/v1/agent/keys/${encodeURIComponent(keyPrefix)}/pnl${query2}`);
   }
   async getPortfolio() {
     this.requireKey("getPortfolio()");
@@ -8221,8 +10824,8 @@ class CandleClient {
       params.set("limit", String(opts.limit));
     if (opts.all === true)
       params.set("all", "true");
-    const query = params.toString();
-    return this.requestJson("GET", `/api/v1/agent/perps/spot/markets${query ? `?${query}` : ""}`);
+    const query2 = params.toString();
+    return this.requestJson("GET", `/api/v1/agent/perps/spot/markets${query2 ? `?${query2}` : ""}`);
   }
   async perpsSpotBalances(walletId) {
     this.requireKey("perpsSpotBalances()");
@@ -8293,8 +10896,8 @@ class CandleClient {
     }
     let cursor = null;
     for (let page = 0;page < 10; page++) {
-      const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
-      const listed = await this.requestJson("GET", `/api/v1/agent/wallets/trading${query}`);
+      const query2 = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
+      const listed = await this.requestJson("GET", `/api/v1/agent/wallets/trading${query2}`);
       const row = (listed.page ?? []).find((r) => r.id === walletId);
       if (row) {
         if (row.chain !== "evm" || !/^0x[0-9a-fA-F]{40}$/.test(row.address))
@@ -9076,2147 +11679,6 @@ function noteLatestSdkVersion(value) {
   sdkUpdateWarned = true;
   console.warn(`@candledottv/agent-sdk ${value} is available (running ${SDK_VERSION}). Update: npm install @candledottv/agent-sdk@latest (set CANDLE_NO_UPDATE_NOTICE=1 to silence)`);
 }
-// src/hacc.ts
-var HACC_DEFAULT_URL = "https://api.hacc.fun";
-var HACC_CALL_TIMEOUT_MS = 15000;
-var HACC_BATCH_MAX = 50;
-var HACC_SIGNALS_LIMIT_MAX = 200;
-var HACC_LEDGER_EXPORT_LIMIT_MAX = 500;
-var HACC_EXPORT_MAX_DAYS = 90;
-var HACC_LEDGER_EXPORT_WALLETS_MAX = 50;
-var HACC_LEDGER_EXPORT_MAX_X_MAX = 1e6;
-var HACC_PAY_HEADER = "X-Hacc-Pay";
-var HACC_PAY_X402 = "x402";
-var HACC_CHAINS = ["solana", "hood"];
-var HACC_RISK_PATTERNS = [
-  "dev_dumped",
-  "dev_transferred_supply",
-  "sell_route_refused",
-  "farm_ring_detected",
-  "payer_burst_detected",
-  "pvp_leader_flipped",
-  "bundle_share_high",
-  "lp_draining"
-];
-var HACC_SCORECARD_VETOES = [...HACC_RISK_PATTERNS, "farm_ring_detected:older"];
-var HACC_SMART_MONEY_PATTERNS = [
-  "exit_confluence",
-  "hidden_distribution",
-  "capital_rotation",
-  "smart_accumulation_silent",
-  "retail_mania_smart_exit"
-];
-var HACC_SIGNAL_PATTERNS = [
-  "confluence",
-  "deployer",
-  "large_move",
-  "dormancy",
-  "intra_book",
-  "new_ticker",
-  "distribution",
-  "kol_mention",
-  ...HACC_RISK_PATTERNS,
-  ...HACC_SMART_MONEY_PATTERNS
-];
-var HACC_CATALOG_PATTERNS = [
-  ...HACC_SIGNAL_PATTERNS,
-  "discovery_promote",
-  "discovery_dismiss",
-  "winner_promote"
-];
-var HACC_RISK_SEVERITIES = ["medium", "high", "critical"];
-var HACC_SIGNAL_FLAGS = [
-  "serial_farm",
-  "hood_payer_burst",
-  "dev_dumped",
-  "burst",
-  "sell_refused",
-  "dev_transferred_supply",
-  "sell_route_refused",
-  "farm_ring_detected",
-  "payer_burst_detected",
-  "pvp_leader_flipped",
-  "bundle_share_high",
-  "lp_draining"
-];
-var HACC_STREAM_EXCLUDE_FLAGS = HACC_SIGNAL_FLAGS;
-var HACC_SIGNAL_CONTEXT_VALUES = ["mcap_usd", "liquidity_usd", "born_at", "age_minutes", "wallet"];
-var HACC_SIGNAL_BORN_SOURCES = ["launch", "first_seen"];
-function haccSignalFlagNotClear(row, flag) {
-  const context = row.context;
-  if (!context)
-    return true;
-  return context.flags.includes(flag) || context.unknown.includes(flag);
-}
-var HACC_SIGNAL_EVENT_KINDS = ["swap", "transfer", "deploy", "risk"];
-var HACC_SIGNAL_QUALITIES = ["curated", "all"];
-var HACC_SIGNAL_ORDERS = ["asc", "desc"];
-var HACC_SIGNAL_AGES = ["<1h", "1-24h", ">24h"];
-var HACC_SIGNAL_COLLAPSES = ["cluster"];
-var HACC_RUNNER_RECALL_SETS = ["low_start", "low_start_5x", "low_start_10x"];
-var HACC_RUNNER_CHAINS = ["solana"];
-var HACC_RUNNER_TOP_LIMIT_MAX = 1000;
-var HACC_RUNNER_MAX_DAYS = 120;
-var HACC_RUNNER_LIST_NAME_MAX = 40;
-var HACC_FLOW_CHAINS = ["solana"];
-var HACC_FLOW_PERIODS = ["hour", "day", "week"];
-var HACC_FLOW_LIMIT_MAX = 1000;
-var HACC_FLOW_TOKEN_MAX_DAYS = 35;
-var HACC_FLOW_RECALL_MAX_DAYS = 120;
-var HACC_FLOW_AGES = ["under_1d", "1d_7d", "7d_30d", "over_30d", "unknown"];
-var HACC_FLOW_PEGGED_REASONS = ["stable", "staked_sol", "other_chain", "security", "leveraged"];
-var HACC_STREAM_MAX_RECONNECTS = 10;
-var HACC_SCALE_OUT_MAX_STEPS = 4;
-var SCALE_OUT_SUM_EPSILON = 0.000000001;
-var HACC_META_CLUSTER_WINDOWS = ["15m", "1h", "6h"];
-var HACC_LAUNCH_MARK_OFFSETS = [60, 300, 900, 3600];
-var HACC_PAYER_BURST_STATES = ["pending", "burst", "clear", "unread"];
-var HACC_HOOD_VENUES = ["pons", "candle", "bankr", "pools-trade", "other"];
-var HACC_LEADERBOARD_WINDOWS = [7, 14, 30];
-var HACC_LEADERBOARD_SORTS = ["pnl", "return_pct", "win_rate", "win_rate_lb", "all_in"];
-var HACC_TRADE_SIGNAL_STATUSES = ["open", "consumed", "expired"];
-var HACC_TRADE_SIGNAL_SIDES = ["buy", "sell"];
-var HACC_ALPHA_EXPORT_FORMATS = ["ndjson", "parquet"];
-var HACC_SCORECARD_STATUSES = [
-  "proven",
-  "candidate",
-  "failed_confirmation",
-  "retired",
-  "unproven",
-  "untested"
-];
-var HACC_SCORECARD_HORIZONS = ["15m", "1h", "4h", "24h"];
-var HACC_SCORECARD_ENTRIES = ["e60", "e30", "e120"];
-var HACC_SCORECARD_ENGINE4_MEASURES = ["hit_5x", "hit_20x", "trail", "veto"];
-var HACC_SCORECARD_MEASURES = ["lift", "avoided_loss", ...HACC_SCORECARD_ENGINE4_MEASURES];
-var HACC_SCORECARD_HIT_MEASURES = ["hit_5x", "hit_20x"];
-var HACC_SCORECARD_RUNNER_MULTIPLES = [2, 5, 10, 20, 50, 100];
-var HACC_SCORECARD_TRAIL_FROM = "2026-12-09T12:27:00Z";
-var HACC_SCORECARD_AFTER_2X_FROM = "2026-12-08T21:50:00Z";
-var HACC_RISK_ROLES = ["veto", "exit", "context"];
-var HACC_CUSTOMER_ROWS_MAX = 200;
-var HACC_SCORECARD_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX;
-var HACC_SLICE_WALLET_CAP = 1000;
-var HACC_SLICE_COVERAGE_MAX_DAYS = 90;
-var HACC_GROUPS_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX;
-var HACC_GROUP_SORTS = ["name", "recent"];
-var HACC_REGIME_HISTORY_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX;
-var HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX;
-var HACC_ALPHA_EXPORT_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX;
-var HACC_INTEL_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX;
-var HACC_INTEL_SHORT_LIMIT_MAX = 100;
-var HACC_CLUSTER_MIN_SIZE_MAX = 1000;
-var HACC_META_CLUSTER_SIZE_MIN = 2;
-var HACC_META_CLUSTER_SIZE_MAX = 50;
-var HACC_HOOD_HOURS_MAX = 168;
-var HACC_HOOD_VENUE_HOURS_MAX = 720;
-var HACC_NAME_MAX = 80;
-var HACC_PIT_ADDRESS_MIN = 20;
-var HACC_PIT_ADDRESS_MAX = 80;
-var HACC_FIRST_BUYERS_LIMIT_MAX = 500;
-var HACC_FIRST_BUYERS_MAX_DAYS = 90;
-var HACC_HOUR_DATASETS = ["flow_trades", "flow_liquidity", "flow_transfers", "flow_pools"];
-var HACC_DATASETS = ["ledger", "alpha", "launch_marks", "first_buyers", ...HACC_HOUR_DATASETS];
-var DATASET_NAME = /^[a-z][a-z0-9_]{0,31}$/;
-var HACC_DATASET_MAX_DAYS = 90;
-var HACC_DATASET_MAX_HOURS = HACC_DATASET_MAX_DAYS * 24;
-var SHA256_HEX = /^[0-9a-f]{64}$/;
-var UTC_HOUR = /^\d{4}-\d{2}-\d{2}T\d{2}$/;
-var SOLANA_MINT = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
-
-class PaymentRequiredError extends Error {
-  status = 402;
-  code;
-  offer;
-  body;
-  constructor(message, offer, code = "PAYMENT_REQUIRED") {
-    super(message);
-    this.name = "PaymentRequiredError";
-    this.code = code;
-    this.offer = offer;
-    this.body = offer.body;
-  }
-}
-function isHaccLabQuota(body) {
-  return body !== null && typeof body === "object" && body.code === "lab_quota";
-}
-
-class HaccApiError extends Error {
-  status;
-  code;
-  body;
-  route;
-  constructor(message, status, code, body, route) {
-    super(message);
-    this.name = "HaccApiError";
-    this.status = status;
-    this.code = code;
-    this.body = body;
-    if (route !== undefined)
-      this.route = route;
-  }
-}
-
-class HaccValidationError extends Error {
-  code;
-  constructor(code, message) {
-    super(message);
-    this.name = "HaccValidationError";
-    this.code = code;
-  }
-}
-var LIST_PARAMS = [
-  "chain",
-  "pattern",
-  "group",
-  "slice",
-  "asset",
-  "min_score_1h",
-  "exclude_flags",
-  "event_kind",
-  "after_id",
-  "since",
-  "until",
-  "after",
-  "order",
-  "group_by",
-  "rank_by",
-  "quality",
-  "limit",
-  "offset",
-  "min_mcap_usd",
-  "max_mcap_usd",
-  "min_age_minutes",
-  "max_age_minutes",
-  "age",
-  "venues",
-  "exclude_venues",
-  "with_scores",
-  "collapse"
-];
-var HACC_SIGNALS_LIST_PARAMS = LIST_PARAMS;
-function haccScorecardTestedFromRound(body) {
-  const run = body.run;
-  if (!run || run.measures_tested === true)
-    return null;
-  const method = body.method;
-  const named = typeof method?.measures === "string" ? /counted trial from round (\d+)/.exec(method.measures) : null;
-  if (named)
-    return Number(named[1]);
-  return typeof run.round === "number" ? run.round + 1 : null;
-}
-function haccScorecardUntestedMeasures(run) {
-  const flags = run?.tested_by_measure;
-  return HACC_SCORECARD_ENGINE4_MEASURES.filter((m) => (flags?.[m] ?? run?.measures_tested) !== true);
-}
-function haccScorecardUntestedLabel(cell, testedFrom, run) {
-  if (testedFrom === null || cell.status !== undefined && cell.status !== "untested")
-    return null;
-  if (!haccScorecardUntestedMeasures(run).includes(cell.measure))
-    return null;
-  return `untested until round ${testedFrom}`;
-}
-function haccScaleOutProblem(steps, takeProfitPct) {
-  if (!Array.isArray(steps) || steps.length < 1 || steps.length > HACC_SCALE_OUT_MAX_STEPS)
-    return `scale_out takes 1 to ${HACC_SCALE_OUT_MAX_STEPS} steps.`;
-  let sold = 0;
-  for (const [i, step] of steps.entries()) {
-    if (!isRecord2(step) || Object.keys(step).some((k) => k !== "at_multiple" && k !== "fraction"))
-      return "each scale_out step is { at_multiple, fraction } and nothing else.";
-    const { at_multiple: at2, fraction } = step;
-    if (typeof at2 !== "number" || !Number.isFinite(at2) || at2 <= 1)
-      return "each scale_out at_multiple must be a number above 1.";
-    if (typeof fraction !== "number" || !Number.isFinite(fraction) || fraction <= 0 || fraction >= 1)
-      return "each scale_out fraction must be above 0 and below 1.";
-    const prev = steps[i - 1];
-    if (prev && !(at2 > prev.at_multiple))
-      return "scale_out multiples must rise strictly.";
-    if (typeof takeProfitPct === "number" && !(at2 < 1 + takeProfitPct / 100))
-      return "every scale_out at_multiple must be below the take-profit multiple.";
-    sold += fraction;
-  }
-  if (!(sold < 1 - SCALE_OUT_SUM_EPSILON))
-    return "scale_out fractions must sum below 1, so part of the position rides the other exit rules.";
-  return;
-}
-var STREAM_FILTERS = [
-  "chain",
-  "pattern",
-  "group",
-  "asset",
-  "min_score_1h",
-  "exclude_flags",
-  "event_kind",
-  "quality",
-  "min_mcap_usd",
-  "max_mcap_usd",
-  "min_age_minutes",
-  "max_age_minutes",
-  "after_id"
-];
-var STREAM_CONTROLS = [
-  "transport",
-  "me",
-  "maxEvents",
-  "reconnect",
-  "maxReconnects"
-];
-var STREAM_HOOKS = [
-  "signal",
-  "onGap",
-  "onReconnect",
-  "webSocket"
-];
-var STREAM_OPTIONS = [...STREAM_FILTERS, ...STREAM_CONTROLS, ...STREAM_HOOKS];
-var HACC_SIGNALS_STREAM_FILTERS = STREAM_FILTERS;
-var HACC_SIGNALS_STREAM_CONTROLS = STREAM_CONTROLS;
-var HACC_SIGNALS_STREAM_HOOKS = STREAM_HOOKS;
-var HACC_SIGNALS_STREAM_OPTIONS = STREAM_OPTIONS;
-function isHaccChain(value) {
-  return typeof value === "string" && HACC_CHAINS.includes(value);
-}
-function isHaccRiskPattern(value) {
-  return typeof value === "string" && HACC_RISK_PATTERNS.includes(value);
-}
-function isHaccSignalPattern(value) {
-  return typeof value === "string" && HACC_SIGNAL_PATTERNS.includes(value);
-}
-function isHaccCatalogPattern(value) {
-  return typeof value === "string" && HACC_CATALOG_PATTERNS.includes(value);
-}
-function isHaccRiskSeverity(value) {
-  return typeof value === "string" && HACC_RISK_SEVERITIES.includes(value);
-}
-function isHaccStreamExcludeFlag(value) {
-  return typeof value === "string" && HACC_STREAM_EXCLUDE_FLAGS.includes(value);
-}
-function isHaccMetaClusterWindow(value) {
-  return typeof value === "string" && HACC_META_CLUSTER_WINDOWS.includes(value);
-}
-function isHaccLaunchMarkOffset(value) {
-  return typeof value === "number" && HACC_LAUNCH_MARK_OFFSETS.includes(value);
-}
-function isHaccPayerBurstState(value) {
-  return typeof value === "string" && HACC_PAYER_BURST_STATES.includes(value);
-}
-function isHaccHoodVenue(value) {
-  return typeof value === "string" && HACC_HOOD_VENUES.includes(value);
-}
-function isHaccLeaderboardWindow(value) {
-  return typeof value === "number" && HACC_LEADERBOARD_WINDOWS.includes(value);
-}
-function isHaccLeaderboardSort(value) {
-  return typeof value === "string" && HACC_LEADERBOARD_SORTS.includes(value);
-}
-function isHaccTradeSignalStatus(value) {
-  return typeof value === "string" && HACC_TRADE_SIGNAL_STATUSES.includes(value);
-}
-function isHaccTradeSignalSide(value) {
-  return typeof value === "string" && HACC_TRADE_SIGNAL_SIDES.includes(value);
-}
-function isHaccAlphaExportFormat(value) {
-  return typeof value === "string" && HACC_ALPHA_EXPORT_FORMATS.includes(value);
-}
-function isHaccScorecardStatus(value) {
-  return typeof value === "string" && HACC_SCORECARD_STATUSES.includes(value);
-}
-function isHaccScorecardHorizon(value) {
-  return typeof value === "string" && HACC_SCORECARD_HORIZONS.includes(value);
-}
-function isHaccScorecardEntry(value) {
-  return typeof value === "string" && HACC_SCORECARD_ENTRIES.includes(value);
-}
-function isHaccScorecardMeasure(value) {
-  return typeof value === "string" && HACC_SCORECARD_MEASURES.includes(value);
-}
-function isHaccScorecardVeto(value) {
-  return typeof value === "string" && HACC_SCORECARD_VETOES.includes(value);
-}
-function isHaccRiskRole(value) {
-  return typeof value === "string" && HACC_RISK_ROLES.includes(value);
-}
-function isHaccGroupSort(value) {
-  return typeof value === "string" && HACC_GROUP_SORTS.includes(value);
-}
-function isHaccSignalEventKind(value) {
-  return typeof value === "string" && HACC_SIGNAL_EVENT_KINDS.includes(value);
-}
-function isHaccSignalQuality(value) {
-  return typeof value === "string" && HACC_SIGNAL_QUALITIES.includes(value);
-}
-function isHaccSignalOrder(value) {
-  return typeof value === "string" && HACC_SIGNAL_ORDERS.includes(value);
-}
-function isHaccSignalAge(value) {
-  return typeof value === "string" && HACC_SIGNAL_AGES.includes(value);
-}
-function isHaccSignalCollapse(value) {
-  return typeof value === "string" && HACC_SIGNAL_COLLAPSES.includes(value);
-}
-function isHaccRunnerRecallSet(value) {
-  return typeof value === "string" && HACC_RUNNER_RECALL_SETS.includes(value);
-}
-function resolveHaccApiUrl(env) {
-  return env.CANDLE_HACC_URL?.trim() || env.HACC_API_URL?.trim() || undefined;
-}
-function isRecord2(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-function assertChain(chain, label = "chain") {
-  if (!isHaccChain(chain)) {
-    throw new HaccValidationError("INVALID_CHAIN", `${label} must be one of: ${HACC_CHAINS.join(", ")}.`);
-  }
-}
-function assertNonEmptyString(value, code, label) {
-  if (typeof value !== "string" || value.trim().length === 0) {
-    throw new HaccValidationError(code, `${label} must be a non-empty string.`);
-  }
-  return value.trim();
-}
-function assertBatchList(values, label) {
-  if (!Array.isArray(values) || values.length === 0) {
-    throw new HaccValidationError("BATCH_EMPTY", `${label} must contain at least 1 item.`);
-  }
-  if (values.length > HACC_BATCH_MAX) {
-    throw new HaccValidationError("BATCH_LIMIT_EXCEEDED", `${label} supports at most ${HACC_BATCH_MAX} items per request (received ${values.length}).`);
-  }
-  return values.map((v, i) => assertNonEmptyString(v, "INVALID_ITEM", `${label}[${i}]`));
-}
-function assertRangeNumber(value, min, max, code, label, integer2 = false) {
-  if (value === undefined)
-    return;
-  if (!Number.isFinite(value) || value < min || value > max || integer2 && !Number.isInteger(value)) {
-    throw new HaccValidationError(code, `${label} must be ${integer2 ? "an integer" : "a number"} between ${min} and ${max}.`);
-  }
-}
-function assertPositiveNumber(value, code, label) {
-  if (value === undefined)
-    return;
-  if (!Number.isFinite(value) || value <= 0) {
-    throw new HaccValidationError(code, `${label} must be a positive finite number.`);
-  }
-}
-function assertCapAndAge(params) {
-  for (const name of ["min_mcap_usd", "max_mcap_usd"])
-    assertPositiveNumber(params[name], "INVALID_MCAP", name);
-  for (const name of ["min_age_minutes", "max_age_minutes"])
-    assertRangeNumber(params[name], 0, Number.MAX_SAFE_INTEGER, "INVALID_AGE", name);
-}
-function normalizeExcludeFlags(value) {
-  if (value === undefined)
-    return;
-  const rawList = Array.isArray(value) ? value : [value];
-  const out = [];
-  for (const item of rawList) {
-    for (const part of String(item).split(",").map((s) => s.trim()).filter(Boolean)) {
-      if (!isHaccStreamExcludeFlag(part)) {
-        throw new HaccValidationError("INVALID_EXCLUDE_FLAGS", `exclude_flags must be one or more of: ${HACC_STREAM_EXCLUDE_FLAGS.join(", ")}.`);
-      }
-      out.push(part);
-    }
-  }
-  if (out.length === 0) {
-    throw new HaccValidationError("INVALID_EXCLUDE_FLAGS", `exclude_flags must be one or more of: ${HACC_STREAM_EXCLUDE_FLAGS.join(", ")}.`);
-  }
-  return out;
-}
-function assertStreamPatterns(value) {
-  if (value === undefined)
-    return;
-  const list = Array.isArray(value) ? value : [value];
-  if (list.length === 0) {
-    throw new HaccValidationError("INVALID_PATTERN", `pattern must be one of: ${HACC_SIGNAL_PATTERNS.join(", ")}.`);
-  }
-  for (const entry of list) {
-    if (!isHaccSignalPattern(entry)) {
-      throw new HaccValidationError("INVALID_PATTERN", `pattern must be one of: ${HACC_SIGNAL_PATTERNS.join(", ")}.`);
-    }
-  }
-}
-function assertId(value, label) {
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1) {
-    throw new HaccValidationError("INVALID_ID", `${label} must be a positive integer.`);
-  }
-  return value;
-}
-function assertOneOf(value, allowed, code, label) {
-  if (value !== undefined && !allowed.includes(value)) {
-    throw new HaccValidationError(code, `${label} must be one of: ${allowed.join(", ")}.`);
-  }
-}
-function assertMoment(value, label) {
-  if (value === undefined)
-    return;
-  if (!/^\d{4}-\d{2}-\d{2}(T[\d:.]+(Z|[+-]\d{2}:\d{2})?)?$/.test(value) || Number.isNaN(Date.parse(value))) {
-    throw new HaccValidationError("INVALID_AT", `${label} must be an ISO date or date-time.`);
-  }
-}
-function assertIsoDay(value, label) {
-  if (value === undefined)
-    return;
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-    throw new HaccValidationError("INVALID_DAY", `${label} must be YYYY-MM-DD.`);
-  }
-}
-function assertPitAddress(value, label) {
-  const clean = assertNonEmptyString(value, "INVALID_ADDRESS", label);
-  if (clean.length < HACC_PIT_ADDRESS_MIN || clean.length > HACC_PIT_ADDRESS_MAX) {
-    throw new HaccValidationError("INVALID_ADDRESS", `${label} must be ${HACC_PIT_ADDRESS_MIN} to ${HACC_PIT_ADDRESS_MAX} characters.`);
-  }
-  return clean;
-}
-function assertDatasetName(value) {
-  if (typeof value !== "string" || !DATASET_NAME.test(value)) {
-    throw new HaccValidationError("INVALID_DATASET", `dataset must be a dataset name such as ${HACC_DATASETS.join(", ")}.`);
-  }
-  return value;
-}
-function assertUtcDay(value, label = "day") {
-  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-    throw new HaccValidationError("INVALID_DAY", `${label} must be a UTC day, YYYY-MM-DD.`);
-  }
-  const ms = Date.parse(`${value}T00:00:00.000Z`);
-  if (!Number.isFinite(ms) || new Date(ms).toISOString().slice(0, 10) !== value) {
-    throw new HaccValidationError("INVALID_DAY", `${label} must be a UTC day, YYYY-MM-DD.`);
-  }
-  return value;
-}
-function assertRunnerChain(chain) {
-  if (chain !== undefined && !HACC_RUNNER_CHAINS.includes(chain)) {
-    throw new HaccValidationError("INVALID_CHAIN", `runner scores are on ${HACC_RUNNER_CHAINS.join(", ")} only.`);
-  }
-}
-function assertUtcHour(value, label = "hour") {
-  const ms = typeof value === "string" && UTC_HOUR.test(value) ? Date.parse(`${value}:00:00.000Z`) : Number.NaN;
-  if (!Number.isFinite(ms) || new Date(ms).toISOString().slice(0, 13) !== value) {
-    throw new HaccValidationError("INVALID_HOUR", `${label} must be a UTC hour, YYYY-MM-DDTHH.`);
-  }
-  return value;
-}
-function dayRange(params, maxDays, what) {
-  const from = params.from !== undefined ? assertUtcDay(params.from, "from") : undefined;
-  const to = params.to !== undefined ? assertUtcDay(params.to, "to") : undefined;
-  if (from !== undefined && to !== undefined) {
-    if (from > to)
-      throw new HaccValidationError("INVALID_WINDOW", "from must not be after to.");
-    if (Date.parse(to) - Date.parse(from) >= maxDays * 86400000) {
-      throw new HaccValidationError("INVALID_WINDOW", `${what} is at most ${maxDays} days.`);
-    }
-  }
-  return { from, to };
-}
-function runnerWindow(params, extra = {}) {
-  assertRunnerChain(params.chain);
-  return buildSearch({
-    chain: params.chain,
-    ...dayRange(params, HACC_RUNNER_MAX_DAYS, "a runner window"),
-    ...extra
-  });
-}
-function assertFlowChain(chain) {
-  if (chain !== undefined && !HACC_FLOW_CHAINS.includes(chain)) {
-    throw new HaccValidationError("INVALID_CHAIN", `flow is on ${HACC_FLOW_CHAINS.join(", ")} only.`);
-  }
-}
-function assertFlowStart(params) {
-  if (params.start === undefined)
-    return;
-  if (params.period === "hour")
-    return assertUtcHour(params.start, "start (period hour)");
-  if (UTC_HOUR.test(params.start)) {
-    throw new HaccValidationError("INVALID_DAY", "start names an hour, which needs period hour; a day or a week starts at YYYY-MM-DD.");
-  }
-  return assertUtcDay(params.start, "start");
-}
-var isDatasetFile = (f, period) => isRecord2(f) && isHaccChain(f.chain) && typeof f[period] === "string" && (period === "day" || typeof f.reducer_version === "string") && typeof f.schema_version === "string" && typeof f.sha256 === "string" && SHA256_HEX.test(f.sha256) && Number.isSafeInteger(f.rows) && Number.isSafeInteger(f.bytes) && typeof f.url === "string";
-function asManifest(body, period) {
-  if (!Array.isArray(body.datasets))
-    return null;
-  for (const d of body.datasets) {
-    if (!isRecord2(d) || typeof d.dataset !== "string" || !Array.isArray(d.files) || !d.files.every((f) => isDatasetFile(f, period))) {
-      return null;
-    }
-  }
-  return body;
-}
-async function sha256Hex(data) {
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", data));
-  return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
-}
-async function* readBody(response, idleMs, route) {
-  const length = Number(response.headers.get("content-length") ?? Number.NaN);
-  const reader = response.body?.getReader();
-  let total = 0;
-  try {
-    while (reader) {
-      let timer;
-      const stalled = new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new HaccApiError(`Candle Data ${route} sent nothing for ${formatSeconds(idleMs)}.`, response.status, "DOWNLOAD_STALLED", undefined, route)), idleMs);
-      });
-      let next;
-      try {
-        next = await Promise.race([reader.read(), stalled]);
-      } catch (err) {
-        if (err instanceof HaccApiError)
-          throw err;
-        throw new HaccApiError(`Candle Data ${route} was cut off after ${total} bytes${err instanceof Error && err.message ? `: ${err.message}` : ""}.`, response.status, "DOWNLOAD_INTERRUPTED", undefined, route);
-      } finally {
-        clearTimeout(timer);
-      }
-      if (next.done)
-        break;
-      total += next.value.byteLength;
-      yield next.value;
-    }
-  } finally {
-    await reader?.cancel().catch(() => {});
-  }
-  if (Number.isSafeInteger(length) && length !== total) {
-    throw new HaccApiError(`Candle Data ${route} was cut off at ${total} of ${length} bytes.`, response.status, "DOWNLOAD_INTERRUPTED", undefined, route);
-  }
-}
-async function readWhole(body) {
-  const chunks = [];
-  let total = 0;
-  for await (const chunk of body) {
-    chunks.push(chunk);
-    total += chunk.byteLength;
-  }
-  const out = new Uint8Array(total);
-  let at2 = 0;
-  for (const chunk of chunks) {
-    out.set(chunk, at2);
-    at2 += chunk.byteLength;
-  }
-  return out;
-}
-var REDIRECTS = new Set([301, 302, 303, 307, 308]);
-function buildSearch(entries) {
-  const search = new URLSearchParams;
-  for (const [key, value] of Object.entries(entries)) {
-    if (value === undefined)
-      continue;
-    if (Array.isArray(value)) {
-      if (value.length > 0)
-        search.set(key, value.join(","));
-    } else {
-      search.set(key, String(value));
-    }
-  }
-  return search.size ? `?${search}` : "";
-}
-function routeOf(method, path) {
-  const q = path.indexOf("?");
-  return `${method} ${q === -1 ? path : path.slice(0, q)}`;
-}
-function formatSeconds(ms) {
-  return `${Number((ms / 1000).toFixed(3))} s`;
-}
-function tryDecodeBase64Json(raw2) {
-  if (!raw2 || raw2.trim().length === 0)
-    return null;
-  const trimmed = raw2.trim();
-  if (trimmed.startsWith("{")) {
-    try {
-      const parsed = JSON.parse(trimmed);
-      return isRecord2(parsed) ? parsed : null;
-    } catch {
-      return null;
-    }
-  }
-  try {
-    const decoded = typeof Buffer !== "undefined" ? Buffer.from(trimmed, "base64").toString("utf8") : atob(trimmed.replace(/-/g, "+").replace(/_/g, "/"));
-    const parsed = JSON.parse(decoded);
-    return isRecord2(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-function collectHeaders(headers) {
-  const out = {};
-  headers.forEach((value, key) => {
-    out[key.toLowerCase()] = value;
-  });
-  return out;
-}
-async function parseX402Offer(response, url, method) {
-  const headers = collectHeaders(response.headers);
-  const paymentRequiredHeader = headers["payment-required"] ?? headers["x-payment-required"] ?? headers["x-402-offer"] ?? null;
-  const rawText = await response.text().catch(() => "");
-  let body;
-  if (rawText.length > 0) {
-    try {
-      body = JSON.parse(rawText);
-    } catch {
-      body = rawText;
-    }
-  }
-  const offer = tryDecodeBase64Json(paymentRequiredHeader) ?? (isRecord2(body) ? body : null);
-  return {
-    status: 402,
-    url,
-    method,
-    paymentRequiredHeader,
-    offer,
-    body,
-    headers
-  };
-}
-function paymentErrorFromOffer(offer) {
-  const body = isRecord2(offer.body) ? offer.body : null;
-  const code = body && typeof body.code === "string" ? body.code : "PAYMENT_REQUIRED";
-  const message = body && typeof body.error === "string" ? body.error : body && typeof body.message === "string" ? body.message : "Payment required (HTTP 402). Supply onPaymentRequired to pay via x402.";
-  return new PaymentRequiredError(message, offer, code);
-}
-function extractEventId(event) {
-  if (event.id !== undefined && event.id !== "")
-    return event.id;
-  if (event.type === "signal") {
-    const id = event.signal.id;
-    if (typeof id === "string" || typeof id === "number")
-      return String(id);
-  }
-  if (event.type === "snapshot" && event.signals.length > 0) {
-    const last = event.signals[event.signals.length - 1];
-    const id = last?.id;
-    if (typeof id === "string" || typeof id === "number")
-      return String(id);
-  }
-  if (event.type === "gap" && event.to_id !== undefined) {
-    return String(event.to_id);
-  }
-  return;
-}
-var STREAM_SEEN_IDS = 20000;
-var STREAM_BACKOFF_MAX_MS = 30000;
-var STREAM_HEALTHY_MS = 60000;
-
-class RecentIds {
-  cap;
-  ids = new Set;
-  constructor(cap) {
-    this.cap = cap;
-  }
-  has(id) {
-    return this.ids.has(id);
-  }
-  add(id) {
-    if (this.ids.has(id))
-      return;
-    this.ids.add(id);
-    if (this.ids.size > this.cap)
-      this.ids.delete(this.ids.values().next().value);
-  }
-}
-function signalIdOf(signal) {
-  return typeof signal.id === "number" || typeof signal.id === "string" ? String(signal.id) : undefined;
-}
-function unseen(event, seen) {
-  if (event.type === "signal") {
-    const id = signalIdOf(event.signal) ?? event.id;
-    if (id === undefined)
-      return event;
-    if (seen.has(id))
-      return null;
-    seen.add(id);
-    return event;
-  }
-  if (event.type === "snapshot") {
-    const fresh = event.signals.filter((s) => {
-      const id = signalIdOf(s);
-      return id === undefined || !seen.has(id);
-    });
-    for (const s of fresh) {
-      const id = signalIdOf(s);
-      if (id !== undefined)
-        seen.add(id);
-    }
-    if (fresh.length === event.signals.length)
-      return event;
-    return fresh.length ? { ...event, signals: fresh } : null;
-  }
-  return event;
-}
-function retryableStreamError(err) {
-  if (err instanceof HaccValidationError || err instanceof PaymentRequiredError)
-    return false;
-  if (err instanceof HaccApiError) {
-    if (err.status === 429 || err.status >= 500)
-      return true;
-    return err.status === 0 && ["NETWORK_ERROR", "TIMEOUT", "WEBSOCKET_ERROR"].includes(err.code);
-  }
-  return true;
-}
-function parseSignalStreamPayload(eventName, rawData, eventId) {
-  const trimmed = rawData.trim();
-  if (trimmed.length === 0 && (!eventName || eventName === "message"))
-    return null;
-  let parsed;
-  if (trimmed.length > 0) {
-    try {
-      parsed = JSON.parse(trimmed);
-    } catch {
-      parsed = trimmed;
-    }
-  }
-  const kind = (eventName && eventName !== "message" ? eventName : isRecord2(parsed) && typeof parsed.type === "string" ? parsed.type : isRecord2(parsed) && typeof parsed.event === "string" ? parsed.event : undefined)?.toLowerCase();
-  if (kind === "ping" || kind === "heartbeat") {
-    return { type: kind, ...eventId ? { id: eventId } : {}, ...parsed !== undefined ? { raw: parsed } : {} };
-  }
-  if (kind === "gap") {
-    const rec = isRecord2(parsed) ? parsed : { detail: parsed };
-    return {
-      type: "gap",
-      ...eventId ? { id: eventId } : {},
-      ...typeof rec.from_id === "string" || typeof rec.from_id === "number" ? { from_id: rec.from_id } : {},
-      ...typeof rec.to_id === "string" || typeof rec.to_id === "number" ? { to_id: rec.to_id } : {},
-      ...typeof rec.dropped === "number" ? { dropped: rec.dropped } : {},
-      ...typeof rec.reason === "string" ? { reason: rec.reason } : {},
-      raw: rec
-    };
-  }
-  if (kind === "score") {
-    const rec = isRecord2(parsed) ? parsed : {};
-    const score = (v) => typeof v === "number" && Number.isFinite(v) ? v : null;
-    return {
-      type: "score",
-      ...eventId ? { id: eventId } : {},
-      ...typeof rec.signal_id === "string" || typeof rec.signal_id === "number" ? { signal_id: rec.signal_id } : {},
-      score_1h: score(rec.score_1h),
-      score_24h: score(rec.score_24h),
-      raw: rec
-    };
-  }
-  if (kind === "error") {
-    const message = isRecord2(parsed) && typeof parsed.error === "string" ? parsed.error : isRecord2(parsed) && typeof parsed.message === "string" ? parsed.message : typeof parsed === "string" && parsed.length > 0 ? parsed : "Signal stream error.";
-    return { type: "error", ...eventId ? { id: eventId } : {}, message, raw: parsed };
-  }
-  if (kind === "snapshot" || isRecord2(parsed) && Array.isArray(parsed.signals)) {
-    const signals = isRecord2(parsed) && Array.isArray(parsed.signals) ? parsed.signals.filter(isRecord2) : [];
-    return { type: "snapshot", ...eventId ? { id: eventId } : {}, signals };
-  }
-  if (isRecord2(parsed)) {
-    const signal = isRecord2(parsed.signal) ? parsed.signal : parsed;
-    const id = eventId ?? (typeof signal.id === "string" || typeof signal.id === "number" ? String(signal.id) : typeof parsed.id === "string" || typeof parsed.id === "number" ? String(parsed.id) : undefined);
-    return { type: "signal", ...id ? { id } : {}, signal };
-  }
-  return {
-    type: "error",
-    ...eventId ? { id: eventId } : {},
-    message: "Unparseable signal stream frame.",
-    raw: parsed
-  };
-}
-async function* parseSseStream(body, signal) {
-  const reader = body.getReader();
-  const decoder = new TextDecoder;
-  let buffer = "";
-  let eventName;
-  let eventId;
-  let dataLines = [];
-  const flush = () => {
-    if (dataLines.length === 0 && eventName === undefined && eventId === undefined)
-      return null;
-    const data = dataLines.join(`
-`);
-    const name = eventName;
-    const id = eventId;
-    eventName = undefined;
-    eventId = undefined;
-    dataLines = [];
-    return parseSignalStreamPayload(name, data, id);
-  };
-  try {
-    while (true) {
-      if (signal?.aborted)
-        break;
-      const { value, done } = await reader.read();
-      if (done)
-        break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split(/\r?\n/);
-      buffer = lines.pop() ?? "";
-      for (const line of lines) {
-        if (line === "") {
-          const ev = flush();
-          if (ev)
-            yield ev;
-          continue;
-        }
-        if (line.startsWith(":"))
-          continue;
-        const colon = line.indexOf(":");
-        const field = colon === -1 ? line : line.slice(0, colon);
-        let val = colon === -1 ? "" : line.slice(colon + 1);
-        if (val.startsWith(" "))
-          val = val.slice(1);
-        if (field === "event")
-          eventName = val;
-        else if (field === "id" && !val.includes("\x00"))
-          eventId = val;
-        else if (field === "data")
-          dataLines.push(val);
-      }
-    }
-    buffer += decoder.decode();
-    if (buffer.length > 0) {
-      const colon = buffer.indexOf(":");
-      if (!buffer.startsWith(":")) {
-        const field = colon === -1 ? buffer : buffer.slice(0, colon);
-        let val = colon === -1 ? "" : buffer.slice(colon + 1);
-        if (val.startsWith(" "))
-          val = val.slice(1);
-        if (field === "event")
-          eventName = val;
-        else if (field === "id" && !val.includes("\x00"))
-          eventId = val;
-        else if (field === "data")
-          dataLines.push(val);
-      }
-    }
-    const trailing = flush();
-    if (trailing)
-      yield trailing;
-  } finally {
-    await reader.cancel().catch(() => {});
-    reader.releaseLock();
-  }
-}
-async function* parseNdjsonStream(body) {
-  const reader = body.getReader();
-  const decoder = new TextDecoder;
-  let buffer = "";
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done)
-        break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split(/\r?\n/);
-      buffer = lines.pop() ?? "";
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (trimmed.length === 0)
-          continue;
-        let parsed;
-        try {
-          parsed = JSON.parse(trimmed);
-        } catch {
-          throw new HaccApiError("Malformed NDJSON row in alpha export.", 200, "BAD_RESPONSE", trimmed);
-        }
-        if (!isRecord2(parsed)) {
-          throw new HaccApiError("Expected JSON object row in alpha export.", 200, "BAD_RESPONSE", parsed);
-        }
-        yield parsed;
-      }
-    }
-    buffer += decoder.decode();
-    const tail = buffer.trim();
-    if (tail.length > 0) {
-      let parsed;
-      try {
-        parsed = JSON.parse(tail);
-      } catch {
-        throw new HaccApiError("Malformed NDJSON row in alpha export.", 200, "BAD_RESPONSE", tail);
-      }
-      if (!isRecord2(parsed)) {
-        throw new HaccApiError("Expected JSON object row in alpha export.", 200, "BAD_RESPONSE", parsed);
-      }
-      yield parsed;
-    }
-  } finally {
-    await reader.cancel().catch(() => {});
-    reader.releaseLock();
-  }
-}
-function sliceMembers(input) {
-  if (input.wallets !== undefined === (input.where !== undefined)) {
-    throw new HaccValidationError("INVALID_SLICE", "A slice takes exactly one of wallets or where.");
-  }
-  if (input.wallets === undefined)
-    return { where: input.where };
-  const wallets = input.wallets;
-  if (!Array.isArray(wallets) || wallets.length === 0 || wallets.length > HACC_SLICE_WALLET_CAP) {
-    throw new HaccValidationError("INVALID_WALLETS", `wallets must hold 1 to ${HACC_SLICE_WALLET_CAP} addresses.`);
-  }
-  return {
-    wallets: wallets.map((w, i) => {
-      const address2 = assertNonEmptyString(w, "INVALID_WALLETS", `wallets[${i}]`);
-      if (address2.length > 64)
-        throw new HaccValidationError("INVALID_WALLETS", `wallets[${i}] is longer than 64.`);
-      return address2;
-    })
-  };
-}
-function ledgerWalletIds(ids) {
-  if (ids === undefined)
-    return;
-  if (!Array.isArray(ids) || ids.length === 0 || ids.length > HACC_LEDGER_EXPORT_WALLETS_MAX) {
-    throw new HaccValidationError("INVALID_WALLET_IDS", `wallet_ids must hold 1 to ${HACC_LEDGER_EXPORT_WALLETS_MAX} wallet ids.`);
-  }
-  return ids.map((id, i) => String(assertId(id, `wallet_ids[${i}]`)));
-}
-var LEDGER_ADDRESS = /^(?:[1-9A-HJ-NP-Za-km-z]{32,44}|0x[0-9a-fA-F]{40})$/;
-function ledgerAddresses(addresses) {
-  if (addresses === undefined)
-    return;
-  if (!Array.isArray(addresses) || addresses.length === 0 || addresses.length > HACC_LEDGER_EXPORT_WALLETS_MAX) {
-    throw new HaccValidationError("INVALID_ADDRESSES", `addresses must hold 1 to ${HACC_LEDGER_EXPORT_WALLETS_MAX} wallet addresses.`);
-  }
-  return addresses.map((raw2, i) => {
-    const address2 = typeof raw2 === "string" ? raw2.trim() : "";
-    if (!LEDGER_ADDRESS.test(address2)) {
-      throw new HaccValidationError("INVALID_ADDRESSES", `addresses[${i}] is not a Solana or 0x wallet address.`);
-    }
-    return address2;
-  });
-}
-function createHaccClient(options) {
-  const base = new URL(options.apiUrl ?? HACC_DEFAULT_URL);
-  if (base.protocol !== "https:" || base.username || base.password || base.search || base.hash) {
-    throw new HaccValidationError("HACC_URL_INVALID", "Candle Data needs an HTTPS URL without credentials, query or fragment.");
-  }
-  const root = base.toString().replace(/\/+$/, "");
-  const wsRoot = root.replace(/^https:/, "wss:");
-  const doFetch = options.fetch ?? globalThis.fetch;
-  const callMs = options.callTimeoutMs ?? HACC_CALL_TIMEOUT_MS;
-  const authMode = options.authHeader ?? "bearer";
-  if (options.pay !== undefined && options.pay !== HACC_PAY_X402) {
-    throw new HaccValidationError("INVALID_PAY", `pay takes only "${HACC_PAY_X402}".`);
-  }
-  const payHeaders = options.pay === HACC_PAY_X402 ? { [HACC_PAY_HEADER]: HACC_PAY_X402 } : {};
-  function authHeaders() {
-    return authMode === "x-api-key" ? { "x-api-key": options.apiKey } : { authorization: `Bearer ${options.apiKey}` };
-  }
-  async function fetchWithX402(method, path, opts) {
-    const url = `${root}${path}`;
-    const executeOnce = async (paymentHeader) => {
-      const controller = new AbortController;
-      let timedOut = false;
-      const onExternalAbort = () => controller.abort();
-      if (opts.signal) {
-        if (opts.signal.aborted)
-          controller.abort();
-        else
-          opts.signal.addEventListener("abort", onExternalAbort, { once: true });
-      }
-      const timer = opts.timeoutMs !== undefined && opts.timeoutMs > 0 ? setTimeout(() => {
-        timedOut = true;
-        controller.abort();
-      }, opts.timeoutMs) : undefined;
-      try {
-        return await doFetch(url, {
-          method,
-          redirect: opts.redirect ?? "error",
-          signal: controller.signal,
-          headers: {
-            ...authHeaders(),
-            accept: opts.accept,
-            ...opts.body !== undefined ? { "content-type": "application/json" } : {},
-            ...opts.extraHeaders ?? {},
-            ...payHeaders,
-            ...paymentHeader !== undefined ? { "X-PAYMENT": paymentHeader } : {}
-          },
-          ...opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}
-        });
-      } catch (err) {
-        const route = routeOf(method, path);
-        if (timedOut) {
-          throw new HaccApiError(`Candle Data ${route} timed out after ${formatSeconds(opts.timeoutMs ?? 0)}.`, 0, "TIMEOUT", undefined, route);
-        }
-        if (opts.signal?.aborted)
-          throw new HaccApiError(`Candle Data ${route} was aborted.`, 0, "ABORTED", undefined, route);
-        throw new HaccApiError(err instanceof Error && err.message ? `Could not reach Candle Data for ${route}: ${err.message}` : `Could not reach Candle Data for ${route}.`, 0, "NETWORK_ERROR", undefined, route);
-      } finally {
-        if (timer !== undefined)
-          clearTimeout(timer);
-        if (opts.signal)
-          opts.signal.removeEventListener("abort", onExternalAbort);
-      }
-    };
-    let response = await executeOnce();
-    if (response.status === 402) {
-      const offer = await parseX402Offer(response, url, method);
-      if (!options.onPaymentRequired) {
-        throw paymentErrorFromOffer(offer);
-      }
-      const payment = await options.onPaymentRequired(offer);
-      if (!payment || payment.trim().length === 0) {
-        throw paymentErrorFromOffer(offer);
-      }
-      response = await executeOnce(payment.trim());
-      if (response.status === 402) {
-        const secondOffer = await parseX402Offer(response, url, method);
-        throw paymentErrorFromOffer(secondOffer);
-      }
-    }
-    return response;
-  }
-  async function fetchPresigned(url, accept, route) {
-    const controller = new AbortController;
-    const timer = setTimeout(() => controller.abort(), callMs);
-    try {
-      return await doFetch(url, { method: "GET", redirect: "error", signal: controller.signal, headers: { accept } });
-    } catch (err) {
-      throw new HaccApiError(controller.signal.aborted ? `The download Candle Data ${route} redirected to timed out after ${formatSeconds(callMs)}.` : `Could not reach the download Candle Data ${route} redirected to${err instanceof Error && err.message ? `: ${err.message}` : "."}`, 0, controller.signal.aborted ? "TIMEOUT" : "NETWORK_ERROR", undefined, route);
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-  async function callJson(method, path, body) {
-    const route = routeOf(method, path);
-    const response = await fetchWithX402(method, path, {
-      accept: "application/json",
-      body,
-      timeoutMs: callMs
-    });
-    const received = await response.json().catch(() => {
-      return;
-    });
-    if (!response.ok) {
-      const code = isRecord2(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
-      const message = isRecord2(received) && typeof received.error === "string" ? received.error : isRecord2(received) && typeof received.message === "string" ? received.message : `Candle Data ${route} failed (${response.status}).`;
-      throw new HaccApiError(message, response.status, code, received, route);
-    }
-    if (!isRecord2(received)) {
-      throw new HaccApiError(`Candle Data ${route} returned an unreadable JSON response.`, response.status, "BAD_RESPONSE", received, route);
-    }
-    return received;
-  }
-  async function datasetManifest(search, period) {
-    const body = await callJson("GET", `/v1/datasets${search}`);
-    const manifest = asManifest(body, period);
-    if (!manifest) {
-      throw new HaccApiError("Candle Data GET /v1/datasets returned a manifest without datasets and their files.", 200, "BAD_RESPONSE", body, "GET /v1/datasets");
-    }
-    return manifest;
-  }
-  async function openDatasetFile(params) {
-    const dataset = assertDatasetName(params.dataset);
-    assertChain(params.chain);
-    if (params.hour !== undefined && params.day !== undefined) {
-      throw new HaccValidationError("INVALID_DAY", "name a file by its day or its hour, not both.");
-    }
-    const hour = params.hour === undefined ? undefined : assertUtcHour(params.hour);
-    const day = hour === undefined ? assertUtcDay(params.day) : hour.slice(0, 10);
-    if (params.schema_version !== undefined && !/^[\w.-]{1,64}$/.test(params.schema_version)) {
-      throw new HaccValidationError("INVALID_SCHEMA_VERSION", "schema_version must be 1 to 64 characters.");
-    }
-    const path = `/v1/datasets/${dataset}/${params.chain}/${hour ?? day}${buildSearch({
-      schema_version: params.schema_version
-    })}`;
-    const route = routeOf("GET", path);
-    const accept = "application/vnd.apache.parquet, application/octet-stream, application/json";
-    let response = await fetchWithX402("GET", path, { accept, timeoutMs: callMs, redirect: "manual" });
-    const headers = response.headers;
-    if (REDIRECTS.has(response.status)) {
-      const location = headers.get("location");
-      const target = location ? new URL(location, `${root}${path}`) : null;
-      if (target?.protocol !== "https:") {
-        throw new HaccApiError(`Candle Data ${route} redirected to a download that is not https.`, response.status, "BAD_REDIRECT", undefined, route);
-      }
-      response = await fetchPresigned(target.toString(), accept, route);
-    }
-    if (!response.ok) {
-      const received = await response.json().catch(() => {
-        return;
-      });
-      const code = isRecord2(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
-      const message = isRecord2(received) && typeof received.error === "string" ? received.error : `Candle Data ${route} failed (${response.status}).`;
-      throw new HaccApiError(message, response.status, code, received, route);
-    }
-    const whole = (value) => {
-      const n = Number(value ?? Number.NaN);
-      return Number.isSafeInteger(n) ? n : null;
-    };
-    const reducer = headers.get("x-dataset-reducer-version");
-    return {
-      route,
-      status: response.status,
-      file: {
-        dataset,
-        chain: params.chain,
-        day,
-        ...hour !== undefined ? { hour } : {},
-        schema_version: headers.get("x-dataset-schema-version") ?? params.schema_version ?? null,
-        ...reducer !== null ? { reducer_version: reducer } : {},
-        rows: whole(headers.get("x-dataset-rows")),
-        sha256: headers.get("x-dataset-sha256")?.toLowerCase() ?? null,
-        bytes: whole(response.headers.get("content-length")),
-        body: readBody(response, callMs, route)
-      }
-    };
-  }
-  function streamQuery(opts, cursor) {
-    const query = {};
-    for (const name of HACC_SIGNALS_STREAM_FILTERS) {
-      query[name] = name === "after_id" ? cursor : opts[name];
-    }
-    return buildSearch(query);
-  }
-  async function* wsConnection(opts, cursor) {
-    const factory = opts.webSocket ?? options.webSocket ?? ((url, headers) => {
-      const WsCtor = globalThis.WebSocket;
-      if (typeof WsCtor !== "function") {
-        throw new HaccApiError("WebSocket is not available in this runtime.", 0, "WEBSOCKET_UNAVAILABLE");
-      }
-      return new WsCtor(url, { headers });
-    });
-    const path = opts.me ? "/v1/me/signals/stream" : "/v1/signals/stream";
-    const ws = factory(`${wsRoot}${path}${streamQuery(opts, cursor)}`, authHeaders());
-    const queue = [];
-    let wake = null;
-    const push = (item) => {
-      queue.push(item);
-      const fn = wake;
-      wake = null;
-      fn?.();
-    };
-    const onMessage = (rawEvent) => {
-      const data = isRecord2(rawEvent) && "data" in rawEvent ? rawEvent.data : rawEvent;
-      const text = typeof data === "string" ? data : data instanceof Uint8Array ? new TextDecoder().decode(data) : String(data ?? "");
-      const parsed = parseSignalStreamPayload(undefined, text);
-      if (parsed)
-        push(parsed);
-    };
-    const onError = (err) => {
-      const message = isRecord2(err) && typeof err.message === "string" ? err.message : "Signal WebSocket connection error.";
-      push({ __done: true, error: new HaccApiError(message, 0, "WEBSOCKET_ERROR") });
-    };
-    const onClose = () => push({ __done: true });
-    const onAbort = () => {
-      ws.close(1000, "aborted");
-      push({ __done: true });
-    };
-    ws.addEventListener("message", onMessage);
-    ws.addEventListener("error", onError);
-    ws.addEventListener("close", onClose);
-    opts.signal?.addEventListener("abort", onAbort, { once: true });
-    try {
-      while (true) {
-        if (queue.length === 0) {
-          await new Promise((resolve2) => {
-            wake = resolve2;
-          });
-        }
-        const next = queue.shift();
-        if (!next)
-          continue;
-        if ("__done" in next) {
-          if (next.error)
-            throw next.error;
-          return;
-        }
-        yield next;
-      }
-    } finally {
-      opts.signal?.removeEventListener("abort", onAbort);
-      ws.removeEventListener?.("message", onMessage);
-      ws.removeEventListener?.("error", onError);
-      ws.removeEventListener?.("close", onClose);
-      ws.close(1000, "done");
-    }
-  }
-  async function* sseConnection(opts, cursor) {
-    const path = opts.me ? "/v1/me/signals/events" : "/v1/signals/events";
-    const response = await fetchWithX402("GET", `${path}${streamQuery(opts, cursor)}`, {
-      accept: "text/event-stream",
-      extraHeaders: cursor !== undefined ? { "last-event-id": String(cursor) } : undefined,
-      signal: opts.signal
-    });
-    if (!response.ok) {
-      const received = await response.json().catch(() => {
-        return;
-      });
-      const code = isRecord2(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
-      const message = isRecord2(received) && typeof received.error === "string" ? received.error : `Candle Data GET ${path} failed (${response.status}).`;
-      throw new HaccApiError(message, response.status, code, received, `GET ${path}`);
-    }
-    if (!response.body) {
-      throw new HaccApiError("Signal stream response had no body.", response.status, "BAD_RESPONSE");
-    }
-    yield* parseSseStream(response.body, opts.signal);
-  }
-  async function* streamResumable(opts, connect) {
-    const maxEvents = opts.maxEvents;
-    const maxReconnects = opts.reconnect ? opts.maxReconnects ?? HACC_STREAM_MAX_RECONNECTS : 0;
-    const seen = opts.reconnect ? new RecentIds(STREAM_SEEN_IDS) : undefined;
-    const now = options.now ?? Date.now;
-    let emitted = 0;
-    let attempt = 0;
-    let cursor = opts.after_id;
-    while (true) {
-      if (opts.signal?.aborted)
-        return;
-      if (maxEvents !== undefined && emitted >= maxEvents)
-        return;
-      let failure;
-      const openedAt = now();
-      try {
-        for await (const raw2 of connect(cursor)) {
-          const ev = seen ? unseen(raw2, seen) : raw2;
-          if (!ev)
-            continue;
-          const nextId = extractEventId(ev);
-          if (nextId !== undefined)
-            cursor = nextId;
-          attempt = 0;
-          if (ev.type === "gap")
-            opts.onGap?.(ev);
-          yield ev;
-          emitted++;
-          if (maxEvents !== undefined && emitted >= maxEvents)
-            return;
-        }
-      } catch (err) {
-        if (opts.signal?.aborted)
-          return;
-        if (!opts.reconnect || !retryableStreamError(err))
-          throw err;
-        failure = err instanceof Error ? err : new Error(String(err));
-      }
-      if (opts.signal?.aborted)
-        return;
-      if (now() - openedAt >= STREAM_HEALTHY_MS)
-        attempt = 0;
-      if (attempt >= maxReconnects) {
-        if (failure)
-          throw failure;
-        return;
-      }
-      attempt++;
-      const delayMs = attempt === 1 && !failure ? 0 : Math.min(STREAM_BACKOFF_MAX_MS, 1000 * 2 ** (attempt - 1));
-      opts.onReconnect?.({
-        attempt,
-        ...cursor !== undefined ? { after_id: cursor } : {},
-        delay_ms: delayMs,
-        ...failure ? { error: failure } : {}
-      });
-      if (delayMs > 0)
-        await sleep3(delayMs, opts.signal);
-    }
-  }
-  async function sleep3(ms, signal) {
-    if (options.sleep)
-      return options.sleep(ms);
-    await new Promise((resolve2) => {
-      const timer = setTimeout(done, ms);
-      function done() {
-        clearTimeout(timer);
-        signal?.removeEventListener("abort", done);
-        resolve2();
-      }
-      signal?.addEventListener("abort", done, { once: true });
-    });
-  }
-  function streamFor(opts) {
-    if (opts.chain !== undefined)
-      assertChain(opts.chain);
-    assertStreamPatterns(opts.pattern);
-    const excludeFlags = normalizeExcludeFlags(opts.exclude_flags);
-    assertRangeNumber(opts.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
-    assertRangeNumber(opts.maxEvents, 1, Number.MAX_SAFE_INTEGER, "INVALID_MAX_EVENTS", "maxEvents", true);
-    assertOneOf(opts.quality, HACC_SIGNAL_QUALITIES, "INVALID_QUALITY", "quality");
-    assertCapAndAge(opts);
-    if (opts.maxReconnects !== undefined && opts.maxReconnects !== Number.POSITIVE_INFINITY && !(Number.isSafeInteger(opts.maxReconnects) && opts.maxReconnects >= 0)) {
-      throw new HaccValidationError("INVALID_MAX_RECONNECTS", "maxReconnects must be a whole number or Infinity.");
-    }
-    const normalizedOpts = excludeFlags !== undefined ? { ...opts, exclude_flags: excludeFlags } : opts;
-    return streamResumable(normalizedOpts, (cursor) => normalizedOpts.transport === "ws" ? wsConnection(normalizedOpts, cursor) : sseConnection(normalizedOpts, cursor));
-  }
-  return {
-    signals: {
-      list(params = {}) {
-        if (params.chain !== undefined)
-          assertChain(params.chain);
-        if (params.pattern !== undefined && !isHaccSignalPattern(params.pattern)) {
-          throw new HaccValidationError("INVALID_PATTERN", `pattern must be one of: ${HACC_SIGNAL_PATTERNS.join(", ")}.`);
-        }
-        const excludeFlags = normalizeExcludeFlags(params.exclude_flags);
-        assertRangeNumber(params.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
-        assertRangeNumber(params.limit, 1, HACC_SIGNALS_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
-        assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
-        assertOneOf(params.quality, HACC_SIGNAL_QUALITIES, "INVALID_QUALITY", "quality");
-        assertOneOf(params.order, HACC_SIGNAL_ORDERS, "INVALID_ORDER", "order");
-        assertOneOf(params.age, HACC_SIGNAL_AGES, "INVALID_AGE", "age");
-        assertOneOf(params.collapse, HACC_SIGNAL_COLLAPSES, "INVALID_COLLAPSE", "collapse");
-        assertCapAndAge(params);
-        assertRangeNumber(params.slice, 1, Number.MAX_SAFE_INTEGER, "INVALID_SLICE", "slice", true);
-        if (params.collapse !== undefined && (params.group_by !== undefined || params.after_id !== undefined)) {
-          throw new HaccValidationError("INVALID_COLLAPSE", "collapse cannot be combined with group_by or after_id.");
-        }
-        const query = {};
-        for (const name of HACC_SIGNALS_LIST_PARAMS) {
-          query[name] = name === "exclude_flags" ? excludeFlags : name === "with_scores" ? params.with_scores || undefined : params[name];
-        }
-        return callJson("GET", `/v1/signals${buildSearch(query)}`);
-      },
-      risk(params = {}) {
-        if (params.chain !== undefined)
-          assertChain(params.chain);
-        if (params.pattern !== undefined && !isHaccRiskPattern(params.pattern)) {
-          throw new HaccValidationError("INVALID_PATTERN", `pattern must be one of: ${HACC_RISK_PATTERNS.join(", ")}.`);
-        }
-        if (params.severity !== undefined && !isHaccRiskSeverity(params.severity)) {
-          throw new HaccValidationError("INVALID_SEVERITY", `severity must be one of: ${HACC_RISK_SEVERITIES.join(", ")}.`);
-        }
-        const excludeFlags = normalizeExcludeFlags(params.exclude_flags);
-        assertRangeNumber(params.limit, 1, HACC_SIGNALS_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
-        assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
-        return callJson("GET", `/v1/signals/risk${buildSearch({
-          chain: params.chain,
-          pattern: params.pattern,
-          asset: params.asset,
-          severity: params.severity,
-          exclude_flags: excludeFlags,
-          since: params.since,
-          until: params.until,
-          after: params.after,
-          after_id: params.after_id,
-          order: params.order,
-          limit: params.limit,
-          offset: params.offset
-        })}`);
-      },
-      scores(params = {}) {
-        if (params.chain !== undefined)
-          assertChain(params.chain);
-        if (params.pattern !== undefined && !isHaccSignalPattern(params.pattern)) {
-          throw new HaccValidationError("INVALID_PATTERN", `pattern must be one of: ${HACC_SIGNAL_PATTERNS.join(", ")}.`);
-        }
-        assertRangeNumber(params.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
-        assertRangeNumber(params.signal_id, 1, Number.MAX_SAFE_INTEGER, "INVALID_SIGNAL_ID", "signal_id", true);
-        assertRangeNumber(params.limit, 1, HACC_SIGNALS_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
-        assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
-        return callJson("GET", `/v1/signals/scores${buildSearch({
-          since: params.since,
-          until: params.until,
-          chain: params.chain,
-          pattern: params.pattern,
-          min_score_1h: params.min_score_1h,
-          model_version: params.model_version,
-          signal_id: params.signal_id,
-          limit: params.limit,
-          offset: params.offset
-        })}`);
-      },
-      tradeSignals(params = {}) {
-        if (params.chain !== undefined)
-          assertChain(params.chain);
-        if (params.status !== undefined && !isHaccTradeSignalStatus(params.status)) {
-          throw new HaccValidationError("INVALID_STATUS", `status must be one of: ${HACC_TRADE_SIGNAL_STATUSES.join(", ")}.`);
-        }
-        if (params.side !== undefined && !isHaccTradeSignalSide(params.side)) {
-          throw new HaccValidationError("INVALID_SIDE", `side must be one of: ${HACC_TRADE_SIGNAL_SIDES.join(", ")}.`);
-        }
-        assertRangeNumber(params.limit, 1, HACC_SIGNALS_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
-        assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
-        return callJson("GET", `/v1/trade-signals${buildSearch({
-          status: params.status,
-          side: params.side,
-          source_agent: params.source_agent,
-          chain: params.chain,
-          asset_address: params.asset_address,
-          since: params.since,
-          limit: params.limit,
-          offset: params.offset
-        })}`);
-      },
-      catalog(params = {}) {
-        if (params.pattern !== undefined && !isHaccCatalogPattern(params.pattern)) {
-          throw new HaccValidationError("INVALID_PATTERN", `pattern must be one of: ${HACC_CATALOG_PATTERNS.join(", ")}.`);
-        }
-        return callJson("GET", `/v1/signals/catalog${buildSearch({ pattern: params.pattern })}`);
-      },
-      stream(opts = {}) {
-        return streamFor(opts);
-      },
-      health() {
-        return callJson("GET", "/v1/signals/health");
-      },
-      scorecard(params = {}) {
-        if (params.chain !== undefined)
-          assertChain(params.chain);
-        assertOneOf(params.horizon, HACC_SCORECARD_HORIZONS, "INVALID_HORIZON", "horizon");
-        assertOneOf(params.entry, HACC_SCORECARD_ENTRIES, "INVALID_ENTRY", "entry");
-        assertOneOf(params.status, HACC_SCORECARD_STATUSES, "INVALID_STATUS", "status");
-        assertOneOf(params.measure, HACC_SCORECARD_MEASURES, "INVALID_MEASURE", "measure");
-        assertOneOf(params.veto, HACC_SCORECARD_VETOES, "INVALID_VETO", "veto");
-        assertRangeNumber(params.rule_id, 1, Number.MAX_SAFE_INTEGER, "INVALID_RULE", "rule_id", true);
-        assertRangeNumber(params.limit, 1, HACC_SCORECARD_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
-        assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
-        return callJson("GET", `/v1/signals/scorecard${buildSearch({
-          pattern: params.pattern,
-          rule_id: params.rule_id,
-          wallet_group: params.wallet_group,
-          age_band: params.age_band,
-          mcap_band: params.mcap_band,
-          chain: params.chain,
-          horizon: params.horizon,
-          entry: params.entry,
-          status: params.status,
-          measure: params.measure,
-          veto: params.veto,
-          limit: params.limit,
-          offset: params.offset
-        })}`);
-      }
-    },
-    slices: {
-      count(input) {
-        assertChain(input?.chain);
-        if (input.at !== undefined && (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/.test(input.at) || Number.isNaN(Date.parse(input.at)))) {
-          throw new HaccValidationError("INVALID_AT", "at must be an ISO date-time with a zone, e.g. 2026-12-01T00:00:00Z.");
-        }
-        const body = sliceMembers(input);
-        return callJson("POST", "/v1/slices/count", {
-          chain: input.chain,
-          ...body,
-          ...input.at !== undefined ? { at: input.at } : {}
-        });
-      },
-      create(input) {
-        const name = assertNonEmptyString(input?.name, "INVALID_NAME", "name");
-        if (name.length > HACC_NAME_MAX) {
-          throw new HaccValidationError("INVALID_NAME", `name must be at most ${HACC_NAME_MAX} characters.`);
-        }
-        assertChain(input.chain);
-        return callJson("POST", "/v1/slices", { name, chain: input.chain, ...sliceMembers(input) });
-      },
-      list() {
-        return callJson("GET", "/v1/slices");
-      },
-      get(id, opts = {}) {
-        const sliceId = assertId(id, "id");
-        return callJson("GET", `/v1/slices/${sliceId}${buildSearch({ at: opts.at })}`);
-      },
-      delete(id) {
-        const sliceId = assertId(id, "id");
-        return callJson("DELETE", `/v1/slices/${sliceId}`);
-      },
-      coverage(id, opts = {}) {
-        const sliceId = assertId(id, "id");
-        return callJson("GET", `/v1/slices/${sliceId}/coverage${buildSearch({ from: opts.from, to: opts.to })}`);
-      },
-      backtest(id, input) {
-        const sliceId = assertId(id, "id");
-        const from = assertNonEmptyString(input?.from, "INVALID_WINDOW", "from");
-        const to = assertNonEmptyString(input?.to, "INVALID_WINDOW", "to");
-        if (!isRecord2(input.exit))
-          throw new HaccValidationError("INVALID_EXIT", "exit must be an object.");
-        if (input.exit.scale_out !== undefined) {
-          const problem = haccScaleOutProblem(input.exit.scale_out, input.exit.take_profit_pct);
-          if (problem)
-            throw new HaccValidationError("INVALID_SCALE_OUT", problem);
-        }
-        if (input.sizing !== undefined) {
-          if (!isRecord2(input.sizing))
-            throw new HaccValidationError("INVALID_SIZING", "sizing must be an object.");
-          assertRangeNumber(input.sizing.max_concurrent, 1, Number.MAX_SAFE_INTEGER, "INVALID_SIZING", "sizing.max_concurrent", true);
-          assertPositiveNumber(input.sizing.usd_per_trade, "INVALID_SIZING", "sizing.usd_per_trade");
-        }
-        return callJson("POST", `/v1/slices/${sliceId}/backtest`, {
-          from,
-          to,
-          exit: input.exit,
-          ...input.entry !== undefined ? { entry: input.entry } : {},
-          ...input.sizing !== undefined ? { sizing: input.sizing } : {},
-          ...input.cost !== undefined ? { cost: input.cost } : {}
-        });
-      },
-      scorecard(id) {
-        const sliceId = assertId(id, "id");
-        return callJson("POST", `/v1/slices/${sliceId}/scorecard`, {});
-      },
-      live(id, opts = {}) {
-        const sliceId = assertId(id, "id");
-        const groupName = opts.group_name?.trim();
-        if (opts.group_name !== undefined && (!groupName || groupName.length > HACC_NAME_MAX)) {
-          throw new HaccValidationError("INVALID_NAME", `group_name must be 1 to ${HACC_NAME_MAX} characters.`);
-        }
-        return callJson("POST", `/v1/slices/${sliceId}/live`, groupName ? { group_name: groupName } : {});
-      },
-      stream(id, opts = {}) {
-        const sliceId = assertId(id, "id");
-        return async function* sliceStream() {
-          const got = await callJson("GET", `/v1/slices/${sliceId}`);
-          const slice = isRecord2(got.slice) ? got.slice : {};
-          const groupId = slice.group_id;
-          if (typeof groupId !== "number") {
-            throw new HaccApiError(`Slice ${sliceId} is not live. Take it live first; its signals then arrive on your personal stream.`, 409, "SLICE_NOT_LIVE", got, `GET /v1/slices/${sliceId}`);
-          }
-          const mine = await callJson("GET", "/v1/me/groups");
-          const groups = Array.isArray(mine.groups) ? mine.groups.filter(isRecord2) : [];
-          const group = groups.find((g) => Number(g.id) === groupId);
-          if (!group || typeof group.name !== "string") {
-            throw new HaccApiError(`Slice ${sliceId}'s group ${groupId} is not among your groups.`, 404, "SLICE_GROUP_NOT_FOUND", mine, "GET /v1/me/groups");
-          }
-          yield* streamFor({ ...opts, me: true, group: group.name });
-        }();
-      }
-    },
-    groups: {
-      list(params = {}) {
-        if (params.q !== undefined && (params.q.length < 1 || params.q.length > HACC_NAME_MAX)) {
-          throw new HaccValidationError("INVALID_QUERY", `q must be 1 to ${HACC_NAME_MAX} characters.`);
-        }
-        assertOneOf(params.sort, HACC_GROUP_SORTS, "INVALID_SORT", "sort");
-        assertRangeNumber(params.limit, 1, HACC_GROUPS_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
-        assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
-        return callJson("GET", `/v1/groups${buildSearch({ q: params.q, sort: params.sort, limit: params.limit, offset: params.offset })}`);
-      },
-      get(id) {
-        const groupId = assertId(id, "id");
-        return callJson("GET", `/v1/groups/${groupId}`);
-      },
-      mine() {
-        return callJson("GET", "/v1/me/groups");
-      }
-    },
-    pit: {
-      attributes() {
-        return callJson("GET", "/v1/pit/attributes");
-      },
-      wallet(address2, opts = {}) {
-        const clean = assertPitAddress(address2, "address");
-        if (opts.chain !== undefined)
-          assertChain(opts.chain);
-        assertMoment(opts.at, "at");
-        return callJson("GET", `/v1/pit/wallets/${encodeURIComponent(clean)}${buildSearch({ chain: opts.chain, as_of: opts.at })}`);
-      },
-      firstBuyers(params) {
-        if (params.mint === undefined === (params.wallet === undefined)) {
-          throw new HaccValidationError("INVALID_FIRST_BUYERS", "first buyers take exactly one of mint or wallet.");
-        }
-        const mint = params.mint === undefined ? undefined : assertPitAddress(params.mint, "mint");
-        const wallet = params.wallet === undefined ? undefined : assertPitAddress(params.wallet, "wallet");
-        if (mint !== undefined && (params.since !== undefined || params.cursor !== undefined)) {
-          throw new HaccValidationError("INVALID_FIRST_BUYERS", "since and cursor page a wallet's entries; a launch has at most 20 buyers.");
-        }
-        if (params.chain !== undefined)
-          assertChain(params.chain);
-        assertMoment(params.at, "at");
-        assertMoment(params.since, "since");
-        assertRangeNumber(params.limit, 1, HACC_FIRST_BUYERS_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
-        if (params.cursor !== undefined && (params.cursor.length < 1 || params.cursor.length > 1024)) {
-          throw new HaccValidationError("INVALID_CURSOR", "cursor must be 1 to 1024 characters.");
-        }
-        return callJson("GET", `/v1/pit/first-buyers${buildSearch({
-          mint,
-          wallet,
-          chain: params.chain,
-          as_of: params.at,
-          since: params.since,
-          limit: params.limit,
-          cursor: params.cursor
-        })}`);
-      }
-    },
-    datasets: {
-      async list(params = {}) {
-        const dataset = params.dataset === undefined ? undefined : assertDatasetName(params.dataset);
-        if (params.chain !== undefined)
-          assertChain(params.chain);
-        return datasetManifest(buildSearch({ dataset, chain: params.chain }), "day");
-      },
-      async hours(params = {}) {
-        const dataset = params.dataset === undefined ? undefined : assertDatasetName(params.dataset);
-        if (params.chain !== undefined)
-          assertChain(params.chain);
-        const { from, to } = dayRange(params, Number.POSITIVE_INFINITY, "a range");
-        return datasetManifest(buildSearch({ period: "hour", dataset, chain: params.chain, from, to }), "hour");
-      },
-      async open(params) {
-        return (await openDatasetFile(params)).file;
-      },
-      async download(params) {
-        const expected = params.sha256?.toLowerCase();
-        if (expected !== undefined && !SHA256_HEX.test(expected)) {
-          throw new HaccValidationError("INVALID_SHA256", "sha256 must be 64 hex characters.");
-        }
-        const { file, route, status } = await openDatasetFile(params);
-        const { body, bytes: _bytes, sha256: sent, ...facts } = file;
-        const data = await readWhole(body);
-        const sha256 = await sha256Hex(data);
-        const want = expected ?? sent ?? undefined;
-        if (want !== undefined && sha256 !== want) {
-          throw new HaccApiError(`Candle Data ${route} sent a file whose sha256 is ${sha256}, not ${want}.`, status, "DATASET_SHA256_MISMATCH", { expected: want, received: sha256, bytes: data.byteLength }, route);
-        }
-        return { ...facts, sha256, data };
-      }
-    },
-    preflight: {
-      get(chain, mint, opts = {}) {
-        assertChain(chain);
-        const cleanMint = assertNonEmptyString(mint, "INVALID_MINT", "mint");
-        assertPositiveNumber(opts.usd, "INVALID_USD", "usd");
-        return callJson("GET", `/v1/preflight/${encodeURIComponent(chain)}/${encodeURIComponent(cleanMint)}${buildSearch({
-          usd: opts.usd,
-          fresh: opts.fresh ? "true" : undefined
-        })}`);
-      },
-      batch(items, opts = {}) {
-        if (!Array.isArray(items) || items.length === 0) {
-          throw new HaccValidationError("BATCH_EMPTY", "preflight batch requires at least 1 item.");
-        }
-        if (items.length > HACC_BATCH_MAX) {
-          throw new HaccValidationError("BATCH_LIMIT_EXCEEDED", `preflight batch supports at most ${HACC_BATCH_MAX} items per request (received ${items.length}).`);
-        }
-        assertPositiveNumber(opts.usd, "INVALID_USD", "usd");
-        const normalized = items.map((item, i) => {
-          assertChain(item.chain, `items[${i}].chain`);
-          const cleanMint = assertNonEmptyString(item.mint, "INVALID_MINT", `items[${i}].mint`);
-          assertPositiveNumber(item.usd, "INVALID_USD", `items[${i}].usd`);
-          return {
-            chain: item.chain,
-            mint: cleanMint,
-            ...item.usd !== undefined ? { usd: item.usd } : opts.usd !== undefined ? { usd: opts.usd } : {}
-          };
-        });
-        return callJson("POST", "/v1/preflight/batch", {
-          items: normalized,
-          ...opts.fresh ? { fresh: true } : {}
-        });
-      }
-    },
-    market: {
-      prices(chain, addresses) {
-        assertChain(chain);
-        const list = assertBatchList(addresses, "addresses");
-        return callJson("GET", `/v1/market/prices${buildSearch({ chain, addresses: list })}`);
-      },
-      tokensBatch(chain, addresses) {
-        assertChain(chain);
-        const list = assertBatchList(addresses, "addresses");
-        return callJson("POST", "/v1/tokens/batch", { chain, addresses: list });
-      },
-      developerTrades(mint, opts = {}) {
-        const cleanMint = assertNonEmptyString(mint, "INVALID_MINT", "mint");
-        if (opts.chain !== undefined)
-          assertChain(opts.chain);
-        assertRangeNumber(opts.limit, 1, HACC_INTEL_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
-        return callJson("GET", `/v1/tokens/${encodeURIComponent(cleanMint)}/developer-trades${buildSearch({
-          chain: opts.chain,
-          limit: opts.limit
-        })}`);
-      },
-      riskReport(mint, opts = {}) {
-        const cleanMint = assertNonEmptyString(mint, "INVALID_MINT", "mint");
-        if (opts.chain !== undefined)
-          assertChain(opts.chain);
-        return callJson("GET", `/v1/tokens/${encodeURIComponent(cleanMint)}/risk-report${buildSearch({
-          chain: opts.chain,
-          fresh: opts.fresh ? "true" : undefined
-        })}`);
-      },
-      tradeFee(mint, opts = {}) {
-        const cleanMint = assertNonEmptyString(mint, "INVALID_MINT", "mint");
-        if (opts.chain !== undefined)
-          assertChain(opts.chain);
-        return callJson("GET", `/v1/tokens/${encodeURIComponent(cleanMint)}/trade-fee${buildSearch({ chain: opts.chain })}`);
-      },
-      clusters(params = {}) {
-        if (params.chain !== undefined)
-          assertChain(params.chain);
-        assertRangeNumber(params.min_size, 1, HACC_CLUSTER_MIN_SIZE_MAX, "INVALID_MIN_SIZE", "min_size", true);
-        assertRangeNumber(params.limit, 1, HACC_INTEL_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
-        assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
-        return callJson("GET", `/v1/discovery/clusters${buildSearch({
-          chain: params.chain,
-          wallet: params.wallet,
-          min_size: params.min_size,
-          limit: params.limit,
-          offset: params.offset
-        })}`);
-      },
-      regime(params = {}) {
-        if (params.chain !== undefined)
-          assertChain(params.chain);
-        return callJson("GET", `/v1/market/regime${buildSearch({ chain: params.chain })}`);
-      },
-      regimeHistory(params = {}) {
-        if (params.chain !== undefined)
-          assertChain(params.chain);
-        assertRangeNumber(params.limit, 1, HACC_REGIME_HISTORY_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
-        return callJson("GET", `/v1/market/regime/history${buildSearch({
-          chain: params.chain,
-          since: params.since,
-          until: params.until,
-          limit: params.limit
-        })}`);
-      },
-      metaClusters(params = {}) {
-        if (params.chain !== undefined)
-          assertChain(params.chain);
-        if (params.window !== undefined && !isHaccMetaClusterWindow(params.window)) {
-          throw new HaccValidationError("INVALID_WINDOW", `window must be one of: ${HACC_META_CLUSTER_WINDOWS.join(", ")}.`);
-        }
-        assertRangeNumber(params.min_cluster_size, HACC_META_CLUSTER_SIZE_MIN, HACC_META_CLUSTER_SIZE_MAX, "INVALID_MIN_SIZE", "min_cluster_size", true);
-        assertRangeNumber(params.limit, 1, HACC_INTEL_SHORT_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
-        return callJson("GET", `/v1/launches/meta-clusters${buildSearch({
-          chain: params.chain,
-          window: params.window,
-          min_cluster_size: params.min_cluster_size,
-          limit: params.limit
-        })}`);
-      },
-      launchMarks(params = {}) {
-        if (params.offset_s !== undefined && !isHaccLaunchMarkOffset(params.offset_s)) {
-          throw new HaccValidationError("INVALID_OFFSET_S", `offset_s must be one of: ${HACC_LAUNCH_MARK_OFFSETS.join(", ")}.`);
-        }
-        if (params.coverage !== undefined && params.coverage !== "full" && params.coverage !== "partial") {
-          throw new HaccValidationError("INVALID_COVERAGE", "coverage must be one of: full, partial.");
-        }
-        assertRangeNumber(params.limit, 1, HACC_INTEL_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
-        assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
-        return callJson("GET", `/v1/launches/marks${buildSearch({
-          mint: params.mint,
-          offset_s: params.offset_s,
-          pool: params.pool,
-          coverage: params.coverage,
-          since: params.since,
-          until: params.until,
-          limit: params.limit,
-          offset: params.offset
-        })}`);
-      },
-      tokenLaunchMarks(mint) {
-        const cleanMint = assertNonEmptyString(mint, "INVALID_MINT", "mint");
-        return callJson("GET", `/v1/tokens/${encodeURIComponent(cleanMint)}/launch-marks`);
-      },
-      holderQuality(mint) {
-        const cleanMint = assertNonEmptyString(mint, "INVALID_MINT", "mint");
-        return callJson("GET", `/v1/tokens/${encodeURIComponent(cleanMint)}/holder-quality`);
-      }
-    },
-    hood: {
-      equitySpreads(params = {}) {
-        assertRangeNumber(params.min_abs_spread_bps, 0, 1e5, "INVALID_SPREAD_BPS", "min_abs_spread_bps", true);
-        assertRangeNumber(params.dislocation_threshold_bps, 1, 50000, "INVALID_DISLOCATION_BPS", "dislocation_threshold_bps", true);
-        assertRangeNumber(params.hours, 1, HACC_HOOD_HOURS_MAX, "INVALID_HOURS", "hours", true);
-        assertRangeNumber(params.limit, 1, HACC_INTEL_SHORT_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
-        return callJson("GET", `/v1/hood/equities/spreads${buildSearch({
-          symbol: params.symbol,
-          min_abs_spread_bps: params.min_abs_spread_bps,
-          dislocated_only: params.dislocated_only,
-          dislocation_threshold_bps: params.dislocation_threshold_bps,
-          hours: params.hours,
-          include_history: params.include_history,
-          limit: params.limit
-        })}`);
-      },
-      crossChainFlows(params = {}) {
-        assertRangeNumber(params.hours, 1, HACC_HOOD_HOURS_MAX, "INVALID_HOURS", "hours", true);
-        if (params.min_net_inflow_usd !== undefined && !Number.isFinite(params.min_net_inflow_usd)) {
-          throw new HaccValidationError("INVALID_MIN_INFLOW", "min_net_inflow_usd must be a finite number.");
-        }
-        assertRangeNumber(params.limit, 1, HACC_INTEL_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
-        return callJson("GET", `/v1/hood/cross-chain-flows${buildSearch({
-          hours: params.hours,
-          token: params.token,
-          exclude_payer_burst: params.exclude_payer_burst,
-          min_net_inflow_usd: params.min_net_inflow_usd,
-          include_mirrors: params.include_mirrors,
-          limit: params.limit
-        })}`);
-      },
-      venueMix(params = {}) {
-        const effectiveHours = params.hours ?? params.window_hours;
-        assertRangeNumber(effectiveHours, 1, HACC_HOOD_VENUE_HOURS_MAX, "INVALID_HOURS", "hours", true);
-        if (params.venue !== undefined && !isHaccHoodVenue(params.venue)) {
-          throw new HaccValidationError("INVALID_VENUE", `venue must be one of: ${HACC_HOOD_VENUES.join(", ")}.`);
-        }
-        assertRangeNumber(params.limit, 1, HACC_INTEL_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
-        return callJson("GET", `/v1/hood/venue-mix${buildSearch({
-          hours: effectiveHours,
-          token: params.token,
-          venue: params.venue,
-          include_hooks: params.include_hooks,
-          limit: params.limit
-        })}`);
-      },
-      payerBurstDays(params = {}) {
-        if (params.state !== undefined && !isHaccPayerBurstState(params.state)) {
-          throw new HaccValidationError("INVALID_STATE", `state must be one of: ${HACC_PAYER_BURST_STATES.join(", ")}.`);
-        }
-        assertIsoDay(params.from_day, "from_day");
-        assertIsoDay(params.to_day, "to_day");
-        assertRangeNumber(params.days, 1, HACC_EXPORT_MAX_DAYS, "INVALID_DAYS", "days", true);
-        assertRangeNumber(params.limit, 1, HACC_INTEL_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
-        assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
-        return callJson("GET", `/v1/hood/payer-burst-days${buildSearch({
-          asset: params.asset,
-          state: params.state,
-          from_day: params.from_day,
-          to_day: params.to_day,
-          days: params.days,
-          limit: params.limit,
-          offset: params.offset
-        })}`);
-      }
-    },
-    wallet: {
-      leaderboardPnl(params = {}) {
-        if (params.chain !== undefined)
-          assertChain(params.chain);
-        const effectiveDays = params.days ?? params.window_days;
-        if (effectiveDays !== undefined && !isHaccLeaderboardWindow(effectiveDays)) {
-          throw new HaccValidationError("INVALID_DAYS", `days must be one of: ${HACC_LEADERBOARD_WINDOWS.join(", ")}.`);
-        }
-        if (params.sort !== undefined && !isHaccLeaderboardSort(params.sort)) {
-          throw new HaccValidationError("INVALID_SORT", `sort must be one of: ${HACC_LEADERBOARD_SORTS.join(", ")}.`);
-        }
-        const addresses = params.addresses !== undefined ? assertBatchList(params.addresses, "addresses") : undefined;
-        assertRangeNumber(params.limit, 1, HACC_INTEL_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
-        assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
-        return callJson("GET", `/v1/leaderboard/pnl${buildSearch({
-          chain: params.chain,
-          days: effectiveDays,
-          watch_level: params.watch_level,
-          sort: params.sort,
-          addresses,
-          limit: params.limit,
-          offset: params.offset
-        })}`);
-      },
-      tokenPnl(address2, wallets, opts = {}) {
-        const cleanAddress = assertNonEmptyString(address2, "INVALID_ADDRESS", "address");
-        if (opts.chain !== undefined)
-          assertChain(opts.chain);
-        const list = assertBatchList(wallets, "wallets");
-        return callJson("GET", `/v1/market/token/${encodeURIComponent(cleanAddress)}/wallet-pnl${buildSearch({
-          chain: opts.chain,
-          wallets: list
-        })}`);
-      },
-      clusters(params = {}) {
-        if (params.chain !== undefined)
-          assertChain(params.chain);
-        assertIsoDay(params.as_of, "as_of");
-        const wallet = params.wallet !== undefined ? assertPitAddress(params.wallet, "wallet") : undefined;
-        assertRangeNumber(params.min_size, 1, Number.MAX_SAFE_INTEGER, "INVALID_MIN_SIZE", "min_size", true);
-        assertRangeNumber(params.limit, 1, HACC_INTEL_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
-        assertRangeNumber(params.offset, 0, Number.MAX_SAFE_INTEGER, "INVALID_OFFSET", "offset", true);
-        return callJson("GET", `/v1/wallet-clusters${buildSearch({
-          chain: params.chain,
-          as_of: params.as_of,
-          wallet,
-          min_size: params.min_size,
-          limit: params.limit,
-          offset: params.offset
-        })}`);
-      }
-    },
-    runners: {
-      scores(params = {}) {
-        assertRunnerChain(params.chain);
-        assertIsoDay(params.as_of, "as_of");
-        assertRangeNumber(params.limit, 1, HACC_RUNNER_TOP_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
-        return callJson("GET", `/v1/runner-scores${buildSearch({ chain: params.chain, as_of: params.as_of, limit: params.limit })}`);
-      },
-      wallet(address2, params = {}) {
-        const clean = assertPitAddress(address2, "address");
-        return callJson("GET", `/v1/runner-scores/wallets/${encodeURIComponent(clean)}${runnerWindow(params)}`);
-      },
-      recall(params = {}) {
-        assertOneOf(params.set, HACC_RUNNER_RECALL_SETS, "INVALID_SET", "set");
-        return callJson("GET", `/v1/runner-scores/recall${runnerWindow(params, { set: params.set })}`);
-      },
-      rerank(params = {}) {
-        if (params.list !== undefined && (params.list.length < 1 || params.list.length > HACC_RUNNER_LIST_NAME_MAX)) {
-          throw new HaccValidationError("INVALID_LIST", `list must be 1 to ${HACC_RUNNER_LIST_NAME_MAX} characters.`);
-        }
-        return callJson("GET", `/v1/runner-scores/rerank${runnerWindow(params, { list: params.list })}`);
-      }
-    },
-    flow: {
-      census(params = {}) {
-        assertFlowChain(params.chain);
-        assertOneOf(params.period, HACC_FLOW_PERIODS, "INVALID_PERIOD", "period");
-        assertRangeNumber(params.limit, 1, HACC_FLOW_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
-        const start = assertFlowStart(params);
-        return callJson("GET", `/v1/flow/census${buildSearch({ period: params.period, start, limit: params.limit, chain: params.chain })}`);
-      },
-      token(mint, params = {}) {
-        assertFlowChain(params.chain);
-        const clean = typeof mint === "string" ? mint.trim() : "";
-        if (!SOLANA_MINT.test(clean)) {
-          throw new HaccValidationError("INVALID_ADDRESS", "mint must be a Solana token address.");
-        }
-        const range = dayRange(params, HACC_FLOW_TOKEN_MAX_DAYS, "a token's flow");
-        return callJson("GET", `/v1/flow/token/${clean}${buildSearch({ ...range, chain: params.chain })}`);
-      },
-      recall(params = {}) {
-        assertFlowChain(params.chain);
-        const range = dayRange(params, HACC_FLOW_RECALL_MAX_DAYS, "a recall range");
-        return callJson("GET", `/v1/flow/recall${buildSearch({ ...range, chain: params.chain })}`);
-      }
-    },
-    lab: {
-      ledgerExport(params = {}) {
-        if (params.chain !== undefined)
-          assertChain(params.chain);
-        if (params.pattern !== undefined && !isHaccSignalPattern(params.pattern)) {
-          throw new HaccValidationError("INVALID_PATTERN", `pattern must be one of: ${HACC_SIGNAL_PATTERNS.join(", ")}.`);
-        }
-        assertRangeNumber(params.days, 1, HACC_EXPORT_MAX_DAYS, "INVALID_DAYS", "days", true);
-        assertRangeNumber(params.limit, 1, HACC_LEDGER_EXPORT_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
-        assertRangeNumber(params.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
-        const walletIds = ledgerWalletIds(params.wallet_ids);
-        const addresses = ledgerAddresses(params.addresses);
-        const group = params.group === undefined ? undefined : params.group.trim();
-        if (group !== undefined && (!group || group.length > HACC_NAME_MAX)) {
-          throw new HaccValidationError("INVALID_GROUP", `group must be 1 to ${HACC_NAME_MAX} characters.`);
-        }
-        if (params.slice_id !== undefined)
-          assertId(params.slice_id, "slice_id");
-        if (params.min_max_x !== undefined && !(Number.isFinite(params.min_max_x) && params.min_max_x > 0 && params.min_max_x <= HACC_LEDGER_EXPORT_MAX_X_MAX)) {
-          throw new HaccValidationError("INVALID_MIN_MAX_X", `min_max_x must be above 0, up to ${HACC_LEDGER_EXPORT_MAX_X_MAX.toLocaleString("en-US")}.`);
-        }
-        return callJson("GET", `/v1/strategy-lab/ledger-export${buildSearch({
-          days: params.days,
-          limit: params.limit,
-          after_at: params.after_at,
-          after_key: params.after_key,
-          chain: params.chain,
-          source_kind: params.source_kind,
-          pattern: params.pattern,
-          min_score_1h: params.min_score_1h,
-          wallet_ids: walletIds,
-          addresses,
-          group,
-          slice_id: params.slice_id,
-          min_max_x: params.min_max_x
-        })}`);
-      },
-      async alphaExport(params = {}) {
-        const format = params.format ?? "ndjson";
-        if (!isHaccAlphaExportFormat(format)) {
-          throw new HaccValidationError("INVALID_FORMAT", `format must be one of: ${HACC_ALPHA_EXPORT_FORMATS.join(", ")}.`);
-        }
-        if (params.chain !== undefined)
-          assertChain(params.chain);
-        if (params.pattern !== undefined && !isHaccSignalPattern(params.pattern)) {
-          throw new HaccValidationError("INVALID_PATTERN", `pattern must be one of: ${HACC_SIGNAL_PATTERNS.join(", ")}.`);
-        }
-        assertRangeNumber(params.days, 1, HACC_EXPORT_MAX_DAYS, "INVALID_DAYS", "days", true);
-        assertRangeNumber(params.min_score_1h, 0, 1, "INVALID_SCORE", "min_score_1h");
-        assertRangeNumber(params.after_id, 1, Number.MAX_SAFE_INTEGER, "INVALID_AFTER_ID", "after_id", true);
-        assertRangeNumber(params.limit, 1, HACC_ALPHA_EXPORT_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
-        const response = await fetchWithX402("GET", `/v1/strategy-lab/alpha-export${buildSearch({
-          days: params.days,
-          from: params.from,
-          to: params.to,
-          format,
-          chain: params.chain,
-          source_kind: params.source_kind,
-          pattern: params.pattern,
-          min_score_1h: params.min_score_1h,
-          after_id: params.after_id,
-          limit: params.limit
-        })}`, {
-          accept: format === "parquet" ? "application/vnd.apache.parquet, application/octet-stream" : "application/x-ndjson, application/json",
-          timeoutMs: callMs
-        });
-        if (!response.ok) {
-          const received = await response.json().catch(() => {
-            return;
-          });
-          const code = isRecord2(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
-          const message = isRecord2(received) && typeof received.error === "string" ? received.error : `Candle Data GET /v1/strategy-lab/alpha-export failed (${response.status}).`;
-          throw new HaccApiError(message, response.status, code, received, "GET /v1/strategy-lab/alpha-export");
-        }
-        const contentType = response.headers.get("content-type") ?? (format === "parquet" ? "application/octet-stream" : "application/x-ndjson");
-        return {
-          status: response.status,
-          format,
-          contentType,
-          async bytes() {
-            return new Uint8Array(await response.arrayBuffer());
-          },
-          async text() {
-            return await response.text();
-          },
-          lines() {
-            if (format !== "ndjson") {
-              throw new HaccValidationError("NOT_NDJSON", "alphaExport().lines() is only available when format is ndjson.");
-            }
-            if (!response.body) {
-              return async function* empty() {
-                const raw2 = await response.text();
-                for (const line of raw2.split(/\r?\n/)) {
-                  const trimmed = line.trim();
-                  if (!trimmed)
-                    continue;
-                  const parsed = JSON.parse(trimmed);
-                  if (isRecord2(parsed))
-                    yield parsed;
-                }
-              }();
-            }
-            return parseNdjsonStream(response.body);
-          }
-        };
-      },
-      async* alphaExportLines(params = {}) {
-        const res = await this.alphaExport({ ...params, format: "ndjson" });
-        for await (const row of res.lines()) {
-          yield row;
-        }
-      },
-      async launchMarksExport(params = {}) {
-        assertRangeNumber(params.limit, 1, HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
-        if (params.after_at === undefined !== (params.after_mint === undefined)) {
-          throw new HaccValidationError("INVALID_CURSOR", "after_at and after_mint go together.");
-        }
-        const path = `/v1/strategy-lab/launch-marks-export${buildSearch({
-          since: params.since,
-          until: params.until,
-          limit: params.limit,
-          after_at: params.after_at,
-          after_mint: params.after_mint
-        })}`;
-        const route = routeOf("GET", path);
-        const response = await fetchWithX402("GET", path, {
-          accept: "application/x-ndjson, application/json",
-          timeoutMs: callMs
-        });
-        if (!response.ok) {
-          const received = await response.json().catch(() => {
-            return;
-          });
-          const code = isRecord2(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
-          const message = isRecord2(received) && typeof received.error === "string" ? received.error : `Candle Data ${route} failed (${response.status}).`;
-          throw new HaccApiError(message, response.status, code, received, route);
-        }
-        const rows = [];
-        for (const line of (await response.text()).split(/\r?\n/)) {
-          const trimmed = line.trim();
-          if (!trimmed)
-            continue;
-          let parsed;
-          try {
-            parsed = JSON.parse(trimmed);
-          } catch {
-            throw new HaccApiError(`Candle Data ${route} sent a malformed NDJSON row.`, 200, "BAD_RESPONSE", trimmed, route);
-          }
-          if (isRecord2(parsed))
-            rows.push(parsed);
-        }
-        const header = (name) => response.headers.get(`x-launch-marks-export-${name}`);
-        const nextAt = header("next-after-at");
-        const nextMint = header("next-after-mint");
-        return {
-          schema_version: header("schema-version"),
-          row_count: rows.length,
-          truncated: header("truncated") === "true",
-          ...nextAt && nextMint ? { next_after_at: nextAt, next_after_mint: nextMint } : {},
-          rows
-        };
-      }
-    }
-  };
-}
 // src/keychain-secret-store.ts
 import { spawn, spawnSync } from "node:child_process";
 var SERVICE = "tv.candle.cli";
@@ -11326,112 +11788,6 @@ class KeychainSecretStore {
     }
     await this.exec("secret-tool", ["clear", "service", SERVICE, "account", ref]);
   }
-}
-// src/lab.ts
-var LAB_DEFAULT_URL = "https://api.hacc.fun";
-var LAB_PATH = "/v1/strategy-lab";
-var LAB_CALL_TIMEOUT_MS = 1e4;
-var LAB_REPLAY_INTERVAL_MS = 5000;
-var LAB_REPLAY_TIMEOUT_MS = 660000;
-function record(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-function transportRefusal(code, message) {
-  return { ok: false, refusal: { status: 0, code, message } };
-}
-function query(values) {
-  const search = new URLSearchParams;
-  for (const [key, value] of Object.entries(values))
-    if (value !== undefined)
-      search.set(key, String(value));
-  return search.size ? `?${search}` : "";
-}
-function createLabClient(options) {
-  const base = new URL(options.apiUrl ?? LAB_DEFAULT_URL);
-  if (base.protocol !== "https:" || base.username || base.password || base.search || base.hash) {
-    throw new Error("The lab needs an HTTPS CANDLE_HACC_URL without credentials, query or fragment.");
-  }
-  if (options.pay !== undefined && options.pay !== "x402")
-    throw new Error('pay takes only "x402".');
-  const root = base.toString().replace(/\/+$/, "");
-  const doFetch = options.fetch ?? globalThis.fetch;
-  const callMs = options.callTimeoutMs ?? LAB_CALL_TIMEOUT_MS;
-  const now = options.now ?? Date.now;
-  const sleep3 = options.sleep ?? ((ms) => new Promise((resolve2) => setTimeout(resolve2, ms)));
-  async function call(method, path, valid = () => true, body, timeoutMs = callMs) {
-    const route = `${method} ${LAB_PATH}${path.split("?")[0]}`;
-    const timedOutMessage = `hacc ${route} timed out after ${Number((timeoutMs / 1000).toFixed(3))} s.`;
-    const controller = new AbortController;
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, timeoutMs);
-    try {
-      const response = await doFetch(`${root}${LAB_PATH}${path}`, {
-        method,
-        redirect: "error",
-        signal: controller.signal,
-        headers: {
-          authorization: `Bearer ${options.apiKey}`,
-          accept: "application/json",
-          ...body !== undefined ? { "content-type": "application/json" } : {},
-          ...options.pay === "x402" ? { "X-Hacc-Pay": "x402" } : {}
-        },
-        ...body !== undefined ? { body: JSON.stringify(body) } : {}
-      });
-      const received = await response.json().catch(() => {
-        return;
-      });
-      if (timedOut)
-        return transportRefusal("TIMEOUT", timedOutMessage);
-      if (!response.ok) {
-        return {
-          ok: false,
-          refusal: {
-            status: response.status,
-            code: record(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`,
-            message: record(received) && typeof received.error === "string" ? received.error : `hacc ${route} failed (${response.status}).`,
-            body: received
-          }
-        };
-      }
-      if (!record(received) || !valid(received)) {
-        return transportRefusal("BAD_RESPONSE", "The lab returned an unreadable response.");
-      }
-      return { ok: true, status: response.status, body: received };
-    } catch {
-      return transportRefusal(timedOut ? "TIMEOUT" : "NETWORK_ERROR", timedOut ? timedOutMessage : `Could not reach hacc for ${route}.`);
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-  const jobPath = (id) => `/replay/${encodeURIComponent(String(id))}`;
-  const validId = (id) => typeof id === "string" && id.length > 0 || typeof id === "number" && Number.isSafeInteger(id) && id > 0;
-  const validJob = (body) => validId(body.job_id) && typeof body.status === "string";
-  return {
-    status: () => call("GET", "/status", (b) => typeof b.plan === "string" && typeof b.allowed === "boolean" && record(b.replays)),
-    replay: (body) => call("POST", "/replay", (b) => validId(b.job_id), body),
-    replayGet: (id) => call("GET", jobPath(id), validJob),
-    replayCancel: (id) => call("POST", `${jobPath(id)}/cancel`),
-    runners: (q = {}) => call("GET", `/runners${query(q)}`),
-    edges: (q = {}) => call("GET", `/edges${query(q)}`),
-    async waitForReplay(id, wait = {}) {
-      const intervalMs = wait.intervalMs ?? LAB_REPLAY_INTERVAL_MS;
-      const timeoutMs = wait.timeoutMs ?? LAB_REPLAY_TIMEOUT_MS;
-      if (!Number.isFinite(intervalMs) || intervalMs <= 0 || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-        throw new Error("Replay polling interval and timeout must be positive finite numbers.");
-      }
-      const deadline = now() + timeoutMs;
-      while (now() < deadline) {
-        const answer = await call("GET", jobPath(id), validJob, undefined, Math.min(callMs, deadline - now()));
-        if (!answer.ok || !["pending", "running"].includes(answer.body.status))
-          return answer;
-        await sleep3(Math.min(intervalMs, Math.max(0, deadline - now())));
-      }
-      return transportRefusal("REPLAY_TIMEOUT", `Replay ${id} is still pending or running. Read it with candle lab replay get ${id}.`);
-    }
-  };
 }
 // src/plans.ts
 var PLAN_CAPABILITY_NOTE = "A capability marked yes is what the plan allows. It is subject to the deployment's own switches (perps and own-wallet bridges each have one) and to the wallet, scopes and setup the feature needs. Every plan can launch a token from its embedded wallet, with an optional dev buy (same transaction on Solana; best-effort follow-up on Hood), through the headless launch; the two launch rows are additional routes, not the only ones.";
@@ -11857,6 +12213,8 @@ function verifyWebhookSignature(secret, header, body, nowSec, toleranceSec = 300
 }
 export {
   BRIDGE_ERROR_CODES,
+  CANDLE_DATA_DEFAULT_URL,
+  CANDLE_DEFAULT_API_URL,
   CANDLE_HYPERLIQUID_BUILDER_ADDRESS,
   CANDLE_PERPS_WITHDRAW_PINS,
   CLUSTER_CAVEAT,
@@ -11973,6 +12331,7 @@ export {
   LAB_PATH,
   LAB_REPLAY_INTERVAL_MS,
   LAB_REPLAY_TIMEOUT_MS,
+  MEASURE,
   OWNER_CONFIRM_ERROR_CODES,
   PERPS_CANDLE_INTERVALS,
   PERPS_FEE_WARNING_MULTIPLIER,
@@ -11995,15 +12354,22 @@ export {
   QUANT_CALL_TIMEOUT_MS,
   QUANT_DEFAULT_MAX_TEXT_CHARS,
   QUANT_POLL_TIMEOUT_MS,
+  RECORDS_LIMIT_MAX,
+  RECORD_SOURCES,
   REQUEST_ID_HEADER,
+  SIGNAL_RECORDS_DEFAULT_URL,
+  SIGNAL_RECORDS_TIMEOUT_MS,
+  SOURCE_ID_MAX,
   SelfLaunchOutcomeError,
   TokenPageError,
   TradeLandedFeeLegError,
   TradeLandedUnconfirmedError,
   TradeLegOutcomeError,
+  createCandleDataClient,
   createHaccClient,
   createLabClient,
   createQuantKeyClient,
+  createSignalRecordsClient,
   effectivePerpsRisk,
   encryptWalletKeyForImport,
   formatPlanBps,
@@ -12049,7 +12415,10 @@ export {
   isHaccStreamExcludeFlag,
   isHaccTradeSignalSide,
   isHaccTradeSignalStatus,
+  isRecordSource,
+  isScorecardDate,
   isSolanaRpcErrorData,
+  localRefusal,
   newClientTurnId,
   operationIds,
   parseNdjsonStream,
@@ -12085,6 +12454,7 @@ export {
   readPerpsHistoryPage,
   readPerpsRisk,
   requestIdOf,
+  resolveCandleDataUrl,
   resolveHaccApiUrl,
   transferAmountMicros,
   verifyOwnTransferBuild,
@@ -12093,5 +12463,6 @@ export {
   verifyWebhookSignature,
   verifyWithdrawMapping,
   verifyWithdrawSendAsset,
-  watchPerpsRisk
+  watchPerpsRisk,
+  withMeasure
 };
