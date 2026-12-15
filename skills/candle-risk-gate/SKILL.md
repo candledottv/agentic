@@ -3,7 +3,7 @@ name: candle-risk-gate
 description: "[RISK CONTROL] Decide whether a token is safe enough to buy, make sure the position carries its own exit before you own it, and judge whether a wallet is worth following. Use before any buy, before copying any trader, and whenever a check comes back unavailable rather than clean."
 ---
 
-For detailed per-token signals and wallet intelligence, call `GET https://api.hacc.fun/v1/signals?asset=<mint>&chain=solana&limit=50` with `Authorization: Bearer <your cndl_live_ key>` (production only, rows filtered to your plan); see [Data and strategy API](https://docs.candle.tv/developers/data-and-strategy-api).
+For detailed per-token signals and wallet intelligence, call `GET https://data.candle.tv/v1/signals?asset=<mint>&chain=solana&limit=50` with `x-api-key: <your cndl_live_ key>` (production only, rows filtered to your plan); see [Candle Data](https://docs.candle.tv/developers/data-and-strategy-api).
 
 ## What this does
 
@@ -29,7 +29,7 @@ So: a `null` is never a zero. An `unavailable` coverage is never a pass.
 `candle_token_forensics` with `{ chain, mint }` returns deployer history, deploy-window buyers,
 same-funder insiders and cluster, plus `safety.summary` and its flags: `mintAuthority`,
 `freezeAuthority`, `tokenExtensions`, `lpLock`, `sellability`, and `liquidityDrain`. A Hood report
-adds `buyability`, `taxes`, `ownerControl`, `contractRisk` and `creatorHistory`, from hacc's EVM
+adds `buyability`, `taxes`, `ownerControl`, `contractRisk` and `creatorHistory`, from Candle Data's EVM
 contract read in `safety.evm`; that read runs only on the caller's own key (the MCP server sends a
 configured key on Hood), and without one those flags are `unknown` with `safety.evm.reason`
 (`no_key`, `hacc_forbidden`, `stale`, ...). A stale reading is never clear.
@@ -44,7 +44,7 @@ refused probe is not a flag.
 **Refuse an unprompted buy when `safety.summary` is `flagged`, and name the flag and its detail.**
 `clear` means every flag is clear or not applicable, not that a trade is guaranteed safe. `incomplete` means
 at least one reading is unknown; do not treat that as clearance. Read every flag even when the
-summary is incomplete: a hacc outage leaves that summary incomplete while feed liquidity can
+summary is incomplete: a Candle Data outage leaves that summary incomplete while feed liquidity can
 still be flagged. A `not_applicable` summary has no flags and applies to base assets only.
 
 `launch.deployer` is the wallet that sent the launch, also reported as `deployer.launcher`. It can
@@ -57,13 +57,13 @@ wallet, including this mint. Do not subtract one, turn it into a warning, or use
 ### Read coverage alongside the findings
 
 `coverage.checked` lists what ran; `coverage.unavailable` lists what did not. `token_safety`
-is checked when hacc answered, even if an individual vendor reading remains unknown. Inspect
-the flags themselves. A failed hacc call returns unknown flags with reasons and an incomplete
+is checked when Candle Data answered, even if an individual vendor reading remains unknown. Inspect
+the flags themselves. A failed Candle Data call returns unknown flags with reasons and an incomplete
 summary, never clearance. `liquidityDrain` is still measured from Candle's feed: absent is unknown.
 
 External indexed tokens get a partial report. `deploy_window` and `disclosed_wallets` stay
 unavailable without a Candle launch record. `deployer_history` runs only when the developer
-and their history can be read. Hood gets no hacc call in v1; Candle-launched Hood tokens have
+and their history can be read. Hood gets no Candle Data call in v1; Candle-launched Hood tokens have
 clear mint/freeze flags from their contract, and external Hood tokens have unknown authorities.
 Size for the checks that actually ran or skip the trade; do not infer safety from missing data.
 

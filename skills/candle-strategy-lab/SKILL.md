@@ -25,7 +25,7 @@ Both surfaces need a production agent key (`cndl_live_`). A device token or a te
 | Cancel | `candle lab replay cancel <job-id>` | none; use the CLI |
 | Measured runners | `candle lab runners [--hours n] [--min-wallets n]` | `candle_lab_runners` |
 | Signal edges | `candle lab edges [--days n] [--min-n n]` | `candle_lab_edges` |
-| Per-signal forward returns | none yet; direct HTTP: `GET https://api.hacc.fun/v1/strategy-lab/ledger-export?days=&limit=&after_at=&after_key=` with `Authorization: Bearer <cndl_live_ key>` | none |
+| Per-signal forward returns | none yet; direct HTTP: `GET https://data.candle.tv/v1/strategy-lab/ledger-export?days=&limit=&after_at=&after_key=` with `x-api-key: <cndl_live_ key>` | none |
 
 Run `status` first. The CLI waits for a replay by default (5 second polls, up to 11 minutes); `--no-wait` prints the
 job id instead. `--json` keeps the server's body unchanged. Cost: pass `--fee-bps` and `--slippage-bps` for your own

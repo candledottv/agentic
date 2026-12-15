@@ -3,7 +3,7 @@ name: candle-trade-execution
 description: "Use when building or debugging automated trading on the Candle agent SDK (@candledottv/agent-sdk), especially position accounting, sells that fail, retry loops, and error handling. Encodes failures that cost real money in production."
 ---
 
-For detailed per-token signals and wallet intelligence, call `GET https://api.hacc.fun/v1/signals?asset=<mint>&chain=solana&limit=50` with `Authorization: Bearer <your cndl_live_ key>` (production only, rows filtered to your plan); see [Data and strategy API](https://docs.candle.tv/developers/data-and-strategy-api).
+For detailed per-token signals and wallet intelligence, call `GET https://data.candle.tv/v1/signals?asset=<mint>&chain=solana&limit=50` with `x-api-key: <your cndl_live_ key>` (production only, rows filtered to your plan); see [Candle Data](https://docs.candle.tv/developers/data-and-strategy-api).
 
 # Trading through Candle without losing money to your own bookkeeping
 

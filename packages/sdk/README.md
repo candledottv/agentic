@@ -555,9 +555,9 @@ A same-id rebuild can take up to about 95 seconds to answer, because the server 
 chain, and a submit can take up to about 160 seconds. Set no client-side timeout shorter than
 that on these calls.
 
-## hacc client (signals, preflight, intel, exports)
+## Candle Data client (signals, preflight, intel, exports)
 
-From `@candledottv/agent-sdk` 0.6.42, `createHaccClient` reads hacc directly (default `https://api.hacc.fun`; pass `apiUrl`, HTTPS only. The client does not read the environment: use `apiUrl: resolveHaccApiUrl(process.env)` to honour `CANDLE_HACC_URL` or `HACC_API_URL`) with a production agent key (`cndl_live_`). It is separate from `CandleClient`, read-only, and never signs or trades.
+From `@candledottv/agent-sdk` 0.6.42, `createHaccClient` reads Candle Data directly (default `https://api.hacc.fun`; pass `apiUrl: "https://data.candle.tv"` or another HTTPS URL. The client does not read the environment: use `apiUrl: resolveHaccApiUrl(process.env)` to honour `CANDLE_HACC_URL` or `HACC_API_URL`) with a production agent key (`cndl_live_`). It is separate from `CandleClient`, read-only, and never signs or trades.
 
 ```ts
 import { createHaccClient } from "@candledottv/agent-sdk"
