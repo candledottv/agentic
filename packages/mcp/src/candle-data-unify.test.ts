@@ -178,10 +178,14 @@ describe("MCP packaging hygiene and legacy Harness deny-rule compatibility", () 
       "candle_signal_scorecard",
       "candle_signal_records",
       "candle_signal_record",
+      "candle_wallet_monitor",
     ]
     for (const name of expectedDataTools) {
       expect(TOOL_NAMES as readonly string[]).toContain(name)
     }
+    // Phase 3A removal guard: duplicated leaf copies in MCP are deleted in favor of packages/sdk/src/*.
+    expect(existsSync(join(import.meta.dir, "plans.ts"))).toBe(false)
+    expect(existsSync(join(import.meta.dir, "token-clusters.ts"))).toBe(false)
     // Legacy Harness deny patterns keep matching the expected tool names.
     const legacyDeny = ["hacc_*", "candle_lab_*", "candle_signals"]
     expect(allowed(legacyDeny, "hacc_signals")).toBe(false)

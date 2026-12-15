@@ -6,9 +6,9 @@
  * SDK (`getTokenClusters`) map failures the same way. Sends no key; nothing is cached here.
  */
 import { z } from "zod"
+import { type ClusterResult, clusterUnavailable, readClusterResult } from "../../sdk/src/token-clusters"
 import type { RequestConfig } from "./client"
 import type { FetchLike } from "./orchestrate"
-import { type ClusterResult, clusterUnavailable, readClusterResult } from "./token-clusters"
 import { noteVersionHeaders } from "./update-notice"
 
 /** The same bound the CLI puts on this read. The server's own provider deadline is shorter. */

@@ -18,6 +18,7 @@ import type { SecretStore } from "./secret-store";
 import type { CandleStaking } from "./staking";
 import { type ClusterResult } from "./token-clusters";
 import { type WalletChain } from "./wallet-import";
+import { type WalletMonitorClient, type WatchlistAddInput, type WatchlistAddResponse, type WatchlistBulkImportInput, type WatchlistBulkImportResponse, type WatchlistFromHoldingsInput, type WatchlistFromHoldingsResponse, type WatchlistListResponse } from "./wallet-monitor";
 /** A chain slug: `solana`, `hood`, or any registry EVM chain a later release adds (Multi-EVM F5). */
 export type Chain = "solana" | "hood" | (string & {});
 /**
@@ -4271,6 +4272,11 @@ export { CrossOriginRedirectError, keyedRedirectGuard };
 export declare class CandleClient {
     /** Candle Data, Strategy Lab (`client.data.lab`), and Signal Records (`client.data.signalRecords`). */
     readonly data: CandleDataClient;
+    /**
+     * Read-time wallet monitoring across Agent watchlist (`/api/v1/agent/tracked-wallets`) and
+     * Candle Data personal follows (`/v1/me/follows`, `/v1/me/limits`). Single-writer per owner.
+     */
+    readonly walletMonitor: WalletMonitorClient;
     /** About reads and scoped writes. No implicit signing, claiming or conflict resolution. */
     readonly tokenPages: import("./token-pages").CandleTokenPages;
     private readonly apiUrl;
@@ -4302,6 +4308,18 @@ export declare class CandleClient {
     constructor(opts?: CandleClientOptions);
     getQuotePairs(chain?: Chain): Promise<QuotePairsPayload>;
     getPresets(): Promise<PresetsPayload>;
+    /** Lists Agent watchlist wallets (`GET /api/v1/agent/tracked-wallets`). */
+    listTrackedWallets(): Promise<WatchlistListResponse>;
+    /** Adds a wallet to the Agent watchlist (`POST /api/v1/agent/tracked-wallets`). Never mirrors to Data follows. */
+    addTrackedWallet(input: WatchlistAddInput): Promise<WatchlistAddResponse>;
+    /** Bulk-imports pasted wallet text into the Agent watchlist (`POST /api/v1/agent/tracked-wallets/bulk`). */
+    importTrackedWalletsBulk(input: WatchlistBulkImportInput): Promise<WatchlistBulkImportResponse>;
+    /** Adds developers of held Solana mints to the Agent watchlist (`POST /api/v1/agent/tracked-wallets/from-holdings`). */
+    addTrackedWalletsFromHoldings(input: WatchlistFromHoldingsInput): Promise<WatchlistFromHoldingsResponse>;
+    /** Removes a wallet from the Agent watchlist (`DELETE /api/v1/agent/tracked-wallets/:id`). Never mirrors to Data follows. */
+    removeTrackedWallet(id: string): Promise<{
+        success: true;
+    }>;
     /**
      * LOCAL preset expansion, no fetch: merges a preset from an already-fetched `getPresets()`
      * payload with the caller's overrides into a launch body. Overrides win. Throws a plain

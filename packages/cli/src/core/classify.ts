@@ -70,6 +70,8 @@ export const TOOL_CLASSES: Readonly<Record<string, ToolClass>> = {
   candle_lab_export: READ,
   // hacc custom wallet slices. Moves no funds: a backtest spends a replay, live follows the members.
   candle_slices: READ,
+  // Phase 3A: wallet monitoring moves no funds; single-writer subscriptions per owner.
+  candle_wallet_monitor: READ,
   candle_get_agent_profile: READ,
   candle_list_agents: READ,
   candle_list_agent_posts: READ,

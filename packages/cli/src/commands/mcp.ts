@@ -171,6 +171,8 @@ export const MCP_TOOL_NAMES = [
   "candle_market_intel",
   "candle_lab_export",
   "candle_slices",
+  // Phase 3A: wallet monitoring needs an API key; --read-only leaves it out.
+  "candle_wallet_monitor",
 ] as const
 
 /**

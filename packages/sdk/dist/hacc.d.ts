@@ -1439,6 +1439,79 @@ export interface HaccDatasetStream extends HaccDatasetFileFacts {
     /** Throws when the connection drops, stalls or ends short of `bytes`. */
     body: AsyncIterable<Uint8Array>;
 }
+/** Whether a personal Candle Data follow is currently active on live ingest or paused. */
+export type HaccFollowHeat = "live" | "paused";
+/** Why a personal Candle Data follow is paused rather than live on ingest. */
+export type HaccFollowPausedReason = "capacity" | "budget" | "plan" | "plumbing";
+/** One personal follow row returned by `GET /v1/me/follows` or `POST /v1/me/follows`. */
+export interface HaccFollowRow extends HaccRecord {
+    id: number;
+    user_address: string;
+    wallet_id: number;
+    chain: HaccChain;
+    address: string;
+    heat: HaccFollowHeat;
+    paused_reason: HaccFollowPausedReason | null;
+    paused_at: string | null;
+    created_at: string;
+}
+/** `GET /v1/me/follows`. */
+export interface HaccMeFollowsListResponse extends HaccRecord {
+    follows: HaccFollowRow[];
+}
+/** `POST /v1/me/follows` input. */
+export interface HaccCreateFollowInput {
+    chain: HaccChain;
+    address: string;
+}
+/** `POST /v1/me/follows` response (`201` with `already: false`, or `200` with `already: true`). */
+export interface HaccCreateFollowResponse extends HaccRecord {
+    follow: HaccFollowRow;
+    already: boolean;
+}
+/** One used/cap counter in `GET /v1/me/limits`. */
+export interface HaccAccountLimitCounter {
+    cap: number;
+    used: number;
+}
+/**
+ * `GET /v1/me/limits`: effective account plan and caps (Pro defaults to 25 follows, Max to 1,000,
+ * Free to 0, plus any per-account override). Available to any production `cndl_live_` key, Free included.
+ */
+export interface HaccMeLimits extends HaccRecord {
+    plan: string;
+    follows: HaccAccountLimitCounter;
+    rules: HaccAccountLimitCounter;
+    groups: HaccAccountLimitCounter;
+    group_wallets: {
+        cap: number;
+    };
+}
+/** Maximum rows per `GET /v1/me/signals` page. */
+export declare const HACC_ME_SIGNALS_LIMIT_MAX = 200;
+/** `GET /v1/me/signals` query parameters. */
+export interface HaccMeSignalsParams {
+    after?: number;
+    limit?: number;
+}
+/** `GET /v1/me/signals` response. */
+export interface HaccMeSignalsResponse extends HaccRecord {
+    signals: HaccRecord[];
+    next_after: number | null;
+}
+/** Distinct delivery guarantees across Candle Data activity surfaces (Phase 3A). */
+export interface CandleActivityDeliveryMode {
+    mode: "list" | "sse" | "ws" | "datasets";
+    paths: readonly string[];
+    resumeCursor: string;
+    guarantee: string;
+    recommendedFor: string;
+}
+/**
+ * Shared delivery-guarantee definitions for following activity across SDK, CLI, and MCP.
+ * Keeps list polling, resumable SSE, raw WebSocket frames, and settled Parquet files distinct.
+ */
+export declare const CANDLE_ACTIVITY_DELIVERY_MODES: readonly CandleActivityDeliveryMode[];
 export interface HaccClient {
     signals: {
         list(params?: HaccSignalsListParams): Promise<HaccSignalsListResponse>;
@@ -1596,6 +1669,19 @@ export interface HaccClient {
          * Pass `next_after_at` and `next_after_mint` back as `after_at` and `after_mint` while `truncated`.
          */
         launchMarksExport(params?: HaccLaunchMarksExportParams): Promise<HaccLaunchMarksExportPage>;
+    };
+    /** Personal Candle Data account limits, followed wallets, and personal alert-rule signals. */
+    me: {
+        /** Effective plan and caps (`GET /v1/me/limits`). Works for any production key, Free included. */
+        limits(): Promise<HaccMeLimits>;
+        /** Personal followed wallets (`candle_follows`, Pro/Max with production key). */
+        follows: {
+            list(): Promise<HaccMeFollowsListResponse>;
+            add(input: HaccCreateFollowInput): Promise<HaccCreateFollowResponse>;
+            remove(id: number): Promise<void>;
+        };
+        /** Poll personal alert-rule signals (`GET /v1/me/signals`, Pro/Max). */
+        signals(params?: HaccMeSignalsParams): Promise<HaccMeSignalsResponse>;
     };
 }
 export declare function isHaccChain(value: unknown): value is HaccChain;

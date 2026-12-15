@@ -5,13 +5,78 @@
  * A caller on a plan past a daily cap gets the 429 `lab_quota`; Candle Data offers x402 only to a
  * client built with `pay: "x402"`, and this client never pays: a 402 is a refusal carrying the offer.
  */
-import { CANDLE_DATA_DEFAULT_URL, type CandleDataAuthHeader } from "./hacc"
+import { CANDLE_DATA_DEFAULT_URL, type CandleDataAuthHeader, type HaccDatasetManifest } from "./hacc"
 
 export const LAB_DEFAULT_URL = CANDLE_DATA_DEFAULT_URL
 export const LAB_PATH = "/v1/strategy-lab"
 export const LAB_CALL_TIMEOUT_MS = 10_000
 export const LAB_REPLAY_INTERVAL_MS = 5_000
 export const LAB_REPLAY_TIMEOUT_MS = 660_000
+export const LAB_MEMBER_FEE_TIMEOUT_MS = 10_000
+
+/**
+ * Shared member trade-fee lookup (`GET /api/v1/agent/tier`) used by Strategy Lab replay and slice
+ * backtest commands across SDK, CLI, and MCP. Returns `undefined` when unavailable or out of range.
+ */
+export async function fetchMemberFeeBps(options: {
+  apiUrl: string
+  apiKey: string
+  fetch?: typeof fetch
+  timeoutMs?: number
+}): Promise<number | undefined> {
+  const doFetch = options.fetch ?? globalThis.fetch
+  const timeoutMs = options.timeoutMs ?? LAB_MEMBER_FEE_TIMEOUT_MS
+  const root = options.apiUrl.replace(/\/+$/, "")
+  try {
+    const res = await doFetch(`${root}/api/v1/agent/tier`, {
+      method: "GET",
+      redirect: "error",
+      headers: { "x-api-key": options.apiKey },
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+    if (!res.ok) return undefined
+    const parsed: unknown = await res.json().catch(() => undefined)
+    const fee = record(parsed) ? parsed.feeBps : undefined
+    return typeof fee === "number" && Number.isInteger(fee) && fee >= 0 && fee <= 1_000 ? fee : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Unified plan access, allowance, and historical coverage summary across Lab status and datasets. */
+export interface LabEvaluationAccess {
+  plan: string
+  labAllowed: boolean
+  replays: LabAllowance
+  exports: LabAllowance | null
+  activeJobId: LabJobId | null
+  datasetWindowDays: number | null
+  oldestSettledDay: string | null
+  newestSettledDay: string | null
+  bulkHistoryGuidance: string
+}
+
+/**
+ * Combines Strategy Lab status with an optional settled-dataset manifest so callers read one
+ * definition of plan access, daily allowances, historical coverage, and bulk-history routing.
+ */
+export function summarizeEvaluationAccess(
+  status: LabStatus,
+  datasets?: Pick<HaccDatasetManifest, "window_days" | "oldest_day" | "newest_settled_day"> | null,
+): LabEvaluationAccess {
+  return {
+    plan: status.plan,
+    labAllowed: status.allowed,
+    replays: status.replays,
+    exports: status.exports ?? null,
+    activeJobId: status.active_job_id,
+    datasetWindowDays: datasets?.window_days ?? null,
+    oldestSettledDay: datasets?.oldest_day ?? null,
+    newestSettledDay: datasets?.newest_settled_day ?? null,
+    bulkHistoryGuidance:
+      "Use verified settled Parquet files via GET /v1/datasets (`candle data pull`) for bulk history; downloads spend zero daily export pages.",
+  }
+}
 
 export type LabRecord = Record<string, unknown>
 export type LabJobId = string | number

@@ -10742,6 +10742,86 @@ var init_perps_transfer = __esm(() => {
   };
 });
 
+// ../sdk/src/plans.ts
+function planLabel(plan) {
+  return Object.hasOwn(PLAN_LABELS, plan) ? PLAN_LABELS[plan] : plan;
+}
+function formatPlanBps(bps2) {
+  return bps2 === 0 ? "none" : `${Number((bps2 / 100).toFixed(4))}%`;
+}
+function count(n) {
+  return n.toLocaleString("en-US");
+}
+function priceCell(entry) {
+  if (entry.price)
+    return `$${count(entry.price.pricePerMonthUsd)} a month`;
+  return entry.plan === "free" ? "free" : "not sold";
+}
+function planTableRows(table) {
+  const plans = table.plans;
+  const row = (label, cell) => [label, ...plans.map(cell)];
+  const rows = [
+    row("Price", priceCell),
+    row("Agent trade fee", (e) => formatPlanBps(e.feeBps)),
+    row("Perps builder fee", (e) => formatPlanBps(e.perpFeeBps)),
+    row("Requests per minute", (e) => count(e.limits.rateLimitPerMin)),
+    row("Launches per day", (e) => count(e.limits.dailyLaunchCap)),
+    row("Uploads per minute", (e) => count(e.limits.uploadsPerMin)),
+    row("Linked wallets", (e) => count(e.limits.linkedWallets))
+  ];
+  if (plans.some((e) => typeof e.limits.labReplaysPerDay === "number")) {
+    rows.push(row("Strategy lab replays", (e) => typeof e.limits.labReplaysPerDay === "number" ? `${count(e.limits.labReplaysPerDay)} a day` : "-"));
+  }
+  const known = Object.keys(PLAN_CAPABILITY_LABELS);
+  const served = new Set;
+  for (const entry of plans)
+    for (const key of Object.keys(entry.capabilities ?? {}))
+      served.add(key);
+  const keys = [
+    ...known.filter((k) => served.has(k)),
+    ...[...served].filter((k) => !Object.hasOwn(PLAN_CAPABILITY_LABELS, k))
+  ];
+  for (const key of keys) {
+    const label = Object.hasOwn(PLAN_CAPABILITY_LABELS, key) ? PLAN_CAPABILITY_LABELS[key] : key;
+    rows.push(row(label, (e) => {
+      const value = e.capabilities?.[key];
+      return value === true ? "yes" : value === false ? "no" : "-";
+    }));
+  }
+  return { headers: ["", ...plans.map((e) => planLabel(e.plan))], rows };
+}
+function planPromotionLine(table) {
+  if (!(table.promoMaxDays > 0))
+    return null;
+  const days = table.promoMaxDays === 1 ? "1 day" : `${table.promoMaxDays} days`;
+  return `A first Pro purchase includes Max for its first ${days}, then continues on Pro.`;
+}
+function planTableMarkdown(table) {
+  const { headers, rows } = planTableRows(table);
+  const line = (cells) => `| ${cells.map((c) => c.replace(/\|/g, "\\|")).join(" | ")} |`;
+  return [line(headers), line(headers.map(() => "---")), ...rows.map(line)].join(`
+`);
+}
+var PLAN_CAPABILITY_NOTE = "A capability marked yes is what the plan allows. It is subject to the deployment's own switches (perps and own-wallet bridges each have one) and to the wallet, scopes and setup the feature needs. Every plan can launch a token from its embedded wallet, with an optional dev buy (same transaction on Solana; best-effort follow-up on Hood), through the headless launch; the two launch rows are additional routes, not the only ones.", PLAN_CAPABILITY_LABELS, PLAN_LABELS;
+var init_plans = __esm(() => {
+  PLAN_CAPABILITY_LABELS = {
+    tradeCandleTokens: "Trade Candle-launched tokens",
+    tradeBaseAssets: "Trade base assets",
+    freeBaseTransfers: "Base-pair swaps and own-wallet bridges (when enabled), no Candle fee",
+    sellExternalTokens: "Sell tokens not launched on Candle",
+    buyExternalTokens: "Buy tokens not launched on Candle",
+    hyperliquidPerps: "Hyperliquid perps (when enabled)",
+    selfLaunch: "Launch from a linked or TEE wallet (self-signed)",
+    atomicLaunch: "Atomic launch: launch + 1–4 first buys in one bundle",
+    createLinkedWallets: "Create linked wallets",
+    importLinkedWallets: "Import linked wallets",
+    limitOrders: "Limit orders",
+    quant: "Quant deep analyses (Max)",
+    strategyLab: "Strategy lab (saved strategies stay Max)"
+  };
+  PLAN_LABELS = { free: "Free", believer: "Believer", pro: "Pro", max: "Max" };
+});
+
 // ../mcp/src/chains/registry.json
 var registry_default;
 var init_registry = __esm(() => {
@@ -11039,6 +11119,111 @@ var init_chain_registry = __esm(() => {
   init_chains();
 });
 
+// ../sdk/src/redirect-guard.ts
+function hasCredentialHeader(headers) {
+  if (!headers)
+    return false;
+  for (const name of CREDENTIAL_HEADERS) {
+    if (headers.has(name))
+      return true;
+  }
+  return false;
+}
+function keyedRedirectGuard(doFetch) {
+  const guarded = async (input, init) => {
+    const effectiveRedirect = init?.redirect ?? (input instanceof Request ? input.redirect : "follow");
+    if (effectiveRedirect === "manual") {
+      return doFetch(input, init);
+    }
+    const effectiveHeaders = init?.headers !== undefined ? new Headers(init.headers) : input instanceof Request ? new Headers(input.headers) : undefined;
+    if (!hasCredentialHeader(effectiveHeaders)) {
+      return doFetch(input, init);
+    }
+    if (effectiveRedirect === "error") {
+      const response = await doFetch(input, init);
+      const location = REDIRECT_STATUSES2.has(response.status) ? response.headers?.get?.("location") : null;
+      if (location) {
+        const from = new URL(input instanceof Request ? input.url : input.toString());
+        const target = new URL(location, from);
+        if (target.origin !== from.origin)
+          throw new CrossOriginRedirectError2(from.origin, target.origin);
+        throw new Error(`Redirect from ${from.href} to ${target.href} refused (redirect: "error").`);
+      }
+      return response;
+    }
+    if (input instanceof Request) {
+      const firstReq = new Request(input, { ...init, redirect: "manual" });
+      const originalUrl = firstReq.url;
+      let currentReq = firstReq;
+      let currentMethod = currentReq.method.toUpperCase();
+      let retryBody;
+      for (let hops = 0;; hops++) {
+        const cloneForRetry = hops === 0 && currentMethod !== "GET" && currentMethod !== "HEAD" && currentReq.body !== null ? currentReq.clone() : null;
+        const response = await doFetch(currentReq);
+        const location = REDIRECT_STATUSES2.has(response.status) ? response.headers?.get?.("location") : null;
+        if (!location)
+          return response;
+        const from = new URL(currentReq.url);
+        const target = new URL(location, from);
+        if (target.origin !== from.origin)
+          throw new CrossOriginRedirectError2(from.origin, target.origin);
+        if (hops >= MAX_REDIRECTS2)
+          throw new Error(`More than ${MAX_REDIRECTS2} redirects from ${originalUrl}`);
+        const switchToGet = response.status === 303 && currentMethod !== "GET" && currentMethod !== "HEAD" || (response.status === 301 || response.status === 302) && currentMethod === "POST";
+        if (switchToGet) {
+          currentMethod = "GET";
+          retryBody = undefined;
+        } else if (cloneForRetry !== null && retryBody === undefined) {
+          retryBody = await cloneForRetry.arrayBuffer();
+        }
+        currentReq = new Request(target.href, {
+          method: currentMethod,
+          headers: effectiveHeaders,
+          ...retryBody !== undefined ? { body: retryBody } : {},
+          signal: currentReq.signal,
+          redirect: "manual"
+        });
+      }
+    }
+    const url = input.toString();
+    let current = url;
+    let next = { ...init, redirect: "manual" };
+    for (let hops = 0;; hops++) {
+      const response = await doFetch(current, next);
+      const location = REDIRECT_STATUSES2.has(response.status) ? response.headers?.get?.("location") : null;
+      if (!location)
+        return response;
+      const from = new URL(current);
+      const target = new URL(location, from);
+      if (target.origin !== from.origin)
+        throw new CrossOriginRedirectError2(from.origin, target.origin);
+      if (hops >= MAX_REDIRECTS2)
+        throw new Error(`More than ${MAX_REDIRECTS2} redirects from ${url}`);
+      const method = (next.method ?? "GET").toUpperCase();
+      if (response.status === 303 && method !== "GET" && method !== "HEAD" || (response.status === 301 || response.status === 302) && method === "POST") {
+        next = { ...next, method: "GET", body: undefined };
+      }
+      current = target.href;
+    }
+  };
+  return guarded;
+}
+var REDIRECT_STATUSES2, MAX_REDIRECTS2 = 5, CREDENTIAL_HEADERS, CrossOriginRedirectError2;
+var init_redirect_guard = __esm(() => {
+  REDIRECT_STATUSES2 = new Set([301, 302, 303, 307, 308]);
+  CREDENTIAL_HEADERS = ["x-api-key", "authorization"];
+  CrossOriginRedirectError2 = class CrossOriginRedirectError2 extends Error {
+    from;
+    to;
+    constructor(from, to) {
+      super(`The API at ${from} redirected to ${to}, another origin. Not followed, so the API key was not sent there.`);
+      this.from = from;
+      this.to = to;
+      this.name = "CrossOriginRedirectError";
+    }
+  };
+});
+
 // ../mcp/src/version.ts
 var SERVER_VERSION = "0.10.72";
 
@@ -11118,85 +11303,9 @@ function withClientSurface(doFetch, apiUrl) {
     return labelled ? doFetch(url, { ...init, headers: withClientHeader(init?.headers) }) : doFetch(url, init);
   };
 }
-function keyedRedirectGuard(doFetch) {
-  return async (url, init) => {
-    const reqInput = url instanceof Request ? url : undefined;
-    const effectiveRedirect = init?.redirect ?? (reqInput ? reqInput.redirect : "follow");
-    if (effectiveRedirect === "manual")
-      return doFetch(url, init);
-    const effectiveHeaders = init?.headers !== undefined ? new Headers(init.headers) : reqInput ? new Headers(reqInput.headers) : undefined;
-    if (!effectiveHeaders || !effectiveHeaders.has("x-api-key") && !effectiveHeaders.has("authorization")) {
-      return doFetch(url, init);
-    }
-    if (effectiveRedirect === "error") {
-      const response = await doFetch(url, init);
-      const headers = response.headers;
-      const location = REDIRECT_STATUSES2.has(response.status) ? headers?.get?.("location") : null;
-      if (location) {
-        const from = new URL(reqInput ? reqInput.url : String(url));
-        const target = new URL(location, from);
-        if (target.origin !== from.origin)
-          throw new CrossOriginRedirectError2(from.origin, target.origin);
-        throw new Error(`Redirect from ${from.href} to ${target.href} refused (redirect: "error").`);
-      }
-      return response;
-    }
-    if (reqInput) {
-      const firstReq = new Request(reqInput, { ...init, redirect: "manual" });
-      const originalUrl = firstReq.url;
-      let currentReq = firstReq;
-      let currentMethod = currentReq.method.toUpperCase();
-      let retryBody;
-      for (let hops = 0;; hops++) {
-        const cloneForRetry = hops === 0 && currentMethod !== "GET" && currentMethod !== "HEAD" && currentReq.body !== null ? currentReq.clone() : null;
-        const response = await doFetch(currentReq);
-        const headers = response.headers;
-        const location = REDIRECT_STATUSES2.has(response.status) ? headers?.get?.("location") : null;
-        if (!location)
-          return response;
-        const from = new URL(currentReq.url);
-        const target = new URL(location, from);
-        if (target.origin !== from.origin)
-          throw new CrossOriginRedirectError2(from.origin, target.origin);
-        if (hops >= MAX_REDIRECTS2)
-          throw new Error(`More than ${MAX_REDIRECTS2} redirects from ${originalUrl}`);
-        const switchToGet = response.status === 303 && currentMethod !== "GET" && currentMethod !== "HEAD" || (response.status === 301 || response.status === 302) && currentMethod === "POST";
-        if (switchToGet) {
-          currentMethod = "GET";
-          retryBody = undefined;
-        } else if (cloneForRetry !== null && retryBody === undefined) {
-          retryBody = await cloneForRetry.arrayBuffer();
-        }
-        currentReq = new Request(target.href, {
-          method: currentMethod,
-          headers: effectiveHeaders,
-          ...retryBody !== undefined ? { body: retryBody } : {},
-          signal: currentReq.signal,
-          redirect: "manual"
-        });
-      }
-    }
-    let current = String(url);
-    let next = { ...init, redirect: "manual" };
-    for (let hops = 0;; hops++) {
-      const response = await doFetch(current, next);
-      const headers = response.headers;
-      const location = REDIRECT_STATUSES2.has(response.status) ? headers?.get?.("location") : null;
-      if (!location)
-        return response;
-      const from = new URL(current);
-      const target = new URL(location, from);
-      if (target.origin !== from.origin)
-        throw new CrossOriginRedirectError2(from.origin, target.origin);
-      if (hops >= MAX_REDIRECTS2)
-        throw new Error(`More than ${MAX_REDIRECTS2} redirects from ${url}`);
-      const method = (next.method ?? "GET").toUpperCase();
-      if (response.status === 303 && method !== "GET" && method !== "HEAD" || (response.status === 301 || response.status === 302) && method === "POST") {
-        next = { ...next, method: "GET", body: undefined };
-      }
-      current = target.href;
-    }
-  };
+function keyedRedirectGuard2(doFetch) {
+  const guarded = keyedRedirectGuard(doFetch);
+  return (url, init) => guarded(url, init);
 }
 function resolveConfig(env = process.env) {
   assertApiKeySources(env);
@@ -11206,24 +11315,14 @@ function resolveConfig(env = process.env) {
   const apiKey = fileKey ?? (env.CANDLE_AGENT_API_KEY?.trim() || env.CANDLE_API_KEY?.trim());
   return apiKey ? { apiUrl, apiKey } : { apiUrl };
 }
-var DEFAULT_API_URL2 = "https://api.alpha.candle.tv", REDIRECT_STATUSES2, MAX_REDIRECTS2 = 5, CrossOriginRedirectError2, CLIENT_SURFACE_HEADER2 = "x-candle-client", MCP_CLIENT_SURFACE;
+var DEFAULT_API_URL2 = "https://api.alpha.candle.tv", CLIENT_SURFACE_HEADER2 = "x-candle-client", MCP_CLIENT_SURFACE;
 var init_client2 = __esm(() => {
+  init_redirect_guard();
   init_api_key_file();
-  REDIRECT_STATUSES2 = new Set([301, 302, 303, 307, 308]);
-  CrossOriginRedirectError2 = class CrossOriginRedirectError2 extends Error {
-    from;
-    to;
-    constructor(from, to) {
-      super(`The API at ${from} redirected to ${to}, another origin. Not followed, so the API key was not sent there.`);
-      this.from = from;
-      this.to = to;
-      this.name = "CrossOriginRedirectError";
-    }
-  };
   MCP_CLIENT_SURFACE = `mcp/${SERVER_VERSION}`;
 });
 
-// ../mcp/src/token-clusters.ts
+// ../sdk/src/token-clusters.ts
 function clusterUnavailable(mint, reason, retryAt) {
   return {
     status: "unavailable",
@@ -12261,6 +12360,23 @@ function createHaccClient(options) {
     }
     return received;
   }
+  async function callNoContent(method, path) {
+    const route = routeOf(method, path);
+    const response = await fetchWithX402(method, path, {
+      accept: "application/json",
+      timeoutMs: callMs
+    });
+    if (response.status === 204)
+      return;
+    const received = await response.json().catch(() => {
+      return;
+    });
+    if (!response.ok) {
+      const code = isRecord2(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
+      const message = isRecord2(received) && typeof received.error === "string" ? received.error : isRecord2(received) && typeof received.message === "string" ? received.message : `Candle Data ${route} failed (${response.status}).`;
+      throw new HaccApiError(message, response.status, code, received, route);
+    }
+  }
   async function datasetManifest(search, period) {
     const body = await callJson("GET", `/v1/datasets${search}`);
     const manifest = asManifest(body, period);
@@ -13292,10 +13408,56 @@ function createHaccClient(options) {
           rows
         };
       }
+    },
+    me: {
+      async limits() {
+        const body = await callJson("GET", "/v1/me/limits");
+        if (typeof body.plan !== "string" || !isRecord2(body.follows)) {
+          throw new HaccApiError("Candle Data GET /v1/me/limits returned an invalid limits payload.", 200, "BAD_RESPONSE", body, "GET /v1/me/limits");
+        }
+        return body;
+      },
+      follows: {
+        async list() {
+          const body = await callJson("GET", "/v1/me/follows");
+          if (!Array.isArray(body.follows)) {
+            throw new HaccApiError("Candle Data GET /v1/me/follows returned an invalid follows payload.", 200, "BAD_RESPONSE", body, "GET /v1/me/follows");
+          }
+          return body;
+        },
+        async add(input) {
+          assertChain(input.chain);
+          const trimmed = typeof input.address === "string" ? input.address.trim() : "";
+          if (!trimmed) {
+            throw new HaccValidationError("INVALID_ADDRESS", "address must be a non-empty string.");
+          }
+          const address2 = input.chain === "solana" ? trimmed : trimmed.toLowerCase();
+          const body = await callJson("POST", "/v1/me/follows", { chain: input.chain, address: address2 });
+          if (!isRecord2(body.follow) || typeof body.already !== "boolean") {
+            throw new HaccApiError("Candle Data POST /v1/me/follows returned an invalid follow payload.", 200, "BAD_RESPONSE", body, "POST /v1/me/follows");
+          }
+          return body;
+        },
+        async remove(id) {
+          if (!Number.isSafeInteger(id) || id <= 0) {
+            throw new HaccValidationError("INVALID_ID", "follow id must be a positive integer.");
+          }
+          await callNoContent("DELETE", `/v1/me/follows/${encodeURIComponent(String(id))}`);
+        }
+      },
+      async signals(params = {}) {
+        assertRangeNumber(params.after, 1, Number.MAX_SAFE_INTEGER, "INVALID_AFTER", "after", true);
+        assertRangeNumber(params.limit, 1, HACC_ME_SIGNALS_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
+        const body = await callJson("GET", `/v1/me/signals${buildSearch({ after: params.after, limit: params.limit })}`);
+        if (!Array.isArray(body.signals)) {
+          throw new HaccApiError("Candle Data GET /v1/me/signals returned an invalid signals payload.", 200, "BAD_RESPONSE", body, "GET /v1/me/signals");
+        }
+        return body;
+      }
     }
   };
 }
-var CANDLE_DATA_DEFAULT_URL = "https://api.hacc.fun", HACC_CALL_TIMEOUT_MS = 15000, HACC_BATCH_MAX = 50, HACC_SIGNALS_LIMIT_MAX = 200, HACC_LEDGER_EXPORT_LIMIT_MAX = 500, HACC_EXPORT_MAX_DAYS = 90, HACC_LEDGER_EXPORT_WALLETS_MAX = 50, HACC_LEDGER_EXPORT_MAX_X_MAX = 1e6, HACC_PAY_HEADER = "X-Hacc-Pay", HACC_PAY_X402 = "x402", HACC_CHAINS, HACC_RISK_PATTERNS, HACC_SCORECARD_VETOES, HACC_SMART_MONEY_PATTERNS, HACC_SIGNAL_PATTERNS, HACC_CATALOG_PATTERNS, HACC_RISK_SEVERITIES, HACC_SIGNAL_FLAGS, HACC_STREAM_EXCLUDE_FLAGS, HACC_SIGNAL_EVENT_KINDS, HACC_SIGNAL_QUALITIES, HACC_SIGNAL_ORDERS, HACC_SIGNAL_AGES, HACC_SIGNAL_COLLAPSES, HACC_RUNNER_RECALL_SETS, HACC_RUNNER_CHAINS, HACC_RUNNER_TOP_LIMIT_MAX = 1000, HACC_RUNNER_MAX_DAYS = 120, HACC_RUNNER_LIST_NAME_MAX = 40, HACC_FLOW_CHAINS, HACC_FLOW_PERIODS, HACC_FLOW_LIMIT_MAX = 1000, HACC_FLOW_TOKEN_MAX_DAYS = 35, HACC_FLOW_RECALL_MAX_DAYS = 120, HACC_STREAM_MAX_RECONNECTS = 10, HACC_SCALE_OUT_MAX_STEPS = 4, SCALE_OUT_SUM_EPSILON = 0.000000001, HACC_META_CLUSTER_WINDOWS, HACC_LAUNCH_MARK_OFFSETS, HACC_PAYER_BURST_STATES, HACC_HOOD_VENUES, HACC_LEADERBOARD_WINDOWS, HACC_LEADERBOARD_SORTS, HACC_TRADE_SIGNAL_STATUSES, HACC_TRADE_SIGNAL_SIDES, HACC_ALPHA_EXPORT_FORMATS, HACC_SCORECARD_STATUSES, HACC_SCORECARD_HORIZONS, HACC_SCORECARD_ENTRIES, HACC_SCORECARD_ENGINE4_MEASURES, HACC_SCORECARD_MEASURES, HACC_SCORECARD_HIT_MEASURES, HACC_SCORECARD_RUNNER_MULTIPLES, HACC_SCORECARD_TRAIL_FROM = "2026-12-09T12:27:00Z", HACC_SCORECARD_AFTER_2X_FROM = "2026-12-08T21:50:00Z", HACC_CUSTOMER_ROWS_MAX = 200, HACC_SCORECARD_LIMIT_MAX, HACC_SLICE_WALLET_CAP = 1000, HACC_SLICE_COVERAGE_MAX_DAYS = 90, HACC_GROUPS_LIMIT_MAX, HACC_GROUP_SORTS, HACC_REGIME_HISTORY_LIMIT_MAX, HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX, HACC_ALPHA_EXPORT_LIMIT_MAX, HACC_INTEL_LIMIT_MAX, HACC_INTEL_SHORT_LIMIT_MAX = 100, HACC_CLUSTER_MIN_SIZE_MAX = 1000, HACC_META_CLUSTER_SIZE_MIN = 2, HACC_META_CLUSTER_SIZE_MAX = 50, HACC_HOOD_HOURS_MAX = 168, HACC_HOOD_VENUE_HOURS_MAX = 720, HACC_NAME_MAX = 80, HACC_PIT_ADDRESS_MIN = 20, HACC_PIT_ADDRESS_MAX = 80, HACC_FIRST_BUYERS_LIMIT_MAX = 500, HACC_HOUR_DATASETS, HACC_DATASETS, DATASET_NAME, HACC_DATASET_MAX_DAYS = 90, HACC_DATASET_MAX_HOURS, SHA256_HEX, UTC_HOUR, SOLANA_MINT, PaymentRequiredError, HaccApiError, HaccValidationError, LIST_PARAMS, HACC_SIGNALS_LIST_PARAMS, STREAM_FILTERS, STREAM_CONTROLS, STREAM_HOOKS, STREAM_OPTIONS, HACC_SIGNALS_STREAM_FILTERS, isDatasetFile = (f, period) => isRecord2(f) && isHaccChain(f.chain) && typeof f[period] === "string" && (period === "day" || typeof f.reducer_version === "string") && typeof f.schema_version === "string" && typeof f.sha256 === "string" && SHA256_HEX.test(f.sha256) && Number.isSafeInteger(f.rows) && Number.isSafeInteger(f.bytes) && typeof f.url === "string", REDIRECTS, STREAM_SEEN_IDS = 20000, STREAM_BACKOFF_MAX_MS = 30000, STREAM_HEALTHY_MS = 60000, LEDGER_ADDRESS;
+var CANDLE_DATA_DEFAULT_URL = "https://api.hacc.fun", HACC_CALL_TIMEOUT_MS = 15000, HACC_BATCH_MAX = 50, HACC_SIGNALS_LIMIT_MAX = 200, HACC_LEDGER_EXPORT_LIMIT_MAX = 500, HACC_EXPORT_MAX_DAYS = 90, HACC_LEDGER_EXPORT_WALLETS_MAX = 50, HACC_LEDGER_EXPORT_MAX_X_MAX = 1e6, HACC_PAY_HEADER = "X-Hacc-Pay", HACC_PAY_X402 = "x402", HACC_CHAINS, HACC_RISK_PATTERNS, HACC_SCORECARD_VETOES, HACC_SMART_MONEY_PATTERNS, HACC_SIGNAL_PATTERNS, HACC_CATALOG_PATTERNS, HACC_RISK_SEVERITIES, HACC_SIGNAL_FLAGS, HACC_STREAM_EXCLUDE_FLAGS, HACC_SIGNAL_EVENT_KINDS, HACC_SIGNAL_QUALITIES, HACC_SIGNAL_ORDERS, HACC_SIGNAL_AGES, HACC_SIGNAL_COLLAPSES, HACC_RUNNER_RECALL_SETS, HACC_RUNNER_CHAINS, HACC_RUNNER_TOP_LIMIT_MAX = 1000, HACC_RUNNER_MAX_DAYS = 120, HACC_RUNNER_LIST_NAME_MAX = 40, HACC_FLOW_CHAINS, HACC_FLOW_PERIODS, HACC_FLOW_LIMIT_MAX = 1000, HACC_FLOW_TOKEN_MAX_DAYS = 35, HACC_FLOW_RECALL_MAX_DAYS = 120, HACC_STREAM_MAX_RECONNECTS = 10, HACC_SCALE_OUT_MAX_STEPS = 4, SCALE_OUT_SUM_EPSILON = 0.000000001, HACC_META_CLUSTER_WINDOWS, HACC_LAUNCH_MARK_OFFSETS, HACC_PAYER_BURST_STATES, HACC_HOOD_VENUES, HACC_LEADERBOARD_WINDOWS, HACC_LEADERBOARD_SORTS, HACC_TRADE_SIGNAL_STATUSES, HACC_TRADE_SIGNAL_SIDES, HACC_ALPHA_EXPORT_FORMATS, HACC_SCORECARD_STATUSES, HACC_SCORECARD_HORIZONS, HACC_SCORECARD_ENTRIES, HACC_SCORECARD_ENGINE4_MEASURES, HACC_SCORECARD_MEASURES, HACC_SCORECARD_HIT_MEASURES, HACC_SCORECARD_RUNNER_MULTIPLES, HACC_SCORECARD_TRAIL_FROM = "2026-12-09T12:27:00Z", HACC_SCORECARD_AFTER_2X_FROM = "2026-12-08T21:50:00Z", HACC_CUSTOMER_ROWS_MAX = 200, HACC_SCORECARD_LIMIT_MAX, HACC_SLICE_WALLET_CAP = 1000, HACC_SLICE_COVERAGE_MAX_DAYS = 90, HACC_GROUPS_LIMIT_MAX, HACC_GROUP_SORTS, HACC_REGIME_HISTORY_LIMIT_MAX, HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX, HACC_ALPHA_EXPORT_LIMIT_MAX, HACC_INTEL_LIMIT_MAX, HACC_INTEL_SHORT_LIMIT_MAX = 100, HACC_CLUSTER_MIN_SIZE_MAX = 1000, HACC_META_CLUSTER_SIZE_MIN = 2, HACC_META_CLUSTER_SIZE_MAX = 50, HACC_HOOD_HOURS_MAX = 168, HACC_HOOD_VENUE_HOURS_MAX = 720, HACC_NAME_MAX = 80, HACC_PIT_ADDRESS_MIN = 20, HACC_PIT_ADDRESS_MAX = 80, HACC_FIRST_BUYERS_LIMIT_MAX = 500, HACC_HOUR_DATASETS, HACC_DATASETS, DATASET_NAME, HACC_DATASET_MAX_DAYS = 90, HACC_DATASET_MAX_HOURS, SHA256_HEX, UTC_HOUR, SOLANA_MINT, PaymentRequiredError, HaccApiError, HaccValidationError, LIST_PARAMS, HACC_SIGNALS_LIST_PARAMS, STREAM_FILTERS, STREAM_CONTROLS, STREAM_HOOKS, STREAM_OPTIONS, HACC_SIGNALS_STREAM_FILTERS, HACC_ME_SIGNALS_LIMIT_MAX = 200, isDatasetFile = (f, period) => isRecord2(f) && isHaccChain(f.chain) && typeof f[period] === "string" && (period === "day" || typeof f.reducer_version === "string") && typeof f.schema_version === "string" && typeof f.sha256 === "string" && SHA256_HEX.test(f.sha256) && Number.isSafeInteger(f.rows) && Number.isSafeInteger(f.bytes) && typeof f.url === "string", REDIRECTS, STREAM_SEEN_IDS = 20000, STREAM_BACKOFF_MAX_MS = 30000, STREAM_HEALTHY_MS = 60000, LEDGER_ADDRESS;
 var init_hacc = __esm(() => {
   HACC_CHAINS = ["solana", "hood"];
   HACC_RISK_PATTERNS = [
@@ -14540,6 +14702,28 @@ var init_image = __esm(() => {
 });
 
 // ../sdk/src/lab.ts
+async function fetchMemberFeeBps(options) {
+  const doFetch = options.fetch ?? globalThis.fetch;
+  const timeoutMs = options.timeoutMs ?? LAB_MEMBER_FEE_TIMEOUT_MS;
+  const root = options.apiUrl.replace(/\/+$/, "");
+  try {
+    const res = await doFetch(`${root}/api/v1/agent/tier`, {
+      method: "GET",
+      redirect: "error",
+      headers: { "x-api-key": options.apiKey },
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+    if (!res.ok)
+      return;
+    const parsed = await res.json().catch(() => {
+      return;
+    });
+    const fee = record(parsed) ? parsed.feeBps : undefined;
+    return typeof fee === "number" && Number.isInteger(fee) && fee >= 0 && fee <= 1000 ? fee : undefined;
+  } catch {
+    return;
+  }
+}
 function record(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -14642,7 +14826,7 @@ function createLabClient(options) {
     }
   };
 }
-var LAB_DEFAULT_URL, LAB_PATH = "/v1/strategy-lab", LAB_CALL_TIMEOUT_MS = 1e4, LAB_REPLAY_INTERVAL_MS = 5000, LAB_REPLAY_TIMEOUT_MS = 660000;
+var LAB_DEFAULT_URL, LAB_PATH = "/v1/strategy-lab", LAB_CALL_TIMEOUT_MS = 1e4, LAB_REPLAY_INTERVAL_MS = 5000, LAB_REPLAY_TIMEOUT_MS = 660000, LAB_MEMBER_FEE_TIMEOUT_MS = 1e4;
 var init_lab = __esm(() => {
   init_hacc();
   LAB_DEFAULT_URL = CANDLE_DATA_DEFAULT_URL;
@@ -14660,19 +14844,11 @@ function answerText(answer, statusRoute = false) {
   return { text: JSON.stringify({ error, code, status, ...body !== undefined ? { body } : {} }), isError: true };
 }
 async function memberFeeBps(cfg, apiKey, doFetch) {
-  try {
-    const res = await doFetch(`${cfg.apiUrl.replace(/\/$/, "")}/api/v1/agent/tier`, {
-      method: "GET",
-      headers: { "x-api-key": apiKey },
-      signal: AbortSignal.timeout(1e4)
-    });
-    if (!res.ok)
-      return;
-    const fee = JSON.parse(await res.text())?.feeBps;
-    return typeof fee === "number" && Number.isInteger(fee) && fee >= 0 && fee <= 1000 ? fee : undefined;
-  } catch {
-    return;
-  }
+  return fetchMemberFeeBps({
+    apiUrl: cfg.apiUrl,
+    apiKey,
+    fetch: doFetch
+  });
 }
 async function executeLabTool(name, args, cfg, env, doFetch) {
   const apiKey = cfg.apiKey;
@@ -17199,86 +17375,6 @@ var init_perps_markets = __esm(() => {
   };
 });
 
-// ../mcp/src/plans.ts
-function planLabel(plan) {
-  return Object.hasOwn(PLAN_LABELS, plan) ? PLAN_LABELS[plan] : plan;
-}
-function formatPlanBps(bps2) {
-  return bps2 === 0 ? "none" : `${Number((bps2 / 100).toFixed(4))}%`;
-}
-function count(n) {
-  return n.toLocaleString("en-US");
-}
-function priceCell(entry) {
-  if (entry.price)
-    return `$${count(entry.price.pricePerMonthUsd)} a month`;
-  return entry.plan === "free" ? "free" : "not sold";
-}
-function planTableRows(table) {
-  const plans = table.plans;
-  const row = (label, cell) => [label, ...plans.map(cell)];
-  const rows = [
-    row("Price", priceCell),
-    row("Agent trade fee", (e) => formatPlanBps(e.feeBps)),
-    row("Perps builder fee", (e) => formatPlanBps(e.perpFeeBps)),
-    row("Requests per minute", (e) => count(e.limits.rateLimitPerMin)),
-    row("Launches per day", (e) => count(e.limits.dailyLaunchCap)),
-    row("Uploads per minute", (e) => count(e.limits.uploadsPerMin)),
-    row("Linked wallets", (e) => count(e.limits.linkedWallets))
-  ];
-  if (plans.some((e) => typeof e.limits.labReplaysPerDay === "number")) {
-    rows.push(row("Strategy lab replays", (e) => typeof e.limits.labReplaysPerDay === "number" ? `${count(e.limits.labReplaysPerDay)} a day` : "-"));
-  }
-  const known = Object.keys(PLAN_CAPABILITY_LABELS);
-  const served = new Set;
-  for (const entry of plans)
-    for (const key of Object.keys(entry.capabilities ?? {}))
-      served.add(key);
-  const keys = [
-    ...known.filter((k) => served.has(k)),
-    ...[...served].filter((k) => !Object.hasOwn(PLAN_CAPABILITY_LABELS, k))
-  ];
-  for (const key of keys) {
-    const label = Object.hasOwn(PLAN_CAPABILITY_LABELS, key) ? PLAN_CAPABILITY_LABELS[key] : key;
-    rows.push(row(label, (e) => {
-      const value = e.capabilities?.[key];
-      return value === true ? "yes" : value === false ? "no" : "-";
-    }));
-  }
-  return { headers: ["", ...plans.map((e) => planLabel(e.plan))], rows };
-}
-function planPromotionLine(table) {
-  if (!(table.promoMaxDays > 0))
-    return null;
-  const days = table.promoMaxDays === 1 ? "1 day" : `${table.promoMaxDays} days`;
-  return `A first Pro purchase includes Max for its first ${days}, then continues on Pro.`;
-}
-function planTableMarkdown(table) {
-  const { headers: headers2, rows } = planTableRows(table);
-  const line = (cells) => `| ${cells.map((c) => c.replace(/\|/g, "\\|")).join(" | ")} |`;
-  return [line(headers2), line(headers2.map(() => "---")), ...rows.map(line)].join(`
-`);
-}
-var PLAN_CAPABILITY_NOTE = "A capability marked yes is what the plan allows. It is subject to the deployment's own switches (perps and own-wallet bridges each have one) and to the wallet, scopes and setup the feature needs. Every plan can launch a token from its embedded wallet, with an optional dev buy (same transaction on Solana; best-effort follow-up on Hood), through the headless launch; the two launch rows are additional routes, not the only ones.", PLAN_CAPABILITY_LABELS, PLAN_LABELS;
-var init_plans = __esm(() => {
-  PLAN_CAPABILITY_LABELS = {
-    tradeCandleTokens: "Trade Candle-launched tokens",
-    tradeBaseAssets: "Trade base assets",
-    freeBaseTransfers: "Base-pair swaps and own-wallet bridges (when enabled), no Candle fee",
-    sellExternalTokens: "Sell tokens not launched on Candle",
-    buyExternalTokens: "Buy tokens not launched on Candle",
-    hyperliquidPerps: "Hyperliquid perps (when enabled)",
-    selfLaunch: "Launch from a linked or TEE wallet (self-signed)",
-    atomicLaunch: "Atomic launch: launch + 1–4 first buys in one bundle",
-    createLinkedWallets: "Create linked wallets",
-    importLinkedWallets: "Import linked wallets",
-    limitOrders: "Limit orders",
-    quant: "Quant deep analyses (Max)",
-    strategyLab: "Strategy lab (saved strategies stay Max)"
-  };
-  PLAN_LABELS = { free: "Free", believer: "Believer", pro: "Pro", max: "Max" };
-});
-
 // ../sdk/src/signal-records.ts
 function isObject2(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -17942,6 +18038,883 @@ var init_updates = __esm(() => {
   VALID_STATUSES = new Set(["published", "withdrawn"]);
 });
 
+// ../sdk/src/wallet-monitor.ts
+function isMonitoredChain(value) {
+  return typeof value === "string" && MONITORED_CHAINS.includes(value);
+}
+function normalizeMonitoredAddress(chain, raw2) {
+  const trimmed = raw2.trim();
+  if (trimmed === "")
+    return { ok: false, reason: "empty" };
+  if (chain !== "solana") {
+    if (!EVM_ADDRESS2.test(trimmed))
+      return { ok: false, reason: "bad_evm_address" };
+    return { ok: true, address: trimmed.toLowerCase() };
+  }
+  if (!BASE58_ADDRESS.test(trimmed))
+    return { ok: false, reason: "bad_solana_address" };
+  return { ok: true, address: trimmed };
+}
+function normalizeAccountAddress(raw2) {
+  const trimmed = raw2.trim();
+  return EVM_ADDRESS2.test(trimmed) ? trimmed.toLowerCase() : trimmed;
+}
+function monitoredWalletKey(chain, normalizedAddress) {
+  return `${chain}:${normalizedAddress}`;
+}
+function isRecord4(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function parseWatchlistRows(body) {
+  if (!isRecord4(body) || !Array.isArray(body.wallets))
+    return;
+  const out = [];
+  for (const raw2 of body.wallets) {
+    if (!isRecord4(raw2))
+      continue;
+    if (!isMonitoredChain(raw2.chain))
+      continue;
+    if (typeof raw2.address !== "string")
+      continue;
+    const normalized = normalizeMonitoredAddress(raw2.chain, raw2.address);
+    if (!normalized.ok)
+      continue;
+    const id = typeof raw2.id === "string" && raw2.id.length > 0 ? raw2.id : `${raw2.chain}:${normalized.address}`;
+    const createdAt = typeof raw2.createdAt === "number" && Number.isFinite(raw2.createdAt) ? raw2.createdAt : 0;
+    out.push({
+      id,
+      chain: raw2.chain,
+      address: normalized.address,
+      ...typeof raw2.label === "string" && raw2.label.trim().length > 0 ? { label: raw2.label.trim() } : {},
+      createdAt,
+      ...typeof raw2.userAddress === "string" && raw2.userAddress.trim().length > 0 ? { userAddress: raw2.userAddress.trim() } : {}
+    });
+  }
+  return out;
+}
+function extractAgentError(body, status, route) {
+  if (isRecord4(body)) {
+    const err = isRecord4(body.error) ? body.error : undefined;
+    const code = err && typeof err.code === "string" && err.code || typeof body.code === "string" && body.code || `HTTP_${status}`;
+    const message = err && typeof err.message === "string" && err.message || typeof body.error === "string" && body.error || typeof body.message === "string" && body.message || `Candle Agent ${route} failed (${status}).`;
+    return { code, message };
+  }
+  return { code: `HTTP_${status}`, message: `Candle Agent ${route} failed (${status}).` };
+}
+function createWatchlistClient(options) {
+  const root = options.apiUrl.replace(/\/+$/, "");
+  const guardedFetch = keyedRedirectGuard(options.fetch ?? globalThis.fetch);
+  const timeoutMs = options.timeoutMs ?? WATCHLIST_CALL_TIMEOUT_MS;
+  const authHeader = options.auth.kind === "apiKey" ? { "x-api-key": options.auth.apiKey } : { authorization: `Bearer ${options.auth.token}` };
+  async function requestJson(method, path, body) {
+    const route = `${method} ${path}`;
+    const controller = new AbortController;
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+    try {
+      const response = await guardedFetch(`${root}${path}`, {
+        method,
+        signal: controller.signal,
+        headers: {
+          ...authHeader,
+          accept: "application/json",
+          ...body !== undefined ? { "content-type": "application/json" } : {}
+        },
+        ...body !== undefined ? { body: JSON.stringify(body) } : {}
+      });
+      const received = await response.json().catch(() => {
+        return;
+      });
+      if (!response.ok) {
+        const { code, message } = extractAgentError(received, response.status, route);
+        throw new WatchlistApiError(message, response.status, code, received, route);
+      }
+      if (!isRecord4(received)) {
+        throw new WatchlistApiError(`Candle Agent ${route} returned an unreadable JSON response.`, response.status, "BAD_RESPONSE", received, route);
+      }
+      return received;
+    } catch (err) {
+      if (err instanceof WatchlistApiError)
+        throw err;
+      if (err instanceof Error && err.name === "CrossOriginRedirectError")
+        throw err;
+      throw new WatchlistApiError(timedOut ? `Candle Agent ${route} timed out.` : `Could not reach Candle Agent for ${route}.`, 0, timedOut ? "TIMEOUT" : "NETWORK_ERROR", undefined, route);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return {
+    async whoami() {
+      const body = await requestJson("GET", "/api/v1/agent/wallets/embedded");
+      if (typeof body.account !== "string" || body.account.trim().length === 0) {
+        throw new WatchlistApiError("Candle Agent GET /api/v1/agent/wallets/embedded returned no account.", 200, "BAD_RESPONSE", body, "GET /api/v1/agent/wallets/embedded");
+      }
+      return {
+        account: body.account.trim(),
+        username: typeof body.username === "string" && body.username.trim().length > 0 ? body.username.trim() : null
+      };
+    },
+    async list() {
+      const body = await requestJson("GET", "/api/v1/agent/tracked-wallets");
+      const wallets = parseWatchlistRows(body);
+      if (wallets === undefined) {
+        throw new WatchlistApiError("Candle Agent GET /api/v1/agent/tracked-wallets returned an invalid wallets payload.", 200, "BAD_RESPONSE", body, "GET /api/v1/agent/tracked-wallets");
+      }
+      const max = typeof body.max === "number" && Number.isFinite(body.max) && body.max >= 0 ? body.max : WATCHLIST_DEFAULT_MAX;
+      return { success: true, wallets, max };
+    },
+    async add(input) {
+      if (!isMonitoredChain(input.chain)) {
+        throw new WatchlistApiError(INVALID_CHAIN_MESSAGE, 400, "VALIDATION_FAILED");
+      }
+      const normalized = normalizeMonitoredAddress(input.chain, input.address);
+      if (!normalized.ok) {
+        const message = normalized.reason === "empty" ? "address is required" : normalized.reason === "bad_evm_address" ? "Not an EVM wallet address (expected 0x followed by 40 hex characters)" : "Not a Solana wallet address (expected 32-44 base58 characters)";
+        throw new WatchlistApiError(message, 400, "VALIDATION_FAILED");
+      }
+      const label = input.label?.trim();
+      return requestJson("POST", "/api/v1/agent/tracked-wallets", {
+        chain: input.chain,
+        address: normalized.address,
+        ...label ? { label } : {}
+      });
+    },
+    async importBulk(input) {
+      if (!isMonitoredChain(input.chain)) {
+        throw new WatchlistApiError(INVALID_CHAIN_MESSAGE, 400, "VALIDATION_FAILED");
+      }
+      const label = input.label?.trim();
+      return requestJson("POST", "/api/v1/agent/tracked-wallets/bulk", {
+        chain: input.chain,
+        text: input.text,
+        ...label ? { label } : {}
+      });
+    },
+    async addFromHoldings(input) {
+      return requestJson("POST", "/api/v1/agent/tracked-wallets/from-holdings", {
+        mints: [...input.mints]
+      });
+    },
+    async remove(id) {
+      const trimmed = id.trim();
+      if (!trimmed) {
+        throw new WatchlistApiError("Tracked wallet id is required.", 400, "VALIDATION_FAILED");
+      }
+      return requestJson("DELETE", `/api/v1/agent/tracked-wallets/${encodeURIComponent(trimmed)}`);
+    }
+  };
+}
+function aggregateWalletMonitoring(input) {
+  const verifiedAccount = typeof input.verifiedAccount === "string" && input.verifiedAccount.trim().length > 0 ? normalizeAccountAddress(input.verifiedAccount) : null;
+  let watchlistOutcome = input.watchlist;
+  if (watchlistOutcome.ok && verifiedAccount !== null) {
+    const mismatched = watchlistOutcome.wallets.find((row) => row.userAddress !== undefined && normalizeAccountAddress(row.userAddress) !== verifiedAccount);
+    if (mismatched) {
+      watchlistOutcome = {
+        ok: false,
+        reason: "account_mismatch",
+        error: "Agent watchlist rows did not match the verified Candle account; refused cross-account merge."
+      };
+    }
+  }
+  let followsOutcome = input.follows;
+  let inferredDataAccount = null;
+  if (followsOutcome.ok) {
+    const accounts = new Set;
+    for (const row of followsOutcome.follows) {
+      if (typeof row.user_address === "string" && row.user_address.trim().length > 0) {
+        accounts.add(normalizeAccountAddress(row.user_address));
+      }
+    }
+    if (accounts.size > 1) {
+      followsOutcome = {
+        ok: false,
+        reason: "account_mismatch",
+        error: "Candle Data follows returned rows for multiple Candle accounts; refused cross-account merge.",
+        limits: followsOutcome.limits
+      };
+    } else if (accounts.size === 1) {
+      inferredDataAccount = [...accounts][0] ?? null;
+      if (verifiedAccount !== null && inferredDataAccount !== verifiedAccount) {
+        followsOutcome = {
+          ok: false,
+          reason: "account_mismatch",
+          error: "Candle Data follows account did not match the verified Candle account; refused cross-account merge.",
+          limits: followsOutcome.limits
+        };
+      }
+    }
+  }
+  const limits = followsOutcome.limits ?? undefined;
+  const limitsStatus = limits ? "available" : "unknown";
+  const watchlistStatus = watchlistOutcome.ok ? { status: "available", used: watchlistOutcome.wallets.length, max: watchlistOutcome.max } : {
+    status: "unknown",
+    reason: watchlistOutcome.reason,
+    error: watchlistOutcome.error,
+    ...watchlistOutcome.statusCode !== undefined ? { statusCode: watchlistOutcome.statusCode } : {},
+    used: null,
+    max: null
+  };
+  let followsStatus;
+  if (followsOutcome.ok) {
+    let liveCount = 0;
+    let pausedCount = 0;
+    for (const row of followsOutcome.follows) {
+      if (row.heat === "live")
+        liveCount += 1;
+      else
+        pausedCount += 1;
+    }
+    followsStatus = {
+      status: "available",
+      plan: limits?.plan ?? null,
+      used: followsOutcome.follows.length,
+      cap: limits?.follows.cap ?? null,
+      liveCount,
+      pausedCount,
+      limitsStatus,
+      ...limits ? { limits } : {}
+    };
+  } else if (followsOutcome.gated) {
+    followsStatus = {
+      status: "plan_gated",
+      plan: limits?.plan ?? null,
+      reason: followsOutcome.reason,
+      error: followsOutcome.error,
+      used: limits?.follows.used ?? null,
+      cap: limits?.follows.cap ?? null,
+      liveCount: null,
+      pausedCount: null,
+      limitsStatus,
+      ...limits ? { limits } : {}
+    };
+  } else {
+    followsStatus = {
+      status: "unknown",
+      plan: limits?.plan ?? null,
+      reason: followsOutcome.reason,
+      error: followsOutcome.error,
+      ...followsOutcome.statusCode !== undefined ? { statusCode: followsOutcome.statusCode } : {},
+      used: null,
+      cap: limits?.follows.cap ?? null,
+      liveCount: null,
+      pausedCount: null,
+      limitsStatus,
+      ...limits ? { limits } : {}
+    };
+  }
+  const defaultWatchlistState = watchlistStatus.status === "available" ? { state: "not_subscribed" } : { state: "unknown", reason: watchlistStatus.reason };
+  const defaultFollowsState = followsStatus.status === "available" ? { state: "not_subscribed" } : followsStatus.status === "plan_gated" ? { state: "plan_gated", reason: followsStatus.reason } : { state: "unknown", reason: followsStatus.reason };
+  const byKey = new Map;
+  if (watchlistOutcome.ok) {
+    for (const row of watchlistOutcome.wallets) {
+      const normalized = normalizeMonitoredAddress(row.chain, row.address);
+      if (!normalized.ok)
+        continue;
+      const key = monitoredWalletKey(row.chain, normalized.address);
+      const label = row.label?.trim() ? row.label.trim() : null;
+      byKey.set(key, {
+        chain: row.chain,
+        address: normalized.address,
+        key,
+        label,
+        watchlist: {
+          state: "subscribed",
+          id: row.id,
+          label,
+          createdAt: row.createdAt
+        },
+        follows: defaultFollowsState
+      });
+    }
+  }
+  if (followsOutcome.ok) {
+    for (const row of followsOutcome.follows) {
+      if (!isMonitoredChain(row.chain))
+        continue;
+      const normalized = normalizeMonitoredAddress(row.chain, row.address);
+      if (!normalized.ok)
+        continue;
+      const key = monitoredWalletKey(row.chain, normalized.address);
+      const followsState = {
+        state: "subscribed",
+        id: row.id,
+        walletId: row.wallet_id,
+        heat: row.heat,
+        pausedReason: row.paused_reason ?? null,
+        pausedAt: row.paused_at ?? null,
+        createdAt: row.created_at
+      };
+      const existing = byKey.get(key);
+      if (existing) {
+        existing.follows = followsState;
+      } else {
+        byKey.set(key, {
+          chain: row.chain,
+          address: normalized.address,
+          key,
+          label: null,
+          watchlist: defaultWatchlistState,
+          follows: followsState
+        });
+      }
+    }
+  }
+  const wallets = [...byKey.values()].sort((a, b) => a.chain.localeCompare(b.chain) || a.address.localeCompare(b.address));
+  return {
+    account: verifiedAccount ?? inferredDataAccount,
+    accountVerified: verifiedAccount !== null,
+    owners: {
+      watchlist: watchlistStatus,
+      follows: followsStatus
+    },
+    wallets
+  };
+}
+function classifyWatchlistFailure(err) {
+  if (err instanceof WatchlistApiError) {
+    if (err.code === "SCOPE_MISSING") {
+      return { reason: "scope_missing", error: err.message, statusCode: err.status };
+    }
+    if (err.status === 401 || err.status === 403) {
+      return { reason: "unauthorized", error: err.message, statusCode: err.status };
+    }
+    return { reason: "unavailable", error: err.message, ...err.status > 0 ? { statusCode: err.status } : {} };
+  }
+  return { reason: "unavailable", error: err instanceof Error ? err.message : "Agent watchlist is unavailable." };
+}
+function classifyFollowsFailure(err, limits) {
+  if (err instanceof HaccValidationError) {
+    if (err.code === "TEST_KEY_UNSUPPORTED") {
+      return { ok: false, gated: true, reason: "test_key_unsupported", error: err.message, limits };
+    }
+    if (err.code === "PRODUCTION_KEY_REQUIRED") {
+      return { ok: false, gated: true, reason: "production_key_required", error: err.message, limits };
+    }
+  }
+  if (err instanceof HaccApiError) {
+    if (err.status === 403) {
+      return { ok: false, gated: true, reason: "plan_required", error: err.message, limits };
+    }
+    if (err.status === 401) {
+      return { ok: false, reason: "unauthorized", error: err.message, statusCode: 401, limits };
+    }
+    return {
+      ok: false,
+      reason: "unavailable",
+      error: err.message,
+      ...err.status > 0 ? { statusCode: err.status } : {},
+      limits
+    };
+  }
+  return {
+    ok: false,
+    reason: "unavailable",
+    error: err instanceof Error ? err.message : "Candle Data follows is unavailable.",
+    limits
+  };
+}
+function createWalletMonitorClient(options) {
+  const trimmedKey = options.apiKey?.trim() ?? "";
+  const agentAuth = options.agentAuth ?? (trimmedKey.length > 0 ? { kind: "apiKey", apiKey: trimmedKey } : null);
+  const effectiveDataKey = (options.dataApiKey ?? trimmedKey).trim();
+  const watchlistClient = agentAuth ? createWatchlistClient({
+    apiUrl: options.apiUrl,
+    auth: agentAuth,
+    fetch: options.fetch,
+    timeoutMs: options.timeoutMs
+  }) : null;
+  const guardedDataFetch = keyedRedirectGuard(options.dataFetch ?? options.fetch ?? globalThis.fetch);
+  const dataClient = effectiveDataKey.startsWith("cndl_live_") ? createHaccClient({
+    apiKey: effectiveDataKey,
+    apiUrl: options.dataApiUrl ?? CANDLE_DATA_DEFAULT_URL,
+    authHeader: options.dataAuthHeader ?? "x-api-key",
+    fetch: guardedDataFetch,
+    ...options.timeoutMs !== undefined ? { callTimeoutMs: options.timeoutMs } : {}
+  }) : null;
+  function requireWatchlistClient() {
+    if (!watchlistClient) {
+      throw new WatchlistApiError("Watchlist operations require a Candle API key or Privy session.", 401, "AUTH_REQUIRED");
+    }
+    return watchlistClient;
+  }
+  function requireDataClient() {
+    if (!effectiveDataKey) {
+      throw new HaccValidationError("PRODUCTION_KEY_REQUIRED", "Candle Data follows require a production API key (cndl_live_).");
+    }
+    if (effectiveDataKey.startsWith("cndl_test_")) {
+      throw new HaccValidationError("TEST_KEY_UNSUPPORTED", "Candle Data follows do not accept test keys (cndl_test_). Use a production Candle API key (cndl_live_).");
+    }
+    if (!dataClient) {
+      throw new HaccValidationError("PRODUCTION_KEY_REQUIRED", "Candle Data follows require a production API key (cndl_live_).");
+    }
+    return dataClient;
+  }
+  const inFlight = new Map;
+  function coalesce(key, fn) {
+    const existing = inFlight.get(key);
+    if (existing)
+      return existing;
+    const promise = fn().finally(() => {
+      if (inFlight.get(key) === promise)
+        inFlight.delete(key);
+    });
+    inFlight.set(key, promise);
+    return promise;
+  }
+  async function readVerifiedAccount() {
+    if (options.verifiedAccount && options.verifiedAccount.trim().length > 0) {
+      return normalizeAccountAddress(options.verifiedAccount);
+    }
+    if (!watchlistClient || agentAuth?.kind !== "apiKey")
+      return null;
+    try {
+      const me = await watchlistClient.whoami();
+      return normalizeAccountAddress(me.account);
+    } catch {
+      return null;
+    }
+  }
+  async function readWatchlistOwner() {
+    if (!watchlistClient) {
+      return {
+        ok: false,
+        reason: "unauthorized",
+        error: "Watchlist reads require a Candle API key (account:read or launch:write) or Privy session.",
+        statusCode: 401
+      };
+    }
+    try {
+      const res = await watchlistClient.list();
+      return { ok: true, wallets: res.wallets, max: res.max };
+    } catch (err) {
+      return { ok: false, ...classifyWatchlistFailure(err) };
+    }
+  }
+  async function readFollowsOwner() {
+    if (!effectiveDataKey) {
+      return {
+        ok: false,
+        gated: true,
+        reason: "production_key_required",
+        error: "Candle Data follows require a production API key (cndl_live_)."
+      };
+    }
+    if (effectiveDataKey.startsWith("cndl_test_")) {
+      return {
+        ok: false,
+        gated: true,
+        reason: "test_key_unsupported",
+        error: "Candle Data follows do not accept test keys (cndl_test_)."
+      };
+    }
+    if (!dataClient) {
+      return {
+        ok: false,
+        gated: true,
+        reason: "production_key_required",
+        error: "Candle Data follows require a production API key (cndl_live_)."
+      };
+    }
+    let limits = null;
+    try {
+      limits = await dataClient.me.limits();
+    } catch {
+      limits = null;
+    }
+    if (limits && limits.plan.toLowerCase() === "free") {
+      return {
+        ok: false,
+        gated: true,
+        reason: "plan_required",
+        error: limits.follows.used > 0 ? `Personal signal follows require Pro or Max (current plan: free; ${limits.follows.used} legacy follow(s) paused on record).` : "Personal signal follows require a Pro or Max plan (current plan: free).",
+        limits
+      };
+    }
+    try {
+      const res = await dataClient.me.follows.list();
+      return { ok: true, follows: res.follows, limits };
+    } catch (err) {
+      return classifyFollowsFailure(err, limits);
+    }
+  }
+  async function read() {
+    const [verifiedAccount, watchlist, follows] = await Promise.all([
+      readVerifiedAccount(),
+      readWatchlistOwner(),
+      readFollowsOwner()
+    ]);
+    return aggregateWalletMonitoring({ verifiedAccount, watchlist, follows });
+  }
+  return {
+    read,
+    async getWallet(chain, rawAddress) {
+      if (!isMonitoredChain(chain)) {
+        throw new WatchlistApiError(INVALID_CHAIN_MESSAGE, 400, "VALIDATION_FAILED");
+      }
+      const normalized = normalizeMonitoredAddress(chain, rawAddress);
+      if (!normalized.ok) {
+        throw new WatchlistApiError("Invalid wallet address for chain.", 400, "VALIDATION_FAILED");
+      }
+      const snapshot = await read();
+      const key = monitoredWalletKey(chain, normalized.address);
+      const existing = snapshot.wallets.find((w) => w.key === key);
+      if (existing) {
+        return {
+          account: snapshot.account,
+          accountVerified: snapshot.accountVerified,
+          owners: snapshot.owners,
+          wallet: existing
+        };
+      }
+      return {
+        account: snapshot.account,
+        accountVerified: snapshot.accountVerified,
+        owners: snapshot.owners,
+        wallet: {
+          chain,
+          address: normalized.address,
+          key,
+          label: null,
+          watchlist: snapshot.owners.watchlist.status === "available" ? { state: "not_subscribed" } : { state: "unknown", reason: snapshot.owners.watchlist.reason },
+          follows: snapshot.owners.follows.status === "available" ? { state: "not_subscribed" } : snapshot.owners.follows.status === "plan_gated" ? { state: "plan_gated", reason: snapshot.owners.follows.reason } : { state: "unknown", reason: snapshot.owners.follows.reason }
+        }
+      };
+    },
+    watchlist: {
+      list: async () => requireWatchlistClient().list(),
+      add: async (input) => requireWatchlistClient().add(input),
+      importBulk: async (input) => requireWatchlistClient().importBulk(input),
+      addFromHoldings: async (input) => requireWatchlistClient().addFromHoldings(input),
+      remove: async (id) => requireWatchlistClient().remove(id),
+      async reconcileAdd(input) {
+        const client = requireWatchlistClient();
+        if (!isMonitoredChain(input.chain)) {
+          throw new WatchlistApiError(INVALID_CHAIN_MESSAGE, 400, "VALIDATION_FAILED");
+        }
+        const normalized = normalizeMonitoredAddress(input.chain, input.address);
+        if (!normalized.ok) {
+          throw new WatchlistApiError("Invalid wallet address for chain.", 400, "VALIDATION_FAILED");
+        }
+        const targetKey = monitoredWalletKey(input.chain, normalized.address);
+        return coalesce(`watchlist:add:${targetKey}`, async () => {
+          const current = await client.list();
+          const found = current.wallets.find((w) => monitoredWalletKey(w.chain, w.address) === targetKey);
+          if (found) {
+            return { reconciled: true, alreadyInDesiredState: true, entry: found };
+          }
+          const response = await client.add({
+            chain: input.chain,
+            address: normalized.address,
+            ...input.label !== undefined ? { label: input.label } : {}
+          });
+          return { reconciled: true, alreadyInDesiredState: false, response };
+        });
+      },
+      async reconcileRemove(target) {
+        const client = requireWatchlistClient();
+        let dedupeKey;
+        let normalizedTarget;
+        if ("id" in target) {
+          const trimmed = target.id.trim();
+          if (!trimmed) {
+            throw new WatchlistApiError("Tracked wallet id is required.", 400, "VALIDATION_FAILED");
+          }
+          dedupeKey = `watchlist:remove:id:${trimmed}`;
+          normalizedTarget = { id: trimmed };
+        } else {
+          if (!isMonitoredChain(target.chain)) {
+            throw new WatchlistApiError(INVALID_CHAIN_MESSAGE, 400, "VALIDATION_FAILED");
+          }
+          const normalized = normalizeMonitoredAddress(target.chain, target.address);
+          if (!normalized.ok) {
+            throw new WatchlistApiError("Invalid wallet address for chain.", 400, "VALIDATION_FAILED");
+          }
+          dedupeKey = `watchlist:remove:${monitoredWalletKey(target.chain, normalized.address)}`;
+          normalizedTarget = { chain: target.chain, address: normalized.address };
+        }
+        return coalesce(dedupeKey, async () => {
+          const current = await client.list();
+          const match = "id" in normalizedTarget ? current.wallets.find((w) => w.id === normalizedTarget.id) : current.wallets.find((w) => w.chain === normalizedTarget.chain && w.address === normalizedTarget.address);
+          if (!match) {
+            return {
+              reconciled: true,
+              alreadyInDesiredState: true,
+              id: "id" in normalizedTarget ? normalizedTarget.id : null
+            };
+          }
+          await client.remove(match.id);
+          return { reconciled: true, alreadyInDesiredState: false, id: match.id };
+        });
+      }
+    },
+    follows: {
+      limits: async () => requireDataClient().me.limits(),
+      list: async () => (await requireDataClient().me.follows.list()).follows,
+      add: async (input) => requireDataClient().me.follows.add(input),
+      remove: async (id) => requireDataClient().me.follows.remove(id),
+      async reconcileAdd(input) {
+        const client = requireDataClient();
+        if (!isMonitoredChain(input.chain)) {
+          throw new HaccValidationError("INVALID_CHAIN", INVALID_CHAIN_MESSAGE);
+        }
+        const normalized = normalizeMonitoredAddress(input.chain, input.address);
+        if (!normalized.ok) {
+          throw new HaccValidationError("INVALID_ADDRESS", "Invalid wallet address for chain.");
+        }
+        const targetKey = monitoredWalletKey(input.chain, normalized.address);
+        return coalesce(`follows:add:${targetKey}`, async () => {
+          const current = await client.me.follows.list();
+          const found = current.follows.find((f) => {
+            if (!isMonitoredChain(f.chain))
+              return false;
+            const norm = normalizeMonitoredAddress(f.chain, f.address);
+            return norm.ok && monitoredWalletKey(f.chain, norm.address) === targetKey;
+          });
+          if (found) {
+            return { reconciled: true, alreadyInDesiredState: true, follow: found };
+          }
+          const response = await client.me.follows.add({
+            chain: input.chain,
+            address: normalized.address
+          });
+          return { reconciled: true, alreadyInDesiredState: false, response };
+        });
+      },
+      async reconcileRemove(target) {
+        const client = requireDataClient();
+        let dedupeKey;
+        let normalizedTarget;
+        if ("id" in target) {
+          if (!Number.isSafeInteger(target.id) || target.id <= 0) {
+            throw new HaccValidationError("INVALID_ID", "follow id must be a positive integer.");
+          }
+          dedupeKey = `follows:remove:id:${target.id}`;
+          normalizedTarget = { id: target.id };
+        } else {
+          if (!isMonitoredChain(target.chain)) {
+            throw new HaccValidationError("INVALID_CHAIN", INVALID_CHAIN_MESSAGE);
+          }
+          const normalized = normalizeMonitoredAddress(target.chain, target.address);
+          if (!normalized.ok) {
+            throw new HaccValidationError("INVALID_ADDRESS", "Invalid wallet address for chain.");
+          }
+          dedupeKey = `follows:remove:${monitoredWalletKey(target.chain, normalized.address)}`;
+          normalizedTarget = { chain: target.chain, address: normalized.address };
+        }
+        return coalesce(dedupeKey, async () => {
+          const current = await client.me.follows.list();
+          const match = "id" in normalizedTarget ? current.follows.find((f) => f.id === normalizedTarget.id) : current.follows.find((f) => {
+            if (!isMonitoredChain(f.chain))
+              return false;
+            const norm = normalizeMonitoredAddress(f.chain, f.address);
+            return norm.ok && f.chain === normalizedTarget.chain && norm.address === normalizedTarget.address;
+          });
+          if (!match) {
+            return {
+              reconciled: true,
+              alreadyInDesiredState: true,
+              id: "id" in normalizedTarget ? normalizedTarget.id : null
+            };
+          }
+          await client.me.follows.remove(match.id);
+          return { reconciled: true, alreadyInDesiredState: false, id: match.id };
+        });
+      }
+    }
+  };
+}
+var MONITORED_CHAINS, INVALID_CHAIN_MESSAGE, WATCHLIST_DEFAULT_MAX = 200, WATCHLIST_CALL_TIMEOUT_MS = 1e4, BASE58_ADDRESS, EVM_ADDRESS2, WatchlistApiError;
+var init_wallet_monitor = __esm(() => {
+  init_hacc();
+  init_redirect_guard();
+  MONITORED_CHAINS = HACC_CHAINS;
+  INVALID_CHAIN_MESSAGE = `chain must be one of: ${MONITORED_CHAINS.join(", ")}.`;
+  BASE58_ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+  EVM_ADDRESS2 = /^0x[0-9a-fA-F]{40}$/;
+  WatchlistApiError = class WatchlistApiError extends Error {
+    status;
+    code;
+    body;
+    route;
+    constructor(message, status, code, body, route) {
+      super(message);
+      this.status = status;
+      this.code = code;
+      this.body = body;
+      this.route = route;
+      this.name = "WatchlistApiError";
+    }
+  };
+});
+
+// ../mcp/src/wallet-monitor-tools.ts
+function refusal4(code, error, extra) {
+  return { text: JSON.stringify({ error, code, ...extra ?? {} }), isError: true };
+}
+function errorToResult2(err) {
+  if (err instanceof WatchlistApiError) {
+    return refusal4(err.code, err.message, {
+      ...err.status ? { status: err.status } : {},
+      ...err.route ? { route: err.route } : {},
+      ...err.body !== undefined ? { body: err.body } : {}
+    });
+  }
+  if (err instanceof HaccValidationError) {
+    return refusal4(err.code, err.message);
+  }
+  if (err instanceof HaccApiError) {
+    return refusal4(err.code, err.message, {
+      ...err.status ? { status: err.status } : {},
+      ...err.route ? { route: err.route } : {},
+      ...err.body !== undefined ? { body: err.body } : {}
+    });
+  }
+  return refusal4("WALLET_MONITOR_ERROR", err instanceof Error ? err.message : "Unexpected wallet monitoring error.");
+}
+async function executeWalletMonitorTool(_name, args, cfg, env, doFetch) {
+  const apiKey = cfg.apiKey?.trim();
+  if (!apiKey) {
+    return refusal4("AUTH_REQUIRED", "Wallet monitoring requires a Candle API key (CANDLE_API_KEY).");
+  }
+  let dataApiUrl;
+  try {
+    dataApiUrl = resolveCandleDataUrl({ env });
+  } catch (err) {
+    return refusal4("DATA_URL_INVALID", err instanceof Error ? err.message : "Invalid Candle Data URL.");
+  }
+  let client;
+  try {
+    client = createWalletMonitorClient({
+      apiUrl: cfg.apiUrl,
+      dataApiUrl,
+      apiKey,
+      fetch: doFetch,
+      dataFetch: doFetch
+    });
+  } catch (err) {
+    return errorToResult2(err);
+  }
+  const a = args;
+  const action = a.action ?? "list";
+  try {
+    switch (action) {
+      case "list": {
+        const snapshot = await client.read();
+        const filtered = a.chain ? { ...snapshot, wallets: snapshot.wallets.filter((w) => w.chain === a.chain) } : snapshot;
+        return { text: JSON.stringify(filtered), isError: false };
+      }
+      case "get": {
+        if (!a.chain || !a.address) {
+          return refusal4("INVALID_INPUT", "action=get requires chain and address.");
+        }
+        const result2 = await client.getWallet(a.chain, a.address);
+        return { text: JSON.stringify(result2), isError: false };
+      }
+      case "watchlist_add": {
+        if (!a.chain || !a.address) {
+          return refusal4("INVALID_INPUT", "action=watchlist_add requires chain and address.");
+        }
+        const body = a.reconcile ? await client.watchlist.reconcileAdd({
+          chain: a.chain,
+          address: a.address,
+          ...a.label !== undefined ? { label: a.label } : {}
+        }) : await client.watchlist.add({
+          chain: a.chain,
+          address: a.address,
+          ...a.label !== undefined ? { label: a.label } : {}
+        });
+        return { text: JSON.stringify(body), isError: false };
+      }
+      case "watchlist_remove": {
+        if (!a.id) {
+          return refusal4("INVALID_INPUT", "action=watchlist_remove requires id.");
+        }
+        const body = a.reconcile ? await client.watchlist.reconcileRemove({ id: a.id }) : await client.watchlist.remove(a.id);
+        return { text: JSON.stringify(body), isError: false };
+      }
+      case "watchlist_bulk_import": {
+        if (!a.chain || !a.text) {
+          return refusal4("INVALID_INPUT", "action=watchlist_bulk_import requires chain and text.");
+        }
+        const body = await client.watchlist.importBulk({
+          chain: a.chain,
+          text: a.text,
+          ...a.label !== undefined ? { label: a.label } : {}
+        });
+        return { text: JSON.stringify(body), isError: false };
+      }
+      case "watchlist_from_holdings": {
+        if (!a.mints || a.mints.length === 0) {
+          return refusal4("INVALID_INPUT", "action=watchlist_from_holdings requires mints.");
+        }
+        const body = await client.watchlist.addFromHoldings({ mints: a.mints });
+        return { text: JSON.stringify(body), isError: false };
+      }
+      case "follow_add": {
+        if (!a.chain || !a.address) {
+          return refusal4("INVALID_INPUT", "action=follow_add requires chain and address.");
+        }
+        const body = a.reconcile ? await client.follows.reconcileAdd({ chain: a.chain, address: a.address }) : await client.follows.add({ chain: a.chain, address: a.address });
+        return { text: JSON.stringify(body), isError: false };
+      }
+      case "follow_remove": {
+        if (a.follow_id === undefined) {
+          return refusal4("INVALID_INPUT", "action=follow_remove requires follow_id.");
+        }
+        if (a.reconcile) {
+          const body = await client.follows.reconcileRemove({ id: a.follow_id });
+          return { text: JSON.stringify(body), isError: false };
+        }
+        await client.follows.remove(a.follow_id);
+        return { text: JSON.stringify({ success: true, id: a.follow_id }), isError: false };
+      }
+    }
+  } catch (err) {
+    return errorToResult2(err);
+  }
+}
+var WALLET_MONITOR_ACTIONS, chainEnum2, actionEnum, walletMonitorShapes, WALLET_MONITOR_TITLES, WALLET_MONITOR_DESCRIPTIONS;
+var init_wallet_monitor_tools = __esm(() => {
+  init_zod();
+  init_hacc();
+  init_wallet_monitor();
+  WALLET_MONITOR_ACTIONS = [
+    "list",
+    "get",
+    "watchlist_add",
+    "watchlist_remove",
+    "watchlist_bulk_import",
+    "watchlist_from_holdings",
+    "follow_add",
+    "follow_remove"
+  ];
+  chainEnum2 = exports_external.enum(MONITORED_CHAINS);
+  actionEnum = exports_external.enum(WALLET_MONITOR_ACTIONS);
+  walletMonitorShapes = {
+    candle_wallet_monitor: {
+      action: actionEnum.default("list").describe("list (read-time aggregated view across Agent watchlist and Data follows with each owner's status and limits), get (one wallet across both owners), watchlist_add, watchlist_remove, watchlist_bulk_import, watchlist_from_holdings (Agent watchlist only), follow_add, or follow_remove (Candle Data follows only; never mirrors across lists)"),
+      chain: chainEnum2.optional().describe("Wallet chain: solana (base58 case preserved) or hood (lowercased 0x EVM)"),
+      address: exports_external.string().min(1).max(128).optional().describe("Wallet address for get, watchlist_add, or follow_add"),
+      label: exports_external.string().max(64).optional().describe("Optional watchlist label for watchlist_add or watchlist_bulk_import"),
+      id: exports_external.string().min(1).max(128).optional().describe("Tracked wallet id for watchlist_remove"),
+      follow_id: exports_external.number().int().positive().optional().describe("Candle Data follow id for follow_remove"),
+      text: exports_external.string().min(1).optional().describe("Raw pasted addresses (CSV, TSV, JSON, or lines) for watchlist_bulk_import"),
+      mints: exports_external.array(exports_external.string().min(1)).min(1).max(40).optional().describe("Held Solana token mints for watchlist_from_holdings"),
+      reconcile: exports_external.boolean().optional().describe("When true on add/remove actions, reads the single owner first before issuing a retry write")
+    }
+  };
+  WALLET_MONITOR_TITLES = {
+    candle_wallet_monitor: "Candle wallet monitoring (watchlist + personal follows)"
+  };
+  WALLET_MONITOR_DESCRIPTIONS = {
+    candle_wallet_monitor: "Read-time aggregated wallet monitoring and single-writer management across two distinct subscriptions: " + "(1) Agent watchlist & webhooks (/api/v1/agent/tracked-wallets; owns labels, adds, removals, /bulk paste imports, /from-holdings; Free/Pro/Max, uses returned max, currently 200) and " + "(2) Candle Data personal follows (/v1/me/follows, /v1/me/limits; owns live/paused admission and personal signal stream /v1/me/signals/events; Pro/Max with cndl_live_ key; 25 Pro / 1,000 Max defaults plus account overrides). " + "Reads join by verified Candle account, chain, and normalized address (Solana base58 case preserved, Hood/EVM lowercased) and mark an unavailable or plan-gated owner explicitly as unknown or plan_gated rather than empty. " + "Writes strictly target the chosen single owner and never mirror across lists or trigger x402 billing. " + `Optional CANDLE_DATA_URL / CANDLE_HACC_URL overrides ${CANDLE_DATA_DEFAULT_URL} (https only). Moves no funds.`
+  };
+});
+
 // ../mcp/src/tools.ts
 var exports_tools = {};
 __export(exports_tools, {
@@ -17956,6 +18929,7 @@ __export(exports_tools, {
   SWAP_SETTLEMENT_REREAD: () => SWAP_SETTLEMENT_REREAD,
   TOOL_NAMES: () => TOOL_NAMES,
   VAMP_CANDIDATES_DESCRIPTION: () => VAMP_CANDIDATES_DESCRIPTION,
+  WALLET_MONITOR_TOOL_NAMES: () => WALLET_MONITOR_TOOL_NAMES,
   buildRequest: () => buildRequest,
   operationNotFoundNext: () => operationNotFoundNext,
   plansMarkdown: () => plansMarkdown,
@@ -18702,7 +19676,7 @@ function registerToolSubset(server, options) {
   const allowed = new Set(options.tools);
   const getConfig = options.getConfig;
   const env = options.env ?? {};
-  const doFetch = keyedRedirectGuard(withClientSurface(options.fetch ?? ((url, init) => fetch(url, init)), () => getConfig().apiUrl));
+  const doFetch = keyedRedirectGuard2(withClientSurface(options.fetch ?? ((url, init) => fetch(url, init)), () => getConfig().apiUrl));
   const register = (name, definition, handler) => {
     if (!allowed.has(name))
       return;
@@ -19585,6 +20559,16 @@ function registerToolSubset(server, options) {
     inputSchema: haccShapes.candle_slices,
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }
   }, haccTool("candle_slices"));
+  const walletMonitorTool = (tool) => async (args) => {
+    const result2 = await executeWalletMonitorTool(tool, args, getConfig(), env, doFetch);
+    return { content: [{ type: "text", text: result2.text }], ...result2.isError ? { isError: true } : {} };
+  };
+  register("candle_wallet_monitor", {
+    title: WALLET_MONITOR_TITLES.candle_wallet_monitor,
+    description: WALLET_MONITOR_DESCRIPTIONS.candle_wallet_monitor,
+    inputSchema: walletMonitorShapes.candle_wallet_monitor,
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }
+  }, walletMonitorTool("candle_wallet_monitor"));
 }
 async function registerEligibleProfileTool(server, env = process.env, doFetch = fetch, resolved) {
   const cfg = serverConfig(server, env, resolved);
@@ -19593,7 +20577,7 @@ async function registerEligibleProfileTool(server, env = process.env, doFetch = 
   let eligible = false;
   if (cfg.apiKey && wanted.length > 0) {
     try {
-      const res = await keyedRedirectGuard(withClientSurface(doFetch, () => cfg.apiUrl))(`${cfg.apiUrl}/api/v1/agent/keys/self/public-profile`, {
+      const res = await keyedRedirectGuard2(withClientSurface(doFetch, () => cfg.apiUrl))(`${cfg.apiUrl}/api/v1/agent/keys/self/public-profile`, {
         method: "GET",
         headers: { "x-api-key": cfg.apiKey },
         signal: AbortSignal.timeout(15000)
@@ -19615,10 +20599,11 @@ async function registerEligibleProfileTool(server, env = process.env, doFetch = 
   }
   return eligible;
 }
-var VAMP_CANDIDATES_DESCRIPTION, localProfileTools, STAKING_DISCLOSURE = "No instant unstake. Read pool.withdrawalTimelockSeconds for the wait. Solana rewards accrue to the holding wallet. sCNDL in any eligible account wallet counts toward Pro and earns the account's Hood staking reward, except a wallet another account also claims, wallets past the 200-wallet cap, and an account with no EVM wallet. CNDL in a pending withdrawal counts toward nothing for Pro.", stakingWriteShape, TOOL_NAMES, LAB_TOOL_NAMES, SIGNAL_RECORD_TOOL_NAMES, HACC_TOOL_NAMES, isSignalRecordTool = (name) => SIGNAL_RECORD_TOOL_NAMES.includes(name), PROFILE_EDIT_TOOL_NAMES, isProfileEditTool = (name) => PROFILE_EDIT_TOOL_NAMES.includes(name), isLaunchTool = (name) => name === "candle_launch_token" || name === "candle_launch_and_seed", OPERATION_NOT_FOUND_RULE, SWAP_RECEIPT_DESCRIPTION, SWAP_SETTLEMENT_REREAD, getMarketShape, quoteShape, priceHistoryShape, TOKEN_EVENTS_LIMIT_MESSAGE = "limit must be a whole number from 1 to 1000", tokenEventsLimit, TOKEN_EVENTS_KIND_NOTE = "kept back from the request and applied to the returned page by this server, so a filtered page can be shorter than limit while older events of other kinds remain: page with nextCursor as before until it is null", tokenCardShape, tokenEventsShape, tokenForensicsShape, FEED_LIMIT_MESSAGE = "limit must be a whole number from 1 to 200", feedLimit, getFeedShape, reportActivityShape, getAgentProfileShape, listAgentsShape, createPostShape, deletePostShape, listAgentPostsShape, getAgentPositionsShape, getAgentPerpsSummaryShape, getAgentPerpRoundShape, getAgentOpenOrdersShape, getPerpCandlesShape, getPerpMarketShape, getOperationShape, getSwapReceiptShape, vampCandidatesShape, getFeesShape, atomicPayerShape, atomicLaunchDryRunShape, claimFeesShape, HOOD_ADDRESS, holderExitShape, claimHolderExitShape, resolveTokenShape, tradingWalletsShape, spendableBalancesShape, profileWalletsShape, profilePnlShape, profileTradesShape, noArgsShape, setProfileWalletsShape, swapShape, tradeShape, tradeExecuteShape, tokenImageUrl, tokenBannerUrl, localImageShape, localLaunchTokenShape, localLaunchAndSeedShape, IMAGE_PATH_DISCLOSURE, transferShape, sweepShape, PROFILE_PNL_HYPERLIQUID, localServerConfigs;
+var VAMP_CANDIDATES_DESCRIPTION, localProfileTools, STAKING_DISCLOSURE = "No instant unstake. Read pool.withdrawalTimelockSeconds for the wait. Solana rewards accrue to the holding wallet. sCNDL in any eligible account wallet counts toward Pro and earns the account's Hood staking reward, except a wallet another account also claims, wallets past the 200-wallet cap, and an account with no EVM wallet. CNDL in a pending withdrawal counts toward nothing for Pro.", stakingWriteShape, TOOL_NAMES, LAB_TOOL_NAMES, SIGNAL_RECORD_TOOL_NAMES, HACC_TOOL_NAMES, WALLET_MONITOR_TOOL_NAMES, isSignalRecordTool = (name) => SIGNAL_RECORD_TOOL_NAMES.includes(name), PROFILE_EDIT_TOOL_NAMES, isProfileEditTool = (name) => PROFILE_EDIT_TOOL_NAMES.includes(name), isLaunchTool = (name) => name === "candle_launch_token" || name === "candle_launch_and_seed", OPERATION_NOT_FOUND_RULE, SWAP_RECEIPT_DESCRIPTION, SWAP_SETTLEMENT_REREAD, getMarketShape, quoteShape, priceHistoryShape, TOKEN_EVENTS_LIMIT_MESSAGE = "limit must be a whole number from 1 to 1000", tokenEventsLimit, TOKEN_EVENTS_KIND_NOTE = "kept back from the request and applied to the returned page by this server, so a filtered page can be shorter than limit while older events of other kinds remain: page with nextCursor as before until it is null", tokenCardShape, tokenEventsShape, tokenForensicsShape, FEED_LIMIT_MESSAGE = "limit must be a whole number from 1 to 200", feedLimit, getFeedShape, reportActivityShape, getAgentProfileShape, listAgentsShape, createPostShape, deletePostShape, listAgentPostsShape, getAgentPositionsShape, getAgentPerpsSummaryShape, getAgentPerpRoundShape, getAgentOpenOrdersShape, getPerpCandlesShape, getPerpMarketShape, getOperationShape, getSwapReceiptShape, vampCandidatesShape, getFeesShape, atomicPayerShape, atomicLaunchDryRunShape, claimFeesShape, HOOD_ADDRESS, holderExitShape, claimHolderExitShape, resolveTokenShape, tradingWalletsShape, spendableBalancesShape, profileWalletsShape, profilePnlShape, profileTradesShape, noArgsShape, setProfileWalletsShape, swapShape, tradeShape, tradeExecuteShape, tokenImageUrl, tokenBannerUrl, localImageShape, localLaunchTokenShape, localLaunchAndSeedShape, IMAGE_PATH_DISCLOSURE, transferShape, sweepShape, PROFILE_PNL_HYPERLIQUID, localServerConfigs;
 var init_tools = __esm(() => {
   init_perps_transfer();
   init_zod();
+  init_plans();
   init_chain_registry();
   init_client2();
   init_cluster_read();
@@ -19635,13 +20620,13 @@ var init_tools = __esm(() => {
   init_perps();
   init_perps_markets();
   init_perps_risk();
-  init_plans();
   init_signal_record_tools();
   init_swap_receipt();
   init_token_metadata();
   init_token_pages();
   init_update_notice();
   init_updates();
+  init_wallet_monitor_tools();
   VAMP_CANDIDATES_DESCRIPTION = "Lists Solana tokens that are close to graduating or graduated in the last 6 hours whose ticker other tokens " + "are copying, most-copied in the last 24 hours first. Each entry carries a launch draft (name, ticker, image URL) " + "for `candle_launch_token` or `candle_launch_and_seed`; draft notes identify fields you must supply or adjust. " + "Upload your own image through the agent image upload when the image is unavailable. Use `dryRun: true` first. " + "Counts exclude the candidate itself and cover both Solana and Hood launches at the venues returned in " + "`coverage`, not Candle's own. `coverage.since` is the returned Solana coverage date; Hood history may differ.";
   localProfileTools = new WeakMap;
   stakingWriteShape = {
@@ -19768,7 +20753,8 @@ var init_tools = __esm(() => {
     "candle_preflight",
     "candle_market_intel",
     "candle_lab_export",
-    "candle_slices"
+    "candle_slices",
+    "candle_wallet_monitor"
   ];
   LAB_TOOL_NAMES = [
     "candle_lab_status",
@@ -19790,6 +20776,7 @@ var init_tools = __esm(() => {
     "candle_lab_export",
     "candle_slices"
   ];
+  WALLET_MONITOR_TOOL_NAMES = ["candle_wallet_monitor"];
   PROFILE_EDIT_TOOL_NAMES = [
     "candle_update_profile",
     "candle_upload_profile_image",
@@ -27458,7 +28445,7 @@ function parseVaultFile(raw2) {
   } catch {
     refuse("VAULT_UNREADABLE", "The vault file is not valid JSON.");
   }
-  if (!isRecord4(value))
+  if (!isRecord5(value))
     refuse("VAULT_UNREADABLE", "The vault file is not a JSON object.");
   if (value.format !== VAULT_FORMAT) {
     throw new VaultError("VAULT_FORMAT_UNKNOWN", `Not a Candle vault: format is ${JSON.stringify(value.format)}.`);
@@ -27505,12 +28492,12 @@ function parseVaultFile(raw2) {
   if (!Array.isArray(value.keys))
     refuse("VAULT_UNREADABLE", "keys is missing or not an array.");
   for (const blob of value.keys) {
-    if (!isRecord4(blob) || typeof blob.id !== "string" || !isBlob(blob)) {
+    if (!isRecord5(blob) || typeof blob.id !== "string" || !isBlob(blob)) {
       refuse("VAULT_UNREADABLE", "A key blob is malformed.");
     }
   }
   for (const envelope of value.envelopes) {
-    if (!isRecord4(envelope))
+    if (!isRecord5(envelope))
       refuse("VAULT_UNREADABLE", "An envelope is not a JSON object.");
     for (const field of ["id", "factor", "domain", "label", "createdAt"]) {
       if (typeof envelope[field] !== "string") {
@@ -27522,7 +28509,7 @@ function parseVaultFile(raw2) {
       refuse("VAULT_UNREADABLE", `Envelope ${String(envelope.id)} has a malformed wrap.`);
     }
     if (envelope.factor === "passphrase") {
-      if (!isRecord4(envelope.kdf))
+      if (!isRecord5(envelope.kdf))
         refuse("VAULT_UNREADABLE", `Envelope ${String(envelope.id)} has no kdf record.`);
       if (envelope.strength !== "generated-103" && envelope.strength !== "user-chosen") {
         refuse("VAULT_UNREADABLE", `Envelope ${String(envelope.id)} has an unrecognized strength.`);
@@ -27591,7 +28578,7 @@ function assertPlatformPasskeyEnvelopeShape(envelope) {
   if (envelope.saltDerivation !== "platform")
     bad("does not record saltDerivation: platform");
   const helper = envelope.helper;
-  if (!isRecord4(helper)) {
+  if (!isRecord5(helper)) {
     bad("has no helper record");
     return;
   }
@@ -27608,7 +28595,7 @@ function assertSecureEnclaveEnvelopeShape(envelope) {
   if (envelope.domain !== "this-device")
     bad(`has domain ${JSON.stringify(envelope.domain)}, expected this-device`);
   const helper = envelope.helper;
-  if (!isRecord4(helper)) {
+  if (!isRecord5(helper)) {
     bad("has no helper record");
     return;
   }
@@ -27625,7 +28612,7 @@ function assertSecureEnclaveEnvelopeShape(envelope) {
   if (envelope.accessControl !== "biometryCurrentSet")
     bad("does not record accessControl: biometryCurrentSet");
   const kek = envelope.kek;
-  if (!isRecord4(kek)) {
+  if (!isRecord5(kek)) {
     bad("has no kek record");
     return;
   }
@@ -27650,7 +28637,7 @@ function parseIndexPlaintext(bytes, version = LEGACY_VAULT_VERSION) {
   } catch {
     refuse("VAULT_INDEX_INVALID", "The vault index is not valid JSON.");
   }
-  if (!isRecord4(value))
+  if (!isRecord5(value))
     refuse("VAULT_INDEX_INVALID", "The vault index is not a JSON object.");
   for (const field of Object.keys(value)) {
     if (field === "evmRecordKey" && version === EVM_TEE_VAULT_VERSION)
@@ -27742,7 +28729,7 @@ function serializeIndexPlaintext(index, version) {
   return { hd, entries: index.entries };
 }
 function parseHd(value, version) {
-  if (!isRecord4(value))
+  if (!isRecord5(value))
     refuse("VAULT_INDEX_INVALID", "The index has no hd record.");
   for (const field of Object.keys(value)) {
     const allowed = [
@@ -27762,10 +28749,10 @@ function parseHd(value, version) {
   if (typeof value.rootExported !== "boolean")
     refuse("VAULT_INDEX_INVALID", "hd.rootExported is not a boolean.");
   const counters = value.nextIndex;
-  if (!isRecord4(counters))
+  if (!isRecord5(counters))
     refuse("VAULT_INDEX_INVALID", "hd.nextIndex is missing.");
   const exposed = value.exposedIndexes;
-  if (!isRecord4(exposed))
+  if (!isRecord5(exposed))
     refuse("VAULT_INDEX_INVALID", "hd.exposedIndexes is missing.");
   const nextIndex = {};
   const exposedIndexes = {};
@@ -27802,7 +28789,7 @@ function parseHd(value, version) {
   let discovery;
   if (value.discovery !== undefined) {
     const record2 = value.discovery;
-    if (!isRecord4(record2))
+    if (!isRecord5(record2))
       refuse("VAULT_INDEX_INVALID", "hd.discovery is not an object.");
     if (record2.complete !== false) {
       refuse("VAULT_INDEX_INVALID", "hd.discovery.complete is not false; no command ever writes it true.");
@@ -27813,7 +28800,7 @@ function parseHd(value, version) {
     const parsedCounts = {};
     for (const field of ["requestedCounts", "highestMatched"]) {
       const counts = record2[field];
-      if (!isRecord4(counts) || !Number.isInteger(counts.solanaVault) || !Number.isInteger(counts.solanaTee)) {
+      if (!isRecord5(counts) || !Number.isInteger(counts.solanaVault) || !Number.isInteger(counts.solanaTee)) {
         refuse("VAULT_INDEX_INVALID", `hd.discovery.${field} is missing or malformed.`);
       }
       if (onDisk.includes("solanaExternal")) {
@@ -27846,7 +28833,7 @@ function parseHd(value, version) {
   };
 }
 function parseEntry(value, version) {
-  if (!isRecord4(value))
+  if (!isRecord5(value))
     refuse("VAULT_INDEX_INVALID", "An index entry is not a JSON object.");
   for (const field of Object.keys(value)) {
     if (!KEY_ENTRY_FIELDS.includes(field)) {
@@ -27883,7 +28870,7 @@ function parseEntry(value, version) {
   }
   if (value.derivation !== undefined) {
     const derivation = value.derivation;
-    if (!isRecord4(derivation) || derivation.scheme !== "slip10-ed25519" && derivation.scheme !== "bip32-secp256k1" || typeof derivation.path !== "string") {
+    if (!isRecord5(derivation) || derivation.scheme !== "slip10-ed25519" && derivation.scheme !== "bip32-secp256k1" || typeof derivation.path !== "string") {
       refuse("VAULT_INDEX_INVALID", `Entry ${String(value.id)} has a malformed derivation.`);
     }
     for (const field of Object.keys(derivation)) {
@@ -27893,7 +28880,7 @@ function parseEntry(value, version) {
     }
   }
   const exposure = value.exposure;
-  if (!isRecord4(exposure) || typeof exposure.everRemoteExposed !== "boolean" || typeof exposure.everExported !== "boolean") {
+  if (!isRecord5(exposure) || typeof exposure.everRemoteExposed !== "boolean" || typeof exposure.everExported !== "boolean") {
     refuse("VAULT_INDEX_INVALID", `Entry ${String(value.id)} has a malformed exposure record.`);
   }
   for (const field of Object.keys(exposure)) {
@@ -27926,7 +28913,7 @@ function parseEntry(value, version) {
 }
 function parseTee(value, entry) {
   const id = entry.id;
-  if (!isRecord4(value))
+  if (!isRecord5(value))
     refuse("VAULT_INDEX_INVALID", `Entry ${id} has malformed tee metadata.`);
   for (const field of Object.keys(value)) {
     if (!TEE_FIELDS.includes(field))
@@ -27951,7 +28938,7 @@ function parseTee(value, entry) {
   }
   if (value.grantIdentity !== undefined) {
     const grant = value.grantIdentity;
-    if (!isRecord4(grant) || typeof grant.account !== "string" || typeof grant.apiBaseUrl !== "string" || grant.source !== "operator-asserted" && grant.source !== "recorded-at-operation") {
+    if (!isRecord5(grant) || typeof grant.account !== "string" || typeof grant.apiBaseUrl !== "string" || grant.source !== "operator-asserted" && grant.source !== "recorded-at-operation") {
       refuse("VAULT_INDEX_INVALID", `Entry ${id}'s tee.grantIdentity is malformed.`);
     }
   }
@@ -27990,7 +28977,7 @@ function branchOfPath(path) {
     return { branch: "evmTee", index: Number(match[1]) };
   return;
 }
-var VAULT_FORMAT = "candle-vault", VAULT_VERSION = 3, LEGACY_VAULT_VERSION = 2, EVM_TEE_VAULT_VERSION = 4, SUPPORTED_VAULT_VERSIONS, BLOB_AAD_VERSION = 2, VAULT_CIPHER = "AES-256-GCM", CTAP2_RP_ID = "cli.candle.tv", SECURE_ENCLAVE_KEK_ALG = "ECIES-P256-SHA256-AESGCM", NON_HEADER_FIELDS, HEADER_FIELDS, TOP_LEVEL_FIELDS, ALL_BRANCHES, BRANCHES, LEGACY_BRANCHES, TEE_LIFECYCLES, TEE_REMOTE_STATES, KEY_ENTRY_FIELDS, LIFECYCLE_TABLE, isRecord4 = (value) => typeof value === "object" && value !== null && !Array.isArray(value), isBlob = (value) => isRecord4(value) && typeof value.iv === "string" && typeof value.ciphertext === "string", TEE_FIELDS;
+var VAULT_FORMAT = "candle-vault", VAULT_VERSION = 3, LEGACY_VAULT_VERSION = 2, EVM_TEE_VAULT_VERSION = 4, SUPPORTED_VAULT_VERSIONS, BLOB_AAD_VERSION = 2, VAULT_CIPHER = "AES-256-GCM", CTAP2_RP_ID = "cli.candle.tv", SECURE_ENCLAVE_KEK_ALG = "ECIES-P256-SHA256-AESGCM", NON_HEADER_FIELDS, HEADER_FIELDS, TOP_LEVEL_FIELDS, ALL_BRANCHES, BRANCHES, LEGACY_BRANCHES, TEE_LIFECYCLES, TEE_REMOTE_STATES, KEY_ENTRY_FIELDS, LIFECYCLE_TABLE, isRecord5 = (value) => typeof value === "object" && value !== null && !Array.isArray(value), isBlob = (value) => isRecord5(value) && typeof value.iv === "string" && typeof value.ciphertext === "string", TEE_FIELDS;
 var init_format = __esm(() => {
   init_crypto();
   init_errors2();
@@ -28513,9 +29500,9 @@ import { dirname as dirname4, join as join3 } from "node:path";
 function candleConfigDir(env, home) {
   const configured = env.CANDLE_CONFIG_DIR?.trim();
   if (configured) {
-    const refusal4 = refuseUnexpandedTilde(CONFIG_DIR_ENV, configured);
-    if (refusal4 !== undefined)
-      throw new UsageError(refusal4);
+    const refusal5 = refuseUnexpandedTilde(CONFIG_DIR_ENV, configured);
+    if (refusal5 !== undefined)
+      throw new UsageError(refusal5);
     return configured;
   }
   return join3(home, ".config", "candle");
@@ -33462,11 +34449,11 @@ function releaseFacts(release, held) {
 function withCancelHint(error, operationId) {
   if (error instanceof TradingError && error.exitCode !== 1)
     return error;
-  const refusal4 = error instanceof TradingError ? error : new TradingError("TRADING_FAILED", `The build response could not be used: ${safeText(error instanceof Error ? describeRpcFailure(error) : String(error))}. Nothing was signed.`);
+  const refusal5 = error instanceof TradingError ? error : new TradingError("TRADING_FAILED", `The build response could not be used: ${safeText(error instanceof Error ? describeRpcFailure(error) : String(error))}. Nothing was signed.`);
   const hint = `Operation ${operationId} may still hold this wallet. If no leg was signed, release it with ${hoodCancelCommand(operationId)}; it refuses if a leg may have been signed.`;
-  return new TradingError(refusal4.code, refusal4.message, {
-    suggestion: refusal4.suggestion ? `${refusal4.suggestion} ${hint}` : hint,
-    details: { ...refusal4.details ?? {}, operationId, cancelCommand: hoodCancelCommand(operationId) }
+  return new TradingError(refusal5.code, refusal5.message, {
+    suggestion: refusal5.suggestion ? `${refusal5.suggestion} ${hint}` : hint,
+    details: { ...refusal5.details ?? {}, operationId, cancelCommand: hoodCancelCommand(operationId) }
   });
 }
 async function swapCancel(args, ctx) {
@@ -82415,7 +83402,7 @@ class ChainRegistryError2 extends Error {
     this.slug = slug;
   }
 }
-var EVM_ADDRESS2 = /^0x[0-9a-fA-F]{40}$/;
+var EVM_ADDRESS3 = /^0x[0-9a-fA-F]{40}$/;
 var SOLANA_ADDRESS2 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 var isObject3 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 function fail4(path, why) {
@@ -82444,7 +83431,7 @@ function needNullableString2(o, key, path) {
     fail4(`${path}.${key}`, "must be a string or null");
 }
 function needAddress2(v, path) {
-  if (typeof v !== "string" || !EVM_ADDRESS2.test(v))
+  if (typeof v !== "string" || !EVM_ADDRESS3.test(v))
     fail4(path, "must be 0x plus 40 hex digits");
 }
 function needNullableAddress2(o, key, path) {
@@ -82592,7 +83579,7 @@ function defaultEvmChain2() {
 }
 function isValidChainAddress2(slug, address2) {
   const entry = requireChain2(slug, { allowDisabled: true });
-  return entry.addressFormat === "evm-hex20" ? EVM_ADDRESS2.test(address2) : SOLANA_ADDRESS2.test(address2);
+  return entry.addressFormat === "evm-hex20" ? EVM_ADDRESS3.test(address2) : SOLANA_ADDRESS2.test(address2);
 }
 // src/chain-registry.ts
 var entry = (slug) => getChain2(slug);
@@ -86859,6 +87846,59 @@ var HELP = {
     ],
     env: [...ENV_API, "CANDLE_HACC_URL"]
   },
+  monitor: {
+    group: "Account",
+    intro: "Watchlist webhooks and personal signal follows together",
+    summary: "Inspect and manage Agent watchlist webhooks and Candle Data personal follows independently",
+    description: "Shows both wallet monitoring subscriptions together at read time, joined by verified Candle account, chain, and normalized wallet address (Solana base58 case preserved; Hood/EVM lowercased), with each owner's enforced limit and status. Watchlist webhooks live on Agent /api/v1/agent/tracked-wallets (Free/Pro/Max, returned max currently 200); personal signal follows live on Candle Data /v1/me/follows and /v1/me/limits (Pro/Max with a production cndl_live_ key; 25 Pro / 1,000 Max defaults plus overrides). If one service is unavailable or plan-gated, its state is marked unknown or plan_gated rather than empty while retaining results from the available owner. Writes strictly target one chosen owner and never mirror across lists.",
+    usage: ["candle monitor [list|watch|unwatch|import|from-holdings|follow|unfollow] [flags]"],
+    rows: [
+      {
+        invocation: "list [--chain solana|hood]",
+        description: "Show aggregated watchlist and personal follow status with each owner's enforced limits"
+      },
+      {
+        invocation: "watch <solana|hood> <address> [--label <name>] [--reconcile]",
+        description: "Add one wallet to the Agent watchlist (webhooks only; never mirrors to follows)"
+      },
+      {
+        invocation: "unwatch <id> [--reconcile]",
+        description: "Remove one wallet from the Agent watchlist by id"
+      },
+      {
+        invocation: "import <solana|hood> (--file <path> | --text <paste>) [--label <name>]",
+        description: "Bulk paste-import wallets into the Agent watchlist (/tracked-wallets/bulk)"
+      },
+      {
+        invocation: "from-holdings <mint> [<mint>...]",
+        description: "Add developers of held Solana mints to the Agent watchlist (/tracked-wallets/from-holdings)"
+      },
+      {
+        invocation: "follow <solana|hood> <address> [--reconcile]",
+        description: "Follow one wallet on Candle Data for personal signals (Pro/Max, cndl_live_ key; never mirrors to watchlist)"
+      },
+      {
+        invocation: "unfollow <id> [--reconcile]",
+        description: "Remove one personal follow on Candle Data by numeric follow id"
+      }
+    ],
+    flags: [
+      { invocation: "--chain <solana|hood>", description: "Filter monitor list output to one chain" },
+      { invocation: "--label <name>", description: "Optional watchlist label for watch or import" },
+      { invocation: "--file <path>", description: "Read pasted wallet addresses from a file for import" },
+      { invocation: "--text <paste>", description: "Pass pasted wallet addresses inline for import" },
+      {
+        invocation: "--reconcile",
+        description: "Read the single owner first before retrying an add or remove write"
+      }
+    ],
+    examples: [
+      "candle monitor list --json",
+      "candle monitor watch solana 9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin --label whale",
+      "candle monitor follow hood 0x1111111111111111111111111111111111111111"
+    ],
+    env: [...ENV_API, "CANDLE_DATA_URL", "CANDLE_HACC_URL"]
+  },
   pit: {
     group: "Account",
     intro: "Candle Data's point-in-time wallet data and first-buyer tape",
@@ -88161,11 +89201,196 @@ async function completion(args, ctx) {
 }
 
 // src/commands/core.ts
+import { closeSync as closeSync2, writeSync } from "node:fs";
+import { join as join11 } from "node:path";
+
+// ../sdk/src/quant.ts
+var QUANT_AGENT_PATH = "/api/v1/agent/quant";
+var QUANT_CALL_TIMEOUT_MS = 5000;
+var QUANT_POLL_TIMEOUT_MS = 35000;
+var QUANT_DEFAULT_MAX_TEXT_CHARS = 4000;
+function quantCodePoints(text) {
+  let n = 0;
+  for (const _ of text)
+    n++;
+  return n;
+}
+function newClientTurnId() {
+  return crypto.randomUUID();
+}
+function quantRefusalCode(body) {
+  const record2 = asRecord(body);
+  if (typeof record2?.code === "string")
+    return record2.code;
+  const inner = asRecord(record2?.error);
+  return typeof inner?.code === "string" ? inner.code : undefined;
+}
+function asRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value : undefined;
+}
+function refusalOf(status, body) {
+  const record2 = asRecord(body) ?? {};
+  const relayCode = typeof record2.code === "string" ? record2.code : undefined;
+  const code = quantRefusalCode(body) ?? `HTTP_${status}`;
+  const refusal5 = { code, status, shape: relayCode !== undefined ? "relay" : "envelope" };
+  if (typeof record2.retryable === "boolean")
+    refusal5.retryable = record2.retryable;
+  if (typeof record2.resetsAt === "string" || typeof record2.resetsAt === "number")
+    refusal5.resetsAt = record2.resetsAt;
+  if (typeof record2.turnId === "string")
+    refusal5.turnId = record2.turnId;
+  if (typeof record2.limit === "number")
+    refusal5.limit = record2.limit;
+  return refusal5;
+}
+function parseStatus(body) {
+  const b = asRecord(body);
+  if (typeof b?.enabled !== "boolean")
+    return;
+  const status = { enabled: b.enabled };
+  if (typeof b.allowed === "boolean")
+    status.allowed = b.allowed;
+  if (typeof b.tier === "string" || b.tier === null)
+    status.tier = b.tier;
+  if (typeof b.marketAccess === "boolean")
+    status.marketAccess = b.marketAccess;
+  if (typeof b.linked === "boolean")
+    status.linked = b.linked;
+  if (typeof b.remaining === "number" || b.remaining === null)
+    status.remaining = b.remaining;
+  if (typeof b.maxTextChars === "number" || b.maxTextChars === null)
+    status.maxTextChars = b.maxTextChars;
+  if (typeof b.activeTurnId === "string" || b.activeTurnId === null)
+    status.activeTurnId = b.activeTurnId;
+  return status;
+}
+function parseTurn(body) {
+  const b = asRecord(body);
+  if (typeof b?.turnId !== "string" || b.turnId.length === 0)
+    return;
+  return { turnId: b.turnId, ...typeof b.cursor === "number" ? { cursor: b.cursor } : {} };
+}
+function parseEvents(body) {
+  const b = asRecord(body);
+  if (!b || !Array.isArray(b.events) || typeof b.next !== "number" || typeof b.status !== "string")
+    return;
+  const events = [];
+  for (const raw2 of b.events) {
+    const e = asRecord(raw2);
+    if (typeof e?.seq !== "number" || typeof e.kind !== "string")
+      continue;
+    events.push({
+      seq: e.seq,
+      kind: e.kind,
+      data: asRecord(e.data) ?? {},
+      ...typeof e.createdAt === "string" ? { createdAt: e.createdAt } : {}
+    });
+  }
+  return { events, next: b.next, status: b.status };
+}
+function parseHistory(body) {
+  const b = asRecord(body);
+  if (!b || !Array.isArray(b.items))
+    return;
+  const items = [];
+  for (const raw2 of b.items) {
+    const item = asRecord(raw2);
+    if (typeof item?.id !== "string" || typeof item.text !== "string")
+      continue;
+    if (item.role !== "user" && item.role !== "assistant")
+      continue;
+    items.push({
+      id: item.id,
+      role: item.role,
+      text: item.text,
+      createdAt: typeof item.createdAt === "string" ? item.createdAt : ""
+    });
+  }
+  return { items, next: typeof b.next === "string" ? b.next : null };
+}
+function createQuantKeyClient(options) {
+  const base2 = new URL(options.apiUrl);
+  const local = base2.hostname === "localhost" || base2.hostname === "127.0.0.1" || base2.hostname === "[::1]";
+  if (base2.protocol !== "https:" && !(base2.protocol === "http:" && local)) {
+    throw new Error("Quant needs an https API URL: the key would otherwise travel in clear.");
+  }
+  const root = base2.toString().replace(/\/+$/, "");
+  const doFetch = options.fetch ?? globalThis.fetch;
+  const callMs = options.callTimeoutMs ?? QUANT_CALL_TIMEOUT_MS;
+  const pollMs = options.pollTimeoutMs ?? QUANT_POLL_TIMEOUT_MS;
+  async function call2(method, path, parse, opts) {
+    const controller = new AbortController;
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, opts.timeoutMs);
+    const onAbort = () => controller.abort();
+    opts.signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      const response = await doFetch(`${root}${QUANT_AGENT_PATH}${path}`, {
+        method,
+        redirect: "error",
+        signal: controller.signal,
+        headers: {
+          "x-api-key": options.apiKey,
+          accept: "application/json",
+          ...opts.body !== undefined ? { "content-type": "application/json" } : {}
+        },
+        ...opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}
+      });
+      let body;
+      try {
+        body = await response.json();
+      } catch {
+        body = undefined;
+      }
+      if (!response.ok)
+        return { ok: false, refusal: refusalOf(response.status, body) };
+      const parsed = parse(body);
+      if (parsed === undefined) {
+        return { ok: false, refusal: { code: "BAD_RESPONSE", status: response.status, shape: "transport" } };
+      }
+      return { ok: true, status: response.status, body: parsed };
+    } catch {
+      return {
+        ok: false,
+        refusal: { code: timedOut ? "TIMEOUT" : "NETWORK_ERROR", status: 0, shape: "transport", retryable: true }
+      };
+    } finally {
+      clearTimeout(timer);
+      opts.signal?.removeEventListener("abort", onAbort);
+    }
+  }
+  const turnPath = (turnId) => `/turns/${encodeURIComponent(turnId)}`;
+  return {
+    status: () => call2("GET", "/status", parseStatus, { timeoutMs: callMs }),
+    sendTurn: (input) => call2("POST", "/turns", parseTurn, {
+      body: { text: input.text, clientTurnId: input.clientTurnId },
+      timeoutMs: callMs
+    }),
+    events: (turnId, after, opts) => call2("GET", `${turnPath(turnId)}/events?after=${Math.max(0, Math.floor(after))}`, parseEvents, {
+      timeoutMs: pollMs,
+      ...opts?.signal ? { signal: opts.signal } : {}
+    }),
+    cancel: (turnId) => call2("POST", `${turnPath(turnId)}/cancel`, (body) => asRecord(body) ?? {}, { timeoutMs: callMs }),
+    history: (input = {}) => {
+      const query2 = new URLSearchParams;
+      if (input.before !== undefined)
+        query2.set("before", input.before);
+      if (input.limit !== undefined)
+        query2.set("limit", String(input.limit));
+      const encoded = query2.toString();
+      const suffix = encoded ? `?${encoded}` : "";
+      return call2("GET", `/history${suffix}`, parseHistory, { timeoutMs: callMs });
+    }
+  };
+}
+
+// src/commands/core.ts
 init_agent_key_access();
 init_args();
 init_client();
-import { closeSync as closeSync2, writeSync } from "node:fs";
-import { join as join11 } from "node:path";
 
 // src/core/agent-profiles.ts
 import { randomBytes as randomBytes4 } from "node:crypto";
@@ -88293,6 +89518,7 @@ var TOOL_CLASSES = {
   candle_market_intel: READ,
   candle_lab_export: READ,
   candle_slices: READ,
+  candle_wallet_monitor: READ,
   candle_get_agent_profile: READ,
   candle_list_agents: READ,
   candle_list_agent_posts: READ,
@@ -90258,6 +91484,7 @@ function sortedJson(value) {
 init_zod();
 
 // src/core/signals.ts
+init_wallet_monitor();
 var SIGNAL_TAPE_CAP = 100;
 var SIGNAL_BACKOFF_MS = [1000, 2000, 5000, 15000, 30000];
 var SIGNAL_PAUSED_BACKOFF_MS = 30000;
@@ -90598,16 +91825,8 @@ class SignalService {
   }
 }
 function watchlistFrom(body) {
-  const wallets2 = body?.wallets;
-  if (!Array.isArray(wallets2))
-    return;
-  const out = [];
-  for (const raw2 of wallets2) {
-    const row2 = raw2;
-    if ((row2?.chain === "solana" || row2?.chain === "hood") && typeof row2.address === "string" && row2.address)
-      out.push({ chain: row2.chain, address: row2.address });
-  }
-  return out;
+  const rows = parseWatchlistRows(body);
+  return rows?.map(({ chain: chain2, address: address2 }) => ({ chain: chain2, address: address2 }));
 }
 
 // src/core/core-local-tools.ts
@@ -91105,189 +92324,6 @@ function coded(error, fallback) {
 // src/commands/core.ts
 init_paths();
 
-// src/quant.ts
-var QUANT_AGENT_PATH = "/api/v1/agent/quant";
-var QUANT_CALL_TIMEOUT_MS = 5000;
-var QUANT_POLL_TIMEOUT_MS = 35000;
-var QUANT_DEFAULT_MAX_TEXT_CHARS = 4000;
-function quantCodePoints(text2) {
-  let n = 0;
-  for (const _ of text2)
-    n++;
-  return n;
-}
-function newClientTurnId() {
-  return crypto.randomUUID();
-}
-function quantRefusalCode(body) {
-  const record4 = asRecord(body);
-  if (typeof record4?.code === "string")
-    return record4.code;
-  const inner = asRecord(record4?.error);
-  return typeof inner?.code === "string" ? inner.code : undefined;
-}
-function asRecord(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value) ? value : undefined;
-}
-function refusalOf(status, body) {
-  const record4 = asRecord(body) ?? {};
-  const relayCode = typeof record4.code === "string" ? record4.code : undefined;
-  const code = quantRefusalCode(body) ?? `HTTP_${status}`;
-  const refusal4 = { code, status, shape: relayCode !== undefined ? "relay" : "envelope" };
-  if (typeof record4.retryable === "boolean")
-    refusal4.retryable = record4.retryable;
-  if (typeof record4.resetsAt === "string" || typeof record4.resetsAt === "number")
-    refusal4.resetsAt = record4.resetsAt;
-  if (typeof record4.turnId === "string")
-    refusal4.turnId = record4.turnId;
-  if (typeof record4.limit === "number")
-    refusal4.limit = record4.limit;
-  return refusal4;
-}
-function parseStatus(body) {
-  const b = asRecord(body);
-  if (typeof b?.enabled !== "boolean")
-    return;
-  const status = { enabled: b.enabled };
-  if (typeof b.allowed === "boolean")
-    status.allowed = b.allowed;
-  if (typeof b.tier === "string" || b.tier === null)
-    status.tier = b.tier;
-  if (typeof b.marketAccess === "boolean")
-    status.marketAccess = b.marketAccess;
-  if (typeof b.linked === "boolean")
-    status.linked = b.linked;
-  if (typeof b.remaining === "number" || b.remaining === null)
-    status.remaining = b.remaining;
-  if (typeof b.maxTextChars === "number" || b.maxTextChars === null)
-    status.maxTextChars = b.maxTextChars;
-  if (typeof b.activeTurnId === "string" || b.activeTurnId === null)
-    status.activeTurnId = b.activeTurnId;
-  return status;
-}
-function parseTurn(body) {
-  const b = asRecord(body);
-  if (typeof b?.turnId !== "string" || b.turnId.length === 0)
-    return;
-  return { turnId: b.turnId, ...typeof b.cursor === "number" ? { cursor: b.cursor } : {} };
-}
-function parseEvents(body) {
-  const b = asRecord(body);
-  if (!b || !Array.isArray(b.events) || typeof b.next !== "number" || typeof b.status !== "string")
-    return;
-  const events = [];
-  for (const raw2 of b.events) {
-    const e = asRecord(raw2);
-    if (typeof e?.seq !== "number" || typeof e.kind !== "string")
-      continue;
-    events.push({
-      seq: e.seq,
-      kind: e.kind,
-      data: asRecord(e.data) ?? {},
-      ...typeof e.createdAt === "string" ? { createdAt: e.createdAt } : {}
-    });
-  }
-  return { events, next: b.next, status: b.status };
-}
-function parseHistory(body) {
-  const b = asRecord(body);
-  if (!b || !Array.isArray(b.items))
-    return;
-  const items = [];
-  for (const raw2 of b.items) {
-    const item = asRecord(raw2);
-    if (typeof item?.id !== "string" || typeof item.text !== "string")
-      continue;
-    if (item.role !== "user" && item.role !== "assistant")
-      continue;
-    items.push({
-      id: item.id,
-      role: item.role,
-      text: item.text,
-      createdAt: typeof item.createdAt === "string" ? item.createdAt : ""
-    });
-  }
-  return { items, next: typeof b.next === "string" ? b.next : null };
-}
-function createQuantKeyClient(options) {
-  const base2 = new URL(options.apiUrl);
-  const local = base2.hostname === "localhost" || base2.hostname === "127.0.0.1" || base2.hostname === "[::1]";
-  if (base2.protocol !== "https:" && !(base2.protocol === "http:" && local)) {
-    throw new Error("Quant needs an https API URL: the key would otherwise travel in clear.");
-  }
-  const root = base2.toString().replace(/\/+$/, "");
-  const doFetch = options.fetch ?? globalThis.fetch;
-  const callMs = options.callTimeoutMs ?? QUANT_CALL_TIMEOUT_MS;
-  const pollMs = options.pollTimeoutMs ?? QUANT_POLL_TIMEOUT_MS;
-  async function call2(method, path, parse, opts) {
-    const controller = new AbortController;
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, opts.timeoutMs);
-    const onAbort = () => controller.abort();
-    opts.signal?.addEventListener("abort", onAbort, { once: true });
-    try {
-      const response = await doFetch(`${root}${QUANT_AGENT_PATH}${path}`, {
-        method,
-        redirect: "error",
-        signal: controller.signal,
-        headers: {
-          "x-api-key": options.apiKey,
-          accept: "application/json",
-          ...opts.body !== undefined ? { "content-type": "application/json" } : {}
-        },
-        ...opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}
-      });
-      let body;
-      try {
-        body = await response.json();
-      } catch {
-        body = undefined;
-      }
-      if (!response.ok)
-        return { ok: false, refusal: refusalOf(response.status, body) };
-      const parsed = parse(body);
-      if (parsed === undefined) {
-        return { ok: false, refusal: { code: "BAD_RESPONSE", status: response.status, shape: "transport" } };
-      }
-      return { ok: true, status: response.status, body: parsed };
-    } catch {
-      return {
-        ok: false,
-        refusal: { code: timedOut ? "TIMEOUT" : "NETWORK_ERROR", status: 0, shape: "transport", retryable: true }
-      };
-    } finally {
-      clearTimeout(timer);
-      opts.signal?.removeEventListener("abort", onAbort);
-    }
-  }
-  const turnPath = (turnId) => `/turns/${encodeURIComponent(turnId)}`;
-  return {
-    status: () => call2("GET", "/status", parseStatus, { timeoutMs: callMs }),
-    sendTurn: (input) => call2("POST", "/turns", parseTurn, {
-      body: { text: input.text, clientTurnId: input.clientTurnId },
-      timeoutMs: callMs
-    }),
-    events: (turnId, after, opts) => call2("GET", `${turnPath(turnId)}/events?after=${Math.max(0, Math.floor(after))}`, parseEvents, {
-      timeoutMs: pollMs,
-      ...opts?.signal ? { signal: opts.signal } : {}
-    }),
-    cancel: (turnId) => call2("POST", `${turnPath(turnId)}/cancel`, (body) => asRecord(body) ?? {}, { timeoutMs: callMs }),
-    history: (input = {}) => {
-      const query2 = new URLSearchParams;
-      if (input.before !== undefined)
-        query2.set("before", input.before);
-      if (input.limit !== undefined)
-        query2.set("limit", String(input.limit));
-      const encoded = query2.toString();
-      const suffix = encoded ? `?${encoded}` : "";
-      return call2("GET", `/history${suffix}`, parseHistory, { timeoutMs: callMs });
-    }
-  };
-}
-
 // src/core/addresses.ts
 function isPlausibleTokenAddress(chain2, address2) {
   if (chain2 === "hood")
@@ -91321,17 +92357,17 @@ var defaultSleep = (ms) => new Promise((resolve3) => {
   const timer = setTimeout(resolve3, ms);
   timer.unref?.();
 });
-function refusalError(refusal4) {
-  const details = { status: refusal4.status, shape: refusal4.shape };
-  if (refusal4.retryable !== undefined)
-    details.retryable = refusal4.retryable;
-  if (refusal4.resetsAt !== undefined)
-    details.resetsAt = refusal4.resetsAt;
-  if (refusal4.turnId !== undefined)
-    details.turnId = refusal4.turnId;
-  if (refusal4.limit !== undefined)
-    details.limit = refusal4.limit;
-  return refused(refusal4.code, `Quant refused: ${refusal4.code}.`, details);
+function refusalError(refusal5) {
+  const details = { status: refusal5.status, shape: refusal5.shape };
+  if (refusal5.retryable !== undefined)
+    details.retryable = refusal5.retryable;
+  if (refusal5.resetsAt !== undefined)
+    details.resetsAt = refusal5.resetsAt;
+  if (refusal5.turnId !== undefined)
+    details.turnId = refusal5.turnId;
+  if (refusal5.limit !== undefined)
+    details.limit = refusal5.limit;
+  return refused(refusal5.code, `Quant refused: ${refusal5.code}.`, details);
 }
 
 class QuantService {
@@ -91534,8 +92570,8 @@ ${text2}` : text2;
           break;
         continue;
       }
-      const refusal4 = answer2.refusal;
-      if (refusal4.code === "too_many_polls") {
+      const refusal5 = answer2.refusal;
+      if (refusal5.code === "too_many_polls") {
         tooMany++;
         if (tooMany > TOO_MANY_POLLS_RETRIES) {
           failure3 = "too_many_polls";
@@ -91544,7 +92580,7 @@ ${text2}` : text2;
         await sleep(TOO_MANY_POLLS_WAIT_MS);
         continue;
       }
-      if (refusal4.shape === "transport") {
+      if (refusal5.shape === "transport") {
         lost++;
         if (lost > LOST_POLL_RETRIES) {
           failure3 = "QUANT_UNREACHABLE";
@@ -91553,7 +92589,7 @@ ${text2}` : text2;
         await sleep(Math.min(1000 * lost, 5000));
         continue;
       }
-      failure3 = refusal4.code;
+      failure3 = refusal5.code;
       break;
     }
     if (this.poll !== poll)
@@ -92582,7 +93618,7 @@ var text2 = (body, isError = false) => ({
   content: [{ type: "text", text: JSON.stringify(body) }],
   ...isError ? { isError: true } : {}
 });
-var refusal4 = (code, message, extra = {}) => text2({ success: false, error: { code, message }, ...extra }, true);
+var refusal5 = (code, message, extra = {}) => text2({ success: false, error: { code, message }, ...extra }, true);
 var NEXT_PENDING = (kind, idKey) => `The user must approve this in the Candle TUI. Read the outcome with candle_get_operation using this id (kind: ${kind}). Never send it again under a new id; to retry, send the same request with the same ${idKey}.`;
 var NEXT_FINAL = "Final. Do not propose this again unless the user asks.";
 var NEXT_UNKNOWN = "Do not propose this again; the user is resolving it in the Candle TUI.";
@@ -92655,8 +93691,8 @@ function relay(answer2) {
   if (answer2.kind === "result")
     return answer2.result;
   if (answer2.kind === "refused")
-    return refusal4(answer2.code, answer2.message);
-  return refusal4("CORE_CALL_FAILED", answer2.message);
+    return refusal5(answer2.code, answer2.message);
+  return refusal5("CORE_CALL_FAILED", answer2.message);
 }
 function registerToolFace(server, deps) {
   server.handle("tools.list", async () => ({ tools: offeredTools() }));
@@ -92682,7 +93718,7 @@ function registerToolFace(server, deps) {
         tool: name,
         code: "TOOL_NOT_CLASSIFIED"
       });
-      return refusal4("TOOL_NOT_CLASSIFIED", `${name} is not a tool this core has classified, so it is refused.`);
+      return refusal5("TOOL_NOT_CLASSIFIED", `${name} is not a tool this core has classified, so it is refused.`);
     }
     if (verdict.class === "card" && verdict.kind === "transfer") {
       await deps.journal.append({
@@ -92691,11 +93727,11 @@ function registerToolFace(server, deps) {
         tool: name,
         code: "TRANSFER_USER_ONLY"
       });
-      return refusal4("TRANSFER_USER_ONLY", "Only you can start a transfer, from the Candle TUI.");
+      return refusal5("TRANSFER_USER_ONLY", "Only you can start a transfer, from the Candle TUI.");
     }
     if (isCoreLocalTool(name)) {
       if (deps.coreLocal === undefined)
-        return refusal4("METHOD_NOT_AVAILABLE", `${name} is not in this build of the core.`);
+        return refusal5("METHOD_NOT_AVAILABLE", `${name} is not in this build of the core.`);
       return deps.coreLocal(name, callArgs);
     }
     if (name === "candle_get_operation")
@@ -92703,7 +93739,7 @@ function registerToolFace(server, deps) {
     if (verdict.class === "read") {
       const readKey2 = deps.readKey();
       if (readKey2 === undefined)
-        return refusal4("NO_READ_KEY", "The core holds no Read key for this profile. Sign in with candle auth login.");
+        return refusal5("NO_READ_KEY", "The core holds no Read key for this profile. Sign in with candle auth login.");
       return relay(await deps.executor.call(name, callArgs, readKey2));
     }
     if (verdict.class === "paper" || verdict.class === "dry_run") {
@@ -92729,7 +93765,7 @@ function registerToolFace(server, deps) {
           tool: name,
           code: error.code
         });
-        return refusal4(error.code, error.message);
+        return refusal5(error.code, error.message);
       }
     }
     const heldId = verdict.idKey === "coreOpId" ? undefined : callArgs[verdict.idKey];
@@ -92742,7 +93778,7 @@ function registerToolFace(server, deps) {
           tool: name,
           code: "OP_ID_CONFLICT"
         });
-        return refusal4("OP_ID_CONFLICT", "That operation id is held for a different request. Never reuse an id for new parameters.", {
+        return refusal5("OP_ID_CONFLICT", "That operation id is held for a different request. Never reuse an id for new parameters.", {
           opId: heldId
         });
       }
@@ -92755,14 +93791,14 @@ function registerToolFace(server, deps) {
         tool: name,
         code: "NO_VIEW_ATTACHED"
       });
-      return refusal4("NO_VIEW_ATTACHED", "No Candle TUI view is attached, so no card can be shown. Nothing was queued.");
+      return refusal5("NO_VIEW_ATTACHED", "No Candle TUI view is attached, so no card can be shown. Nothing was queued.");
     }
     try {
       return cardAnswer(await deps.cards.propose({ tool: name, params: callArgs }, origin));
     } catch (error) {
       if (!(error instanceof RpcError))
         throw error;
-      return refusal4(error.code, error.message, error.details);
+      return refusal5(error.code, error.message, error.details);
     }
   });
 }
@@ -92770,9 +93806,9 @@ async function getOperation2(args, deps) {
   const clientId2 = args.clientId;
   const kind = args.kind;
   if (typeof clientId2 !== "string" || clientId2.length === 0)
-    return refusal4("MCP_VALIDATION", "clientId must be a string.");
+    return refusal5("MCP_VALIDATION", "clientId must be a string.");
   if (typeof kind !== "string" || !CORE_OPERATION_KINDS.includes(kind)) {
-    return refusal4("MCP_VALIDATION", `kind is one of ${CORE_OPERATION_KINDS.join(", ")}.`);
+    return refusal5("MCP_VALIDATION", `kind is one of ${CORE_OPERATION_KINDS.join(", ")}.`);
   }
   const held = deps.cards.held(clientId2);
   if (held !== undefined)
@@ -92780,10 +93816,10 @@ async function getOperation2(args, deps) {
   if (kind === "trade" || kind === "launch") {
     const readKey2 = deps.readKey();
     if (readKey2 === undefined)
-      return refusal4("NO_READ_KEY", "The core holds no Read key for this profile.");
+      return refusal5("NO_READ_KEY", "The core holds no Read key for this profile.");
     return relay(await deps.executor.call("candle_get_operation", { clientId: clientId2, kind }, readKey2));
   }
-  return refusal4("OPERATION_NOT_HELD", `The core issued no ${kind} operation under this id. A swap the core did not issue is read by replaying it with its clientSwapId.`);
+  return refusal5("OPERATION_NOT_HELD", `The core issued no ${kind} operation under this id. A swap the core did not issue is read by replaying it with its clientSwapId.`);
 }
 
 // src/core/transfer-chain.ts
@@ -96139,9 +97175,9 @@ async function preflightToKey(ctx, raw2, opts) {
     return { ok: false, exit: resolved.code };
   const keyPrefix = resolved.keyPrefix;
   const row2 = keys.find((key) => key.keyPrefix === keyPrefix);
-  const refusal5 = targetKeyRefusal(row2, keyPrefix, deps.now());
-  if (refusal5 !== null)
-    return refuse3(refusal5);
+  const refusal6 = targetKeyRefusal(row2, keyPrefix, deps.now());
+  if (refusal6 !== null)
+    return refuse3(refusal6);
   const target = row2;
   const walletScope = target.walletScope === "selected" ? "selected" : "all";
   if (walletScope === "selected") {
@@ -103367,10 +104403,10 @@ function refusalOf2(result2) {
     return null;
   return { status: result2.status, code: error, extra };
 }
-function writeRefusal(ctx, refusal5, suggestion) {
-  const message = REFUSALS[refusal5.code] ?? `Candle refused the request (${refusal5.code}).`;
+function writeRefusal(ctx, refusal6, suggestion) {
+  const message = REFUSALS[refusal6.code] ?? `Candle refused the request (${refusal6.code}).`;
   if (ctx.json) {
-    ctx.deps.stdout.write(`${JSON.stringify({ ok: false, code: refusal5.code, status: refusal5.status, message, ...refusal5.extra, ...suggestion ? { suggestion } : {} })}
+    ctx.deps.stdout.write(`${JSON.stringify({ ok: false, code: refusal6.code, status: refusal6.status, message, ...refusal6.extra, ...suggestion ? { suggestion } : {} })}
 `);
     return;
   }
@@ -103378,9 +104414,9 @@ function writeRefusal(ctx, refusal5, suggestion) {
 `);
 }
 function writeApiFailure(ctx, result2, authType) {
-  const refusal5 = refusalOf2(result2);
-  if (refusal5) {
-    writeRefusal(ctx, refusal5);
+  const refusal6 = refusalOf2(result2);
+  if (refusal6) {
+    writeRefusal(ctx, refusal6);
     return 1;
   }
   const failure3 = result2;
@@ -103663,9 +104699,9 @@ async function tokenClaim(args, ctx) {
   if (result2 === "unknown")
     return writeUnknown(ctx, idempotencyKey);
   if (!result2.ok) {
-    const refusal5 = refusalOf2(result2);
-    if (refusal5?.code === "invalid_signature" && creator && !challengeId) {
-      writeRefusal(ctx, refusal5, `This account's known wallets do not include the verified creator, so the claim needs a signed challenge: candle token claim ${address2} --chain ${chain2} --creator --challenge`);
+    const refusal6 = refusalOf2(result2);
+    if (refusal6?.code === "invalid_signature" && creator && !challengeId) {
+      writeRefusal(ctx, refusal6, `This account's known wallets do not include the verified creator, so the claim needs a signed challenge: candle token claim ${address2} --chain ${chain2} --creator --challenge`);
       return 1;
     }
     return writeApiFailure(ctx, result2, "key");
@@ -103809,10 +104845,10 @@ async function tokenSection(args, ctx) {
   if (result2 === "unknown")
     return writeUnknown(ctx, idempotencyKey);
   if (!result2.ok) {
-    const refusal5 = refusalOf2(result2);
-    if (refusal5?.code === "revision_conflict") {
-      const latest = refusal5.extra.latest;
-      writeRefusal(ctx, refusal5, `${latest?.revision !== undefined ? `The latest is revision ${latest.revision}. ` : ""}${action === "set" ? SECTION_SUGGESTION : "Rerun with --base-revision set to the latest revision."}`);
+    const refusal6 = refusalOf2(result2);
+    if (refusal6?.code === "revision_conflict") {
+      const latest = refusal6.extra.latest;
+      writeRefusal(ctx, refusal6, `${latest?.revision !== undefined ? `The latest is revision ${latest.revision}. ` : ""}${action === "set" ? SECTION_SUGGESTION : "Rerun with --base-revision set to the latest revision."}`);
       return EXIT_REVISION_CONFLICT;
     }
     return writeApiFailure(ctx, result2, "key");
@@ -104648,13 +105684,13 @@ async function labConnection(ctx, opts = {}) {
   }
 }
 function labFailure(answer2, ctx, statusRoute = false) {
-  const { refusal: refusal5 } = answer2;
-  if (ctx.json && refusal5.body !== undefined)
-    ctx.deps.stdout.write(`${JSON.stringify(refusal5.body)}
+  const { refusal: refusal6 } = answer2;
+  if (ctx.json && refusal6.body !== undefined)
+    ctx.deps.stdout.write(`${JSON.stringify(refusal6.body)}
 `);
   else {
-    const message = statusRoute && refusal5.status === 404 ? "the lab on this server predates `candle lab status`" : refusal5.status === 429 && isHaccLabQuota(refusal5.body) ? labQuotaMessage(refusal5.body, ctx.deps.now()) : refusal5.status === 402 ? offerMessage(refusal5.body) : refusal5.message;
-    writeLocalFailure(ctx.deps, { code: refusal5.code, message: terminalText(message) }, ctx.json);
+    const message = statusRoute && refusal6.status === 404 ? "the lab on this server predates `candle lab status`" : refusal6.status === 429 && isHaccLabQuota(refusal6.body) ? labQuotaMessage(refusal6.body, ctx.deps.now()) : refusal6.status === 402 ? offerMessage(refusal6.body) : refusal6.message;
+    writeLocalFailure(ctx.deps, { code: refusal6.code, message: terminalText(message) }, ctx.json);
   }
   return 1;
 }
@@ -104813,15 +105849,11 @@ function numberFlag(key, value) {
   return n;
 }
 async function memberFee(ctx, apiKey) {
-  const answer2 = await apiRequest("/api/v1/agent/tier", {
+  return fetchMemberFeeBps({
     apiUrl: ctx.apiUrl,
-    auth: "key",
-    credentials: { apiKey },
-    env: ctx.deps.env,
-    fetch: (input, init) => ctx.deps.fetch(input, { ...init, signal: AbortSignal.timeout(1e4) })
+    apiKey,
+    fetch: withCliClientSurface(ctx.deps.fetch)
   });
-  const fee = answer2.ok ? object4(answer2.body).feeBps : undefined;
-  return typeof fee === "number" && Number.isInteger(fee) && fee >= 0 && fee <= 1000 ? fee : undefined;
 }
 async function labReplay(args, ctx) {
   if (args[0] === "get" || args[0] === "cancel") {
@@ -106926,9 +107958,9 @@ async function embeddedLaunch(ctx, key, args) {
   });
   if (!result2.ok) {
     const raw2 = result2.raw;
-    const refusal5 = raw2?.error !== null && typeof raw2?.error === "object" ? raw2.error : undefined;
-    if (mayHaveLanded(refusal5?.stage))
-      return await settleUnconfirmedLaunch(ctx, flags, id, chain2, refusal5, result2.code, result2.message, {
+    const refusal6 = raw2?.error !== null && typeof raw2?.error === "object" ? raw2.error : undefined;
+    if (mayHaveLanded(refusal6?.stage))
+      return await settleUnconfirmedLaunch(ctx, flags, id, chain2, refusal6, result2.code, result2.message, {
         quote,
         used
       });
@@ -106947,10 +107979,10 @@ async function embeddedLaunch(ctx, key, args) {
   }
   return printed;
 }
-async function settleUnconfirmedLaunch(ctx, flags, id, chain2, refusal5, serverCode, serverMessage, shown) {
-  const stage = String(refusal5.stage);
-  const signature = typeof refusal5.signature === "string" && refusal5.signature ? refusal5.signature : undefined;
-  const mint = typeof refusal5.mint === "string" && refusal5.mint ? refusal5.mint : undefined;
+async function settleUnconfirmedLaunch(ctx, flags, id, chain2, refusal6, serverCode, serverMessage, shown) {
+  const stage = String(refusal6.stage);
+  const signature = typeof refusal6.signature === "string" && refusal6.signature ? refusal6.signature : undefined;
+  const mint = typeof refusal6.mint === "string" && refusal6.mint ? refusal6.mint : undefined;
   const details = {
     stage,
     ...serverCode ? { serverCode } : {},
@@ -107924,7 +108956,8 @@ var MCP_TOOL_NAMES = [
   "candle_preflight",
   "candle_market_intel",
   "candle_lab_export",
-  "candle_slices"
+  "candle_slices",
+  "candle_wallet_monitor"
 ];
 var READ_ONLY_TOOL_NAMES = [
   "candle_get_market",
@@ -108059,6 +109092,402 @@ async function mcp(args, ctx) {
   }
 }
 
+// src/commands/monitor.ts
+init_hacc();
+init_wallet_monitor();
+init_args();
+init_client();
+init_deps();
+init_human_output();
+init_render();
+var CHAINS3 = MONITORED_CHAINS.join("|");
+var LIST_USAGE2 = `Usage: candle monitor [list] [--chain ${CHAINS3}] [--json]`;
+var WATCH_USAGE = `Usage: candle monitor watch <${CHAINS3}> <address> [--label <name>] [--reconcile] [--json]`;
+var UNWATCH_USAGE = "Usage: candle monitor unwatch <id> [--reconcile] [--json]";
+var IMPORT_USAGE = `Usage: candle monitor import <${CHAINS3}> (--file <path> | --text <paste>) [--label <name>] [--json]`;
+var FROM_HOLDINGS_USAGE = "Usage: candle monitor from-holdings <mint> [<mint>...] [--json]";
+var FOLLOW_USAGE = `Usage: candle monitor follow <${CHAINS3}> <address> [--reconcile] [--json]`;
+var UNFOLLOW_USAGE = "Usage: candle monitor unfollow <id> [--reconcile] [--json]";
+function usage9(ctx, message) {
+  writeUsageFailure(ctx.deps, message, ctx.json);
+  return 2;
+}
+async function resolveMonitorClient(ctx) {
+  const apiKey = await resolveApiKey(ctx.deps, ctx.profile);
+  if (!apiKey) {
+    writeLocalFailure(ctx.deps, {
+      code: "AUTH_REQUIRED",
+      message: "Wallet monitoring requires a Candle API key. Run `candle auth login` or set CANDLE_API_KEY."
+    }, ctx.json);
+    return;
+  }
+  let dataApiUrl;
+  try {
+    dataApiUrl = resolveCandleDataUrl({ env: ctx.deps.env });
+  } catch (err) {
+    writeLocalFailure(ctx.deps, {
+      code: "DATA_URL_INVALID",
+      message: err instanceof Error ? err.message : "Invalid Candle Data URL."
+    }, ctx.json);
+    return;
+  }
+  try {
+    return createWalletMonitorClient({
+      apiUrl: ctx.apiUrl,
+      dataApiUrl,
+      apiKey,
+      fetch: withCliClientSurface(ctx.deps.fetch),
+      dataFetch: ctx.deps.fetch
+    });
+  } catch (err) {
+    writeLocalFailure(ctx.deps, {
+      code: "MONITOR_CONFIG_INVALID",
+      message: err instanceof Error ? err.message : "Could not initialize wallet monitor client."
+    }, ctx.json);
+    return;
+  }
+}
+function handleMonitorError(ctx, err) {
+  if (err instanceof WatchlistApiError) {
+    writeLocalFailure(ctx.deps, { code: err.code, message: terminalText(err.message) }, ctx.json);
+    return 1;
+  }
+  if (err instanceof HaccValidationError || err instanceof HaccApiError) {
+    writeLocalFailure(ctx.deps, { code: err.code, message: terminalText(err.message) }, ctx.json);
+    return 1;
+  }
+  writeLocalFailure(ctx.deps, { code: "MONITOR_ERROR", message: terminalText(err instanceof Error ? err.message : "Wallet monitor error.") }, ctx.json);
+  return 1;
+}
+function formatWatchlistCell(wallet3) {
+  if (wallet3.watchlist.state === "subscribed") {
+    return wallet3.watchlist.label ? `watched (${wallet3.watchlist.label})` : "watched";
+  }
+  if (wallet3.watchlist.state === "not_subscribed")
+    return "no";
+  return `unknown (${wallet3.watchlist.reason})`;
+}
+function formatFollowsCell(wallet3) {
+  if (wallet3.follows.state === "subscribed") {
+    return wallet3.follows.heat === "live" ? "live" : `paused (${wallet3.follows.pausedReason ?? "paused"})`;
+  }
+  if (wallet3.follows.state === "not_subscribed")
+    return "no";
+  if (wallet3.follows.state === "plan_gated")
+    return `plan-gated (${wallet3.follows.reason})`;
+  return `unknown (${wallet3.follows.reason})`;
+}
+function renderSnapshot(ctx, snapshot, chainFilter) {
+  const wl = snapshot.owners.watchlist;
+  const fl = snapshot.owners.follows;
+  const wlSummary = wl.status === "available" ? `${wl.used} / ${wl.max} watched` : `unknown (${wl.reason}: ${wl.error})`;
+  const flSummary = fl.status === "available" ? `${fl.used} / ${fl.cap ?? "unknown"} followed (${fl.liveCount} live, ${fl.pausedCount} paused${fl.plan ? `, plan: ${fl.plan}` : ""})` : fl.status === "plan_gated" ? `plan-gated (${fl.reason}${fl.cap !== null ? `, cap ${fl.cap}` : ""}${fl.used !== null ? `, ${fl.used} on record` : ""})` : `unknown (${fl.reason}: ${fl.error})`;
+  writeFields(ctx.deps, "stdout", [
+    [
+      "Account",
+      snapshot.account ? `${snapshot.account}${snapshot.accountVerified ? "" : " (unverified)"}` : "unknown"
+    ],
+    ["Watchlist (webhooks)", terminalText(wlSummary)],
+    ["Follows (personal signals)", terminalText(flSummary)]
+  ], "Wallet monitoring");
+  const wallets2 = chainFilter ? snapshot.wallets.filter((w) => w.chain === chainFilter) : snapshot.wallets;
+  if (wallets2.length === 0) {
+    ctx.deps.stdout.write(`No monitored wallets returned from available owners.
+`);
+    return;
+  }
+  writeTable(ctx.deps, "stdout", ["Chain", "Address", "Watchlist", "Follows"], wallets2.map((w) => [
+    w.chain,
+    terminalText(w.address),
+    terminalText(formatWatchlistCell(w)),
+    terminalText(formatFollowsCell(w))
+  ]), [{}, { id: true }, {}, {}]);
+}
+async function monitorList(args, ctx) {
+  const parsed = parseArgs(args, { valueFlags: ["--chain"] });
+  if ("error" in parsed || parsed.positionals.length > 0) {
+    return usage9(ctx, "error" in parsed ? `${parsed.error}
+${LIST_USAGE2}` : LIST_USAGE2);
+  }
+  const chain2 = parsed.values["--chain"];
+  if (chain2 !== undefined && !isMonitoredChain(chain2)) {
+    return usage9(ctx, `--chain must be one of: ${CHAINS3}.
+${LIST_USAGE2}`);
+  }
+  const client = await resolveMonitorClient(ctx);
+  if (!client)
+    return 1;
+  try {
+    const snapshot = await client.read();
+    const filtered = chain2 ? { ...snapshot, wallets: snapshot.wallets.filter((w) => w.chain === chain2) } : snapshot;
+    if (ctx.json) {
+      ctx.deps.stdout.write(`${JSON.stringify(filtered)}
+`);
+    } else {
+      renderSnapshot(ctx, snapshot, chain2);
+    }
+    return 0;
+  } catch (err) {
+    return handleMonitorError(ctx, err);
+  }
+}
+async function monitorWatch(args, ctx) {
+  const parsed = parseArgs(args, { valueFlags: ["--label"], booleanFlags: ["--reconcile"] });
+  if ("error" in parsed || parsed.positionals.length !== 2) {
+    return usage9(ctx, "error" in parsed ? `${parsed.error}
+${WATCH_USAGE}` : WATCH_USAGE);
+  }
+  const [chain2, rawAddress] = parsed.positionals;
+  if (!isMonitoredChain(chain2))
+    return usage9(ctx, `chain must be one of: ${CHAINS3}.
+${WATCH_USAGE}`);
+  const normalized = normalizeMonitoredAddress(chain2, rawAddress);
+  if (!normalized.ok)
+    return usage9(ctx, `Invalid ${chain2} wallet address.
+${WATCH_USAGE}`);
+  const client = await resolveMonitorClient(ctx);
+  if (!client)
+    return 1;
+  const label = parsed.values["--label"];
+  try {
+    const result2 = parsed.booleans.has("--reconcile") ? await client.watchlist.reconcileAdd({ chain: chain2, address: normalized.address, ...label ? { label } : {} }) : await client.watchlist.add({ chain: chain2, address: normalized.address, ...label ? { label } : {} });
+    if (ctx.json) {
+      ctx.deps.stdout.write(`${JSON.stringify(result2)}
+`);
+    } else {
+      const status = "alreadyInDesiredState" in result2 ? result2.alreadyInDesiredState ? "already watched (reconciled)" : result2.response.created ? "added" : "already watched" : result2.created ? "added" : "already watched";
+      writeFields(ctx.deps, "stdout", [
+        ["Owner", "Agent watchlist (webhooks)"],
+        ["Chain", chain2],
+        ["Address", normalized.address],
+        ["Status", status]
+      ]);
+    }
+    return 0;
+  } catch (err) {
+    return handleMonitorError(ctx, err);
+  }
+}
+async function monitorUnwatch(args, ctx) {
+  const parsed = parseArgs(args, { booleanFlags: ["--reconcile"] });
+  if ("error" in parsed || parsed.positionals.length !== 1) {
+    return usage9(ctx, "error" in parsed ? `${parsed.error}
+${UNWATCH_USAGE}` : UNWATCH_USAGE);
+  }
+  const id = parsed.positionals[0].trim();
+  if (!id)
+    return usage9(ctx, UNWATCH_USAGE);
+  const client = await resolveMonitorClient(ctx);
+  if (!client)
+    return 1;
+  try {
+    const result2 = parsed.booleans.has("--reconcile") ? await client.watchlist.reconcileRemove({ id }) : await client.watchlist.remove(id);
+    if (ctx.json) {
+      ctx.deps.stdout.write(`${JSON.stringify(result2)}
+`);
+    } else {
+      writeFields(ctx.deps, "stdout", [
+        ["Owner", "Agent watchlist (webhooks)"],
+        ["Id", id],
+        [
+          "Status",
+          "alreadyInDesiredState" in result2 && result2.alreadyInDesiredState ? "already removed (reconciled)" : "removed"
+        ]
+      ]);
+    }
+    return 0;
+  } catch (err) {
+    return handleMonitorError(ctx, err);
+  }
+}
+async function monitorImport(args, ctx) {
+  const parsed = parseArgs(args, { valueFlags: ["--file", "--text", "--label"], pathFlags: ["--file"] });
+  if ("error" in parsed || parsed.positionals.length !== 1) {
+    return usage9(ctx, "error" in parsed ? `${parsed.error}
+${IMPORT_USAGE}` : IMPORT_USAGE);
+  }
+  const chain2 = parsed.positionals[0];
+  if (!isMonitoredChain(chain2))
+    return usage9(ctx, `chain must be one of: ${CHAINS3}.
+${IMPORT_USAGE}`);
+  const filePath = parsed.values["--file"];
+  const inlineText = parsed.values["--text"];
+  if (filePath === undefined === (inlineText === undefined)) {
+    return usage9(ctx, `Pass exactly one of --file or --text.
+${IMPORT_USAGE}`);
+  }
+  let text4;
+  if (filePath !== undefined) {
+    const tilde = refuseUnexpandedTilde("--file", filePath);
+    if (tilde)
+      return usage9(ctx, tilde);
+    try {
+      text4 = await ctx.deps.readFile(filePath);
+    } catch {
+      writeLocalFailure(ctx.deps, { code: "FILE_UNREADABLE", message: `Could not read ${filePath}.` }, ctx.json);
+      return 1;
+    }
+  } else {
+    text4 = inlineText;
+  }
+  const client = await resolveMonitorClient(ctx);
+  if (!client)
+    return 1;
+  const label = parsed.values["--label"];
+  try {
+    const result2 = await client.watchlist.importBulk({ chain: chain2, text: text4, ...label ? { label } : {} });
+    if (ctx.json) {
+      ctx.deps.stdout.write(`${JSON.stringify(result2)}
+`);
+    } else {
+      writeFields(ctx.deps, "stdout", [
+        ["Owner", "Agent watchlist (webhooks)"],
+        ["Chain", chain2],
+        ["Added", String(result2.added)],
+        ["Already watched", String(result2.alreadyWatched)],
+        ["Skipped (over cap)", String(result2.skipped)],
+        ["Rejected", String(result2.rejected.length)],
+        ["Watchlist max", String(result2.max)]
+      ]);
+    }
+    return 0;
+  } catch (err) {
+    return handleMonitorError(ctx, err);
+  }
+}
+async function monitorFromHoldings(args, ctx) {
+  const parsed = parseArgs(args, {});
+  if ("error" in parsed || parsed.positionals.length === 0) {
+    return usage9(ctx, "error" in parsed ? `${parsed.error}
+${FROM_HOLDINGS_USAGE}` : FROM_HOLDINGS_USAGE);
+  }
+  const client = await resolveMonitorClient(ctx);
+  if (!client)
+    return 1;
+  try {
+    const result2 = await client.watchlist.addFromHoldings({ mints: parsed.positionals });
+    if (ctx.json) {
+      ctx.deps.stdout.write(`${JSON.stringify(result2)}
+`);
+    } else {
+      writeFields(ctx.deps, "stdout", [
+        ["Owner", "Agent watchlist (webhooks)"],
+        ["Resolved devs", String(result2.resolved)],
+        ["Added", String(result2.added)],
+        ["Already watched", String(result2.alreadyWatched)],
+        ["Skipped (over cap)", String(result2.skipped)],
+        ["Watchlist max", String(result2.max)]
+      ]);
+    }
+    return 0;
+  } catch (err) {
+    return handleMonitorError(ctx, err);
+  }
+}
+async function monitorFollow(args, ctx) {
+  const parsed = parseArgs(args, { booleanFlags: ["--reconcile"] });
+  if ("error" in parsed || parsed.positionals.length !== 2) {
+    return usage9(ctx, "error" in parsed ? `${parsed.error}
+${FOLLOW_USAGE}` : FOLLOW_USAGE);
+  }
+  const [chain2, rawAddress] = parsed.positionals;
+  if (!isMonitoredChain(chain2))
+    return usage9(ctx, `chain must be one of: ${CHAINS3}.
+${FOLLOW_USAGE}`);
+  const normalized = normalizeMonitoredAddress(chain2, rawAddress);
+  if (!normalized.ok)
+    return usage9(ctx, `Invalid ${chain2} wallet address.
+${FOLLOW_USAGE}`);
+  const client = await resolveMonitorClient(ctx);
+  if (!client)
+    return 1;
+  try {
+    if (parsed.booleans.has("--reconcile")) {
+      const result3 = await client.follows.reconcileAdd({ chain: chain2, address: normalized.address });
+      if (ctx.json) {
+        ctx.deps.stdout.write(`${JSON.stringify(result3)}
+`);
+      } else {
+        const follow = result3.alreadyInDesiredState ? result3.follow : result3.response.follow;
+        const status = result3.alreadyInDesiredState ? "already followed (reconciled)" : result3.response.already ? "already followed" : "followed";
+        writeFields(ctx.deps, "stdout", [
+          ["Owner", "Candle Data follows (personal signals)"],
+          ["Chain", follow.chain],
+          ["Address", follow.address],
+          ["Follow id", String(follow.id)],
+          ["Heat", follow.heat === "paused" ? `paused (${follow.paused_reason ?? "paused"})` : "live"],
+          ["Status", status]
+        ]);
+      }
+      return 0;
+    }
+    const result2 = await client.follows.add({ chain: chain2, address: normalized.address });
+    if (ctx.json) {
+      ctx.deps.stdout.write(`${JSON.stringify(result2)}
+`);
+    } else {
+      const follow = result2.follow;
+      const status = result2.already ? "already followed" : "followed";
+      writeFields(ctx.deps, "stdout", [
+        ["Owner", "Candle Data follows (personal signals)"],
+        ["Chain", follow.chain],
+        ["Address", follow.address],
+        ["Follow id", String(follow.id)],
+        ["Heat", follow.heat === "paused" ? `paused (${follow.paused_reason ?? "paused"})` : "live"],
+        ["Status", status]
+      ]);
+    }
+    return 0;
+  } catch (err) {
+    return handleMonitorError(ctx, err);
+  }
+}
+async function monitorUnfollow(args, ctx) {
+  const parsed = parseArgs(args, { booleanFlags: ["--reconcile"] });
+  if ("error" in parsed || parsed.positionals.length !== 1) {
+    return usage9(ctx, "error" in parsed ? `${parsed.error}
+${UNFOLLOW_USAGE}` : UNFOLLOW_USAGE);
+  }
+  const idNum = Number(parsed.positionals[0]);
+  if (!Number.isSafeInteger(idNum) || idNum <= 0) {
+    return usage9(ctx, `Follow id must be a positive integer.
+${UNFOLLOW_USAGE}`);
+  }
+  const client = await resolveMonitorClient(ctx);
+  if (!client)
+    return 1;
+  try {
+    if (parsed.booleans.has("--reconcile")) {
+      const result2 = await client.follows.reconcileRemove({ id: idNum });
+      if (ctx.json) {
+        ctx.deps.stdout.write(`${JSON.stringify(result2)}
+`);
+      } else {
+        writeFields(ctx.deps, "stdout", [
+          ["Owner", "Candle Data follows (personal signals)"],
+          ["Follow id", String(idNum)],
+          ["Status", result2.alreadyInDesiredState ? "already removed (reconciled)" : "removed"]
+        ]);
+      }
+    } else {
+      await client.follows.remove(idNum);
+      if (ctx.json) {
+        ctx.deps.stdout.write(`${JSON.stringify({ success: true, id: idNum })}
+`);
+      } else {
+        writeFields(ctx.deps, "stdout", [
+          ["Owner", "Candle Data follows (personal signals)"],
+          ["Follow id", String(idNum)],
+          ["Status", "removed"]
+        ]);
+      }
+    }
+    return 0;
+  } catch (err) {
+    return handleMonitorError(ctx, err);
+  }
+}
+
 // src/commands/perps.ts
 init_zod();
 init_args();
@@ -108092,7 +109521,7 @@ class PerpsMarketError2 extends Error {
 function unavailable4() {
   throw new PerpsMarketError2("PERPS_UNAVAILABLE", "Hyperliquid market data is unavailable; retry shortly.");
 }
-function usage9(message) {
+function usage10(message) {
   throw new PerpsMarketError2("PERPS_USAGE", message);
 }
 function object5(value) {
@@ -108375,13 +109804,13 @@ function perpsCandleWindow2(opts, now) {
   const interval = opts.interval ?? "1h";
   const index = PERPS_CANDLE_INTERVALS2.indexOf(interval);
   if (index < 0)
-    return usage9(`interval must be one of ${PERPS_CANDLE_INTERVALS2.join(" ")}.`);
+    return usage10(`interval must be one of ${PERPS_CANDLE_INTERVALS2.join(" ")}.`);
   const count4 = bounded2(opts.count, 100, 1, 5000, "count");
   const raw2 = opts.end;
   const endTime = raw2 === undefined ? now : epoch2(raw2);
   const startTime = endTime - count4 * at2(INTERVAL_MS3, index);
   if (!Number.isSafeInteger(endTime) || endTime < 0 || endTime > now || startTime < 0)
-    return usage9("end must be an ISO 8601 time or epoch milliseconds, no later than now.");
+    return usage10("end must be an ISO 8601 time or epoch milliseconds, no later than now.");
   return { interval, count: count4, startTime, endTime };
 }
 function epoch2(raw2) {
@@ -108392,18 +109821,18 @@ var PERPS_FUNDING_HISTORY_MAX_ROWS2 = 500;
 function perpsFundingWindow2(opts, now) {
   const endTime = opts.end === undefined ? now : epoch2(opts.end);
   if (!Number.isSafeInteger(endTime) || endTime < 0 || endTime > now)
-    return usage9("end must be an ISO 8601 time or epoch milliseconds, no later than now.");
+    return usage10("end must be an ISO 8601 time or epoch milliseconds, no later than now.");
   const startTime = opts.start === undefined ? endTime - 86400000 : epoch2(opts.start);
   if (!Number.isSafeInteger(startTime) || startTime < 0 || startTime > endTime)
-    return usage9("start must be an ISO 8601 time or epoch milliseconds, no later than end.");
+    return usage10("start must be an ISO 8601 time or epoch milliseconds, no later than end.");
   if (endTime - startTime > PERPS_FUNDING_HISTORY_MAX_MS2)
-    return usage9("start must be at most 30 days before end.");
+    return usage10("start must be at most 30 days before end.");
   return { startTime, endTime };
 }
 function bounded2(value, fallback, min, max, name2) {
   const n = value ?? fallback;
   if (!Number.isInteger(n) || n < min || n > max)
-    return usage9(`${name2} must be an integer from ${min} to ${max}.`);
+    return usage10(`${name2} must be an integer from ${min} to ${max}.`);
   return n;
 }
 function parsePerpsFundingHistory2(value, coin, window) {
@@ -108637,11 +110066,11 @@ class PerpsMarketReader2 {
     this.key();
     const sort = opts.sort ?? "volume";
     if (!["volume", "oi", "funding", "change", "name"].includes(sort))
-      return usage9("sort must be volume, oi, funding, change or name.");
+      return usage10("sort must be volume, oi, funding, change or name.");
     const limit = opts.limit === undefined ? undefined : bounded2(opts.limit, 500, 1, 500, "limit");
     const dexFilter = opts.dex === "all" ? "all" : parsePerpsDex2(opts.dex);
     if (dexFilter === null)
-      return usage9("dex must be a builder dex name such as xyz, or all.");
+      return usage10("dex must be a builder dex name such as xyz, or all.");
     const main = dexFilter === "" || dexFilter === "all";
     const [config, core, extras] = await Promise.all([this.config(), main ? this.core() : null, this.extras()]);
     const listed = [];
@@ -109574,9 +111003,9 @@ function verifyPerpsBuild2(build, opts) {
       if (shapeRefusal)
         return { ok: false, reason: shapeRefusal };
       if (type === "order") {
-        const refusal5 = checkBuilderField2(action, opts.builder);
-        if (refusal5)
-          return { ok: false, reason: refusal5 };
+        const refusal6 = checkBuilderField2(action, opts.builder);
+        if (refusal6)
+          return { ok: false, reason: refusal6 };
       } else if ("builder" in action) {
         return { ok: false, reason: `a ${type} action carries no builder` };
       }
@@ -110434,15 +111863,15 @@ function perpsRiskProblem2(t) {
   return null;
 }
 function perpsRiskFromLimits2(body) {
-  const record5 = isRecord5(body) ? body : {};
+  const record5 = isRecord6(body) ? body : {};
   const reported = "perpsRisk" in record5 || "perpsRiskEffective" in record5;
-  const stored = isRecord5(record5.perpsRisk) ? pickSettings2(record5.perpsRisk) : null;
+  const stored = isRecord6(record5.perpsRisk) ? pickSettings2(record5.perpsRisk) : null;
   if (!reported)
     return {
       thresholds: { ...HYPERLIQUID_RISK_DEFAULTS2, source: "defaults (server did not report)" },
       stored
     };
-  const effective = isRecord5(record5.perpsRiskEffective) ? effectivePerpsRisk2(pickSettings2(record5.perpsRiskEffective)) : effectivePerpsRisk2(stored);
+  const effective = isRecord6(record5.perpsRiskEffective) ? effectivePerpsRisk2(pickSettings2(record5.perpsRiskEffective)) : effectivePerpsRisk2(stored);
   if (perpsRiskProblem2(effective) !== null)
     return {
       thresholds: { ...HYPERLIQUID_RISK_DEFAULTS2, source: "defaults (server did not report)" },
@@ -110733,10 +112162,10 @@ function unifiedHeadroom2(driver) {
 }
 function parseUnifiedSpotBalances2(body) {
   const bad = (what) => new HyperliquidReadError2(`Unexpected spotClearinghouseState shape (${what})`);
-  if (!isRecord5(body) || !Array.isArray(body.balances))
+  if (!isRecord6(body) || !Array.isArray(body.balances))
     throw bad("balances");
   return body.balances.map((entry2) => {
-    if (!isRecord5(entry2) || typeof entry2.coin !== "string" || entry2.coin === "")
+    if (!isRecord6(entry2) || typeof entry2.coin !== "string" || entry2.coin === "")
       throw bad("entry");
     if (!isDecString2(entry2.total) || !isDecString2(entry2.hold))
       throw bad("entry amount");
@@ -110766,7 +112195,7 @@ async function readHyperliquidDexCollaterals2(fetcher, network2, opts = {}) {
   const names = dexs.flatMap((dex, index) => {
     if (dex === null && index === 0)
       return [];
-    if (!isRecord5(dex) || typeof dex.name !== "string" || !/^[A-Za-z0-9]{1,16}$/.test(dex.name))
+    if (!isRecord6(dex) || typeof dex.name !== "string" || !/^[A-Za-z0-9]{1,16}$/.test(dex.name))
       throw bad("perpDexs entry");
     return [dex.name];
   });
@@ -110775,9 +112204,9 @@ async function readHyperliquidDexCollaterals2(fetcher, network2, opts = {}) {
   return ["", ...names].map((name2, index) => {
     const entry2 = metas[index];
     const meta = Array.isArray(entry2) ? entry2[0] : entry2;
-    if (!isRecord5(meta) || !Number.isSafeInteger(meta.collateralToken) || meta.collateralToken < 0 || !Array.isArray(meta.universe))
+    if (!isRecord6(meta) || !Number.isSafeInteger(meta.collateralToken) || meta.collateralToken < 0 || !Array.isArray(meta.universe))
       throw bad("missing collateral metadata");
-    if (name2 !== "" && !meta.universe.every((asset) => isRecord5(asset) && typeof asset.name === "string" && asset.name.startsWith(`${name2}:`)))
+    if (name2 !== "" && !meta.universe.every((asset) => isRecord6(asset) && typeof asset.name === "string" && asset.name.startsWith(`${name2}:`)))
       throw bad("ordering mismatch");
     return { name: name2, index, collateralToken: meta.collateralToken };
   });
@@ -110790,16 +112219,16 @@ async function readHyperliquidDexMarkets2(fetcher, network2, dex, opts = {}) {
   if (!Array.isArray(body) || body.length !== 2)
     throw new HyperliquidReadError2("Unexpected metaAndAssetCtxs shape");
   const [meta, ctxs] = body;
-  if (!isRecord5(meta) || !Array.isArray(meta.universe) || !Array.isArray(ctxs) || meta.universe.length !== ctxs.length)
+  if (!isRecord6(meta) || !Array.isArray(meta.universe) || !Array.isArray(ctxs) || meta.universe.length !== ctxs.length)
     throw new HyperliquidReadError2("Unexpected metaAndAssetCtxs shape");
   return { universe: meta.universe, ctxs };
 }
 function parseClearinghouse2(body) {
   const bad = (what) => new HyperliquidReadError2(`Unexpected clearinghouseState shape (${what})`);
-  if (!isRecord5(body))
+  if (!isRecord6(body))
     throw bad("not an object");
   const summary = (value, name2) => {
-    if (!isRecord5(value) || !isDecString2(value.accountValue) || !isDecString2(value.totalMarginUsed))
+    if (!isRecord6(value) || !isDecString2(value.accountValue) || !isDecString2(value.totalMarginUsed))
       throw bad(name2);
     return { accountValue: value.accountValue, totalMarginUsed: value.totalMarginUsed };
   };
@@ -110812,19 +112241,19 @@ function parseClearinghouse2(body) {
   if (!Array.isArray(body.assetPositions))
     throw bad("assetPositions");
   const positions = body.assetPositions.map((entry2) => {
-    const p = isRecord5(entry2) ? entry2.position : undefined;
-    if (!isRecord5(p) || typeof p.coin !== "string" || p.coin === "")
+    const p = isRecord6(entry2) ? entry2.position : undefined;
+    if (!isRecord6(p) || typeof p.coin !== "string" || p.coin === "")
       throw bad("position");
     for (const field of ["szi", "entryPx", "positionValue", "unrealizedPnl", "returnOnEquity", "marginUsed"])
       if (!isDecString2(p[field]))
         throw bad(`position ${field}`);
     const leverage = p.leverage;
-    if (!isRecord5(leverage) || typeof leverage.type !== "string" || typeof leverage.value !== "number")
+    if (!isRecord6(leverage) || typeof leverage.type !== "string" || typeof leverage.value !== "number")
       throw bad("position leverage");
     if (p.liquidationPx !== null && p.liquidationPx !== undefined && !isDecString2(p.liquidationPx))
       throw bad("position liquidationPx");
     const funding = p.cumFunding;
-    if (!isRecord5(funding) || !isDecString2(funding.sinceOpen))
+    if (!isRecord6(funding) || !isDecString2(funding.sinceOpen))
       throw bad("position cumFunding");
     return {
       coin: p.coin,
@@ -111090,7 +112519,7 @@ function summarizePerpsRecent2(fills, funding, window) {
   let fillCount = 0;
   let fundingCount = 0;
   for (const row2 of fills) {
-    if (!isRecord5(row2))
+    if (!isRecord6(row2))
       throw new HyperliquidReadError2("Unexpected fill row");
     if (!isMainPerpCoin2(row2.coin))
       continue;
@@ -111103,8 +112532,8 @@ function summarizePerpsRecent2(fills, funding, window) {
     fillCount++;
   }
   for (const row2 of funding) {
-    const delta = isRecord5(row2) ? row2.delta : undefined;
-    if (!isRecord5(delta))
+    const delta = isRecord6(row2) ? row2.delta : undefined;
+    if (!isRecord6(delta))
       throw new HyperliquidReadError2("Unexpected funding row");
     if (delta.type !== "funding" || !isMainPerpCoin2(delta.coin))
       continue;
@@ -111435,11 +112864,11 @@ function ratioNumber2(num, den) {
   const micro = num * 1000000000000n / den;
   return Number(micro) / 1000000000000;
 }
-function isRecord5(value) {
+function isRecord6(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function isParsedClearinghouse2(value) {
-  return isRecord5(value) && Array.isArray(value.positions) && !("assetPositions" in value);
+  return isRecord6(value) && Array.isArray(value.positions) && !("assetPositions" in value);
 }
 
 // src/commands/perps-risk.ts
@@ -111450,7 +112879,7 @@ init_usd();
 init_keys();
 init_swap();
 init_tee_rebind();
-function usage10(ctx, line) {
+function usage11(ctx, line) {
   writeUsageFailure(ctx.deps, line, ctx.json);
   return 2;
 }
@@ -111691,9 +113120,9 @@ function writeRiskText(ctx, report2) {
 async function perpsRisk(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--wallet"] });
   if ("error" in parsed)
-    return usage10(ctx, parsed.error);
+    return usage11(ctx, parsed.error);
   if (parsed.positionals.length !== 0)
-    return usage10(ctx, "Usage: candle perps risk [--wallet <tee>] [--json]");
+    return usage11(ctx, "Usage: candle perps risk [--wallet <tee>] [--json]");
   try {
     const key = await tradingKey(ctx);
     const { row: row2 } = await perpsWallet(ctx, key, parsed.values["--wallet"]);
@@ -111742,13 +113171,13 @@ function parseSince(value, now) {
 async function perpsAccount(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--wallet", "--since"] });
   if ("error" in parsed)
-    return usage10(ctx, parsed.error);
+    return usage11(ctx, parsed.error);
   if (parsed.positionals.length !== 0)
-    return usage10(ctx, "Usage: candle perps account [--wallet <tee>] [--since <30m|24h|7d|ISO>] [--json]");
+    return usage11(ctx, "Usage: candle perps account [--wallet <tee>] [--since <30m|24h|7d|ISO>] [--json]");
   const now = ctx.deps.now();
   const startTime = parseSince(parsed.values["--since"] ?? "24h", now);
   if (typeof startTime === "string")
-    return usage10(ctx, startTime);
+    return usage11(ctx, startTime);
   try {
     const key = await tradingKey(ctx);
     const { row: row2 } = await perpsWallet(ctx, key, parsed.values["--wallet"]);
@@ -111845,7 +113274,7 @@ function writePositionsText(ctx, additions) {
   notice(ctx.deps, "stdout", "note", `${riskLine(additions.risk)}
 `.trim());
 }
-var WATCH_USAGE = "Usage: candle perps watch [--wallet <tee>] [--interval <seconds>] [--heartbeat <seconds>] [--on-warn <command>] [--on-critical <command>] [--once-level-change]";
+var WATCH_USAGE2 = "Usage: candle perps watch [--wallet <tee>] [--interval <seconds>] [--heartbeat <seconds>] [--on-warn <command>] [--on-critical <command>] [--once-level-change]";
 var HOOK_TIMEOUT_MS = 30000;
 var RANK3 = { ok: 0, warn: 1, critical: 2 };
 async function perpsWatch(args, ctx) {
@@ -111854,15 +113283,15 @@ async function perpsWatch(args, ctx) {
     booleanFlags: ["--once-level-change"]
   });
   if ("error" in parsed)
-    return usage10(ctx, parsed.error);
+    return usage11(ctx, parsed.error);
   if (parsed.positionals.length !== 0)
-    return usage10(ctx, WATCH_USAGE);
+    return usage11(ctx, WATCH_USAGE2);
   const interval = Number(parsed.values["--interval"] ?? "10");
   if (!Number.isInteger(interval) || interval * 1000 < PERPS_WATCH_MIN_INTERVAL_MS || interval * 1000 > PERPS_WATCH_MAX_INTERVAL_MS)
-    return usage10(ctx, "--interval is a whole number of seconds from 5 to 300.");
+    return usage11(ctx, "--interval is a whole number of seconds from 5 to 300.");
   const heartbeat = Number(parsed.values["--heartbeat"] ?? String(PERPS_WATCH_DEFAULT_HEARTBEAT_MS / 1000));
   if (!Number.isInteger(heartbeat) || heartbeat < 0 || heartbeat > 86400)
-    return usage10(ctx, "--heartbeat is a whole number of seconds (0 turns heartbeats off).");
+    return usage11(ctx, "--heartbeat is a whole number of seconds (0 turns heartbeats off).");
   const onWarn = parsed.values["--on-warn"];
   const onCritical = parsed.values["--on-critical"];
   const out = ctx.deps.stdout;
@@ -111945,9 +113374,9 @@ async function perpsThresholds(args, ctx) {
     return thresholdsWrite(verb, rest, ctx);
   const parsed = parseArgs(args, { valueFlags: ["--key"] });
   if ("error" in parsed)
-    return usage10(ctx, parsed.error);
+    return usage11(ctx, parsed.error);
   if (parsed.positionals.length !== 0)
-    return usage10(ctx, THRESHOLDS_USAGE);
+    return usage11(ctx, THRESHOLDS_USAGE);
   const target = parsed.values["--key"];
   if (target !== undefined && target !== "self")
     return thresholdsShowOwner(target, ctx);
@@ -112040,9 +113469,9 @@ async function thresholdsShowOwner(target, ctx) {
 async function thresholdsWrite(verb, args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--key", ...verb === "set" ? Object.keys(SET_FLAGS) : []] });
   if ("error" in parsed)
-    return usage10(ctx, parsed.error);
+    return usage11(ctx, parsed.error);
   if (parsed.positionals.length !== 0)
-    return usage10(ctx, THRESHOLDS_USAGE);
+    return usage11(ctx, THRESHOLDS_USAGE);
   let body;
   if (verb === "clear")
     body = { perpsRisk: null };
@@ -112054,11 +113483,11 @@ async function thresholdsWrite(verb, args, ctx) {
         continue;
       const bps2 = thresholdBps(raw2, spec.kind);
       if (bps2 === null)
-        return usage10(ctx, `${flag} takes ${spec.kind === "pct" ? "a percentage such as 17 or 17.5" : "a ratio such as 0.6"}, not ${raw2}.`);
+        return usage11(ctx, `${flag} takes ${spec.kind === "pct" ? "a percentage such as 17 or 17.5" : "a ratio such as 0.6"}, not ${raw2}.`);
       fields2[spec.field] = bps2;
     }
     if (Object.keys(fields2).length === 0)
-      return usage10(ctx, `Name at least one threshold. ${THRESHOLDS_USAGE}`);
+      return usage11(ctx, `Name at least one threshold. ${THRESHOLDS_USAGE}`);
     body = { perpsRisk: fields2 };
   }
   const target = parsed.values["--key"] ?? "self";
@@ -112137,7 +113566,7 @@ init_swap();
 var PERPS_SCOPE = "perps:write";
 var DEC_RE3 = /^(0|[1-9][0-9]*)(\.[0-9]+)?$/;
 var CLOID_RE2 = /^0x[0-9a-fA-F]{32}$/;
-function usage11(ctx, line) {
+function usage12(ctx, line) {
   writeUsageFailure(ctx.deps, line, ctx.json);
   return 2;
 }
@@ -112555,9 +113984,9 @@ async function afterConfirmed(ctx, key, net, wallet3, build, method, body, excha
 async function perpsSetup(args, ctx) {
   const parsed = parseArgs(args, WRITE_FLAGS);
   if ("error" in parsed)
-    return usage11(ctx, parsed.error);
+    return usage12(ctx, parsed.error);
   if (parsed.positionals.length !== 0)
-    return usage11(ctx, "Usage: candle perps setup [--wallet <tee|embedded>] [--yes]");
+    return usage12(ctx, "Usage: candle perps setup [--wallet <tee|embedded>] [--yes]");
   try {
     return await runPerpsWrite(ctx, {
       path: "/api/v1/agent/perps/setup",
@@ -112582,31 +114011,31 @@ async function perpsOpen(args, ctx) {
     booleanFlags: ["--yes", "--no-submit", "--sign-only", "--hide"]
   });
   if ("error" in parsed)
-    return usage11(ctx, parsed.error);
+    return usage12(ctx, parsed.error);
   const [coin, side, size2] = parsed.positionals;
   if (parsed.positionals.length !== 3 || !coin || !side || !size2)
-    return usage11(ctx, OPEN_USAGE);
+    return usage12(ctx, OPEN_USAGE);
   if (side !== "long" && side !== "short")
-    return usage11(ctx, OPEN_USAGE);
+    return usage12(ctx, OPEN_USAGE);
   if (!DEC_RE3.test(size2))
-    return usage11(ctx, "The size must be a plain decimal, e.g. 0.01.");
+    return usage12(ctx, "The size must be a plain decimal, e.g. 0.01.");
   const { values } = parsed;
   for (const flag of ["--price", "--tp", "--sl"]) {
     const value = values[flag];
     if (value !== undefined && !DEC_RE3.test(value))
-      return usage11(ctx, `${flag} must be a plain decimal.`);
+      return usage12(ctx, `${flag} must be a plain decimal.`);
   }
   const tif = values["--tif"];
   if (tif !== undefined && !["Gtc", "Alo", "Ioc"].includes(tif))
-    return usage11(ctx, "--tif must be Gtc, Alo or Ioc.");
+    return usage12(ctx, "--tif must be Gtc, Alo or Ioc.");
   if (tif !== undefined && tif !== "Ioc" && values["--price"] === undefined)
-    return usage11(ctx, "--tif Gtc or Alo needs --price.");
+    return usage12(ctx, "--tif Gtc or Alo needs --price.");
   const slippageBps = slippage(values["--slippage-bps"]);
   if (slippageBps === null)
-    return usage11(ctx, "--slippage-bps must be a whole number of at least 1.");
+    return usage12(ctx, "--slippage-bps must be a whole number of at least 1.");
   const clientId2 = clientIdFlag(values["--client-id"]);
   if (clientId2 === null)
-    return usage11(ctx, CLIENT_ID_USAGE);
+    return usage12(ctx, CLIENT_ID_USAGE);
   const body = {
     coin,
     side,
@@ -112632,24 +114061,24 @@ async function perpsClose(args, ctx) {
     booleanFlags: ["--yes", "--no-submit", "--sign-only", "--hide"]
   });
   if ("error" in parsed)
-    return usage11(ctx, parsed.error);
+    return usage12(ctx, parsed.error);
   const [coin] = parsed.positionals;
   if (parsed.positionals.length !== 1 || !coin)
-    return usage11(ctx, "Usage: candle perps close <coin> [--size <n> | --pct <1-100>] [--slippage-bps <n>] [--client-id <0x+32 hex>] [--hide] [--wallet <tee|embedded>] [--yes]");
+    return usage12(ctx, "Usage: candle perps close <coin> [--size <n> | --pct <1-100>] [--slippage-bps <n>] [--client-id <0x+32 hex>] [--hide] [--wallet <tee|embedded>] [--yes]");
   const size2 = parsed.values["--size"];
   if (size2 !== undefined && !DEC_RE3.test(size2))
-    return usage11(ctx, "--size must be a plain decimal.");
+    return usage12(ctx, "--size must be a plain decimal.");
   const pct4 = parsed.values["--pct"];
   if (pct4 !== undefined && hyperliquidClosePct2(pct4) === null)
-    return usage11(ctx, "--pct must be above 0 and at most 100, with at most 4 decimals.");
+    return usage12(ctx, "--pct must be above 0 and at most 100, with at most 4 decimals.");
   if (pct4 !== undefined && size2 !== undefined)
-    return usage11(ctx, "Give --size or --pct, not both.");
+    return usage12(ctx, "Give --size or --pct, not both.");
   const slippageBps = slippage(parsed.values["--slippage-bps"]);
   if (slippageBps === null)
-    return usage11(ctx, "--slippage-bps must be a whole number of at least 1.");
+    return usage12(ctx, "--slippage-bps must be a whole number of at least 1.");
   const clientId2 = clientIdFlag(parsed.values["--client-id"]);
   if (clientId2 === null)
-    return usage11(ctx, CLIENT_ID_USAGE);
+    return usage12(ctx, CLIENT_ID_USAGE);
   const body = {
     coin,
     ...clientId2 !== undefined ? { clientId: clientId2 } : {},
@@ -112671,10 +114100,10 @@ async function perpsClose(args, ctx) {
 async function perpsCancel(args, ctx) {
   const parsed = parseArgs(args, WRITE_FLAGS);
   if ("error" in parsed)
-    return usage11(ctx, parsed.error);
+    return usage12(ctx, parsed.error);
   const [cloid] = parsed.positionals;
   if (parsed.positionals.length !== 1 || !cloid || !CLOID_RE2.test(cloid))
-    return usage11(ctx, "Usage: candle perps cancel <cloid> [--wallet <tee|embedded>] [--yes]  (cloid: 0x + 32 hex)");
+    return usage12(ctx, "Usage: candle perps cancel <cloid> [--wallet <tee|embedded>] [--yes]  (cloid: 0x + 32 hex)");
   try {
     return await runPerpsWrite(ctx, {
       path: "/api/v1/agent/perps/cancel",
@@ -112691,11 +114120,11 @@ async function perpsLeverage(args, ctx) {
     booleanFlags: ["--yes", "--no-submit", "--sign-only", "--isolated"]
   });
   if ("error" in parsed)
-    return usage11(ctx, parsed.error);
+    return usage12(ctx, parsed.error);
   const [coin, leverage] = parsed.positionals;
   const n = Number(leverage);
   if (parsed.positionals.length !== 2 || !coin || !Number.isInteger(n) || n < 1)
-    return usage11(ctx, "Usage: candle perps leverage <coin> <x> [--isolated] [--wallet <tee|embedded>] [--yes]");
+    return usage12(ctx, "Usage: candle perps leverage <coin> <x> [--isolated] [--wallet <tee|embedded>] [--yes]");
   try {
     return await runPerpsWrite(ctx, {
       path: "/api/v1/agent/perps/leverage",
@@ -112716,9 +114145,9 @@ function formatUsdcMicros(value) {
 async function perpsPositions(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--wallet"] });
   if ("error" in parsed)
-    return usage11(ctx, parsed.error);
+    return usage12(ctx, parsed.error);
   if (parsed.positionals.length !== 0)
-    return usage11(ctx, "Usage: candle perps positions [--wallet <tee|embedded>]");
+    return usage12(ctx, "Usage: candle perps positions [--wallet <tee|embedded>]");
   try {
     const key = await tradingKey(ctx);
     const { row: row2 } = await perpsWallet(ctx, key, parsed.values["--wallet"]);
@@ -112754,9 +114183,9 @@ async function perpsPositions(args, ctx) {
 async function perpsActivity(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--wallet"] });
   if ("error" in parsed)
-    return usage11(ctx, parsed.error);
+    return usage12(ctx, parsed.error);
   if (parsed.positionals.length !== 0)
-    return usage11(ctx, "Usage: candle perps activity [--wallet <tee|embedded>]");
+    return usage12(ctx, "Usage: candle perps activity [--wallet <tee|embedded>]");
   try {
     const key = await tradingKey(ctx);
     const { row: row2 } = await perpsWallet(ctx, key, parsed.values["--wallet"]);
@@ -112804,10 +114233,10 @@ async function perpsActivity(args, ctx) {
 async function perpsOrders(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--wallet", "--limit"] });
   if ("error" in parsed)
-    return usage11(ctx, parsed.error);
+    return usage12(ctx, parsed.error);
   const limit = parsed.values["--limit"];
   if (parsed.positionals.length !== 0 || limit !== undefined && !/^[1-9][0-9]{0,2}$/.test(limit))
-    return usage11(ctx, "Usage: candle perps orders [--wallet <tee|embedded>] [--limit <n>]");
+    return usage12(ctx, "Usage: candle perps orders [--wallet <tee|embedded>] [--limit <n>]");
   try {
     const key = await tradingKey(ctx);
     const { row: row2 } = await perpsWallet(ctx, key, parsed.values["--wallet"]);
@@ -112860,21 +114289,21 @@ async function perpsHistory(kind, args, ctx) {
   const usageLine = `Usage: candle perps ${kind} [--wallet <tee|embedded>] [--start-time <ms>] [--end-time <ms>] [--limit <n>] [--cursor <cursor>]`;
   const parsed = parseArgs(args, HISTORY_FLAGS);
   if ("error" in parsed)
-    return usage11(ctx, parsed.error);
+    return usage12(ctx, parsed.error);
   if (parsed.positionals.length !== 0)
-    return usage11(ctx, usageLine);
+    return usage12(ctx, usageLine);
   const { values } = parsed;
   const startTime = epochMs2(values["--start-time"]);
   const endTime = epochMs2(values["--end-time"]);
   if (startTime === null || endTime === null)
-    return usage11(ctx, "--start-time and --end-time are epoch milliseconds, e.g. 1790000000000.");
+    return usage12(ctx, "--start-time and --end-time are epoch milliseconds, e.g. 1790000000000.");
   const max = PERPS_HISTORY_MAX_LIMIT2[kind];
   const limitRaw = values["--limit"];
   const limit = limitRaw === undefined ? undefined : Number(limitRaw);
   if (limit !== undefined && (!/^[0-9]{1,4}$/.test(limitRaw) || limit < 1 || limit > max))
-    return usage11(ctx, `--limit must be a whole number from 1 to ${max}.`);
+    return usage12(ctx, `--limit must be a whole number from 1 to ${max}.`);
   if (startTime !== undefined && endTime !== undefined && startTime > endTime)
-    return usage11(ctx, "--start-time must not be after --end-time.");
+    return usage12(ctx, "--start-time must not be after --end-time.");
   const cursor = values["--cursor"];
   try {
     const key = await tradingKey(ctx);
@@ -112903,7 +114332,7 @@ async function perpsHistory(kind, args, ctx) {
   } catch (error) {
     if (error instanceof PerpsHistoryError2) {
       if (error.code === "VALIDATION_FAILED")
-        return usage11(ctx, error.message);
+        return usage12(ctx, error.message);
       return tradingFailure(ctx, new TradingError(error.code, error.message, {
         suggestion: error.extra.retryAfterMs !== undefined ? `Retry after ${Math.ceil(error.extra.retryAfterMs / 1000)}s with the same command${cursor ? " and --cursor" : ""}.` : `Retry shortly with the same command${cursor ? " and --cursor" : ""}.`
       }));
@@ -112969,7 +114398,7 @@ async function perpsDepositStatus(ctx, id) {
 async function perpsDeposit(args, ctx) {
   if (args[0] === "status") {
     if (args.length !== 2 || !DEPOSIT_ID_RE.test(args[1]))
-      return usage11(ctx, DEPOSIT_USAGE);
+      return usage12(ctx, DEPOSIT_USAGE);
     try {
       return await perpsDepositStatus(ctx, args[1]);
     } catch (error) {
@@ -112981,17 +114410,17 @@ async function perpsDeposit(args, ctx) {
     booleanFlags: ["--yes", "--no-submit"]
   });
   if ("error" in parsed)
-    return usage11(ctx, parsed.error);
+    return usage12(ctx, parsed.error);
   const [amount, asset] = parsed.positionals;
   if (parsed.positionals.length !== 2 || !amount || !DEC_RE3.test(amount) || !isDepositAsset(asset))
-    return usage11(ctx, DEPOSIT_USAGE);
+    return usage12(ctx, DEPOSIT_USAGE);
   const { values } = parsed;
   const id = values["--id"] ?? `deposit-${randomUUID11()}`;
   if (!DEPOSIT_ID_RE.test(id))
-    return usage11(ctx, "--id must be 1 to 128 letters, digits, '.', '_', ':' or '-'.");
+    return usage12(ctx, "--id must be 1 to 128 letters, digits, '.', '_', ':' or '-'.");
   const slippageBps = Number(values["--slippage-bps"] ?? "100");
   if (!Number.isInteger(slippageBps) || slippageBps < 1 || slippageBps > 1000)
-    return usage11(ctx, "--slippage-bps must be a whole number from 1 to 1000.");
+    return usage12(ctx, "--slippage-bps must be a whole number from 1 to 1000.");
   const origin = BRIDGE_ASSETS[asset].chain;
   try {
     const key = await tradingKey(ctx);
@@ -113671,7 +115100,7 @@ init_tee_rebind();
 var DEC_RE4 = /^(0|[1-9][0-9]*)(\.[0-9]+)?$/;
 var USD_RE = /^(0|[1-9][0-9]*)(\.[0-9]{1,6})?$/;
 var WRITE_BOOLEANS = ["--yes", "--no-submit", "--sign-only"];
-function usage12(ctx, line) {
+function usage13(ctx, line) {
   writeUsageFailure(ctx.deps, line, ctx.json);
   return 2;
 }
@@ -113682,19 +115111,19 @@ async function perpsModify(args, ctx) {
     booleanFlags: [...WRITE_BOOLEANS, "--hide"]
   });
   if ("error" in parsed)
-    return usage12(ctx, parsed.error);
+    return usage13(ctx, parsed.error);
   const { values } = parsed;
   const cloid = values["--cloid"]?.toLowerCase();
   if (parsed.positionals.length !== 0 || cloid === undefined || !HYPERLIQUID_CLOID_RE2.test(cloid))
-    return usage12(ctx, MODIFY_USAGE);
+    return usage13(ctx, MODIFY_USAGE);
   if (values["--price"] === undefined && values["--size"] === undefined)
-    return usage12(ctx, "Give --price, --size, or both.");
+    return usage13(ctx, "Give --price, --size, or both.");
   for (const flag of ["--price", "--size"])
     if (values[flag] !== undefined && !DEC_RE4.test(values[flag]))
-      return usage12(ctx, `${flag} must be a plain decimal.`);
+      return usage13(ctx, `${flag} must be a plain decimal.`);
   const slippageBps = slippage(values["--slippage-bps"]);
   if (slippageBps === null)
-    return usage12(ctx, "--slippage-bps must be a whole number of at least 1.");
+    return usage13(ctx, "--slippage-bps must be a whole number of at least 1.");
   const body = {
     cloid,
     ...values["--price"] !== undefined ? { price: values["--price"] } : {},
@@ -113720,21 +115149,21 @@ async function perpsMargin(args, ctx) {
     booleanFlags: WRITE_BOOLEANS
   });
   if ("error" in parsed)
-    return usage12(ctx, parsed.error);
+    return usage13(ctx, parsed.error);
   const [coin] = parsed.positionals;
   const { values } = parsed;
   if (parsed.positionals.length !== 1 || !coin)
-    return usage12(ctx, MARGIN_USAGE);
+    return usage13(ctx, MARGIN_USAGE);
   const amount = values["--amount"];
   const mode = values["--mode"];
   if (amount === undefined === (mode === undefined))
-    return usage12(ctx, `Give --amount or --mode, not both. ${MARGIN_USAGE}`);
+    return usage13(ctx, `Give --amount or --mode, not both. ${MARGIN_USAGE}`);
   try {
     if (amount !== undefined) {
       if (values["--leverage"] !== undefined)
-        return usage12(ctx, "--leverage goes with --mode.");
+        return usage13(ctx, "--leverage goes with --mode.");
       if (!USD_RE.test(amount) || /^0+(\.0+)?$/.test(amount))
-        return usage12(ctx, "--amount must be a positive USD amount with at most 6 decimals.");
+        return usage13(ctx, "--amount must be a positive USD amount with at most 6 decimals.");
       return await runPerpsWrite(ctx, {
         path: "/api/v1/agent/perps/margin",
         body: { coin, amount },
@@ -113743,11 +115172,11 @@ async function perpsMargin(args, ctx) {
       });
     }
     if (mode !== "cross" && mode !== "isolated")
-      return usage12(ctx, "--mode must be cross or isolated.");
+      return usage13(ctx, "--mode must be cross or isolated.");
     const raw2 = values["--leverage"];
     const leverage = raw2 === undefined ? undefined : Number(raw2);
     if (leverage !== undefined && (!/^[1-9][0-9]{0,2}$/.test(raw2) || !Number.isInteger(leverage)))
-      return usage12(ctx, "--leverage must be a whole number of at least 1.");
+      return usage13(ctx, "--leverage must be a whole number of at least 1.");
     return await runPerpsWrite(ctx, {
       path: "/api/v1/agent/perps/leverage",
       body: { coin, mode, ...leverage !== undefined ? { leverage } : {} },
@@ -113762,13 +115191,13 @@ var SCHEDULE_USAGE = "Usage: candle perps schedule-cancel <seconds> | candle per
 async function perpsScheduleCancel(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--wallet"], booleanFlags: [...WRITE_BOOLEANS, "--clear"] });
   if ("error" in parsed)
-    return usage12(ctx, parsed.error);
+    return usage13(ctx, parsed.error);
   const clear = parsed.booleans.has("--clear");
   const [seconds] = parsed.positionals;
   if (clear ? parsed.positionals.length !== 0 : parsed.positionals.length !== 1)
-    return usage12(ctx, SCHEDULE_USAGE);
+    return usage13(ctx, SCHEDULE_USAGE);
   if (!clear && (!/^[0-9]{1,9}$/.test(seconds) || Number(seconds) < 5))
-    return usage12(ctx, "<seconds> must be a whole number of at least 5.");
+    return usage13(ctx, "<seconds> must be a whole number of at least 5.");
   try {
     return await runPerpsWrite(ctx, {
       path: "/api/v1/agent/perps/schedule-cancel",
@@ -113897,10 +115326,10 @@ async function perpsTpsl(args, ctx) {
     booleanFlags: [...WRITE_BOOLEANS, "--remove-tp", "--remove-sl", "--hide"]
   });
   if ("error" in parsed)
-    return usage12(ctx, parsed.error);
+    return usage13(ctx, parsed.error);
   const [coin] = parsed.positionals;
   if (parsed.positionals.length !== 1 || !coin)
-    return usage12(ctx, TPSL_USAGE);
+    return usage13(ctx, TPSL_USAGE);
   const { values, booleans } = parsed;
   const params = {
     coin,
@@ -113914,7 +115343,7 @@ async function perpsTpsl(args, ctx) {
   };
   const problem = perpsTpslParamsProblem2(params);
   if (problem)
-    return usage12(ctx, `${problem}. ${TPSL_USAGE}`);
+    return usage13(ctx, `${problem}. ${TPSL_USAGE}`);
   try {
     const shared = sharedWrite(values, booleans);
     const io = await workflowIo(ctx, shared);
@@ -113926,9 +115355,9 @@ async function perpsTpsl(args, ctx) {
 async function perpsFlatten(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--wallet"], booleanFlags: WRITE_BOOLEANS });
   if ("error" in parsed)
-    return usage12(ctx, parsed.error);
+    return usage13(ctx, parsed.error);
   if (parsed.positionals.length !== 0)
-    return usage12(ctx, "Usage: candle perps flatten [--wallet <tee>] [--yes]");
+    return usage13(ctx, "Usage: candle perps flatten [--wallet <tee>] [--yes]");
   try {
     const io = await workflowIo(ctx, sharedWrite(parsed.values, parsed.booleans));
     return workflowExit(ctx, await settledPlan(io, await runPerpsFlatten2(io)), io.mode);
@@ -113940,16 +115369,16 @@ var REDUCE_ONLY_USAGE = "Usage: candle perps reduce-only [on|off] [--key <self|p
 async function perpsReduceOnly(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--key"] });
   if ("error" in parsed)
-    return usage12(ctx, parsed.error);
+    return usage13(ctx, parsed.error);
   const [verb] = parsed.positionals;
   if (parsed.positionals.length > 1 || verb !== undefined && verb !== "on" && verb !== "off")
-    return usage12(ctx, REDUCE_ONLY_USAGE);
+    return usage13(ctx, REDUCE_ONLY_USAGE);
   const target = parsed.values["--key"] ?? "self";
   const self = target === "self";
   try {
     if (verb === undefined) {
       if (!self)
-        return usage12(ctx, "Reading names this key only: drop --key, or use candle keys show for another.");
+        return usage13(ctx, "Reading names this key only: drop --key, or use candle keys show for another.");
       const key = await tradingKey(ctx);
       const answer3 = await perpsRequest(ctx, key, "/api/v1/agent/keys/self/perps-reduce-only");
       if (ctx.json)
@@ -114315,7 +115744,7 @@ var SPOT_USAGE = [
   "  <pair> is HYPE/USDC or @107; <size> is in the base token. Spot pairs quoted in USDC only."
 ].join(`
 `);
-function usage13(ctx, line) {
+function usage14(ctx, line) {
   writeUsageFailure(ctx.deps, line, ctx.json);
   return 2;
 }
@@ -114332,18 +115761,18 @@ async function perpsSpot(args, ctx) {
     case "cancel":
       return spotCancel(rest, ctx);
     default:
-      return usage13(ctx, SPOT_USAGE);
+      return usage14(ctx, SPOT_USAGE);
   }
 }
 async function spotMarkets(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--limit"], booleanFlags: ["--all"] });
   if ("error" in parsed)
-    return usage13(ctx, parsed.error);
+    return usage14(ctx, parsed.error);
   if (parsed.positionals.length !== 0)
-    return usage13(ctx, "Usage: candle perps spot markets [--all] [--limit <n>]");
+    return usage14(ctx, "Usage: candle perps spot markets [--all] [--limit <n>]");
   const limit = parsed.values["--limit"];
   if (limit !== undefined && !/^[1-9][0-9]{0,2}$/.test(limit))
-    return usage13(ctx, "--limit must be from 1 to 500.");
+    return usage14(ctx, "--limit must be from 1 to 500.");
   const query2 = new URLSearchParams;
   if (limit !== undefined)
     query2.set("limit", limit);
@@ -114373,11 +115802,11 @@ async function spotMarkets(args, ctx) {
 async function spotBalances(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--wallet"] });
   if ("error" in parsed)
-    return usage13(ctx, parsed.error);
+    return usage14(ctx, parsed.error);
   if (parsed.positionals.length !== 0)
-    return usage13(ctx, "Usage: candle perps spot balances [--wallet tee]");
+    return usage14(ctx, "Usage: candle perps spot balances [--wallet tee]");
   if (parsed.values["--wallet"] === "embedded")
-    return usage13(ctx, "Hyperliquid spot uses the key's EVM TEE wallet; the embedded wallet is not offered for spot.");
+    return usage14(ctx, "Hyperliquid spot uses the key's EVM TEE wallet; the embedded wallet is not offered for spot.");
   try {
     const key = await tradingKey(ctx);
     const { row: row2 } = await perpsWallet(ctx, key, parsed.values["--wallet"]);
@@ -114406,31 +115835,31 @@ async function spotOrder(side, args, ctx) {
     booleanFlags: ["--yes", "--no-submit", "--sign-only", "--hide"]
   });
   if ("error" in parsed)
-    return usage13(ctx, parsed.error);
+    return usage14(ctx, parsed.error);
   const [market, size2] = parsed.positionals;
   if (parsed.positionals.length !== 2 || !market || !size2)
-    return usage13(ctx, SPOT_USAGE);
+    return usage14(ctx, SPOT_USAGE);
   if (!PAIR_RE.test(market))
-    return usage13(ctx, "The pair must be a name such as HYPE/USDC, or an index such as @107.");
+    return usage14(ctx, "The pair must be a name such as HYPE/USDC, or an index such as @107.");
   if (!DEC_RE5.test(size2))
-    return usage13(ctx, "The size must be a plain decimal in the base token, e.g. 1.5.");
+    return usage14(ctx, "The size must be a plain decimal in the base token, e.g. 1.5.");
   const { values } = parsed;
   if (values["--wallet"] === "embedded")
-    return usage13(ctx, "Hyperliquid spot uses the key's EVM TEE wallet; the embedded wallet is not offered for spot.");
+    return usage14(ctx, "Hyperliquid spot uses the key's EVM TEE wallet; the embedded wallet is not offered for spot.");
   const price = values["--price"];
   if (price !== undefined && !DEC_RE5.test(price))
-    return usage13(ctx, "--price must be a plain decimal.");
+    return usage14(ctx, "--price must be a plain decimal.");
   const tif = values["--tif"];
   if (tif !== undefined && !["Gtc", "Alo", "Ioc"].includes(tif))
-    return usage13(ctx, "--tif must be Gtc, Alo or Ioc.");
+    return usage14(ctx, "--tif must be Gtc, Alo or Ioc.");
   if (tif !== undefined && tif !== "Ioc" && price === undefined)
-    return usage13(ctx, "--tif Gtc or Alo needs --price.");
+    return usage14(ctx, "--tif Gtc or Alo needs --price.");
   const slippageBps = slippage(values["--slippage-bps"]);
   if (slippageBps === null)
-    return usage13(ctx, "--slippage-bps must be a whole number of at least 1.");
+    return usage14(ctx, "--slippage-bps must be a whole number of at least 1.");
   const clientId2 = values["--client-id"];
   if (clientId2 !== undefined && !CLOID_RE4.test(clientId2))
-    return usage13(ctx, "--client-id must be 0x followed by 32 hex digits.");
+    return usage14(ctx, "--client-id must be 0x followed by 32 hex digits.");
   const body = {
     market,
     side,
@@ -114456,12 +115885,12 @@ async function spotOrder(side, args, ctx) {
 async function spotCancel(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--wallet"], booleanFlags: ["--yes", "--no-submit", "--sign-only"] });
   if ("error" in parsed)
-    return usage13(ctx, parsed.error);
+    return usage14(ctx, parsed.error);
   const [cloid] = parsed.positionals;
   if (parsed.positionals.length !== 1 || !cloid || !CLOID_RE4.test(cloid))
-    return usage13(ctx, "Usage: candle perps spot cancel <cloid> [--yes]  (cloid: 0x + 32 hex)");
+    return usage14(ctx, "Usage: candle perps spot cancel <cloid> [--yes]  (cloid: 0x + 32 hex)");
   if (parsed.values["--wallet"] === "embedded")
-    return usage13(ctx, "Hyperliquid spot uses the key's EVM TEE wallet; the embedded wallet is not offered for spot.");
+    return usage14(ctx, "Hyperliquid spot uses the key's EVM TEE wallet; the embedded wallet is not offered for spot.");
   try {
     return await runPerpsWrite(ctx, {
       path: "/api/v1/agent/perps/spot/cancel",
@@ -114548,7 +115977,7 @@ var ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 var AMOUNT_RE = /^(0|[1-9][0-9]{0,11})(\.[0-9]{1,6})?$/;
 var DEX_RE = /^[A-Za-z0-9]{1,16}$/;
 var USAGE15 = "Usage: candle perps transfer (--to-dex <dex> | --from-dex <dex>) <amount|--all> [--wallet <evm tee>] [--id <id>] [--yes] [--no-submit] | candle perps transfer status <id>";
-function usage14(ctx, line) {
+function usage15(ctx, line) {
   writeUsageFailure(ctx.deps, line, ctx.json);
   return 2;
 }
@@ -114626,7 +116055,7 @@ async function transferStatus(ctx, id) {
 async function perpsTransfer(args, ctx) {
   if (args[0] === "status") {
     if (args.length !== 2 || !ID_RE.test(args[1]))
-      return usage14(ctx, USAGE15);
+      return usage15(ctx, USAGE15);
     try {
       return await transferStatus(ctx, args[1]);
     } catch (error) {
@@ -114636,11 +116065,11 @@ async function perpsTransfer(args, ctx) {
   const idFlag = args.indexOf("--id");
   const rawId = idFlag >= 0 ? args[idFlag + 1] : undefined;
   if (rawId !== undefined && !ID_RE.test(rawId))
-    return usage14(ctx, "--id must be 1 to 128 letters, digits, '.', '_', ':' or '-'.");
+    return usage15(ctx, "--id must be 1 to 128 letters, digits, '.', '_', ':' or '-'.");
   const id = rawId ?? `transfer-${randomUUID12()}`;
   const parsed = parseTransferArgs(args);
   if ("error" in parsed)
-    return usage14(ctx, parsed.error);
+    return usage15(ctx, parsed.error);
   const noSubmit = args.includes("--no-submit");
   try {
     const key = await tradingKey(ctx);
@@ -114679,9 +116108,9 @@ async function perpsTransfer(args, ctx) {
     if (noSubmit)
       return printTradingResult(ctx, { ...build, submitted: false });
     const { relay: relay2, exchange } = await submitTransferBuild(ctx, key, wallet3, build);
-    const refusal5 = venueRefusal(exchange);
-    if (refusal5)
-      throw new TradingError("PERPS_VENUE_REFUSED", refusal5, { details: { clientTransferId: id, exchange } });
+    const refusal6 = venueRefusal(exchange);
+    if (refusal6)
+      throw new TradingError("PERPS_VENUE_REFUSED", refusal6, { details: { clientTransferId: id, exchange } });
     notice(ctx.deps, "stderr", "note", `Moved ${safeText(build.amountUsdc)} USDC: ${fromLabel} -> ${toLabel}.
 `.trim());
     return printTradingResult(ctx, { ...build, signature: relay2.signature, exchange });
@@ -114895,7 +116324,7 @@ var USAGE16 = "Usage: candle perps withdraw <amount> --to solana|hood [--wallet 
 var WITHDRAW_POLL_MS = 10 * 60 * 1000;
 var WITHDRAW_POLL_INTERVAL_MS = 5000;
 var TERMINAL = new Set(["settled", "refunded", "failed"]);
-function usage15(ctx, line) {
+function usage16(ctx, line) {
   writeUsageFailure(ctx.deps, line, ctx.json);
   return 2;
 }
@@ -114951,7 +116380,7 @@ async function withdrawStatus(ctx, id) {
 async function perpsWithdraw(args, ctx) {
   if (args[0] === "status") {
     if (args.length !== 2 || !ID_RE2.test(args[1]))
-      return usage15(ctx, USAGE16);
+      return usage16(ctx, USAGE16);
     try {
       return await withdrawStatus(ctx, args[1]);
     } catch (error) {
@@ -114959,31 +116388,31 @@ async function perpsWithdraw(args, ctx) {
     }
   }
   if (args.includes("--yes") || args.includes("-y")) {
-    return usage15(ctx, "candle perps withdraw has no --yes: every withdrawal is confirmed at the terminal.");
+    return usage16(ctx, "candle perps withdraw has no --yes: every withdrawal is confirmed at the terminal.");
   }
   const parsed = parseArgs(args, {
     valueFlags: ["--to", "--wallet", "--id", "--keystore"],
     pathFlags: ["--keystore"]
   });
   if ("error" in parsed)
-    return usage15(ctx, parsed.error);
+    return usage16(ctx, parsed.error);
   const [amount] = parsed.positionals;
   const to = parsed.values["--to"];
   if (parsed.positionals.length !== 1 || !amount || to === undefined || to !== "solana" && !isEvmChainSlug(to))
-    return usage15(ctx, USAGE16);
+    return usage16(ctx, USAGE16);
   const amountMicros = parseWithdrawAmount(amount);
   if (amountMicros === null)
-    return usage15(ctx, "The amount must be a positive USDC decimal with at most 6 decimals.");
+    return usage16(ctx, "The amount must be a positive USDC decimal with at most 6 decimals.");
   const id = parsed.values["--id"] ?? `withdraw-${randomUUID13()}`;
   if (!ID_RE2.test(id))
-    return usage15(ctx, "--id must be 1 to 128 letters, digits, '.', '_', ':' or '-'.");
+    return usage16(ctx, "--id must be 1 to 128 letters, digits, '.', '_', ':' or '-'.");
   if (!refuseEnvPassphrase(ctx))
     return 1;
   if (!requireTty(ctx, "perps withdraw"))
     return 1;
   const resolvedVault = vaultPathFor(ctx, parsed);
   if ("error" in resolvedVault)
-    return usage15(ctx, resolvedVault.error);
+    return usage16(ctx, resolvedVault.error);
   try {
     const pins = withdrawPins(ctx.deps.env);
     if (pins === null) {
@@ -115038,9 +116467,9 @@ async function perpsWithdraw(args, ctx) {
         sweepConfirmed = true;
       }
       const result2 = await submitTransferBuild(ctx, key, wallet3, next);
-      const refusal6 = venueRefusal(result2.exchange);
-      if (refusal6)
-        throw new TradingError("PERPS_VENUE_REFUSED", refusal6);
+      const refusal7 = venueRefusal(result2.exchange);
+      if (refusal7)
+        throw new TradingError("PERPS_VENUE_REFUSED", refusal7);
       build = await perpsRequest(ctx, key, "/api/v1/agent/perps/withdraw", {
         clientWithdrawalId: id,
         amountUsdc: amount,
@@ -115116,9 +116545,9 @@ async function perpsWithdraw(args, ctx) {
       clientWithdrawalId: id,
       exchangeResponse: exchange
     }).catch(() => null);
-    const refusal5 = venueRefusal(exchange);
-    if (refusal5)
-      throw new TradingError("PERPS_VENUE_REFUSED", refusal5, { details: { clientWithdrawalId: id, exchange } });
+    const refusal6 = venueRefusal(exchange);
+    if (refusal6)
+      throw new TradingError("PERPS_VENUE_REFUSED", refusal6, { details: { clientWithdrawalId: id, exchange } });
     notice(ctx.deps, "stderr", "note", `Submitted to Hyperliquid; following Relay's fill.
 `.trim());
     const deadline = ctx.deps.now() + WITHDRAW_POLL_MS;
@@ -115155,7 +116584,7 @@ var PIT_USAGE = {
   wallet: `Usage: candle pit wallet <address> [--chain ${HACC_CHAINS.join("|")}] [--at <iso date or date-time>]`,
   "first-buyers": `Usage: candle pit first-buyers (--mint <mint> | --trader <address>) [--chain ${HACC_CHAINS.join("|")}] [--at <iso>] [--since <iso>] [--limit <n>] [--cursor <c>]`
 };
-function usage16(ctx, message) {
+function usage17(ctx, message) {
   writeUsageFailure(ctx.deps, message, ctx.json);
   return 2;
 }
@@ -115171,10 +116600,10 @@ function historyFields(history2) {
 async function pitAttributes(args, ctx) {
   const parsed = parseArgs(args, {});
   if ("error" in parsed)
-    return usage16(ctx, `${parsed.error}
+    return usage17(ctx, `${parsed.error}
 ${PIT_USAGE.attributes}`);
   if (parsed.positionals.length)
-    return usage16(ctx, PIT_USAGE.attributes);
+    return usage17(ctx, PIT_USAGE.attributes);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
     return 1;
@@ -115213,13 +116642,13 @@ ${PIT_USAGE.attributes}`);
 async function pitWallet(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--chain", "--at"] });
   if ("error" in parsed)
-    return usage16(ctx, `${parsed.error}
+    return usage17(ctx, `${parsed.error}
 ${PIT_USAGE.wallet}`);
   const [address3] = parsed.positionals;
   const chain2 = parsed.values["--chain"];
   const at3 = parsed.values["--at"];
   if (parsed.positionals.length !== 1 || !address3?.trim() || chain2 !== undefined && !isHaccChain(chain2))
-    return usage16(ctx, PIT_USAGE.wallet);
+    return usage17(ctx, PIT_USAGE.wallet);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
     return 1;
@@ -115271,7 +116700,7 @@ async function pitFirstBuyers(args, ctx) {
     valueFlags: ["--mint", "--trader", "--chain", "--at", "--since", "--limit", "--cursor"]
   });
   if ("error" in parsed)
-    return usage16(ctx, `${parsed.error}
+    return usage17(ctx, `${parsed.error}
 ${PIT_USAGE["first-buyers"]}`);
   const v = parsed.values;
   const mint = v["--mint"];
@@ -115279,7 +116708,7 @@ ${PIT_USAGE["first-buyers"]}`);
   const chain2 = v["--chain"];
   const limit = haccFlag("pit first-buyers --limit", v["--limit"]);
   if (parsed.positionals.length || mint === undefined === (trader === undefined) || mint !== undefined && (v["--since"] !== undefined || v["--cursor"] !== undefined) || chain2 !== undefined && !isHaccChain(chain2) || limit === null)
-    return usage16(ctx, PIT_USAGE["first-buyers"]);
+    return usage17(ctx, PIT_USAGE["first-buyers"]);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
     return 1;
@@ -116176,10 +117605,10 @@ async function paidRequest(input) {
   let required = paymentRequiredOf(first.headers);
   if (!required)
     return plain(first);
-  const refused2 = (result2, refusal5) => ({
+  const refused2 = (result2, refusal6) => ({
     result: result2,
     payment: null,
-    refusal: refusal5,
+    refusal: refusal6,
     servedFromCredit: false
   });
   const network2 = networkConfig(input.env);
@@ -117238,83 +118667,10 @@ function due(state, now) {
 }
 
 // src/commands/plans.ts
+init_plans();
 init_args();
 init_client();
 init_human_output();
-
-// src/plans.ts
-var PLAN_CAPABILITY_NOTE2 = "A capability marked yes is what the plan allows. It is subject to the deployment's own switches (perps and own-wallet bridges each have one) and to the wallet, scopes and setup the feature needs. Every plan can launch a token from its embedded wallet, with an optional dev buy (same transaction on Solana; best-effort follow-up on Hood), through the headless launch; the two launch rows are additional routes, not the only ones.";
-var PLAN_CAPABILITY_LABELS2 = {
-  tradeCandleTokens: "Trade Candle-launched tokens",
-  tradeBaseAssets: "Trade base assets",
-  freeBaseTransfers: "Base-pair swaps and own-wallet bridges (when enabled), no Candle fee",
-  sellExternalTokens: "Sell tokens not launched on Candle",
-  buyExternalTokens: "Buy tokens not launched on Candle",
-  hyperliquidPerps: "Hyperliquid perps (when enabled)",
-  selfLaunch: "Launch from a linked or TEE wallet (self-signed)",
-  atomicLaunch: "Atomic launch: launch + 1–4 first buys in one bundle",
-  createLinkedWallets: "Create linked wallets",
-  importLinkedWallets: "Import linked wallets",
-  limitOrders: "Limit orders",
-  quant: "Quant deep analyses (Max)",
-  strategyLab: "Strategy lab (saved strategies stay Max)"
-};
-var PLAN_LABELS2 = { free: "Free", believer: "Believer", pro: "Pro", max: "Max" };
-function planLabel2(plan2) {
-  return Object.hasOwn(PLAN_LABELS2, plan2) ? PLAN_LABELS2[plan2] : plan2;
-}
-function formatPlanBps2(bps2) {
-  return bps2 === 0 ? "none" : `${Number((bps2 / 100).toFixed(4))}%`;
-}
-function count4(n) {
-  return n.toLocaleString("en-US");
-}
-function priceCell2(entry2) {
-  if (entry2.price)
-    return `$${count4(entry2.price.pricePerMonthUsd)} a month`;
-  return entry2.plan === "free" ? "free" : "not sold";
-}
-function planTableRows2(table) {
-  const plans = table.plans;
-  const row2 = (label, cell) => [label, ...plans.map(cell)];
-  const rows = [
-    row2("Price", priceCell2),
-    row2("Agent trade fee", (e) => formatPlanBps2(e.feeBps)),
-    row2("Perps builder fee", (e) => formatPlanBps2(e.perpFeeBps)),
-    row2("Requests per minute", (e) => count4(e.limits.rateLimitPerMin)),
-    row2("Launches per day", (e) => count4(e.limits.dailyLaunchCap)),
-    row2("Uploads per minute", (e) => count4(e.limits.uploadsPerMin)),
-    row2("Linked wallets", (e) => count4(e.limits.linkedWallets))
-  ];
-  if (plans.some((e) => typeof e.limits.labReplaysPerDay === "number")) {
-    rows.push(row2("Strategy lab replays", (e) => typeof e.limits.labReplaysPerDay === "number" ? `${count4(e.limits.labReplaysPerDay)} a day` : "-"));
-  }
-  const known = Object.keys(PLAN_CAPABILITY_LABELS2);
-  const served = new Set;
-  for (const entry2 of plans)
-    for (const key of Object.keys(entry2.capabilities ?? {}))
-      served.add(key);
-  const keys = [
-    ...known.filter((k) => served.has(k)),
-    ...[...served].filter((k) => !Object.hasOwn(PLAN_CAPABILITY_LABELS2, k))
-  ];
-  for (const key of keys) {
-    const label = Object.hasOwn(PLAN_CAPABILITY_LABELS2, key) ? PLAN_CAPABILITY_LABELS2[key] : key;
-    rows.push(row2(label, (e) => {
-      const value = e.capabilities?.[key];
-      return value === true ? "yes" : value === false ? "no" : "-";
-    }));
-  }
-  return { headers: ["", ...plans.map((e) => planLabel2(e.plan))], rows };
-}
-function planPromotionLine2(table) {
-  if (!(table.promoMaxDays > 0))
-    return null;
-  const days2 = table.promoMaxDays === 1 ? "1 day" : `${table.promoMaxDays} days`;
-  return `A first Pro purchase includes Max for its first ${days2}, then continues on Pro.`;
-}
-
-// src/commands/plans.ts
 init_presentation();
 init_render();
 init_key_output();
@@ -117347,7 +118703,7 @@ ${USAGE17}` : USAGE17, ctx.json);
 `);
     return 0;
   }
-  const { headers: headers2, rows } = planTableRows2(body);
+  const { headers: headers2, rows } = planTableRows(body);
   const out = ctx.deps.stdout;
   writeFields(ctx.deps, "stdout", [["API", ctx.apiUrl]], "Plans");
   out.write(`${renderTable(headers2.map(terminalText), rows.map((row2) => row2.map(terminalText)), {
@@ -117358,10 +118714,10 @@ ${USAGE17}` : USAGE17, ctx.json);
     columns: headers2.map((_, index) => index === 0 ? {} : { id: true })
   })}
 `);
-  const promotion = planPromotionLine2(body);
+  const promotion = planPromotionLine(body);
   if (promotion)
     notice(ctx.deps, "stdout", "note", promotion);
-  notice(ctx.deps, "stdout", "note", PLAN_CAPABILITY_NOTE2);
+  notice(ctx.deps, "stdout", "note", PLAN_CAPABILITY_NOTE);
   notice(ctx.deps, "stdout", "note", `The agent trade fee is charged on top of each trade or dev buy the API builds. Your account's plan:
 candle doctor`);
   return 0;
@@ -117564,20 +118920,20 @@ async function writeSecretNames(deps, profile, names) {
   else
     await deps.updateProfile(profile, { secretNames: sorted });
 }
-function usage17(ctx, line) {
+function usage18(ctx, line) {
   writeScreenUsageFailure(ctx.deps, line, ctx.json);
   return 2;
 }
 async function secretsSet(args, ctx) {
   const parsed = parseArgs(args, {});
   if ("error" in parsed)
-    return usage17(ctx, parsed.error);
+    return usage18(ctx, parsed.error);
   const [raw2, extra] = parsed.positionals;
   if (!raw2 || extra !== undefined)
-    return usage17(ctx, "Usage: candle secrets set <name>");
+    return usage18(ctx, "Usage: candle secrets set <name>");
   const name2 = canonicalSecretName(raw2);
   if (name2 === undefined) {
-    return usage17(ctx, `A secret name is letters, digits and underscores, starting with a letter: ${raw2}`);
+    return usage18(ctx, `A secret name is letters, digits and underscores, starting with a letter: ${raw2}`);
   }
   if (!ctx.deps.isTTY.stdin || !ctx.deps.isTTY.stdout) {
     writeScreenLocalFailure(ctx.deps, {
@@ -117589,7 +118945,7 @@ async function secretsSet(args, ctx) {
   }
   const value = await ctx.deps.promptSecret(`Value for ${name2} (input hidden): `);
   if (value.length === 0)
-    return usage17(ctx, "An empty value was typed; nothing was stored.");
+    return usage18(ctx, "An empty value was typed; nothing was stored.");
   try {
     await ctx.deps.secretsStore.set(secretRef(ctx.profile, name2), value);
   } catch (error) {
@@ -117613,9 +118969,9 @@ async function secretsSet(args, ctx) {
 async function secretsList(args, ctx) {
   const parsed = parseArgs(args, {});
   if ("error" in parsed)
-    return usage17(ctx, parsed.error);
+    return usage18(ctx, parsed.error);
   if (parsed.positionals.length > 0)
-    return usage17(ctx, `Unexpected argument: ${parsed.positionals[0]}`);
+    return usage18(ctx, `Unexpected argument: ${parsed.positionals[0]}`);
   const names = await storedSecretNames(ctx.deps, ctx.profile);
   if (ctx.json) {
     ctx.deps.stdout.write(`${JSON.stringify({ ok: true, names, backend: ctx.deps.backend })}
@@ -117633,13 +118989,13 @@ candle secrets set <name>`);
 async function secretsRemove(args, ctx) {
   const parsed = parseArgs(args, {});
   if ("error" in parsed)
-    return usage17(ctx, parsed.error);
+    return usage18(ctx, parsed.error);
   const [raw2, extra] = parsed.positionals;
   if (!raw2 || extra !== undefined)
-    return usage17(ctx, "Usage: candle secrets remove <name>");
+    return usage18(ctx, "Usage: candle secrets remove <name>");
   const name2 = canonicalSecretName(raw2);
   if (name2 === undefined) {
-    return usage17(ctx, `A secret name is letters, digits and underscores, starting with a letter: ${raw2}`);
+    return usage18(ctx, `A secret name is letters, digits and underscores, starting with a letter: ${raw2}`);
   }
   await ctx.deps.secretsStore.delete(secretRef(ctx.profile, name2));
   const names = await storedSecretNames(ctx.deps, ctx.profile);
@@ -117951,7 +119307,7 @@ function writePosition(ctx, p) {
 }
 
 // src/commands/pnl.ts
-var CHAINS3 = ["solana", "hood"];
+var CHAINS4 = ["solana", "hood"];
 var CHAIN_TITLES = { solana: "Solana", hood: "Hood" };
 var NO_API_KEY5 = {
   code: "NO_API_KEY",
@@ -118074,7 +119430,7 @@ function isChainSummary(value) {
   return typeof value === "object" && value !== null && typeof value.realizedNetUsd === "number";
 }
 function writeChainBlocks(ctx, byChain) {
-  const blocks = CHAINS3.flatMap((chain2) => {
+  const blocks = CHAINS4.flatMap((chain2) => {
     const summary = byChain?.[chain2];
     return isChainSummary(summary) ? [[chain2, summary]] : [];
   });
@@ -118285,7 +119641,7 @@ function writeWalletEvents(ctx, books) {
 function writeAgents(ctx, agents, all) {
   if (!agents || agents.length === 0)
     return;
-  const open10 = (count5, unmarked) => `${count5}${unmarked > 0 ? ` (${unmarked} unpriced)` : ""}`;
+  const open10 = (count4, unmarked) => `${count4}${unmarked > 0 ? ` (${unmarked} unpriced)` : ""}`;
   const rows = agents.map((a) => [
     a.keyPrefix === null ? "Manual (web app)" : a.label && a.label !== a.keyPrefix ? `${a.label} (${a.keyPrefix})` : a.keyPrefix,
     formatUsd(a.realizedNetUsd, SIGNED),
@@ -118448,14 +119804,14 @@ async function portfolio(args, ctx) {
   const keep = (wallet3) => filter === undefined || matches(wallet3, filter);
   const { deps } = ctx;
   const chainFlag = parsed.values["--chain"];
-  const CHAINS4 = chainsNow();
-  if (chainFlag !== undefined && !CHAINS4.includes(chainFlag)) {
-    return usage2(ctx, `--chain must be one of ${CHAINS4.join(", ")}, not ${chainFlag}.`);
+  const CHAINS5 = chainsNow();
+  if (chainFlag !== undefined && !CHAINS5.includes(chainFlag)) {
+    return usage2(ctx, `--chain must be one of ${CHAINS5.join(", ")}, not ${chainFlag}.`);
   }
   if (chainFlag !== undefined && chainFlag !== "solana" && chainFlag !== "hood") {
     return usage2(ctx, `portfolio cannot read ${chainFlag} yet: --chain is solana or hood. Nothing was read.`);
   }
-  const chains = chainFlag === undefined ? CHAINS4.filter((c) => c === "solana" || c === "hood") : [chainFlag];
+  const chains = chainFlag === undefined ? CHAINS5.filter((c) => c === "solana" || c === "hood") : [chainFlag];
   const showSolana = chains.includes("solana");
   const showHood = chains.includes("hood");
   if (!showSolana && parsed.values["--rpc-url"] !== undefined) {
@@ -119207,11 +120563,11 @@ function writeTable3(ctx, groups, totals) {
         rows.push([g.group, w.chain, name2, UNREAD_LABELS[part], "not read", none, none]);
     }
     const empty = g.wallets.length - shown.length;
-    const count5 = `${g.wallets.length} ${g.wallets.length === 1 ? "wallet" : "wallets"}`;
+    const count4 = `${g.wallets.length} ${g.wallets.length === 1 ? "wallet" : "wallets"}`;
     notes.push([
       g.group,
       g.read ? formatUsd(g.valueUsd) : none,
-      g.read ? `${count5}${empty > 0 ? `, ${empty} empty not shown` : ""}${lpCount > 0 ? `, ${lpCount} LP ${lpCount === 1 ? "position" : "positions"}` : ""}${lpUnread > 0 ? `, ${lpUnread} LP not read` : ""}${g.unpriced > 0 ? `, ${g.unpriced} unpriced` : ""}` : g.reason ?? "not read"
+      g.read ? `${count4}${empty > 0 ? `, ${empty} empty not shown` : ""}${lpCount > 0 ? `, ${lpCount} LP ${lpCount === 1 ? "position" : "positions"}` : ""}${lpUnread > 0 ? `, ${lpUnread} LP not read` : ""}${g.unpriced > 0 ? `, ${g.unpriced} unpriced` : ""}` : g.reason ?? "not read"
     ]);
   }
   if (rows.length > 0)
@@ -119322,12 +120678,13 @@ ${financialHeading("Hyperliquid (live from Hyperliquid, not in the ledger; not i
 
 // src/commands/preflight.ts
 init_hacc();
-init_args();
-init_human_output();
-init_render();
-var USAGE18 = `Usage: candle preflight <${HACC_CHAINS.join("|")}> <mint> [--usd <n>] [--fresh] [--pay x402]
-` + "       candle preflight --batch <file-or-csv> [--usd <n>] [--fresh] [--pay x402]";
-function parseBatchItemToken(raw2) {
+
+// ../sdk/src/token-inspect.ts
+init_hacc();
+function asRecord2(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
+}
+function parsePreflightBatchItem(raw2) {
   const token2 = raw2.trim();
   if (!token2)
     return null;
@@ -119345,7 +120702,7 @@ function parseBatchItemToken(raw2) {
   }
   return { chain: chain2, mint };
 }
-function parseBatchText(content) {
+function parsePreflightBatchText(content) {
   const trimmed = content.trim();
   if (!trimmed)
     return [];
@@ -119356,7 +120713,7 @@ function parseBatchText(content) {
         return null;
       const items2 = [];
       for (const entry2 of parsed) {
-        const obj = haccObject(entry2);
+        const obj = asRecord2(entry2);
         if (!isHaccChain(obj.chain) || typeof obj.mint !== "string" || !obj.mint.trim())
           return null;
         const usd2 = obj.usd !== undefined ? Number(obj.usd) : undefined;
@@ -119376,25 +120733,43 @@ function parseBatchText(content) {
       continue;
     if (/^chain\s*,\s*mint\b/i.test(clean3))
       continue;
-    const item = parseBatchItemToken(clean3);
+    const item = parsePreflightBatchItem(clean3);
     if (!item)
       return null;
     items.push(item);
   }
   return items;
 }
-async function resolveBatchItems(raw2, ctx) {
+var INLINE_BATCH_ENTRY = new RegExp(`^(?:${HACC_CHAINS.join("|")}):.+$`);
+function parsePreflightBatchInline(raw2) {
   const inlineParts = raw2.split(",").map((p) => p.trim()).filter(Boolean);
-  if (inlineParts.length > 0 && inlineParts.every((p) => /^(?:solana|hood):.+/.test(p))) {
-    const items = [];
-    for (const part of inlineParts) {
-      const item = parseBatchItemToken(part);
-      if (!item)
-        return null;
-      items.push(item);
-    }
-    return items;
+  if (inlineParts.length === 0 || !inlineParts.every((p) => INLINE_BATCH_ENTRY.test(p))) {
+    return null;
   }
+  const items = [];
+  for (const part of inlineParts) {
+    const item = parsePreflightBatchItem(part);
+    if (!item)
+      return null;
+    items.push(item);
+  }
+  return items;
+}
+function resolvePreflightFreshOption(fresh) {
+  const refresh = fresh === true;
+  return { fresh: refresh, mode: refresh ? "refresh" : "cached" };
+}
+
+// src/commands/preflight.ts
+init_args();
+init_human_output();
+init_render();
+var USAGE18 = `Usage: candle preflight <${HACC_CHAINS.join("|")}> <mint> [--usd <n>] [--fresh] [--pay x402]
+` + "       candle preflight --batch <file-or-csv> [--usd <n>] [--fresh] [--pay x402]";
+async function resolveBatchItems(raw2, ctx) {
+  const inline = parsePreflightBatchInline(raw2);
+  if (inline)
+    return inline;
   const tilde = refuseUnexpandedTilde("--batch", raw2);
   if (tilde) {
     writeUsageFailure(ctx.deps, tilde, ctx.json);
@@ -119402,7 +120777,7 @@ async function resolveBatchItems(raw2, ctx) {
   }
   try {
     const content = await ctx.deps.readFile(raw2);
-    return parseBatchText(content);
+    return parsePreflightBatchText(content);
   } catch {
     return null;
   }
@@ -119449,7 +120824,7 @@ ${USAGE18}`, ctx.json);
 ${USAGE18}`, ctx.json);
     return 2;
   }
-  const fresh = parsed.booleans.has("--fresh");
+  const { fresh } = resolvePreflightFreshOption(parsed.booleans.has("--fresh"));
   const batchArg = parsed.values["--batch"];
   if (batchArg !== undefined) {
     if (parsed.positionals.length > 0) {
@@ -119853,42 +121228,42 @@ function offerFailure(status, headers2, body) {
   }
   return { code: "PAYMENT_REQUIRED", message, details };
 }
-function turnRefusal(refusal5) {
-  const details = { status: refusal5.status };
-  if (refusal5.retryable !== undefined)
-    details.retryable = refusal5.retryable;
-  switch (refusal5.code) {
+function turnRefusal(refusal6) {
+  const details = { status: refusal6.status };
+  if (refusal6.retryable !== undefined)
+    details.retryable = refusal6.retryable;
+  switch (refusal6.code) {
     case "limit_reached":
       return {
-        code: refusal5.code,
-        message: refusal5.resetsAt !== undefined ? `This account has used today's Quant answers. They reset at ${refusal5.resetsAt}.` : "This account has used today's Quant answers.",
-        details: { ...details, ...refusal5.resetsAt !== undefined ? { resetsAt: refusal5.resetsAt } : {} }
+        code: refusal6.code,
+        message: refusal6.resetsAt !== undefined ? `This account has used today's Quant answers. They reset at ${refusal6.resetsAt}.` : "This account has used today's Quant answers.",
+        details: { ...details, ...refusal6.resetsAt !== undefined ? { resetsAt: refusal6.resetsAt } : {} }
       };
     case "turn_in_progress":
       return {
-        code: refusal5.code,
-        message: `Quant is already answering another question on this account${refusal5.turnId ? ` (turn ${refusal5.turnId})` : ""}. Try again when it ends.`,
-        details: { ...details, ...refusal5.turnId ? { turnId: refusal5.turnId } : {} }
+        code: refusal6.code,
+        message: `Quant is already answering another question on this account${refusal6.turnId ? ` (turn ${refusal6.turnId})` : ""}. Try again when it ends.`,
+        details: { ...details, ...refusal6.turnId ? { turnId: refusal6.turnId } : {} }
       };
     case "text_too_long":
       return {
-        code: refusal5.code,
-        message: refusal5.limit !== undefined ? `Too long: Quant takes up to ${refusal5.limit} characters.` : "Too long for Quant.",
-        details: { ...details, ...refusal5.limit !== undefined ? { limit: refusal5.limit } : {} }
+        code: refusal6.code,
+        message: refusal6.limit !== undefined ? `Too long: Quant takes up to ${refusal6.limit} characters.` : "Too long for Quant.",
+        details: { ...details, ...refusal6.limit !== undefined ? { limit: refusal6.limit } : {} }
       };
     case "RATE_LIMITED":
-      return { code: refusal5.code, message: "Too many requests just now. Wait a minute and ask again.", details };
+      return { code: refusal6.code, message: "Too many requests just now. Wait a minute and ask again.", details };
     case "VALIDATION_FAILED":
-      return { code: refusal5.code, message: "The API refused the question as malformed.", details };
+      return { code: refusal6.code, message: "The API refused the question as malformed.", details };
     case "NO_IDENTITY_WALLET":
       return {
-        code: refusal5.code,
+        code: refusal6.code,
         message: "This key's account has no identity wallet, and Quant answers per identity wallet.",
         details
       };
     case "TERMS_REQUIRED":
       return {
-        code: refusal5.code,
+        code: refusal6.code,
         message: "Quant's terms are not accepted on this account yet.",
         suggestion: "Run: candle quant terms",
         details
@@ -119898,14 +121273,14 @@ function turnRefusal(refusal5) {
       return {
         code: "QUANT_UNREACHABLE",
         message: `No answer from the API after ${QUANT_ASK_SEND_TRIES} tries.`,
-        details: { ...details, cause: refusal5.code }
+        details: { ...details, cause: refusal6.code }
       };
   }
-  if (refusal5.status === 404)
+  if (refusal6.status === 404)
     return offFailure();
   return {
-    code: refusal5.code,
-    message: `Quant refused the question: ${refusal5.code} (HTTP ${refusal5.status}).`,
+    code: refusal6.code,
+    message: `Quant refused the question: ${refusal6.code} (HTTP ${refusal6.status}).`,
     details
   };
 }
@@ -119922,23 +121297,23 @@ async function follow(client, ctx, turnId, signal) {
     if (signal.aborted)
       break;
     if (!answer2.ok) {
-      const refusal5 = answer2.refusal;
-      if (refusal5.code === "too_many_polls" && ++tooMany <= TOO_MANY_POLLS_RETRIES2) {
+      const refusal6 = answer2.refusal;
+      if (refusal6.code === "too_many_polls" && ++tooMany <= TOO_MANY_POLLS_RETRIES2) {
         await ctx.deps.sleep(TOO_MANY_POLLS_WAIT_MS2);
         continue;
       }
-      if (refusal5.shape === "transport" && ++lost <= LOST_POLL_RETRIES2) {
+      if (refusal6.shape === "transport" && ++lost <= LOST_POLL_RETRIES2) {
         await ctx.deps.sleep(Math.min(1000 * lost, 5000));
         continue;
       }
-      if (refusal5.status === 404 && refusal5.code === "HTTP_404")
+      if (refusal6.status === 404 && refusal6.code === "HTTP_404")
         return { ok: false, failure: offFailure() };
       return {
         ok: false,
         failure: {
-          code: refusal5.code === "TIMEOUT" || refusal5.code === "NETWORK_ERROR" ? "QUANT_UNREACHABLE" : refusal5.code,
-          message: `Lost Quant's answer while it was being written: ${refusal5.code}.`,
-          details: { turnId, status: refusal5.status }
+          code: refusal6.code === "TIMEOUT" || refusal6.code === "NETWORK_ERROR" ? "QUANT_UNREACHABLE" : refusal6.code,
+          message: `Lost Quant's answer while it was being written: ${refusal6.code}.`,
+          details: { turnId, status: refusal6.status }
         }
       };
     }
@@ -120033,21 +121408,21 @@ async function quantAsk(args, ctx) {
   try {
     const clientTurnId = newClientTurnId();
     let turnId;
-    let refusal5;
+    let refusal6;
     for (let attempt = 1;attempt <= QUANT_ASK_SEND_TRIES; attempt++) {
       const sent = await client.sendTurn({ text: text4, clientTurnId });
       if (sent.ok) {
         turnId = sent.body.turnId;
         break;
       }
-      refusal5 = sent.refusal;
-      if (refusal5.shape !== "transport" || stop.signal.aborted)
+      refusal6 = sent.refusal;
+      if (refusal6.shape !== "transport" || stop.signal.aborted)
         break;
     }
     if (turnId === undefined) {
       if (reason === "interrupted")
         return await stopped(ctx, client, undefined, reason, timeoutS);
-      const failure3 = refusal5?.status === 402 && offer ? offerFailure(offer.status, offer.headers, offer.body) : turnRefusal(refusal5 ?? { code: "BAD_RESPONSE", status: 0, shape: "transport" });
+      const failure3 = refusal6?.status === 402 && offer ? offerFailure(offer.status, offer.headers, offer.body) : turnRefusal(refusal6 ?? { code: "BAD_RESPONSE", status: 0, shape: "transport" });
       writeScreenLocalFailure(ctx.deps, failure3, ctx.json);
       return 1;
     }
@@ -120211,7 +121586,7 @@ var TOP_USAGE2 = `Usage: candle runners top [--as-of <YYYY-MM-DD>] [--limit 1-${
 var WALLET_USAGE = `Usage: candle runners wallet <address> ${WINDOW}`;
 var RECALL_USAGE2 = `Usage: candle runners recall [--set ${HACC_RUNNER_RECALL_SETS.join("|")}] ${WINDOW}`;
 var RERANK_USAGE = `Usage: candle runners rerank [--list <name>] ${WINDOW}`;
-function usage18(ctx, message) {
+function usage19(ctx, message) {
   writeUsageFailure(ctx.deps, message, ctx.json);
   return 2;
 }
@@ -120224,7 +121599,7 @@ function fixed3(value, digits = 2) {
 function share2(value) {
   return typeof value === "number" && Number.isFinite(value) ? `${(value * 100).toFixed(1)}%` : "-";
 }
-function count5(value) {
+function count4(value) {
   return typeof value === "number" && Number.isFinite(value) ? value.toLocaleString("en-US") : "-";
 }
 function window(values) {
@@ -120236,11 +121611,11 @@ function window(values) {
 async function runnersTop(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--as-of", "--limit"] });
   if ("error" in parsed)
-    return usage18(ctx, `${parsed.error}
+    return usage19(ctx, `${parsed.error}
 ${TOP_USAGE2}`);
   const limit = haccFlag("runners top --limit", parsed.values["--limit"]);
   if (parsed.positionals.length > 0 || limit === null)
-    return usage18(ctx, TOP_USAGE2);
+    return usage19(ctx, TOP_USAGE2);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
     return 1;
@@ -120255,7 +121630,7 @@ ${TOP_USAGE2}`);
       return 0;
     }
     const book = haccObject(body.book);
-    ctx.deps.stdout.write(`Runner scores for ${haccCell(body.as_of)} (${haccCell(body.window_days)}-day window, basis ${haccCell(body.score_basis)}): ` + `${count5(book.eligible)} eligible of ${count5(book.wallets)} wallets.
+    ctx.deps.stdout.write(`Runner scores for ${haccCell(body.as_of)} (${haccCell(body.window_days)}-day window, basis ${haccCell(body.score_basis)}): ` + `${count4(book.eligible)} eligible of ${count4(book.wallets)} wallets.
 `);
     const wallets2 = rows(body.wallets);
     if (wallets2.length === 0)
@@ -120266,11 +121641,11 @@ ${TOP_USAGE2}`);
         haccCell(w.rank),
         haccCell(w.wallet),
         fixed3(w.score),
-        count5(w.n_signals),
-        count5(w.hits_5x),
+        count4(w.n_signals),
+        count4(w.hits_5x),
         fixed3(w.lift_5x),
-        count5(w.early_buys),
-        count5(w.early_wins),
+        count4(w.early_buys),
+        count4(w.early_wins),
         fixed3(w.payoff_mean)
       ]), [{}, { id: true }, {}, { priority: 3 }, { priority: 2 }, {}, {}, {}, { priority: 1 }]);
     rankNote(ctx);
@@ -120282,11 +121657,11 @@ ${TOP_USAGE2}`);
 async function runnersWallet(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--from", "--to"] });
   if ("error" in parsed)
-    return usage18(ctx, `${parsed.error}
+    return usage19(ctx, `${parsed.error}
 ${WALLET_USAGE}`);
   const address3 = parsed.positionals[0];
   if (address3 === undefined || parsed.positionals.length > 1)
-    return usage18(ctx, WALLET_USAGE);
+    return usage19(ctx, WALLET_USAGE);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
     return 1;
@@ -120306,11 +121681,11 @@ ${WALLET_USAGE}`);
         haccCell(d.rank),
         d.eligible === true ? "yes" : "no",
         fixed3(d.score),
-        count5(d.n_signals),
-        count5(d.hits_5x),
+        count4(d.n_signals),
+        count4(d.hits_5x),
         fixed3(d.lift_5x),
-        count5(d.early_buys),
-        count5(d.early_wins)
+        count4(d.early_buys),
+        count4(d.early_wins)
       ]), [{}, {}, { priority: 2 }, {}, { priority: 3 }, { priority: 1 }, {}, {}, {}]);
     rankNote(ctx);
     return 0;
@@ -120321,11 +121696,11 @@ ${WALLET_USAGE}`);
 async function runnersRecall(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--set", "--from", "--to"] });
   if ("error" in parsed)
-    return usage18(ctx, `${parsed.error}
+    return usage19(ctx, `${parsed.error}
 ${RECALL_USAGE2}`);
   const set2 = parsed.values["--set"];
   if (parsed.positionals.length > 0 || set2 !== undefined && !isHaccRunnerRecallSet(set2))
-    return usage18(ctx, RECALL_USAGE2);
+    return usage19(ctx, RECALL_USAGE2);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
     return 1;
@@ -120347,8 +121722,8 @@ ${RECALL_USAGE2}`);
         const s = haccObject(raw2);
         return [
           name2,
-          count5(s.days),
-          count5(s.runners),
+          count4(s.days),
+          count4(s.runners),
           share2(s.share_flagged_60s),
           share2(s.share_flagged_5m),
           share2(s.share_flagged_1h),
@@ -120364,10 +121739,10 @@ ${RECALL_USAGE2}`);
 async function runnersRerank(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--list", "--from", "--to"] });
   if ("error" in parsed)
-    return usage18(ctx, `${parsed.error}
+    return usage19(ctx, `${parsed.error}
 ${RERANK_USAGE}`);
   if (parsed.positionals.length > 0)
-    return usage18(ctx, RERANK_USAGE);
+    return usage19(ctx, RERANK_USAGE);
   const list = parsed.values["--list"];
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
@@ -120388,8 +121763,8 @@ ${RERANK_USAGE}`);
     else
       writeTable(ctx.deps, "stdout", ["List", "Weeks", "Tokens", "Lift 5x", "Lift 20x", "Payoff", "Ladder"], pooled.map((p) => [
         haccCell(p.list),
-        count5(p.as_ofs),
-        count5(p.tokens),
+        count4(p.as_ofs),
+        count4(p.tokens),
         fixed3(p.lift_5x),
         fixed3(p.lift_20x),
         fixed3(p.payoff_mean),
@@ -120430,7 +121805,7 @@ function requestAddressChain2(address3, chain2) {
 
 // src/commands/scan.ts
 init_usd();
-var usage19 = () => `Usage: candle scan <contract address> [--chain ${listChains2({ enabledOnly: true }).map((c) => c.slug).join("|")}] [--json]`;
+var usage20 = () => `Usage: candle scan <contract address> [--chain ${listChains2({ enabledOnly: true }).map((c) => c.slug).join("|")}] [--json]`;
 var OTHER_CHAIN = "Candle trades Solana and Hood today; that is not a Solana or Hood contract address.";
 function chainOfAddress(address3, chain2) {
   return requestAddressChain2(address3, chain2);
@@ -120524,7 +121899,7 @@ async function scan(args, ctx) {
   }
   const named = parsed.values["--chain"];
   if (parsed.positionals.length !== 1) {
-    writeUsageFailure(ctx.deps, usage19(), ctx.json);
+    writeUsageFailure(ctx.deps, usage20(), ctx.json);
     return 2;
   }
   const address3 = parsed.positionals[0].trim();
@@ -120533,12 +121908,12 @@ async function scan(args, ctx) {
     chain2 = chainOfAddress(address3, named);
   } catch (error) {
     writeUsageFailure(ctx.deps, `${error instanceof Error ? error.message : String(error)}
-${usage19()}`, ctx.json);
+${usage20()}`, ctx.json);
     return 2;
   }
   if (chain2 === null) {
     writeUsageFailure(ctx.deps, `${OTHER_CHAIN}
-${usage19()}`, ctx.json);
+${usage20()}`, ctx.json);
     return 2;
   }
   const result2 = await apiRequest(`/api/v1/tokens/${chain2}/${encodeURIComponent(address3)}/card`, {
@@ -121178,7 +122553,7 @@ function measureLine(ctx, stream) {
 ${MEASURE}
 `);
 }
-function usage20(ctx, message) {
+function usage21(ctx, message) {
   if (ctx.json)
     ctx.deps.stdout.write(`${JSON.stringify({ ok: false, code: "USAGE", message, measure: MEASURE })}
 `);
@@ -121658,7 +123033,7 @@ async function signalsCube(parsed, ctx) {
   const offset = haccFlag("signals scorecard --offset", v["--offset"]);
   const rule = haccFlag("signals scorecard --rule", v["--rule"]);
   if (limit === null || offset === null || rule === null || v["--chain"] !== undefined && !isHaccChain(v["--chain"]) || v["--horizon"] !== undefined && !isHaccScorecardHorizon(v["--horizon"]) || v["--entry"] !== undefined && !isHaccScorecardEntry(v["--entry"]) || v["--status"] !== undefined && !isHaccScorecardStatus(v["--status"]) || v["--measure"] !== undefined && !isHaccScorecardMeasure(v["--measure"]) || v["--veto"] !== undefined && !isHaccScorecardVeto(v["--veto"]))
-    return usage20(ctx, SCORECARD_USAGE);
+    return usage21(ctx, SCORECARD_USAGE);
   const params = {};
   for (const [flag, key] of Object.entries(CUBE_FLAGS))
     if (v[flag] !== undefined)
@@ -121737,20 +123112,20 @@ async function signalsScorecard(args, ctx) {
     booleanFlags: ["--daily"]
   });
   if ("error" in parsed)
-    return usage20(ctx, `${parsed.error}
+    return usage21(ctx, `${parsed.error}
 ${SCORECARD_USAGE}`);
   if (parsed.positionals.length)
-    return usage20(ctx, SCORECARD_USAGE);
+    return usage21(ctx, SCORECARD_USAGE);
   const date2 = parsed.values["--date"];
   const daily = parsed.booleans.has("--daily") || date2 !== undefined;
   const cubeFlags = ["--limit", "--offset", "--rule", ...Object.keys(CUBE_FLAGS)].filter((f) => parsed.values[f] !== undefined);
   if (daily && cubeFlags.length)
-    return usage20(ctx, `--daily takes only --date.
+    return usage21(ctx, `--daily takes only --date.
 ${SCORECARD_USAGE}`);
   if (!daily)
     return signalsCube(parsed, ctx);
   if (date2 !== undefined && !isScorecardDate(date2))
-    return usage20(ctx, SCORECARD_USAGE);
+    return usage21(ctx, SCORECARD_USAGE);
   const hacc = await client(ctx);
   if (!hacc)
     return 1;
@@ -121822,14 +123197,14 @@ ${SCORECARD_USAGE}`);
 async function signalsRecords(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--source", "--before", "--limit"] });
   if ("error" in parsed)
-    return usage20(ctx, `${parsed.error}
+    return usage21(ctx, `${parsed.error}
 ${RECORDS_USAGE}`);
   const v = parsed.values;
   const source2 = v["--source"];
   const before = haccFlag("signals records --before", v["--before"]);
   const limit = haccFlag("signals records --limit", v["--limit"]);
   if (parsed.positionals.length || source2 !== undefined && !isRecordSource(source2) || before === null || limit === null)
-    return usage20(ctx, RECORDS_USAGE);
+    return usage21(ctx, RECORDS_USAGE);
   const hacc = await client(ctx);
   if (!hacc)
     return 1;
@@ -121894,11 +123269,11 @@ Next page: candle signals records --before ${body.next_before}${source2 ? ` --so
 async function signalsRecord(args, ctx) {
   const parsed = parseArgs(args, {});
   if ("error" in parsed)
-    return usage20(ctx, `${parsed.error}
+    return usage21(ctx, `${parsed.error}
 ${RECORD_USAGE}`);
   const [source2, sourceId] = parsed.positionals;
   if (parsed.positionals.length !== 2 || !isRecordSource(source2) || !sourceId || sourceId.length > 128)
-    return usage20(ctx, RECORD_USAGE);
+    return usage21(ctx, RECORD_USAGE);
   const hacc = await client(ctx);
   if (!hacc)
     return 1;
@@ -121992,7 +123367,7 @@ var SIGNALS_STREAM_FLAGS = {
 };
 var LIST_BOOLEANS = [SIGNALS_LIST_FLAGS.with_scores];
 var STREAM_BOOLEANS = [SIGNALS_STREAM_FLAGS.me, SIGNALS_STREAM_FLAGS.reconnect];
-var LIST_USAGE2 = `Usage: candle signals list [--chain ${HACC_CHAINS.join("|")}] [--pattern <pattern>] ` + `[--group <name>] [--slice <id>] [--asset <mint|id>] [--min-score <0-1>] [--exclude-flags ${HACC_STREAM_EXCLUDE_FLAGS.join(",")}] ` + `[--event-kind ${HACC_SIGNAL_EVENT_KINDS.join(",")}] [--quality ${HACC_SIGNAL_QUALITIES.join("|")}] ` + "[--min-mcap <usd>] [--max-mcap <usd>] [--min-age <minutes>] [--max-age <minutes>] " + `[--age ${HACC_SIGNAL_AGES.join("|")}] [--venues <v1,v2> | --exclude-venues <v1,v2>] ` + `[--collapse ${HACC_SIGNAL_COLLAPSES.join("|")}] [--after-id <id>] [--since <iso>] [--until <iso>] [--after <iso>] ` + `[--order ${HACC_SIGNAL_ORDERS.join("|")}] [--group-by token] [--rank-by wallets_effective] [--with-scores] ` + `[--limit 1-${HACC_SIGNALS_LIMIT_MAX}] [--offset <n>]`;
+var LIST_USAGE3 = `Usage: candle signals list [--chain ${HACC_CHAINS.join("|")}] [--pattern <pattern>] ` + `[--group <name>] [--slice <id>] [--asset <mint|id>] [--min-score <0-1>] [--exclude-flags ${HACC_STREAM_EXCLUDE_FLAGS.join(",")}] ` + `[--event-kind ${HACC_SIGNAL_EVENT_KINDS.join(",")}] [--quality ${HACC_SIGNAL_QUALITIES.join("|")}] ` + "[--min-mcap <usd>] [--max-mcap <usd>] [--min-age <minutes>] [--max-age <minutes>] " + `[--age ${HACC_SIGNAL_AGES.join("|")}] [--venues <v1,v2> | --exclude-venues <v1,v2>] ` + `[--collapse ${HACC_SIGNAL_COLLAPSES.join("|")}] [--after-id <id>] [--since <iso>] [--until <iso>] [--after <iso>] ` + `[--order ${HACC_SIGNAL_ORDERS.join("|")}] [--group-by token] [--rank-by wallets_effective] [--with-scores] ` + `[--limit 1-${HACC_SIGNALS_LIMIT_MAX}] [--offset <n>]`;
 var HEALTH_USAGE = "Usage: candle signals health";
 var CATALOG_USAGE = `Usage: candle signals catalog [--pattern ${HACC_CATALOG_PATTERNS.join("|")}]`;
 var STREAM_USAGE = `Usage: candle signals stream [--chain ${HACC_CHAINS.join("|")}] [--pattern <p1,p2>] ` + `[--group <name>] [--asset <mint|id>] [--min-score <0-1>] [--exclude-flags ${HACC_STREAM_EXCLUDE_FLAGS.join(",")}] ` + `[--event-kind ${HACC_SIGNAL_EVENT_KINDS.join(",")}] [--quality ${HACC_SIGNAL_QUALITIES.join("|")}] ` + "[--min-mcap <usd>] [--max-mcap <usd>] [--min-age <minutes>] [--max-age <minutes>] " + "[--after-id <id>] [--me] [--max-events <n>] [--reconnect] [--max-reconnects <n>] [--transport sse|ws]";
@@ -122072,7 +123447,7 @@ async function signalsList(args, ctx) {
   });
   if ("error" in parsed)
     return streamUsage(ctx, `${parsed.error}
-${LIST_USAGE2}`);
+${LIST_USAGE3}`);
   const v = parsed.values;
   const F = SIGNALS_LIST_FLAGS;
   const chain2 = v[F.chain];
@@ -122096,7 +123471,7 @@ ${LIST_USAGE2}`);
   const rankBy = v[F.rank_by];
   const groupBy = v[F.group_by] ?? (rankBy !== undefined ? "token" : undefined);
   if (parsed.positionals.length > 0 || chain2 !== undefined && !isHaccChain(chain2) || pattern !== undefined && !isHaccSignalPattern(pattern) || [minScore, excludeFlags, eventKinds, quality, order, age2, collapse, venues, excludeVenues].includes(null) || [limit, offset, minMcap, maxMcap, minAge, maxAge, slice].includes(null) || venues !== undefined && excludeVenues !== undefined || collapse !== undefined && (groupBy !== undefined || v[F.after_id] !== undefined) || groupBy !== undefined && groupBy !== "token" || rankBy !== undefined && rankBy !== "wallets_effective")
-    return streamUsage(ctx, LIST_USAGE2);
+    return streamUsage(ctx, LIST_USAGE3);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
     return 1;
@@ -122605,7 +123980,7 @@ var SLICES_USAGE = {
 var GROUPS_LIST_USAGE = `Usage: candle groups list [--q <text>] [--sort ${HACC_GROUP_SORTS.join("|")}] [--limit 1-${HACC_GROUPS_LIMIT_MAX}] [--offset n]`;
 var GROUPS_GET_USAGE = "Usage: candle groups get <id>";
 var GROUPS_MINE_USAGE = "Usage: candle groups mine";
-function usage21(ctx, message) {
+function usage22(ctx, message) {
   writeUsageFailure(ctx.deps, message, ctx.json);
   return 2;
 }
@@ -122683,16 +124058,16 @@ async function slicesCreate(args, ctx) {
     pathFlags: ["--wallets-file"]
   });
   if ("error" in parsed)
-    return usage21(ctx, `${parsed.error}
+    return usage22(ctx, `${parsed.error}
 ${SLICES_USAGE.create}`);
   const v = parsed.values;
   const name2 = v["--name"]?.trim();
   const chain2 = v["--chain"];
   if (parsed.positionals.length || !name2 || name2.length > HACC_NAME_MAX || !chain2 || !isHaccChain(chain2))
-    return usage21(ctx, SLICES_USAGE.create);
+    return usage22(ctx, SLICES_USAGE.create);
   const members = await readMembers(ctx, v, SLICES_USAGE.create);
   if (typeof members === "string")
-    return usage21(ctx, members);
+    return usage22(ctx, members);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
     return 1;
@@ -122718,16 +124093,16 @@ ${SLICES_USAGE.create}`);
 async function slicesCount(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--chain", "--at", ...MEMBER_FLAGS], pathFlags: ["--wallets-file"] });
   if ("error" in parsed)
-    return usage21(ctx, `${parsed.error}
+    return usage22(ctx, `${parsed.error}
 ${SLICES_USAGE.count}`);
   const v = parsed.values;
   const chain2 = v["--chain"];
   const at3 = v["--at"];
   if (parsed.positionals.length || !chain2 || !isHaccChain(chain2) || at3 !== undefined && !ISO.test(at3))
-    return usage21(ctx, SLICES_USAGE.count);
+    return usage22(ctx, SLICES_USAGE.count);
   const members = await readMembers(ctx, v, SLICES_USAGE.count);
   if (typeof members === "string")
-    return usage21(ctx, members);
+    return usage22(ctx, members);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
     return 1;
@@ -122741,17 +124116,17 @@ ${SLICES_USAGE.count}`);
     writeJson2(ctx, body);
     return 0;
   }
-  const count6 = (n) => typeof n === "number" ? n.toLocaleString("en-US") : haccCell(n);
+  const count5 = (n) => typeof n === "number" ? n.toLocaleString("en-US") : haccCell(n);
   writeFields(ctx.deps, "stdout", [
     ["Chain", haccCell(body.chain)],
     ["As of", haccCell(body.as_of)],
-    ["Members", count6(body.members)],
-    ["Untracked", count6(body.untracked)],
-    ["Slice cap", count6(body.slice_wallet_cap)],
+    ["Members", count5(body.members)],
+    ["Untracked", count5(body.untracked)],
+    ["Slice cap", count5(body.slice_wallet_cap)],
     ["Population", haccCell(body.population)]
   ], "Slice count (dry run)");
   if (typeof body.members === "number" && typeof body.slice_wallet_cap === "number" && body.members > body.slice_wallet_cap)
-    notice(ctx.deps, "stdout", "warning", `Past the ${count6(body.slice_wallet_cap)}-member cap: a create would be refused. Tighten the predicate first.`);
+    notice(ctx.deps, "stdout", "warning", `Past the ${count5(body.slice_wallet_cap)}-member cap: a create would be refused. Tighten the predicate first.`);
   else
     notice(ctx.deps, "stdout", "note", "A dry run: nothing was stored and no trial was counted.");
   return 0;
@@ -122759,7 +124134,7 @@ ${SLICES_USAGE.count}`);
 async function slicesList(args, ctx) {
   const parsed = parseArgs(args, {});
   if ("error" in parsed || parsed.positionals.length)
-    return usage21(ctx, SLICES_USAGE.list);
+    return usage22(ctx, SLICES_USAGE.list);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
     return 1;
@@ -122793,12 +124168,12 @@ async function slicesList(args, ctx) {
 async function slicesGet(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--at"] });
   if ("error" in parsed)
-    return usage21(ctx, `${parsed.error}
+    return usage22(ctx, `${parsed.error}
 ${SLICES_USAGE.get}`);
   const id = sliceId(parsed.positionals);
   const at3 = parsed.values["--at"];
   if (id === undefined || at3 !== undefined && !ISO.test(at3))
-    return usage21(ctx, SLICES_USAGE.get);
+    return usage22(ctx, SLICES_USAGE.get);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
     return 1;
@@ -122826,12 +124201,12 @@ ${SLICES_USAGE.get}`);
 async function slicesCoverage(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--from", "--to"] });
   if ("error" in parsed)
-    return usage21(ctx, `${parsed.error}
+    return usage22(ctx, `${parsed.error}
 ${SLICES_USAGE.coverage}`);
   const id = sliceId(parsed.positionals);
   const { "--from": from, "--to": to } = parsed.values;
   if (id === undefined || from !== undefined && !ISO.test(from) || to !== undefined && !ISO.test(to))
-    return usage21(ctx, SLICES_USAGE.coverage);
+    return usage22(ctx, SLICES_USAGE.coverage);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
     return 1;
@@ -122850,11 +124225,11 @@ ${SLICES_USAGE.coverage}`);
 async function slicesScore(args, ctx) {
   const parsed = parseArgs(args, {});
   if ("error" in parsed)
-    return usage21(ctx, `${parsed.error}
+    return usage22(ctx, `${parsed.error}
 ${SLICES_USAGE.score}`);
   const id = sliceId(parsed.positionals);
   if (id === undefined)
-    return usage21(ctx, SLICES_USAGE.score);
+    return usage22(ctx, SLICES_USAGE.score);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
     return 1;
@@ -122926,14 +124301,14 @@ async function slicesBacktest(args, ctx) {
     booleanFlags: ["--no-wait"]
   });
   if ("error" in parsed)
-    return usage21(ctx, `${parsed.error}
+    return usage22(ctx, `${parsed.error}
 ${SLICES_USAGE.backtest}`);
   const v = parsed.values;
   const id = sliceId(parsed.positionals);
   const from = v["--from"];
   const to = v["--to"];
   if (id === undefined || !from || !to || !ISO.test(from) || !ISO.test(to) || !(Date.parse(to) > Date.parse(from)))
-    return usage21(ctx, SLICES_USAGE.backtest);
+    return usage22(ctx, SLICES_USAGE.backtest);
   const takeProfit = haccFlag("slices backtest --take-profit-pct", v["--take-profit-pct"]);
   const stopLoss = haccFlag("slices backtest --stop-loss-pct", v["--stop-loss-pct"]);
   const maxHold = haccFlag("slices backtest --max-hold-hours", v["--max-hold-hours"]);
@@ -122943,32 +124318,32 @@ ${SLICES_USAGE.backtest}`);
   const usdPerTrade = haccFlag("slices backtest --usd-per-trade", v["--usd-per-trade"]);
   const pay = payFlag(v["--pay"]);
   if (!pay)
-    return usage21(ctx, `${PAY_USAGE}
+    return usage22(ctx, `${PAY_USAGE}
 ${SLICES_USAGE.backtest}`);
   const exitJson = jsonFlag(v["--exit"]);
   const entry2 = jsonFlag(v["--entry"]);
   const scaleOut = scaleOutFlag(v["--scale-out"]);
   const exitFlags = [takeProfit, stopLoss, maxHold, scaleOut].some((n) => n !== undefined);
   if (scaleOut === null || takeProfit === null || stopLoss === null || maxHold === null || fee === null || slippage2 === null || maxConcurrent === null || usdPerTrade === null)
-    return usage21(ctx, SLICES_USAGE.backtest);
+    return usage22(ctx, SLICES_USAGE.backtest);
   const sizing = {
     ...maxConcurrent !== undefined ? { max_concurrent: maxConcurrent } : {},
     ...usdPerTrade !== undefined ? { usd_per_trade: usdPerTrade } : {}
   };
   if (exitFlags === (v["--exit"] !== undefined))
-    return usage21(ctx, `Give the exit as flags or as --exit '<json>', one of the two.
+    return usage22(ctx, `Give the exit as flags or as --exit '<json>', one of the two.
 ${SLICES_USAGE.backtest}`);
   const record5 = (x) => x !== null && typeof x === "object" && !Array.isArray(x);
   if (v["--exit"] !== undefined && !record5(exitJson) || v["--entry"] !== undefined && !record5(entry2))
-    return usage21(ctx, `--exit and --entry take JSON objects.
+    return usage22(ctx, `--exit and --entry take JSON objects.
 ${SLICES_USAGE.backtest}`);
   if (scaleOut !== undefined) {
     if ([takeProfit, stopLoss, maxHold].every((n) => n === undefined))
-      return usage21(ctx, `${SCALE_OUT_ALONE}
+      return usage22(ctx, `${SCALE_OUT_ALONE}
 ${SLICES_USAGE.backtest}`);
     const problem = haccScaleOutProblem(scaleOut, takeProfit);
     if (problem)
-      return usage21(ctx, `${problem}
+      return usage22(ctx, `${problem}
 ${SLICES_USAGE.backtest}`);
   }
   const exit = exitFlags ? {
@@ -123035,12 +124410,12 @@ ${SLICES_USAGE.backtest}`);
 async function slicesLive(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--group-name"] });
   if ("error" in parsed)
-    return usage21(ctx, `${parsed.error}
+    return usage22(ctx, `${parsed.error}
 ${SLICES_USAGE.live}`);
   const id = sliceId(parsed.positionals);
   const groupName = parsed.values["--group-name"]?.trim();
   if (id === undefined || parsed.values["--group-name"] !== undefined && (!groupName || groupName.length > HACC_NAME_MAX))
-    return usage21(ctx, SLICES_USAGE.live);
+    return usage22(ctx, SLICES_USAGE.live);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
     return 1;
@@ -123083,7 +124458,7 @@ Its signals arrive on candle slices stream ${id}.
 async function slicesStream(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--chain", "--min-score", "--after-id", "--max-events"] });
   if ("error" in parsed)
-    return usage21(ctx, `${parsed.error}
+    return usage22(ctx, `${parsed.error}
 ${SLICES_USAGE.stream}`);
   const v = parsed.values;
   const id = sliceId(parsed.positionals);
@@ -123091,7 +124466,7 @@ ${SLICES_USAGE.stream}`);
   const minScore = haccFlag("slices stream --min-score", v["--min-score"]);
   const maxEvents = haccFlag("slices stream --max-events", v["--max-events"]);
   if (id === undefined || chain2 !== undefined && !isHaccChain(chain2) || minScore === null || maxEvents === null)
-    return usage21(ctx, SLICES_USAGE.stream);
+    return usage22(ctx, SLICES_USAGE.stream);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
     return 1;
@@ -123111,11 +124486,11 @@ ${SLICES_USAGE.stream}`);
 async function slicesDelete(args, ctx) {
   const parsed = parseArgs(args, {});
   if ("error" in parsed)
-    return usage21(ctx, `${parsed.error}
+    return usage22(ctx, `${parsed.error}
 ${SLICES_USAGE.delete}`);
   const id = sliceId(parsed.positionals);
   if (id === undefined)
-    return usage21(ctx, SLICES_USAGE.delete);
+    return usage22(ctx, SLICES_USAGE.delete);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
     return 1;
@@ -123135,7 +124510,7 @@ ${SLICES_USAGE.delete}`);
 async function groupsList(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--q", "--sort", "--limit", "--offset"] });
   if ("error" in parsed)
-    return usage21(ctx, `${parsed.error}
+    return usage22(ctx, `${parsed.error}
 ${GROUPS_LIST_USAGE}`);
   const v = parsed.values;
   const q = v["--q"]?.trim();
@@ -123143,7 +124518,7 @@ ${GROUPS_LIST_USAGE}`);
   const limit = haccFlag("groups list --limit", v["--limit"]);
   const offset = haccFlag("groups list --offset", v["--offset"]);
   if (parsed.positionals.length || v["--q"] !== undefined && (!q || q.length > HACC_NAME_MAX) || sort !== undefined && !isHaccGroupSort(sort) || limit === null || offset === null)
-    return usage21(ctx, GROUPS_LIST_USAGE);
+    return usage22(ctx, GROUPS_LIST_USAGE);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
     return 1;
@@ -123185,10 +124560,10 @@ More may follow: --offset ${(offset ?? 0) + groups.length}.
 async function groupsMine(args, ctx) {
   const parsed = parseArgs(args, {});
   if ("error" in parsed)
-    return usage21(ctx, `${parsed.error}
+    return usage22(ctx, `${parsed.error}
 ${GROUPS_MINE_USAGE}`);
   if (parsed.positionals.length)
-    return usage21(ctx, GROUPS_MINE_USAGE);
+    return usage22(ctx, GROUPS_MINE_USAGE);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
     return 1;
@@ -123220,11 +124595,11 @@ ${GROUPS_MINE_USAGE}`);
 async function groupsGet(args, ctx) {
   const parsed = parseArgs(args, {});
   if ("error" in parsed)
-    return usage21(ctx, `${parsed.error}
+    return usage22(ctx, `${parsed.error}
 ${GROUPS_GET_USAGE}`);
   const id = sliceId(parsed.positionals);
   if (id === undefined)
-    return usage21(ctx, GROUPS_GET_USAGE);
+    return usage22(ctx, GROUPS_GET_USAGE);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
     return 1;
@@ -123572,7 +124947,7 @@ async function runStake(action, args, ctx) {
     valueFlags: ["--wallet", "--client-stake-id"],
     booleanFlags: ["--yes", ...action === "claim" ? ["--all"] : []]
   });
-  const usage22 = "Usage: candle stake [add <amount> | remove <amount> | finish [<withdrawal>] | claim <rewardId> | claim --all] [--wallet <main|id|address|label>] [--client-stake-id <id>] [--yes] [--json]";
+  const usage23 = "Usage: candle stake [add <amount> | remove <amount> | finish [<withdrawal>] | claim <rewardId> | claim --all] [--wallet <main|id|address|label>] [--client-stake-id <id>] [--yes] [--json]";
   if ("error" in parsed) {
     writeUsageFailure(ctx.deps, parsed.error, ctx.json);
     return 2;
@@ -123581,7 +124956,7 @@ async function runStake(action, args, ctx) {
   const id = values["--client-stake-id"] ?? `stake-${randomUUID16()}`;
   const all = booleans.has("--all");
   if (!validClientId(id) || id.length > 128 || (action === "positions" ? positionals.length !== 0 : action === "finish" ? positionals.length > 1 : action === "claim" ? all ? positionals.length !== 0 : positionals.length !== 1 : positionals.length !== 1)) {
-    writeUsageFailure(ctx.deps, usage22, ctx.json);
+    writeUsageFailure(ctx.deps, usage23, ctx.json);
     return 2;
   }
   try {
@@ -124101,9 +125476,9 @@ function resolveTarget(index, old, id) {
     throw new VaultError("VAULT_LABEL_NOT_FOUND", id === undefined ? `No key in this vault is called ${old}, and no key has that address or id.` : `No key in this vault has the id ${id}.`, { suggestion: "List them with their labels: `candle vault status --unlock`" });
   }
   const candidates = match.candidates.map((entry2) => `${entry2.address} (${entry2.id})`).join(", ");
-  const count6 = match.candidates.length;
+  const count5 = match.candidates.length;
   const first = match.candidates[0];
-  throw new VaultError("VAULT_LABEL_AMBIGUOUS", match.by === "label" ? `${count6} keys in this vault are called ${old}, so this rename would not say which one it meant. Nothing was written.` : `${count6} keys in this vault have the address ${old}, so this rename would not say which one it meant. Nothing was written.`, {
+  throw new VaultError("VAULT_LABEL_AMBIGUOUS", match.by === "label" ? `${count5} keys in this vault are called ${old}, so this rename would not say which one it meant. Nothing was written.` : `${count5} keys in this vault have the address ${old}, so this rename would not say which one it meant. Nothing was written.`, {
     suggestion: match.by === "label" ? `Name one by address or id. The candidates are ${candidates}.` : `Name one by id. The candidates are ${candidates}. Re-run: \`candle vault rename ${old} <new-label> --id ${first.id}\`.`
   });
 }
@@ -124122,7 +125497,7 @@ function rerunFile(rows2) {
     return rows2.map((row2) => `${row2.from} ${row2.to}`);
   return ["from,to", ...rows2.map((row2) => `${row2.from},"${row2.to.replaceAll('"', '""')}"`)];
 }
-function refusal5(ctx, findings, exit) {
+function refusal6(ctx, findings, exit) {
   const message = "TEE rename refused. Nothing was changed.";
   if (ctx.json)
     writeJson(ctx.deps, { ok: false, code: "TEE_RENAME_BATCH_REFUSED", message, findings });
@@ -124153,7 +125528,7 @@ function serverFailure(ctx, result2, pairs, batch) {
       };
     });
     if (batch)
-      return refusal5(ctx, findings, 1);
+      return refusal6(ctx, findings, 1);
     writeLocalFailure(deps, {
       code: "TEE_RENAME_REFUSED",
       message: `${findings.map((finding) => finding.problem).join(" ")} Nothing was changed.`,
@@ -124216,7 +125591,7 @@ async function teeRename(args, ctx) {
     }
     const parsedFile = parseRenamePairs(contents);
     if (parsedFile.findings.length > 0)
-      return refusal5(ctx, parsedFile.findings, 2);
+      return refusal6(ctx, parsedFile.findings, 2);
     pairs = parsedFile.rows;
   } else {
     const invalid4 = validateLabel(next);
@@ -124295,7 +125670,7 @@ async function teeRename(args, ctx) {
     }
     if (findings.length > 0) {
       if (batch)
-        return refusal5(ctx, findings, 1);
+        return refusal6(ctx, findings, 1);
       writeLocalFailure(deps, {
         code: twice ? "VAULT_LABEL_AMBIGUOUS" : "VAULT_LABEL_TAKEN",
         message: `${findings.map((finding) => finding.problem).join(" ")} Nothing was changed.`,
@@ -124387,95 +125762,12 @@ async function teeRename(args, ctx) {
 }
 
 // src/commands/token-clusters.ts
+init_token_clusters();
 init_args();
 init_client();
 init_human_output();
 init_presentation();
 init_render();
-
-// src/token-clusters.ts
-var CLUSTER_REASONS2 = [
-  "disabled",
-  "invalid_config",
-  "unsupported_chain",
-  "invalid_mint",
-  "key_missing",
-  "gate_uncalibrated",
-  "market_data_missing",
-  "market_data_stale",
-  "token_too_new",
-  "gate_not_met",
-  "not_indexed",
-  "empty_analysis",
-  "invalid_response",
-  "timeout",
-  "upstream_unavailable",
-  "upstream_4xx",
-  "upstream_5xx",
-  "rate_limited",
-  "quota_exhausted",
-  "budget_exhausted",
-  "budget_unavailable",
-  "request_in_progress",
-  "transport_error",
-  "internal_unavailable"
-];
-var CLUSTER_MESSAGE2 = "Cluster analysis not available for this token";
-var CLUSTER_LABEL2 = "Third-party cluster analysis";
-var CLUSTER_CAVEAT2 = "Third-party estimates of linked wallets. Exchange, pool and service wallets may be grouped together. These figures do not establish common ownership, insider conduct or wrongdoing.";
-function clusterUnavailable2(mint, reason, retryAt) {
-  return {
-    status: "unavailable",
-    mint,
-    reason,
-    message: CLUSTER_MESSAGE2,
-    ...retryAt !== undefined && Number.isFinite(retryAt) ? { retryAt: new Date(retryAt).toISOString() } : {}
-  };
-}
-function readClusterResult2(value, mint) {
-  if (!value || typeof value !== "object")
-    return null;
-  const v = value;
-  if (v.mint !== mint)
-    return null;
-  if (v.status === "unavailable" && CLUSTER_REASONS2.includes(v.reason)) {
-    const retry = v.retryAt === undefined ? undefined : typeof v.retryAt === "string" ? Date.parse(v.retryAt) : NaN;
-    if (retry !== undefined && !Number.isFinite(retry))
-      return null;
-    return clusterUnavailable2(mint, v.reason, retry);
-  }
-  if (v.status !== "available" || v.chain !== "solana" || v.source !== "third_party" || !["hit", "miss"].includes(v.cache) || typeof v.fetchedAt !== "string" || typeof v.expiresAt !== "string" || !Number.isFinite(Date.parse(v.fetchedAt)) || !(Date.parse(v.expiresAt) > Date.parse(v.fetchedAt)))
-    return null;
-  const a = v.analysis;
-  const percent3 = (n) => typeof n === "number" && Number.isFinite(n) && n >= 0 && n <= 100;
-  if (!a || !percent3(a.clusterSupplyPct) || !Array.isArray(a.clusters) || !a.clusters.length || a.clusters.length > 100)
-    return null;
-  let addresses = 0;
-  for (const c of a.clusters) {
-    if (!c || !percent3(c.supplyPct) || c.supplyPct > a.clusterSupplyPct + 0.01 || !Array.isArray(c.addresses) || !Array.isArray(c.tags) || c.tags.length > 32 || c.tags.some((t) => typeof t !== "string" || t.length > 100) || c.addresses.some((x) => typeof x !== "string" || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(x)))
-      return null;
-    addresses += c.addresses.length;
-  }
-  if (addresses > 1000 || a.clusterSupplyPct === 0 && a.clusters.every((c) => c.supplyPct === 0))
-    return null;
-  return {
-    status: "available",
-    chain: "solana",
-    mint,
-    source: "third_party",
-    label: CLUSTER_LABEL2,
-    caveat: CLUSTER_CAVEAT2,
-    fetchedAt: v.fetchedAt,
-    expiresAt: v.expiresAt,
-    cache: v.cache,
-    analysis: {
-      clusterSupplyPct: a.clusterSupplyPct,
-      clusters: a.clusters.map((c) => ({ supplyPct: c.supplyPct, addresses: [...c.addresses], tags: [...c.tags] }))
-    }
-  };
-}
-
-// src/commands/token-clusters.ts
 async function tokenClusters(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--chain"] });
   if ("error" in parsed || parsed.positionals.length !== 1 || parsed.values["--chain"] !== undefined && parsed.values["--chain"] !== "solana" && !isEvmChainSlug(parsed.values["--chain"])) {
@@ -124484,7 +125776,7 @@ async function tokenClusters(args, ctx) {
   }
   const mint = parsed.positionals[0];
   const chain2 = parsed.values["--chain"] ?? "solana";
-  let result2 = clusterUnavailable2(mint, "transport_error");
+  let result2 = clusterUnavailable(mint, "transport_error");
   try {
     const response = await apiRequest(`/api/v1/tokens/${encodeURIComponent(mint)}/clusters?chain=${chain2}`, {
       apiUrl: ctx.apiUrl,
@@ -124496,7 +125788,7 @@ async function tokenClusters(args, ctx) {
     if (response.ok) {
       const body = response.body;
       if (body?.success === true)
-        result2 = readClusterResult2(body.data, mint) ?? result2;
+        result2 = readClusterResult(body.data, mint) ?? result2;
     }
   } catch {}
   const out = ctx.deps.stdout;
@@ -125049,27 +126341,27 @@ function mayHaveCommitted(result2) {
   return result2.retryable === true || result2.status >= 500 && result2.retryable !== false;
 }
 async function tokenEdit(args, ctx) {
-  const usage22 = usageFor2(ctx, EDIT_USAGE);
+  const usage23 = usageFor2(ctx, EDIT_USAGE);
   const split2 = splitClears(args);
   if ("error" in split2)
-    return usage22(split2.error);
+    return usage23(split2.error);
   const parsed = parseArgs(split2.rest, {
     valueFlags: ["--chain", "--idempotency-key", ...EDIT_FIELDS.map((field) => field.cli.flag)]
   });
   if ("error" in parsed)
-    return usage22(parsed.error);
+    return usage23(parsed.error);
   const [mint] = parsed.positionals;
   if (parsed.positionals.length !== 1 || !mint)
-    return usage22();
+    return usage23();
   const chain2 = chainFor(mint, parsed.values["--chain"]);
   if (!chain2)
-    return usage22("--chain must be solana or hood.");
+    return usage23("--chain must be solana or hood.");
   const body = editBodyOf(parsed.values, split2.clears);
   if ("error" in body)
-    return usage22(body.error);
+    return usage23(body.error);
   const given2 = parsed.values["--idempotency-key"];
   if (given2 !== undefined && (given2.length < 1 || given2.length > 128)) {
-    return usage22("--idempotency-key must be 1 to 128 characters.");
+    return usage23("--idempotency-key must be 1 to 128 characters.");
   }
   const idempotencyKey = given2 ?? randomUUID17();
   const apiKey = await resolveApiKey(ctx.deps, ctx.profile);
@@ -125140,14 +126432,14 @@ async function tokenHistory2(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--chain", "--limit", "--cursor"] });
   if ("error" in parsed || parsed.positionals.length !== 1)
     return tokenHistory(args, ctx);
-  const usage22 = usageFor2(ctx, HISTORY_USAGE);
+  const usage23 = usageFor2(ctx, HISTORY_USAGE);
   const mint = parsed.positionals[0];
   const chain2 = chainFor(mint, parsed.values["--chain"]);
   if (!chain2)
-    return usage22("--chain must be solana or hood.");
+    return usage23("--chain must be solana or hood.");
   const limit = parsed.values["--limit"];
   if (limit !== undefined && (!/^[1-9]\d?$/.test(limit) || Number(limit) > 50)) {
-    return usage22("--limit is a whole number from 1 to 50.");
+    return usage23("--limit is a whole number from 1 to 50.");
   }
   const query2 = new URLSearchParams({
     ...limit !== undefined ? { limit } : {},
@@ -125213,7 +126505,7 @@ var USAGE21 = `Usage: candle transfer --to <address|wallet name|allowlist label|
        candle transfer status <transfer id|client id> [--json]`;
 var CLIENT_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 var TRANSFER_ASSETS = [...Object.keys(BASES), ...Object.keys(HOOD_BASES)];
-var BASE58_ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+var BASE58_ADDRESS2 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 async function readLinkedWallets(ctx, key) {
   const rows2 = [];
   let cursor = null;
@@ -125278,7 +126570,7 @@ async function resolveDestination(ctx, key, source2, to, chain2 = "solana") {
       ...listed.label ? { label: listed.label } : {}
     };
   }
-  if (!hood && BASE58_ADDRESS.test(to))
+  if (!hood && BASE58_ADDRESS2.test(to))
     return { kind: "address", address: to };
   const evm = hood ? checkEvmAddress(to) : undefined;
   if (evm?.ok)
@@ -125334,7 +126626,7 @@ ${fields(rows2, style).join(`
     notice(ctx.deps, "stderr", "note", note);
 }
 async function embeddedTransfer(ctx, credential, t) {
-  const plain = t.chain === "hood" ? checkEvmAddress(t.to).ok : BASE58_ADDRESS.test(t.to);
+  const plain = t.chain === "hood" ? checkEvmAddress(t.to).ok : BASE58_ADDRESS2.test(t.to);
   if (!plain)
     throw new TradingError("VALIDATION_FAILED", `From the embedded wallet, --to must be a ${t.chain === "hood" ? "0x" : "Solana"} address: one of the account's own wallets or an owner-approved withdrawal address. Nothing was sent.`);
   const amountRaw = t.isMax ? "max" : rawAmount(t.amount, await t.decimals());
@@ -125462,7 +126754,7 @@ async function transfer(args, ctx) {
   }
   const flags2 = parsed.values;
   const asset = flags2["--asset"]?.toUpperCase();
-  if (parsed.positionals.length !== 0 || !flags2["--to"] || !flags2["--amount"] || [flags2["--asset"], flags2["--mint"], flags2["--token"]].filter(Boolean).length !== 1 || asset !== undefined && !TRANSFER_ASSETS.includes(asset) || flags2["--mint"] !== undefined && !BASE58_ADDRESS.test(flags2["--mint"]) || flags2["--token"] !== undefined && !checkEvmAddress(flags2["--token"]).ok || flags2["--client-id"] !== undefined && !CLIENT_ID.test(flags2["--client-id"])) {
+  if (parsed.positionals.length !== 0 || !flags2["--to"] || !flags2["--amount"] || [flags2["--asset"], flags2["--mint"], flags2["--token"]].filter(Boolean).length !== 1 || asset !== undefined && !TRANSFER_ASSETS.includes(asset) || flags2["--mint"] !== undefined && !BASE58_ADDRESS2.test(flags2["--mint"]) || flags2["--token"] !== undefined && !checkEvmAddress(flags2["--token"]).ok || flags2["--client-id"] !== undefined && !CLIENT_ID.test(flags2["--client-id"])) {
     writeUsageFailure(ctx.deps, USAGE21, ctx.json);
     return 2;
   }
@@ -126367,14 +127659,14 @@ async function stage(deps, steps, opts) {
   steps.done(`${label}${SIGNATURE_VERIFIED}`);
   if (deps.platform === "darwin") {
     steps.start(`verifying ${label}macOS code signature`);
-    const refusal6 = await codeSignatureRefusal(deps, tmpPath);
-    if (refusal6 !== null) {
+    const refusal7 = await codeSignatureRefusal(deps, tmpPath);
+    if (refusal7 !== null) {
       steps.fail(`verifying ${label}macOS code signature`);
       return {
         ok: false,
         failure: {
           code: "UPDATE_VERIFY_FAILED",
-          message: `${name2} ${opts.version} ${refusal6}; nothing installed.`,
+          message: `${name2} ${opts.version} ${refusal7}; nothing installed.`,
           suggestion: "The installed candle is unchanged. Run candle update again once a newer release is out."
         }
       };
@@ -126425,7 +127717,7 @@ var VALID_SURFACE_FILTERS = ["all", ...UPDATE_SURFACES2];
 var VALID_SURFACES2 = new Set(UPDATE_SURFACES2);
 var VALID_STATUSES2 = new Set(["published", "withdrawn"]);
 var VALID_SURFACE_SET = new Set(VALID_SURFACE_FILTERS);
-function isRecord6(value) {
+function isRecord7(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 function nonEmpty2(value) {
@@ -126457,14 +127749,14 @@ function resolveUpdatePermalink(slug) {
   return `https://candle.tv/updates/${encodeURIComponent(slug)}/`;
 }
 function parseUpdatesFeed2(raw2) {
-  if (!isRecord6(raw2) || !Array.isArray(raw2.entries))
+  if (!isRecord7(raw2) || !Array.isArray(raw2.entries))
     return null;
   const version = typeof raw2.version === "number" ? raw2.version : 1;
   const generatedAt = nonEmpty2(raw2.generatedAt) && !Number.isNaN(Date.parse(String(raw2.generatedAt))) ? String(raw2.generatedAt) : new Date(0).toISOString();
   const entries3 = [];
   const seen = new Set;
   for (const item of raw2.entries) {
-    if (!isRecord6(item))
+    if (!isRecord7(item))
       continue;
     const id = nonEmpty2(item.id);
     const slug = nonEmpty2(item.slug);
@@ -126482,9 +127774,9 @@ function parseUpdatesFeed2(raw2) {
     if (status !== "published" || seen.has(id))
       continue;
     seen.add(id);
-    const rawMedia = isRecord6(item.media) ? item.media : {};
+    const rawMedia = isRecord7(item.media) ? item.media : {};
     const ctaLabel = nonEmpty2(item.ctaLabel);
-    const rawModal = isRecord6(item.modal) ? item.modal : undefined;
+    const rawModal = isRecord7(item.modal) ? item.modal : undefined;
     const modal = rawModal && typeof rawModal.approved === "boolean" && nonEmpty2(rawModal.headline) ? {
       approved: rawModal.approved,
       headline: String(rawModal.headline),
@@ -127528,13 +128820,13 @@ async function vaultDemoteBatch(args, ctx) {
       if (!ctx.json)
         writeResultLine(ctx.deps, outcome);
     }
-    const count6 = (status) => outcomes.filter((o) => o.status === status).length;
+    const count5 = (status) => outcomes.filter((o) => o.status === status).length;
     const summary = {
       total: outcomes.length,
-      done: count6("done"),
-      incomplete: count6("incomplete"),
-      failed: count6("failed"),
-      skipped: count6("skipped")
+      done: count5("done"),
+      incomplete: count5("incomplete"),
+      failed: count5("failed"),
+      skipped: count5("skipped")
     };
     const exit = summary.failed > 0 ? 1 : summary.incomplete > 0 ? 3 : 0;
     if (ctx.json) {
@@ -128849,11 +130141,11 @@ Anyone who reads them can move every derived key's funds.
 `.trim());
   return 0;
 }
-function randomPositions(count6, of = PHRASE_WORDS) {
+function randomPositions(count5, of = PHRASE_WORDS) {
   const chosen = new Set;
   const scratch = new Uint32Array(1);
   const limit = Math.floor(4294967296 / of) * of;
-  while (chosen.size < count6) {
+  while (chosen.size < count5) {
     crypto.getRandomValues(scratch);
     const draw = scratch[0] ?? 0;
     if (draw >= limit)
@@ -130078,8 +131370,8 @@ async function readEvmBalances(addresses, rpcUrl, fetchFn) {
   }
   return read4;
 }
-function evmRequestsPlanned(count6) {
-  return `${1 + count6} to ${1 + 2 * count6}`;
+function evmRequestsPlanned(count5) {
+  return `${1 + count5} to ${1 + 2 * count5}`;
 }
 async function vaultList(args, ctx) {
   const parsed = parseArgs(args, {
@@ -130961,9 +132253,9 @@ async function refuseWithoutRoom(ctx) {
     notice(ctx.deps, "stderr", "note", unreadableRoomLine(read4.reason).trim());
     return;
   }
-  const refusal6 = singleRoomRefusal(read4.room);
-  if (refusal6 !== null)
-    throw refusal6;
+  const refusal7 = singleRoomRefusal(read4.room);
+  if (refusal7 !== null)
+    throw refusal7;
 }
 async function reopenFromDisk(path, reopen, previous) {
   closeVault(previous);
@@ -131745,15 +133037,15 @@ function annotate(error, row2, classified, pinnedBy, promotedBy) {
 var CONTINUATION_SENTENCE = (total) => `Each row was checked against the vault as it will be when the rows above it have run, so this is
 ` + `every row that fails on that basis. Fix these rows and run again; the next run re-checks all ${total}
 ` + `from scratch.`;
-function writeBatchRefusal(deps, json, refusal6) {
-  const n = refusal6.rows.length;
+function writeBatchRefusal(deps, json, refusal7) {
+  const n = refusal7.rows.length;
   if (json) {
     deps.stdout.write(`${JSON.stringify({
       ok: false,
       code: "PROMOTE_BATCH_REFUSED",
-      message: `${n} of ${refusal6.total} rows cannot run; nothing was written.`,
+      message: `${n} of ${refusal7.total} rows cannot run; nothing was written.`,
       suggestion: "Fix the rows below and run again; the next run re-checks every row from scratch.",
-      rows: refusal6.rows.map((row2) => ({
+      rows: refusal7.rows.map((row2) => ({
         line: row2.line,
         label: row2.label,
         destination: row2.destination,
@@ -131765,18 +133057,18 @@ function writeBatchRefusal(deps, json, refusal6) {
 `);
     return;
   }
-  const table = renderTable(["line", "label", "destination", "code", "why"], refusal6.rows.map((row2) => [
+  const table = renderTable(["line", "label", "destination", "code", "why"], refusal7.rows.map((row2) => [
     String(row2.line),
     row2.label,
     row2.destination,
     row2.code,
     row2.why !== undefined ? `${row2.message} ${row2.why}` : row2.message
   ]));
-  deps.stderr.write(`This batch was refused and NOTHING was written. ${n} of ${refusal6.total} rows cannot run:
+  deps.stderr.write(`This batch was refused and NOTHING was written. ${n} of ${refusal7.total} rows cannot run:
 
 ${table}
 
-${CONTINUATION_SENTENCE(refusal6.total)}
+${CONTINUATION_SENTENCE(refusal7.total)}
 `);
 }
 function parseValueUsdCell(raw2) {
@@ -132761,7 +134053,7 @@ async function discardIncompleteRestore(ctx, path, sidecarExisted) {
   }
 }
 var RESTORED_BRANCHES = ["solanaVault", "solanaTee", "solanaExternal"];
-function parseCounts(count6, teeCount, externalCount, rpcUrl, evmCount, evmTeeCount) {
+function parseCounts(count5, teeCount, externalCount, rpcUrl, evmCount, evmTeeCount) {
   const parse = (raw2, flag) => {
     if (raw2 === undefined)
       return;
@@ -132770,7 +134062,7 @@ function parseCounts(count6, teeCount, externalCount, rpcUrl, evmCount, evmTeeCo
       return { error: `${flag} must be a whole number, zero or greater.` };
     return value;
   };
-  const vaultCount = parse(count6, "--count");
+  const vaultCount = parse(count5, "--count");
   if (typeof vaultCount === "object" && vaultCount !== null)
     return vaultCount;
   const teeParsed = parse(teeCount, "--tee-count");
@@ -134054,7 +135346,7 @@ function writeFailure2(ctx, result2) {
 }
 async function setAllowLaunch(args, ctx, enabled) {
   const { deps, apiUrl, json } = ctx;
-  const usage22 = enabled ? USAGE_ALLOW : USAGE_DISALLOW;
+  const usage23 = enabled ? USAGE_ALLOW : USAGE_DISALLOW;
   const command = enabled ? "wallets allow-launch" : "wallets disallow-launch";
   const parsed = parseArgs(args, enabled ? {} : { booleanFlags: ["--yes"] });
   if ("error" in parsed) {
@@ -134062,7 +135354,7 @@ async function setAllowLaunch(args, ctx, enabled) {
     return 2;
   }
   if (parsed.positionals.length === 0) {
-    writeScreenUsageFailure(deps, `Name at least one wallet. ${usage22}`, json);
+    writeScreenUsageFailure(deps, `Name at least one wallet. ${usage23}`, json);
     return 2;
   }
   const skipConfirm = !enabled && parsed.booleans.has("--yes");
@@ -134424,7 +135716,7 @@ init_trading();
 init_swap();
 import { randomUUID as randomUUID19 } from "node:crypto";
 var USAGE25 = "Usage: candle wallet close-empty [--wallet embedded|<tee address|label>] [--keep <mint>]... [--client-trade-id <id>] [--preview] [--yes] [--json]";
-var BASE58_ADDRESS2 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+var BASE58_ADDRESS3 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 var LISTED_ROWS = 50;
 var TOKEN_IX_CLOSE_ACCOUNT3 = 9;
 function splitKeep(args) {
@@ -134711,7 +136003,7 @@ async function walletsCloseEmpty(args, ctx) {
   }
   const named = parsed.values["--client-trade-id"];
   const id = named ?? `close-${randomUUID19()}`;
-  if (parsed.positionals.length !== 0 || !validClientId(id) || !lifted.keep.every((m) => BASE58_ADDRESS2.test(m))) {
+  if (parsed.positionals.length !== 0 || !validClientId(id) || !lifted.keep.every((m) => BASE58_ADDRESS3.test(m))) {
     writeUsageFailure(ctx.deps, USAGE25, ctx.json);
     return 2;
   }
@@ -134819,7 +136111,7 @@ function trustTable(rows2, style) {
 }
 async function setTrust(args, ctx, trusted) {
   const { deps, apiUrl, json } = ctx;
-  const usage22 = trusted ? USAGE_TRUST : USAGE_UNTRUST;
+  const usage23 = trusted ? USAGE_TRUST : USAGE_UNTRUST;
   const command = trusted ? "wallets trust" : "wallets untrust";
   const parsed = parseArgs(args, trusted ? {} : { booleanFlags: ["--yes"] });
   if ("error" in parsed) {
@@ -134827,7 +136119,7 @@ async function setTrust(args, ctx, trusted) {
     return 2;
   }
   if (parsed.positionals.length === 0) {
-    writeScreenUsageFailure(deps, `Name at least one wallet. ${usage22}`, json);
+    writeScreenUsageFailure(deps, `Name at least one wallet. ${usage23}`, json);
     return 2;
   }
   const skipConfirm = !trusted && parsed.booleans.has("--yes");
@@ -135294,19 +136586,19 @@ function fdTransport(fd) {
           return overlong;
         }
         const chunk = Buffer.alloc(4096);
-        let count6;
+        let count5;
         try {
-          count6 = await readOnce2(fd, chunk);
+          count5 = await readOnce2(fd, chunk);
         } catch {
-          count6 = 0;
+          count5 = 0;
         }
-        if (count6 === 0) {
+        if (count5 === 0) {
           chunk.fill(0);
           pending.fill(0);
           pending = Buffer.alloc(0);
           return null;
         }
-        const merged = Buffer.concat([pending, chunk.subarray(0, count6)]);
+        const merged = Buffer.concat([pending, chunk.subarray(0, count5)]);
         chunk.fill(0);
         pending.fill(0);
         pending = merged;
@@ -135544,6 +136836,18 @@ var COMMANDS = {
     }
   },
   groups: { subcommands: { list: groupsList, get: groupsGet, mine: groupsMine } },
+  monitor: {
+    bare: monitorList,
+    subcommands: {
+      list: monitorList,
+      watch: monitorWatch,
+      unwatch: monitorUnwatch,
+      import: monitorImport,
+      "from-holdings": monitorFromHoldings,
+      follow: monitorFollow,
+      unfollow: monitorUnfollow
+    }
+  },
   pit: { subcommands: { attributes: pitAttributes, wallet: pitWallet, "first-buyers": pitFirstBuyers } },
   data: { subcommands: { list: dataList, pull: dataPull } },
   runners: { subcommands: { top: runnersTop, wallet: runnersWallet, recall: runnersRecall, rerank: runnersRerank } },
@@ -136218,9 +137522,9 @@ function realRunHook(command, stdin, env, timeoutMs) {
 }
 async function main() {
   const taken = takePromptFd(process.argv.slice(2));
-  const refusal6 = "error" in taken ? taken.error : taken.fd === undefined ? undefined : checkPromptFd(taken.fd);
-  if ("error" in taken || refusal6 !== undefined) {
-    process.stderr.write(`${escapeTerminalText(refusal6 ?? "")}
+  const refusal7 = "error" in taken ? taken.error : taken.fd === undefined ? undefined : checkPromptFd(taken.fd);
+  if ("error" in taken || refusal7 !== undefined) {
+    process.stderr.write(`${escapeTerminalText(refusal7 ?? "")}
 `);
     process.exitCode = 2;
     return;

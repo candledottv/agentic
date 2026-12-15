@@ -15,11 +15,11 @@
  * reported as such rather than as an empty table.
  */
 
+import { type AgentPlansResult, PLAN_CAPABILITY_NOTE, planPromotionLine, planTableRows } from "../../../sdk/src/plans"
 import { parseArgs } from "../args"
 import { apiRequest } from "../client"
 import type { CommandContext } from "../deps"
 import { writeFields } from "../human-output"
-import { type AgentPlansResult, PLAN_CAPABILITY_NOTE, planPromotionLine, planTableRows } from "../plans"
 import { notice, terminalStyle } from "../presentation"
 import { renderTable, terminalText } from "../render"
 import { writeScreenFailure as writeFailure, writeScreenUsageFailure as writeUsageFailure } from "./key-output"

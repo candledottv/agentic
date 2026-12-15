@@ -1,3 +1,4 @@
+import { type ClusterResult, clusterUnavailable, readClusterResult } from "../../../sdk/src/token-clusters"
 import { parseArgs } from "../args"
 import { isEvmChainSlug } from "../chain-registry"
 import { apiRequest } from "../client"
@@ -5,7 +6,6 @@ import type { CommandContext } from "../deps"
 import { writeFields } from "../human-output"
 import { notice } from "../presentation"
 import { formatTime, terminalText, writeUsageFailure } from "../render"
-import { type ClusterResult, clusterUnavailable, readClusterResult } from "../token-clusters"
 
 export async function tokenClusters(args: string[], ctx: CommandContext): Promise<number> {
   const parsed = parseArgs(args, { valueFlags: ["--chain"] })

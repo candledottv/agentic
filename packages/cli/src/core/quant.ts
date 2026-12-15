@@ -31,7 +31,7 @@ import {
   type QuantKeyStatus,
   type QuantRefusal,
   quantCodePoints,
-} from "../quant"
+} from "../../../sdk/src/quant"
 import { isPlausibleTokenAddress } from "./addresses"
 import type { EventHub } from "./events"
 import { invalidParams, type RpcError, refused } from "./rpc"

@@ -17,6 +17,7 @@ import {
 } from "../../../sdk/src/hacc"
 import {
   createLabClient,
+  fetchMemberFeeBps,
   type LabAllowance,
   type LabAnswer,
   type LabClient,
@@ -24,7 +25,7 @@ import {
   type LabReplayInput,
 } from "../../../sdk/src/lab"
 import { parseArgs } from "../args"
-import { apiRequest } from "../client"
+import { withCliClientSurface } from "../client"
 import { type CommandContext, resolveApiKey } from "../deps"
 import { HACC_COST_BPS_MAX, HACC_REPLAY_ASSET_IDS_MAX, type HaccFlagKey, haccFlag } from "../hacc-flags"
 import { writeFields, writeTable } from "../human-output"
@@ -303,15 +304,11 @@ function numberFlag(key: HaccFlagKey, value: string | undefined): number | undef
 }
 
 export async function memberFee(ctx: CommandContext, apiKey: string): Promise<number | undefined> {
-  const answer = await apiRequest("/api/v1/agent/tier", {
+  return fetchMemberFeeBps({
     apiUrl: ctx.apiUrl,
-    auth: "key",
-    credentials: { apiKey },
-    env: ctx.deps.env,
-    fetch: ((input, init) => ctx.deps.fetch(input, { ...init, signal: AbortSignal.timeout(10_000) })) as typeof fetch,
+    apiKey,
+    fetch: withCliClientSurface(ctx.deps.fetch),
   })
-  const fee = answer.ok ? object(answer.body).feeBps : undefined
-  return typeof fee === "number" && Number.isInteger(fee) && fee >= 0 && fee <= 1_000 ? fee : undefined
 }
 
 export async function labReplay(args: string[], ctx: CommandContext): Promise<number> {

@@ -298,6 +298,37 @@ var HACC_SIGNALS_STREAM_FILTERS = STREAM_FILTERS;
 var HACC_SIGNALS_STREAM_CONTROLS = STREAM_CONTROLS;
 var HACC_SIGNALS_STREAM_HOOKS = STREAM_HOOKS;
 var HACC_SIGNALS_STREAM_OPTIONS = STREAM_OPTIONS;
+var HACC_ME_SIGNALS_LIMIT_MAX = 200;
+var CANDLE_ACTIVITY_DELIVERY_MODES = [
+  {
+    mode: "list",
+    paths: ["/v1/signals", "/v1/me/signals"],
+    resumeCursor: "after_id (or after on /v1/me/signals)",
+    guarantee: "Paginated point-in-time snapshots with server-side filters and event-time context.",
+    recommendedFor: "Bounded lookups, recent lookbacks, and batch agent turns."
+  },
+  {
+    mode: "sse",
+    paths: ["/v1/signals/events", "/v1/me/signals/events"],
+    resumeCursor: "Last-Event-ID / after_id",
+    guarantee: "Resumable live signal stream with explicit gap frames and 20s heartbeat comments.",
+    recommendedFor: "Resumable live signal consumption over standard HTTP."
+  },
+  {
+    mode: "ws",
+    paths: ["/v1/signals/stream", "/v1/me/signals/stream"],
+    resumeCursor: "after_id",
+    guarantee: "Low-latency live JSON frames with explicit gap and ping frames; reconnect carries after_id.",
+    recommendedFor: "Low-latency bot streams that maintain persistent WebSocket sessions."
+  },
+  {
+    mode: "datasets",
+    paths: ["/v1/datasets", "/v1/datasets/:dataset/:chain/:day.parquet"],
+    resumeCursor: "UTC day or hour + sha256",
+    guarantee: "Immutable settled Parquet history with known_at columns and verified sha256 checksums; spends zero export pages.",
+    recommendedFor: "Bulk historical analysis, model training, and reproducible backtests."
+  }
+];
 function isHaccChain(value) {
   return typeof value === "string" && HACC_CHAINS.includes(value);
 }
@@ -1111,6 +1142,23 @@ function createHaccClient(options) {
       throw new HaccApiError(`Candle Data ${route} returned an unreadable JSON response.`, response.status, "BAD_RESPONSE", received, route);
     }
     return received;
+  }
+  async function callNoContent(method, path) {
+    const route = routeOf(method, path);
+    const response = await fetchWithX402(method, path, {
+      accept: "application/json",
+      timeoutMs: callMs
+    });
+    if (response.status === 204)
+      return;
+    const received = await response.json().catch(() => {
+      return;
+    });
+    if (!response.ok) {
+      const code = isRecord(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
+      const message = isRecord(received) && typeof received.error === "string" ? received.error : isRecord(received) && typeof received.message === "string" ? received.message : `Candle Data ${route} failed (${response.status}).`;
+      throw new HaccApiError(message, response.status, code, received, route);
+    }
   }
   async function datasetManifest(search, period) {
     const body = await callJson("GET", `/v1/datasets${search}`);
@@ -2143,6 +2191,52 @@ function createHaccClient(options) {
           rows
         };
       }
+    },
+    me: {
+      async limits() {
+        const body = await callJson("GET", "/v1/me/limits");
+        if (typeof body.plan !== "string" || !isRecord(body.follows)) {
+          throw new HaccApiError("Candle Data GET /v1/me/limits returned an invalid limits payload.", 200, "BAD_RESPONSE", body, "GET /v1/me/limits");
+        }
+        return body;
+      },
+      follows: {
+        async list() {
+          const body = await callJson("GET", "/v1/me/follows");
+          if (!Array.isArray(body.follows)) {
+            throw new HaccApiError("Candle Data GET /v1/me/follows returned an invalid follows payload.", 200, "BAD_RESPONSE", body, "GET /v1/me/follows");
+          }
+          return body;
+        },
+        async add(input) {
+          assertChain(input.chain);
+          const trimmed = typeof input.address === "string" ? input.address.trim() : "";
+          if (!trimmed) {
+            throw new HaccValidationError("INVALID_ADDRESS", "address must be a non-empty string.");
+          }
+          const address = input.chain === "solana" ? trimmed : trimmed.toLowerCase();
+          const body = await callJson("POST", "/v1/me/follows", { chain: input.chain, address });
+          if (!isRecord(body.follow) || typeof body.already !== "boolean") {
+            throw new HaccApiError("Candle Data POST /v1/me/follows returned an invalid follow payload.", 200, "BAD_RESPONSE", body, "POST /v1/me/follows");
+          }
+          return body;
+        },
+        async remove(id) {
+          if (!Number.isSafeInteger(id) || id <= 0) {
+            throw new HaccValidationError("INVALID_ID", "follow id must be a positive integer.");
+          }
+          await callNoContent("DELETE", `/v1/me/follows/${encodeURIComponent(String(id))}`);
+        }
+      },
+      async signals(params = {}) {
+        assertRangeNumber(params.after, 1, Number.MAX_SAFE_INTEGER, "INVALID_AFTER", "after", true);
+        assertRangeNumber(params.limit, 1, HACC_ME_SIGNALS_LIMIT_MAX, "INVALID_LIMIT", "limit", true);
+        const body = await callJson("GET", `/v1/me/signals${buildSearch({ after: params.after, limit: params.limit })}`);
+        if (!Array.isArray(body.signals)) {
+          throw new HaccApiError("Candle Data GET /v1/me/signals returned an invalid signals payload.", 200, "BAD_RESPONSE", body, "GET /v1/me/signals");
+        }
+        return body;
+      }
     }
   };
 }
@@ -2153,6 +2247,42 @@ var LAB_PATH = "/v1/strategy-lab";
 var LAB_CALL_TIMEOUT_MS = 1e4;
 var LAB_REPLAY_INTERVAL_MS = 5000;
 var LAB_REPLAY_TIMEOUT_MS = 660000;
+var LAB_MEMBER_FEE_TIMEOUT_MS = 1e4;
+async function fetchMemberFeeBps(options) {
+  const doFetch = options.fetch ?? globalThis.fetch;
+  const timeoutMs = options.timeoutMs ?? LAB_MEMBER_FEE_TIMEOUT_MS;
+  const root = options.apiUrl.replace(/\/+$/, "");
+  try {
+    const res = await doFetch(`${root}/api/v1/agent/tier`, {
+      method: "GET",
+      redirect: "error",
+      headers: { "x-api-key": options.apiKey },
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+    if (!res.ok)
+      return;
+    const parsed = await res.json().catch(() => {
+      return;
+    });
+    const fee = record(parsed) ? parsed.feeBps : undefined;
+    return typeof fee === "number" && Number.isInteger(fee) && fee >= 0 && fee <= 1000 ? fee : undefined;
+  } catch {
+    return;
+  }
+}
+function summarizeEvaluationAccess(status, datasets) {
+  return {
+    plan: status.plan,
+    labAllowed: status.allowed,
+    replays: status.replays,
+    exports: status.exports ?? null,
+    activeJobId: status.active_job_id,
+    datasetWindowDays: datasets?.window_days ?? null,
+    oldestSettledDay: datasets?.oldest_day ?? null,
+    newestSettledDay: datasets?.newest_settled_day ?? null,
+    bulkHistoryGuidance: "Use verified settled Parquet files via GET /v1/datasets (`candle data pull`) for bulk history; downloads spend zero daily export pages."
+  };
+}
 function record(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -2633,6 +2763,15 @@ function createCandleDataClient(options = {}) {
       scorecard: guardAsync(checkKey, signalRecordsClient.scorecard),
       records: guardAsync(checkKey, signalRecordsClient.records),
       record: guardAsync(checkKey, signalRecordsClient.record)
+    },
+    me: {
+      limits: guardAsync(checkKey, hacc.me.limits),
+      follows: {
+        list: guardAsync(checkKey, hacc.me.follows.list),
+        add: guardAsync(checkKey, hacc.me.follows.add),
+        remove: guardAsync(checkKey, hacc.me.follows.remove)
+      },
+      signals: guardAsync(checkKey, hacc.me.signals)
     }
   };
 }
@@ -9135,6 +9274,719 @@ ${lines.join(`
 `;
 }
 
+// src/wallet-monitor.ts
+var MONITORED_CHAINS = HACC_CHAINS;
+var INVALID_CHAIN_MESSAGE = `chain must be one of: ${MONITORED_CHAINS.join(", ")}.`;
+var WATCHLIST_DEFAULT_MAX = 200;
+var FOLLOWS_PRO_DEFAULT_CAP = 25;
+var FOLLOWS_MAX_DEFAULT_CAP = 1000;
+var WATCHLIST_CALL_TIMEOUT_MS = 1e4;
+var BASE58_ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+var EVM_ADDRESS = /^0x[0-9a-fA-F]{40}$/;
+function isMonitoredChain(value) {
+  return typeof value === "string" && MONITORED_CHAINS.includes(value);
+}
+function normalizeMonitoredAddress(chain, raw2) {
+  const trimmed = raw2.trim();
+  if (trimmed === "")
+    return { ok: false, reason: "empty" };
+  if (chain !== "solana") {
+    if (!EVM_ADDRESS.test(trimmed))
+      return { ok: false, reason: "bad_evm_address" };
+    return { ok: true, address: trimmed.toLowerCase() };
+  }
+  if (!BASE58_ADDRESS.test(trimmed))
+    return { ok: false, reason: "bad_solana_address" };
+  return { ok: true, address: trimmed };
+}
+function normalizeAccountAddress(raw2) {
+  const trimmed = raw2.trim();
+  return EVM_ADDRESS.test(trimmed) ? trimmed.toLowerCase() : trimmed;
+}
+function monitoredWalletKey(chain, normalizedAddress) {
+  return `${chain}:${normalizedAddress}`;
+}
+
+class WatchlistApiError extends Error {
+  status;
+  code;
+  body;
+  route;
+  constructor(message, status, code, body, route) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.body = body;
+    this.route = route;
+    this.name = "WatchlistApiError";
+  }
+}
+function isRecord3(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function parseWatchlistRows(body) {
+  if (!isRecord3(body) || !Array.isArray(body.wallets))
+    return;
+  const out = [];
+  for (const raw2 of body.wallets) {
+    if (!isRecord3(raw2))
+      continue;
+    if (!isMonitoredChain(raw2.chain))
+      continue;
+    if (typeof raw2.address !== "string")
+      continue;
+    const normalized = normalizeMonitoredAddress(raw2.chain, raw2.address);
+    if (!normalized.ok)
+      continue;
+    const id = typeof raw2.id === "string" && raw2.id.length > 0 ? raw2.id : `${raw2.chain}:${normalized.address}`;
+    const createdAt = typeof raw2.createdAt === "number" && Number.isFinite(raw2.createdAt) ? raw2.createdAt : 0;
+    out.push({
+      id,
+      chain: raw2.chain,
+      address: normalized.address,
+      ...typeof raw2.label === "string" && raw2.label.trim().length > 0 ? { label: raw2.label.trim() } : {},
+      createdAt,
+      ...typeof raw2.userAddress === "string" && raw2.userAddress.trim().length > 0 ? { userAddress: raw2.userAddress.trim() } : {}
+    });
+  }
+  return out;
+}
+function extractAgentError(body, status, route) {
+  if (isRecord3(body)) {
+    const err = isRecord3(body.error) ? body.error : undefined;
+    const code = err && typeof err.code === "string" && err.code || typeof body.code === "string" && body.code || `HTTP_${status}`;
+    const message = err && typeof err.message === "string" && err.message || typeof body.error === "string" && body.error || typeof body.message === "string" && body.message || `Candle Agent ${route} failed (${status}).`;
+    return { code, message };
+  }
+  return { code: `HTTP_${status}`, message: `Candle Agent ${route} failed (${status}).` };
+}
+function createWatchlistClient(options) {
+  const root = options.apiUrl.replace(/\/+$/, "");
+  const guardedFetch = keyedRedirectGuard(options.fetch ?? globalThis.fetch);
+  const timeoutMs = options.timeoutMs ?? WATCHLIST_CALL_TIMEOUT_MS;
+  const authHeader = options.auth.kind === "apiKey" ? { "x-api-key": options.auth.apiKey } : { authorization: `Bearer ${options.auth.token}` };
+  async function requestJson(method, path, body) {
+    const route = `${method} ${path}`;
+    const controller = new AbortController;
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+    try {
+      const response = await guardedFetch(`${root}${path}`, {
+        method,
+        signal: controller.signal,
+        headers: {
+          ...authHeader,
+          accept: "application/json",
+          ...body !== undefined ? { "content-type": "application/json" } : {}
+        },
+        ...body !== undefined ? { body: JSON.stringify(body) } : {}
+      });
+      const received = await response.json().catch(() => {
+        return;
+      });
+      if (!response.ok) {
+        const { code, message } = extractAgentError(received, response.status, route);
+        throw new WatchlistApiError(message, response.status, code, received, route);
+      }
+      if (!isRecord3(received)) {
+        throw new WatchlistApiError(`Candle Agent ${route} returned an unreadable JSON response.`, response.status, "BAD_RESPONSE", received, route);
+      }
+      return received;
+    } catch (err) {
+      if (err instanceof WatchlistApiError)
+        throw err;
+      if (err instanceof Error && err.name === "CrossOriginRedirectError")
+        throw err;
+      throw new WatchlistApiError(timedOut ? `Candle Agent ${route} timed out.` : `Could not reach Candle Agent for ${route}.`, 0, timedOut ? "TIMEOUT" : "NETWORK_ERROR", undefined, route);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return {
+    async whoami() {
+      const body = await requestJson("GET", "/api/v1/agent/wallets/embedded");
+      if (typeof body.account !== "string" || body.account.trim().length === 0) {
+        throw new WatchlistApiError("Candle Agent GET /api/v1/agent/wallets/embedded returned no account.", 200, "BAD_RESPONSE", body, "GET /api/v1/agent/wallets/embedded");
+      }
+      return {
+        account: body.account.trim(),
+        username: typeof body.username === "string" && body.username.trim().length > 0 ? body.username.trim() : null
+      };
+    },
+    async list() {
+      const body = await requestJson("GET", "/api/v1/agent/tracked-wallets");
+      const wallets = parseWatchlistRows(body);
+      if (wallets === undefined) {
+        throw new WatchlistApiError("Candle Agent GET /api/v1/agent/tracked-wallets returned an invalid wallets payload.", 200, "BAD_RESPONSE", body, "GET /api/v1/agent/tracked-wallets");
+      }
+      const max = typeof body.max === "number" && Number.isFinite(body.max) && body.max >= 0 ? body.max : WATCHLIST_DEFAULT_MAX;
+      return { success: true, wallets, max };
+    },
+    async add(input) {
+      if (!isMonitoredChain(input.chain)) {
+        throw new WatchlistApiError(INVALID_CHAIN_MESSAGE, 400, "VALIDATION_FAILED");
+      }
+      const normalized = normalizeMonitoredAddress(input.chain, input.address);
+      if (!normalized.ok) {
+        const message = normalized.reason === "empty" ? "address is required" : normalized.reason === "bad_evm_address" ? "Not an EVM wallet address (expected 0x followed by 40 hex characters)" : "Not a Solana wallet address (expected 32-44 base58 characters)";
+        throw new WatchlistApiError(message, 400, "VALIDATION_FAILED");
+      }
+      const label = input.label?.trim();
+      return requestJson("POST", "/api/v1/agent/tracked-wallets", {
+        chain: input.chain,
+        address: normalized.address,
+        ...label ? { label } : {}
+      });
+    },
+    async importBulk(input) {
+      if (!isMonitoredChain(input.chain)) {
+        throw new WatchlistApiError(INVALID_CHAIN_MESSAGE, 400, "VALIDATION_FAILED");
+      }
+      const label = input.label?.trim();
+      return requestJson("POST", "/api/v1/agent/tracked-wallets/bulk", {
+        chain: input.chain,
+        text: input.text,
+        ...label ? { label } : {}
+      });
+    },
+    async addFromHoldings(input) {
+      return requestJson("POST", "/api/v1/agent/tracked-wallets/from-holdings", {
+        mints: [...input.mints]
+      });
+    },
+    async remove(id) {
+      const trimmed = id.trim();
+      if (!trimmed) {
+        throw new WatchlistApiError("Tracked wallet id is required.", 400, "VALIDATION_FAILED");
+      }
+      return requestJson("DELETE", `/api/v1/agent/tracked-wallets/${encodeURIComponent(trimmed)}`);
+    }
+  };
+}
+function aggregateWalletMonitoring(input) {
+  const verifiedAccount = typeof input.verifiedAccount === "string" && input.verifiedAccount.trim().length > 0 ? normalizeAccountAddress(input.verifiedAccount) : null;
+  let watchlistOutcome = input.watchlist;
+  if (watchlistOutcome.ok && verifiedAccount !== null) {
+    const mismatched = watchlistOutcome.wallets.find((row) => row.userAddress !== undefined && normalizeAccountAddress(row.userAddress) !== verifiedAccount);
+    if (mismatched) {
+      watchlistOutcome = {
+        ok: false,
+        reason: "account_mismatch",
+        error: "Agent watchlist rows did not match the verified Candle account; refused cross-account merge."
+      };
+    }
+  }
+  let followsOutcome = input.follows;
+  let inferredDataAccount = null;
+  if (followsOutcome.ok) {
+    const accounts = new Set;
+    for (const row of followsOutcome.follows) {
+      if (typeof row.user_address === "string" && row.user_address.trim().length > 0) {
+        accounts.add(normalizeAccountAddress(row.user_address));
+      }
+    }
+    if (accounts.size > 1) {
+      followsOutcome = {
+        ok: false,
+        reason: "account_mismatch",
+        error: "Candle Data follows returned rows for multiple Candle accounts; refused cross-account merge.",
+        limits: followsOutcome.limits
+      };
+    } else if (accounts.size === 1) {
+      inferredDataAccount = [...accounts][0] ?? null;
+      if (verifiedAccount !== null && inferredDataAccount !== verifiedAccount) {
+        followsOutcome = {
+          ok: false,
+          reason: "account_mismatch",
+          error: "Candle Data follows account did not match the verified Candle account; refused cross-account merge.",
+          limits: followsOutcome.limits
+        };
+      }
+    }
+  }
+  const limits = followsOutcome.limits ?? undefined;
+  const limitsStatus = limits ? "available" : "unknown";
+  const watchlistStatus = watchlistOutcome.ok ? { status: "available", used: watchlistOutcome.wallets.length, max: watchlistOutcome.max } : {
+    status: "unknown",
+    reason: watchlistOutcome.reason,
+    error: watchlistOutcome.error,
+    ...watchlistOutcome.statusCode !== undefined ? { statusCode: watchlistOutcome.statusCode } : {},
+    used: null,
+    max: null
+  };
+  let followsStatus;
+  if (followsOutcome.ok) {
+    let liveCount = 0;
+    let pausedCount = 0;
+    for (const row of followsOutcome.follows) {
+      if (row.heat === "live")
+        liveCount += 1;
+      else
+        pausedCount += 1;
+    }
+    followsStatus = {
+      status: "available",
+      plan: limits?.plan ?? null,
+      used: followsOutcome.follows.length,
+      cap: limits?.follows.cap ?? null,
+      liveCount,
+      pausedCount,
+      limitsStatus,
+      ...limits ? { limits } : {}
+    };
+  } else if (followsOutcome.gated) {
+    followsStatus = {
+      status: "plan_gated",
+      plan: limits?.plan ?? null,
+      reason: followsOutcome.reason,
+      error: followsOutcome.error,
+      used: limits?.follows.used ?? null,
+      cap: limits?.follows.cap ?? null,
+      liveCount: null,
+      pausedCount: null,
+      limitsStatus,
+      ...limits ? { limits } : {}
+    };
+  } else {
+    followsStatus = {
+      status: "unknown",
+      plan: limits?.plan ?? null,
+      reason: followsOutcome.reason,
+      error: followsOutcome.error,
+      ...followsOutcome.statusCode !== undefined ? { statusCode: followsOutcome.statusCode } : {},
+      used: null,
+      cap: limits?.follows.cap ?? null,
+      liveCount: null,
+      pausedCount: null,
+      limitsStatus,
+      ...limits ? { limits } : {}
+    };
+  }
+  const defaultWatchlistState = watchlistStatus.status === "available" ? { state: "not_subscribed" } : { state: "unknown", reason: watchlistStatus.reason };
+  const defaultFollowsState = followsStatus.status === "available" ? { state: "not_subscribed" } : followsStatus.status === "plan_gated" ? { state: "plan_gated", reason: followsStatus.reason } : { state: "unknown", reason: followsStatus.reason };
+  const byKey = new Map;
+  if (watchlistOutcome.ok) {
+    for (const row of watchlistOutcome.wallets) {
+      const normalized = normalizeMonitoredAddress(row.chain, row.address);
+      if (!normalized.ok)
+        continue;
+      const key = monitoredWalletKey(row.chain, normalized.address);
+      const label = row.label?.trim() ? row.label.trim() : null;
+      byKey.set(key, {
+        chain: row.chain,
+        address: normalized.address,
+        key,
+        label,
+        watchlist: {
+          state: "subscribed",
+          id: row.id,
+          label,
+          createdAt: row.createdAt
+        },
+        follows: defaultFollowsState
+      });
+    }
+  }
+  if (followsOutcome.ok) {
+    for (const row of followsOutcome.follows) {
+      if (!isMonitoredChain(row.chain))
+        continue;
+      const normalized = normalizeMonitoredAddress(row.chain, row.address);
+      if (!normalized.ok)
+        continue;
+      const key = monitoredWalletKey(row.chain, normalized.address);
+      const followsState = {
+        state: "subscribed",
+        id: row.id,
+        walletId: row.wallet_id,
+        heat: row.heat,
+        pausedReason: row.paused_reason ?? null,
+        pausedAt: row.paused_at ?? null,
+        createdAt: row.created_at
+      };
+      const existing = byKey.get(key);
+      if (existing) {
+        existing.follows = followsState;
+      } else {
+        byKey.set(key, {
+          chain: row.chain,
+          address: normalized.address,
+          key,
+          label: null,
+          watchlist: defaultWatchlistState,
+          follows: followsState
+        });
+      }
+    }
+  }
+  const wallets = [...byKey.values()].sort((a, b) => a.chain.localeCompare(b.chain) || a.address.localeCompare(b.address));
+  return {
+    account: verifiedAccount ?? inferredDataAccount,
+    accountVerified: verifiedAccount !== null,
+    owners: {
+      watchlist: watchlistStatus,
+      follows: followsStatus
+    },
+    wallets
+  };
+}
+function classifyWatchlistFailure(err) {
+  if (err instanceof WatchlistApiError) {
+    if (err.code === "SCOPE_MISSING") {
+      return { reason: "scope_missing", error: err.message, statusCode: err.status };
+    }
+    if (err.status === 401 || err.status === 403) {
+      return { reason: "unauthorized", error: err.message, statusCode: err.status };
+    }
+    return { reason: "unavailable", error: err.message, ...err.status > 0 ? { statusCode: err.status } : {} };
+  }
+  return { reason: "unavailable", error: err instanceof Error ? err.message : "Agent watchlist is unavailable." };
+}
+function classifyFollowsFailure(err, limits) {
+  if (err instanceof HaccValidationError) {
+    if (err.code === "TEST_KEY_UNSUPPORTED") {
+      return { ok: false, gated: true, reason: "test_key_unsupported", error: err.message, limits };
+    }
+    if (err.code === "PRODUCTION_KEY_REQUIRED") {
+      return { ok: false, gated: true, reason: "production_key_required", error: err.message, limits };
+    }
+  }
+  if (err instanceof HaccApiError) {
+    if (err.status === 403) {
+      return { ok: false, gated: true, reason: "plan_required", error: err.message, limits };
+    }
+    if (err.status === 401) {
+      return { ok: false, reason: "unauthorized", error: err.message, statusCode: 401, limits };
+    }
+    return {
+      ok: false,
+      reason: "unavailable",
+      error: err.message,
+      ...err.status > 0 ? { statusCode: err.status } : {},
+      limits
+    };
+  }
+  return {
+    ok: false,
+    reason: "unavailable",
+    error: err instanceof Error ? err.message : "Candle Data follows is unavailable.",
+    limits
+  };
+}
+function createWalletMonitorClient(options) {
+  const trimmedKey = options.apiKey?.trim() ?? "";
+  const agentAuth = options.agentAuth ?? (trimmedKey.length > 0 ? { kind: "apiKey", apiKey: trimmedKey } : null);
+  const effectiveDataKey = (options.dataApiKey ?? trimmedKey).trim();
+  const watchlistClient = agentAuth ? createWatchlistClient({
+    apiUrl: options.apiUrl,
+    auth: agentAuth,
+    fetch: options.fetch,
+    timeoutMs: options.timeoutMs
+  }) : null;
+  const guardedDataFetch = keyedRedirectGuard(options.dataFetch ?? options.fetch ?? globalThis.fetch);
+  const dataClient = effectiveDataKey.startsWith("cndl_live_") ? createHaccClient({
+    apiKey: effectiveDataKey,
+    apiUrl: options.dataApiUrl ?? CANDLE_DATA_DEFAULT_URL,
+    authHeader: options.dataAuthHeader ?? "x-api-key",
+    fetch: guardedDataFetch,
+    ...options.timeoutMs !== undefined ? { callTimeoutMs: options.timeoutMs } : {}
+  }) : null;
+  function requireWatchlistClient() {
+    if (!watchlistClient) {
+      throw new WatchlistApiError("Watchlist operations require a Candle API key or Privy session.", 401, "AUTH_REQUIRED");
+    }
+    return watchlistClient;
+  }
+  function requireDataClient() {
+    if (!effectiveDataKey) {
+      throw new HaccValidationError("PRODUCTION_KEY_REQUIRED", "Candle Data follows require a production API key (cndl_live_).");
+    }
+    if (effectiveDataKey.startsWith("cndl_test_")) {
+      throw new HaccValidationError("TEST_KEY_UNSUPPORTED", "Candle Data follows do not accept test keys (cndl_test_). Use a production Candle API key (cndl_live_).");
+    }
+    if (!dataClient) {
+      throw new HaccValidationError("PRODUCTION_KEY_REQUIRED", "Candle Data follows require a production API key (cndl_live_).");
+    }
+    return dataClient;
+  }
+  const inFlight = new Map;
+  function coalesce(key, fn) {
+    const existing = inFlight.get(key);
+    if (existing)
+      return existing;
+    const promise = fn().finally(() => {
+      if (inFlight.get(key) === promise)
+        inFlight.delete(key);
+    });
+    inFlight.set(key, promise);
+    return promise;
+  }
+  async function readVerifiedAccount() {
+    if (options.verifiedAccount && options.verifiedAccount.trim().length > 0) {
+      return normalizeAccountAddress(options.verifiedAccount);
+    }
+    if (!watchlistClient || agentAuth?.kind !== "apiKey")
+      return null;
+    try {
+      const me = await watchlistClient.whoami();
+      return normalizeAccountAddress(me.account);
+    } catch {
+      return null;
+    }
+  }
+  async function readWatchlistOwner() {
+    if (!watchlistClient) {
+      return {
+        ok: false,
+        reason: "unauthorized",
+        error: "Watchlist reads require a Candle API key (account:read or launch:write) or Privy session.",
+        statusCode: 401
+      };
+    }
+    try {
+      const res = await watchlistClient.list();
+      return { ok: true, wallets: res.wallets, max: res.max };
+    } catch (err) {
+      return { ok: false, ...classifyWatchlistFailure(err) };
+    }
+  }
+  async function readFollowsOwner() {
+    if (!effectiveDataKey) {
+      return {
+        ok: false,
+        gated: true,
+        reason: "production_key_required",
+        error: "Candle Data follows require a production API key (cndl_live_)."
+      };
+    }
+    if (effectiveDataKey.startsWith("cndl_test_")) {
+      return {
+        ok: false,
+        gated: true,
+        reason: "test_key_unsupported",
+        error: "Candle Data follows do not accept test keys (cndl_test_)."
+      };
+    }
+    if (!dataClient) {
+      return {
+        ok: false,
+        gated: true,
+        reason: "production_key_required",
+        error: "Candle Data follows require a production API key (cndl_live_)."
+      };
+    }
+    let limits = null;
+    try {
+      limits = await dataClient.me.limits();
+    } catch {
+      limits = null;
+    }
+    if (limits && limits.plan.toLowerCase() === "free") {
+      return {
+        ok: false,
+        gated: true,
+        reason: "plan_required",
+        error: limits.follows.used > 0 ? `Personal signal follows require Pro or Max (current plan: free; ${limits.follows.used} legacy follow(s) paused on record).` : "Personal signal follows require a Pro or Max plan (current plan: free).",
+        limits
+      };
+    }
+    try {
+      const res = await dataClient.me.follows.list();
+      return { ok: true, follows: res.follows, limits };
+    } catch (err) {
+      return classifyFollowsFailure(err, limits);
+    }
+  }
+  async function read() {
+    const [verifiedAccount, watchlist, follows] = await Promise.all([
+      readVerifiedAccount(),
+      readWatchlistOwner(),
+      readFollowsOwner()
+    ]);
+    return aggregateWalletMonitoring({ verifiedAccount, watchlist, follows });
+  }
+  return {
+    read,
+    async getWallet(chain, rawAddress) {
+      if (!isMonitoredChain(chain)) {
+        throw new WatchlistApiError(INVALID_CHAIN_MESSAGE, 400, "VALIDATION_FAILED");
+      }
+      const normalized = normalizeMonitoredAddress(chain, rawAddress);
+      if (!normalized.ok) {
+        throw new WatchlistApiError("Invalid wallet address for chain.", 400, "VALIDATION_FAILED");
+      }
+      const snapshot = await read();
+      const key = monitoredWalletKey(chain, normalized.address);
+      const existing = snapshot.wallets.find((w) => w.key === key);
+      if (existing) {
+        return {
+          account: snapshot.account,
+          accountVerified: snapshot.accountVerified,
+          owners: snapshot.owners,
+          wallet: existing
+        };
+      }
+      return {
+        account: snapshot.account,
+        accountVerified: snapshot.accountVerified,
+        owners: snapshot.owners,
+        wallet: {
+          chain,
+          address: normalized.address,
+          key,
+          label: null,
+          watchlist: snapshot.owners.watchlist.status === "available" ? { state: "not_subscribed" } : { state: "unknown", reason: snapshot.owners.watchlist.reason },
+          follows: snapshot.owners.follows.status === "available" ? { state: "not_subscribed" } : snapshot.owners.follows.status === "plan_gated" ? { state: "plan_gated", reason: snapshot.owners.follows.reason } : { state: "unknown", reason: snapshot.owners.follows.reason }
+        }
+      };
+    },
+    watchlist: {
+      list: async () => requireWatchlistClient().list(),
+      add: async (input) => requireWatchlistClient().add(input),
+      importBulk: async (input) => requireWatchlistClient().importBulk(input),
+      addFromHoldings: async (input) => requireWatchlistClient().addFromHoldings(input),
+      remove: async (id) => requireWatchlistClient().remove(id),
+      async reconcileAdd(input) {
+        const client = requireWatchlistClient();
+        if (!isMonitoredChain(input.chain)) {
+          throw new WatchlistApiError(INVALID_CHAIN_MESSAGE, 400, "VALIDATION_FAILED");
+        }
+        const normalized = normalizeMonitoredAddress(input.chain, input.address);
+        if (!normalized.ok) {
+          throw new WatchlistApiError("Invalid wallet address for chain.", 400, "VALIDATION_FAILED");
+        }
+        const targetKey = monitoredWalletKey(input.chain, normalized.address);
+        return coalesce(`watchlist:add:${targetKey}`, async () => {
+          const current = await client.list();
+          const found = current.wallets.find((w) => monitoredWalletKey(w.chain, w.address) === targetKey);
+          if (found) {
+            return { reconciled: true, alreadyInDesiredState: true, entry: found };
+          }
+          const response = await client.add({
+            chain: input.chain,
+            address: normalized.address,
+            ...input.label !== undefined ? { label: input.label } : {}
+          });
+          return { reconciled: true, alreadyInDesiredState: false, response };
+        });
+      },
+      async reconcileRemove(target) {
+        const client = requireWatchlistClient();
+        let dedupeKey;
+        let normalizedTarget;
+        if ("id" in target) {
+          const trimmed = target.id.trim();
+          if (!trimmed) {
+            throw new WatchlistApiError("Tracked wallet id is required.", 400, "VALIDATION_FAILED");
+          }
+          dedupeKey = `watchlist:remove:id:${trimmed}`;
+          normalizedTarget = { id: trimmed };
+        } else {
+          if (!isMonitoredChain(target.chain)) {
+            throw new WatchlistApiError(INVALID_CHAIN_MESSAGE, 400, "VALIDATION_FAILED");
+          }
+          const normalized = normalizeMonitoredAddress(target.chain, target.address);
+          if (!normalized.ok) {
+            throw new WatchlistApiError("Invalid wallet address for chain.", 400, "VALIDATION_FAILED");
+          }
+          dedupeKey = `watchlist:remove:${monitoredWalletKey(target.chain, normalized.address)}`;
+          normalizedTarget = { chain: target.chain, address: normalized.address };
+        }
+        return coalesce(dedupeKey, async () => {
+          const current = await client.list();
+          const match = "id" in normalizedTarget ? current.wallets.find((w) => w.id === normalizedTarget.id) : current.wallets.find((w) => w.chain === normalizedTarget.chain && w.address === normalizedTarget.address);
+          if (!match) {
+            return {
+              reconciled: true,
+              alreadyInDesiredState: true,
+              id: "id" in normalizedTarget ? normalizedTarget.id : null
+            };
+          }
+          await client.remove(match.id);
+          return { reconciled: true, alreadyInDesiredState: false, id: match.id };
+        });
+      }
+    },
+    follows: {
+      limits: async () => requireDataClient().me.limits(),
+      list: async () => (await requireDataClient().me.follows.list()).follows,
+      add: async (input) => requireDataClient().me.follows.add(input),
+      remove: async (id) => requireDataClient().me.follows.remove(id),
+      async reconcileAdd(input) {
+        const client = requireDataClient();
+        if (!isMonitoredChain(input.chain)) {
+          throw new HaccValidationError("INVALID_CHAIN", INVALID_CHAIN_MESSAGE);
+        }
+        const normalized = normalizeMonitoredAddress(input.chain, input.address);
+        if (!normalized.ok) {
+          throw new HaccValidationError("INVALID_ADDRESS", "Invalid wallet address for chain.");
+        }
+        const targetKey = monitoredWalletKey(input.chain, normalized.address);
+        return coalesce(`follows:add:${targetKey}`, async () => {
+          const current = await client.me.follows.list();
+          const found = current.follows.find((f) => {
+            if (!isMonitoredChain(f.chain))
+              return false;
+            const norm = normalizeMonitoredAddress(f.chain, f.address);
+            return norm.ok && monitoredWalletKey(f.chain, norm.address) === targetKey;
+          });
+          if (found) {
+            return { reconciled: true, alreadyInDesiredState: true, follow: found };
+          }
+          const response = await client.me.follows.add({
+            chain: input.chain,
+            address: normalized.address
+          });
+          return { reconciled: true, alreadyInDesiredState: false, response };
+        });
+      },
+      async reconcileRemove(target) {
+        const client = requireDataClient();
+        let dedupeKey;
+        let normalizedTarget;
+        if ("id" in target) {
+          if (!Number.isSafeInteger(target.id) || target.id <= 0) {
+            throw new HaccValidationError("INVALID_ID", "follow id must be a positive integer.");
+          }
+          dedupeKey = `follows:remove:id:${target.id}`;
+          normalizedTarget = { id: target.id };
+        } else {
+          if (!isMonitoredChain(target.chain)) {
+            throw new HaccValidationError("INVALID_CHAIN", INVALID_CHAIN_MESSAGE);
+          }
+          const normalized = normalizeMonitoredAddress(target.chain, target.address);
+          if (!normalized.ok) {
+            throw new HaccValidationError("INVALID_ADDRESS", "Invalid wallet address for chain.");
+          }
+          dedupeKey = `follows:remove:${monitoredWalletKey(target.chain, normalized.address)}`;
+          normalizedTarget = { chain: target.chain, address: normalized.address };
+        }
+        return coalesce(dedupeKey, async () => {
+          const current = await client.me.follows.list();
+          const match = "id" in normalizedTarget ? current.follows.find((f) => f.id === normalizedTarget.id) : current.follows.find((f) => {
+            if (!isMonitoredChain(f.chain))
+              return false;
+            const norm = normalizeMonitoredAddress(f.chain, f.address);
+            return norm.ok && f.chain === normalizedTarget.chain && norm.address === normalizedTarget.address;
+          });
+          if (!match) {
+            return {
+              reconciled: true,
+              alreadyInDesiredState: true,
+              id: "id" in normalizedTarget ? normalizedTarget.id : null
+            };
+          }
+          await client.me.follows.remove(match.id);
+          return { reconciled: true, alreadyInDesiredState: false, id: match.id };
+        });
+      }
+    }
+  };
+}
+
 // src/client.ts
 var CANDLE_DEFAULT_API_URL = "https://api.alpha.candle.tv";
 function historyTime(value) {
@@ -9335,6 +10187,7 @@ function assertTransportSecurity(apiUrl, allowInsecureHttp) {
 }
 class CandleClient {
   data;
+  walletMonitor;
   tokenPages = createTokenPagesClient({
     fetch: (input, init) => this.fetchImpl(input, init),
     apiUrl: () => this.apiUrl,
@@ -9463,6 +10316,15 @@ class CandleClient {
       ...opts.data?.apiUrl !== undefined ? { apiUrl: opts.data.apiUrl } : opts.dataApiUrl !== undefined ? { apiUrl: opts.dataApiUrl } : {},
       fetch: opts.data?.fetch ?? baseFetch
     });
+    this.walletMonitor = createWalletMonitorClient({
+      apiUrl: this.apiUrl,
+      ...this.apiKey !== undefined ? { apiKey: this.apiKey } : {},
+      ...opts.data?.apiUrl !== undefined ? { dataApiUrl: opts.data.apiUrl } : opts.dataApiUrl !== undefined ? { dataApiUrl: opts.dataApiUrl } : {},
+      ...opts.data?.authHeader !== undefined ? { dataAuthHeader: opts.data.authHeader } : {},
+      fetch: this.fetchImpl,
+      dataFetch: opts.data?.fetch ?? baseFetch,
+      ...opts.data?.callTimeoutMs !== undefined ? { timeoutMs: opts.data.callTimeoutMs } : {}
+    });
     if (opts.maxRetries !== undefined && (!Number.isInteger(opts.maxRetries) || opts.maxRetries < 0)) {
       throw new Error(`CandleClient: maxRetries must be a non-negative integer, got ${opts.maxRetries}`);
     }
@@ -9492,6 +10354,26 @@ class CandleClient {
   async getPresets() {
     const body = await this.requestJson("GET", "/api/v1/launch/presets");
     return body.payload;
+  }
+  async listTrackedWallets() {
+    this.requireKey("listTrackedWallets()");
+    return this.walletMonitor.watchlist.list();
+  }
+  async addTrackedWallet(input) {
+    this.requireKey("addTrackedWallet()");
+    return this.walletMonitor.watchlist.add(input);
+  }
+  async importTrackedWalletsBulk(input) {
+    this.requireKey("importTrackedWalletsBulk()");
+    return this.walletMonitor.watchlist.importBulk(input);
+  }
+  async addTrackedWalletsFromHoldings(input) {
+    this.requireKey("addTrackedWalletsFromHoldings()");
+    return this.walletMonitor.watchlist.addFromHoldings(input);
+  }
+  async removeTrackedWallet(id) {
+    this.requireKey("removeTrackedWallet()");
+    return this.walletMonitor.watchlist.remove(id);
   }
   expandPreset(presets, name, overrides = {}) {
     const preset = presets.presets.find((p) => p.name === name);
@@ -12176,6 +13058,143 @@ class EncryptedFileSecretStore {
     await rename(tmpPath, this.path);
   }
 }
+// src/token-inspect.ts
+function asRecord2(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
+}
+function finiteNumber(value) {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+function parsePreflightBatchItem(raw2) {
+  const token = raw2.trim();
+  if (!token)
+    return null;
+  const parts = token.includes(":") && !token.includes(",") ? token.split(":") : token.split(",");
+  const chain = parts[0]?.trim();
+  const mint = parts[1]?.trim();
+  const usdRaw = parts[2]?.trim();
+  if (!isHaccChain(chain) || !mint)
+    return null;
+  if (usdRaw !== undefined && usdRaw.length > 0) {
+    const usd = Number(usdRaw);
+    if (!Number.isFinite(usd) || usd <= 0)
+      return null;
+    return { chain, mint, usd };
+  }
+  return { chain, mint };
+}
+function parsePreflightBatchText(content) {
+  const trimmed = content.trim();
+  if (!trimmed)
+    return [];
+  if (trimmed.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (!Array.isArray(parsed))
+        return null;
+      const items2 = [];
+      for (const entry of parsed) {
+        const obj = asRecord2(entry);
+        if (!isHaccChain(obj.chain) || typeof obj.mint !== "string" || !obj.mint.trim())
+          return null;
+        const usd = obj.usd !== undefined ? Number(obj.usd) : undefined;
+        if (usd !== undefined && (!Number.isFinite(usd) || usd <= 0))
+          return null;
+        items2.push({ chain: obj.chain, mint: obj.mint.trim(), ...usd !== undefined ? { usd } : {} });
+      }
+      return items2;
+    } catch {
+      return null;
+    }
+  }
+  const items = [];
+  for (const line of trimmed.split(/\r?\n/)) {
+    const clean = line.trim();
+    if (!clean || clean.startsWith("#"))
+      continue;
+    if (/^chain\s*,\s*mint\b/i.test(clean))
+      continue;
+    const item = parsePreflightBatchItem(clean);
+    if (!item)
+      return null;
+    items.push(item);
+  }
+  return items;
+}
+var INLINE_BATCH_ENTRY = new RegExp(`^(?:${HACC_CHAINS.join("|")}):.+$`);
+function parsePreflightBatchInline(raw2) {
+  const inlineParts = raw2.split(",").map((p) => p.trim()).filter(Boolean);
+  if (inlineParts.length === 0 || !inlineParts.every((p) => INLINE_BATCH_ENTRY.test(p))) {
+    return null;
+  }
+  const items = [];
+  for (const part of inlineParts) {
+    const item = parsePreflightBatchItem(part);
+    if (!item)
+      return null;
+    items.push(item);
+  }
+  return items;
+}
+function resolvePreflightFreshOption(fresh) {
+  const refresh = fresh === true;
+  return { fresh: refresh, mode: refresh ? "refresh" : "cached" };
+}
+function extractTokenInspectionFacts(input) {
+  const preflight = asRecord2(input.preflight);
+  const quote = asRecord2(preflight.quote);
+  const fees = asRecord2(preflight.trade_fee ?? preflight.fees);
+  const preflightForensics = asRecord2(preflight.forensics);
+  const holders = asRecord2(preflight.holder_quality);
+  const card = asRecord2(input.card);
+  const cardMarket = asRecord2(card.market);
+  const market = asRecord2(input.market);
+  const forensics = asRecord2(input.forensics);
+  const provenance = [];
+  if (Object.keys(preflight).length > 0)
+    provenance.push("preflight");
+  if (Object.keys(card).length > 0)
+    provenance.push("card");
+  if (Object.keys(market).length > 0)
+    provenance.push("market");
+  if (Object.keys(forensics).length > 0)
+    provenance.push("forensics");
+  const unknownSet = new Set;
+  if (Array.isArray(preflight.unknown)) {
+    for (const item of preflight.unknown) {
+      if (typeof item === "string" && item.trim())
+        unknownSet.add(item.trim());
+    }
+  }
+  const cardForensics = asRecord2(card.forensics);
+  if (cardForensics.state === "unavailable" || cardForensics.state === "not_covered") {
+    unknownSet.add(`forensics:${String(cardForensics.state)}`);
+  }
+  const cardHacc = asRecord2(card.hacc);
+  if (cardHacc.state === "unavailable" || cardHacc.state === "off") {
+    unknownSet.add(`hacc:${String(cardHacc.state)}`);
+  }
+  const sellableRaw = quote.sellable ?? preflight.sellable;
+  const holderBandRaw = holders.band ?? holders.calibration_status;
+  return {
+    chain: input.chain,
+    mint: input.mint,
+    priceUsd: finiteNumber(preflight.price_usd) ?? finiteNumber(quote.price_usd) ?? finiteNumber(cardMarket.priceUsd) ?? finiteNumber(market.priceUsd),
+    clipUsd: finiteNumber(preflight.usd) ?? finiteNumber(quote.usd),
+    marketCapUsd: finiteNumber(cardMarket.marketCapUsd) ?? finiteNumber(market.marketCapUsd),
+    liquidityUsd: finiteNumber(cardMarket.liquidityUsd) ?? finiteNumber(market.liquidityUsd),
+    roundTripImpactPct: finiteNumber(quote.round_trip_impact_pct) ?? finiteNumber(preflight.round_trip_impact_pct),
+    sellable: typeof sellableRaw === "boolean" ? sellableRaw : null,
+    tradeFeeBuyBps: finiteNumber(fees.buy_bps),
+    tradeFeeSellBps: finiteNumber(fees.sell_bps),
+    devSoldPct: finiteNumber(preflightForensics.dev_sold_pct) ?? finiteNumber(forensics.devSoldPct),
+    holderQualityBand: typeof holderBandRaw === "string" && holderBandRaw.trim() ? holderBandRaw.trim() : null,
+    freshnessMs: finiteNumber(preflight.freshness_ms),
+    updatedAt: finiteNumber(cardMarket.updatedAt) ?? finiteNumber(card.generatedAt),
+    provenance,
+    unknown: [...unknownSet].sort()
+  };
+}
 // src/webhooks.ts
 import { createHmac, timingSafeEqual } from "node:crypto";
 function verifyWebhookSignature(secret, header, body, nowSec, toleranceSec = 300) {
@@ -12213,6 +13232,7 @@ function verifyWebhookSignature(secret, header, body, nowSec, toleranceSec = 300
 }
 export {
   BRIDGE_ERROR_CODES,
+  CANDLE_ACTIVITY_DELIVERY_MODES,
   CANDLE_DATA_DEFAULT_URL,
   CANDLE_DEFAULT_API_URL,
   CANDLE_HYPERLIQUID_BUILDER_ADDRESS,
@@ -12226,6 +13246,8 @@ export {
   CandleOperationError,
   CrossOriginRedirectError,
   EncryptedFileSecretStore,
+  FOLLOWS_MAX_DEFAULT_CAP,
+  FOLLOWS_PRO_DEFAULT_CAP,
   HACC_ALPHA_EXPORT_FORMATS,
   HACC_ALPHA_EXPORT_LIMIT_MAX,
   HACC_BATCH_MAX,
@@ -12266,6 +13288,7 @@ export {
   HACC_META_CLUSTER_SIZE_MAX,
   HACC_META_CLUSTER_SIZE_MIN,
   HACC_META_CLUSTER_WINDOWS,
+  HACC_ME_SIGNALS_LIMIT_MAX,
   HACC_NAME_MAX,
   HACC_PAYER_BURST_STATES,
   HACC_PAY_HEADER,
@@ -12328,10 +13351,12 @@ export {
   KeychainSecretStore,
   LAB_CALL_TIMEOUT_MS,
   LAB_DEFAULT_URL,
+  LAB_MEMBER_FEE_TIMEOUT_MS,
   LAB_PATH,
   LAB_REPLAY_INTERVAL_MS,
   LAB_REPLAY_TIMEOUT_MS,
   MEASURE,
+  MONITORED_CHAINS,
   OWNER_CONFIRM_ERROR_CODES,
   PERPS_CANDLE_INTERVALS,
   PERPS_FEE_WARNING_MULTIPLIER,
@@ -12365,13 +13390,21 @@ export {
   TradeLandedFeeLegError,
   TradeLandedUnconfirmedError,
   TradeLegOutcomeError,
+  WATCHLIST_CALL_TIMEOUT_MS,
+  WATCHLIST_DEFAULT_MAX,
+  WatchlistApiError,
+  aggregateWalletMonitoring,
   createCandleDataClient,
   createHaccClient,
   createLabClient,
   createQuantKeyClient,
   createSignalRecordsClient,
+  createWalletMonitorClient,
+  createWatchlistClient,
   effectivePerpsRisk,
   encryptWalletKeyForImport,
+  extractTokenInspectionFacts,
+  fetchMemberFeeBps,
   formatPlanBps,
   generateSignerKeypair,
   haccScaleOutProblem,
@@ -12415,20 +13448,28 @@ export {
   isHaccStreamExcludeFlag,
   isHaccTradeSignalSide,
   isHaccTradeSignalStatus,
+  isMonitoredChain,
   isRecordSource,
   isScorecardDate,
   isSolanaRpcErrorData,
   localRefusal,
+  monitoredWalletKey,
   newClientTurnId,
+  normalizeAccountAddress,
+  normalizeMonitoredAddress,
   operationIds,
   parseNdjsonStream,
   parsePerpDexs,
   parsePerpsCoin,
   parsePerpsDex,
   parsePerpsFundingHistory,
+  parsePreflightBatchInline,
+  parsePreflightBatchItem,
+  parsePreflightBatchText,
   parseSendAssetAmount,
   parseSignalStreamPayload,
   parseSseStream,
+  parseWatchlistRows,
   parseWithdrawAmount,
   perpsAssetId,
   perpsCandleWindow,
@@ -12456,6 +13497,8 @@ export {
   requestIdOf,
   resolveCandleDataUrl,
   resolveHaccApiUrl,
+  resolvePreflightFreshOption,
+  summarizeEvaluationAccess,
   transferAmountMicros,
   verifyOwnTransferBuild,
   verifyPerpsBuild,

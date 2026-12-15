@@ -177,6 +177,17 @@ import type { CandleStaking, StakingPositions, StakingResult, StakingRewardClaim
 import { type ClusterResult, clusterUnavailable, readClusterResult } from "./token-clusters"
 import { createTokenPagesClient } from "./token-pages"
 import { encryptWalletKeyForImport, type WalletChain } from "./wallet-import"
+import {
+  createWalletMonitorClient,
+  type WalletMonitorClient,
+  type WatchlistAddInput,
+  type WatchlistAddResponse,
+  type WatchlistBulkImportInput,
+  type WatchlistBulkImportResponse,
+  type WatchlistFromHoldingsInput,
+  type WatchlistFromHoldingsResponse,
+  type WatchlistListResponse,
+} from "./wallet-monitor"
 
 /** A chain slug: `solana`, `hood`, or any registry EVM chain a later release adds (Multi-EVM F5). */
 export type Chain = "solana" | "hood" | (string & {})
@@ -4847,6 +4858,12 @@ export class CandleClient {
   /** Candle Data, Strategy Lab (`client.data.lab`), and Signal Records (`client.data.signalRecords`). */
   readonly data: CandleDataClient
 
+  /**
+   * Read-time wallet monitoring across Agent watchlist (`/api/v1/agent/tracked-wallets`) and
+   * Candle Data personal follows (`/v1/me/follows`, `/v1/me/limits`). Single-writer per owner.
+   */
+  readonly walletMonitor: WalletMonitorClient
+
   /** About reads and scoped writes. No implicit signing, claiming or conflict resolution. */
   readonly tokenPages = createTokenPagesClient({
     fetch: (input, init) => this.fetchImpl(input, init),
@@ -5017,6 +5034,19 @@ export class CandleClient {
           : {}),
       fetch: opts.data?.fetch ?? baseFetch,
     })
+    this.walletMonitor = createWalletMonitorClient({
+      apiUrl: this.apiUrl,
+      ...(this.apiKey !== undefined ? { apiKey: this.apiKey } : {}),
+      ...(opts.data?.apiUrl !== undefined
+        ? { dataApiUrl: opts.data.apiUrl }
+        : opts.dataApiUrl !== undefined
+          ? { dataApiUrl: opts.dataApiUrl }
+          : {}),
+      ...(opts.data?.authHeader !== undefined ? { dataAuthHeader: opts.data.authHeader } : {}),
+      fetch: this.fetchImpl,
+      dataFetch: opts.data?.fetch ?? baseFetch,
+      ...(opts.data?.callTimeoutMs !== undefined ? { timeoutMs: opts.data.callTimeoutMs } : {}),
+    })
     // Validated rather than trusted: the retry loop is `attempt <= maxRetries`, so a negative
     // value runs zero attempts and falls through to `throw lastError` before any error exists,
     // surfacing as a confusing TypeError instead of the caller's actual mistake.
@@ -5046,6 +5076,36 @@ export class CandleClient {
   async getPresets(): Promise<PresetsPayload> {
     const body = await this.requestJson<{ payload: PresetsPayload }>("GET", "/api/v1/launch/presets")
     return body.payload
+  }
+
+  /** Lists Agent watchlist wallets (`GET /api/v1/agent/tracked-wallets`). */
+  async listTrackedWallets(): Promise<WatchlistListResponse> {
+    this.requireKey("listTrackedWallets()")
+    return this.walletMonitor.watchlist.list()
+  }
+
+  /** Adds a wallet to the Agent watchlist (`POST /api/v1/agent/tracked-wallets`). Never mirrors to Data follows. */
+  async addTrackedWallet(input: WatchlistAddInput): Promise<WatchlistAddResponse> {
+    this.requireKey("addTrackedWallet()")
+    return this.walletMonitor.watchlist.add(input)
+  }
+
+  /** Bulk-imports pasted wallet text into the Agent watchlist (`POST /api/v1/agent/tracked-wallets/bulk`). */
+  async importTrackedWalletsBulk(input: WatchlistBulkImportInput): Promise<WatchlistBulkImportResponse> {
+    this.requireKey("importTrackedWalletsBulk()")
+    return this.walletMonitor.watchlist.importBulk(input)
+  }
+
+  /** Adds developers of held Solana mints to the Agent watchlist (`POST /api/v1/agent/tracked-wallets/from-holdings`). */
+  async addTrackedWalletsFromHoldings(input: WatchlistFromHoldingsInput): Promise<WatchlistFromHoldingsResponse> {
+    this.requireKey("addTrackedWalletsFromHoldings()")
+    return this.walletMonitor.watchlist.addFromHoldings(input)
+  }
+
+  /** Removes a wallet from the Agent watchlist (`DELETE /api/v1/agent/tracked-wallets/:id`). Never mirrors to Data follows. */
+  async removeTrackedWallet(id: string): Promise<{ success: true }> {
+    this.requireKey("removeTrackedWallet()")
+    return this.walletMonitor.watchlist.remove(id)
   }
 
   /**

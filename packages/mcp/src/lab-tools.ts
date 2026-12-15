@@ -14,7 +14,14 @@
  */
 import { z } from "zod"
 import { CANDLE_DATA_DEFAULT_URL, resolveCandleDataUrl } from "../../sdk/src/hacc"
-import { createLabClient, type LabAnswer, type LabClient, type LabRecord, type LabReplayInput } from "../../sdk/src/lab"
+import {
+  createLabClient,
+  fetchMemberFeeBps,
+  type LabAnswer,
+  type LabClient,
+  type LabRecord,
+  type LabReplayInput,
+} from "../../sdk/src/lab"
 import type { RequestConfig } from "./client"
 import type { FetchLike } from "./orchestrate"
 
@@ -120,18 +127,11 @@ function answerText<T extends LabRecord>(answer: LabAnswer<T>, statusRoute = fal
 
 /** The member's Candle fee in bps (spec R21), or undefined when it cannot be read. */
 async function memberFeeBps(cfg: RequestConfig, apiKey: string, doFetch: FetchLike): Promise<number | undefined> {
-  try {
-    const res = await doFetch(`${cfg.apiUrl.replace(/\/$/, "")}/api/v1/agent/tier`, {
-      method: "GET",
-      headers: { "x-api-key": apiKey },
-      signal: AbortSignal.timeout(10_000),
-    })
-    if (!res.ok) return undefined
-    const fee = (JSON.parse(await res.text()) as { feeBps?: unknown } | null)?.feeBps
-    return typeof fee === "number" && Number.isInteger(fee) && fee >= 0 && fee <= 1_000 ? fee : undefined
-  } catch {
-    return undefined
-  }
+  return fetchMemberFeeBps({
+    apiUrl: cfg.apiUrl,
+    apiKey,
+    fetch: doFetch as unknown as typeof fetch,
+  })
 }
 
 export async function executeLabTool(

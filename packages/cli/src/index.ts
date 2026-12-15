@@ -77,6 +77,15 @@ import { launchStatus } from "./commands/launch-status"
 import { lpAdd, lpClaim, lpPools, lpPositions, lpRemove, lpStatus } from "./commands/lp"
 import { mcp, mcpActsAsIdentity } from "./commands/mcp"
 import {
+  monitorFollow,
+  monitorFromHoldings,
+  monitorImport,
+  monitorList,
+  monitorUnfollow,
+  monitorUnwatch,
+  monitorWatch,
+} from "./commands/monitor"
+import {
   perpsActivity,
   perpsCancel,
   perpsClose,
@@ -441,6 +450,19 @@ const COMMANDS: Record<string, CommandRoute> = {
   },
   // hacc wallet groups, and the caller's own user groups. Read-only.
   groups: { subcommands: { list: groupsList, get: groupsGet, mine: groupsMine } },
+  // Phase 3A: unified read-time wallet monitoring across Agent watchlist and Candle Data follows.
+  monitor: {
+    bare: monitorList,
+    subcommands: {
+      list: monitorList,
+      watch: monitorWatch,
+      unwatch: monitorUnwatch,
+      import: monitorImport,
+      "from-holdings": monitorFromHoldings,
+      follow: monitorFollow,
+      unfollow: monitorUnfollow,
+    },
+  },
   // hacc's point-in-time wallet data. Read-only.
   pit: { subcommands: { attributes: pitAttributes, wallet: pitWallet, "first-buyers": pitFirstBuyers } },
   // hacc's history as Parquet files, per settled day or per tape hour: the manifest, and a pull that resumes by sha256.

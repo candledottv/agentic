@@ -6,11 +6,9 @@
  * builder fee, the limits a new key gets, and what the plan can do. A client quotes these numbers
  * rather than numbers it bundled, so it never shows a price or a fee the server is not charging.
  *
- * Dependency-free on purpose. The CLI and the MCP server carry byte-identical copies
- * (`plans.drift.test.ts` in each), and the repo's docs freshness gate renders the docs plan table
- * through this file, so the CLI, the MCP text and the docs say the same thing in the same words.
- * Copy any change verbatim: `cp packages/sdk/src/plans.ts packages/cli/src/plans.ts` and the same
- * for `packages/mcp/src/plans.ts`.
+ * Dependency-free shared leaf module imported directly by the CLI and MCP server by relative
+ * source path, and used by the docs freshness gate so the SDK, CLI, MCP, and docs render the same
+ * plan table in the same words.
  */
 /**
  * A plan name. `believer` is served only by a deployment that has not switched to the three plans

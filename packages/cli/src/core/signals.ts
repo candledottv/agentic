@@ -18,6 +18,7 @@
  *
  * G-3, Q-I9. A row is data. Nothing here creates a card, fills an amount or makes a call.
  */
+import { parseWatchlistRows } from "../../../sdk/src/wallet-monitor"
 import type { EventHub } from "./events"
 
 export const SIGNAL_TAPE_CAP = 100
@@ -438,13 +439,6 @@ export class SignalService {
 
 /** `GET /api/v1/agent/tracked-wallets`'s rows as watched wallets; anything malformed is skipped. */
 export function watchlistFrom(body: unknown): WatchedWallet[] | undefined {
-  const wallets = (body as { wallets?: unknown } | undefined)?.wallets
-  if (!Array.isArray(wallets)) return undefined
-  const out: WatchedWallet[] = []
-  for (const raw of wallets) {
-    const row = raw as { chain?: unknown; address?: unknown } | null
-    if ((row?.chain === "solana" || row?.chain === "hood") && typeof row.address === "string" && row.address)
-      out.push({ chain: row.chain, address: row.address })
-  }
-  return out
+  const rows = parseWatchlistRows(body)
+  return rows?.map(({ chain, address }) => ({ chain, address }))
 }

@@ -16,10 +16,10 @@
  * command stops.
  */
 
+import { createQuantKeyClient, newClientTurnId, type QuantKeyClient, type QuantRefusal } from "../../../sdk/src/quant"
 import { parseArgs } from "../args"
 import { withCliClientSurface } from "../client"
 import { type CommandContext, resolveApiKey } from "../deps"
-import { createQuantKeyClient, newClientTurnId, type QuantKeyClient, type QuantRefusal } from "../quant"
 import { escapeTerminalText as terminalText } from "../terminal-text"
 import { decodePaymentRequired, PAYMENT_REQUIRED_HEADER } from "../x402/codec"
 import { usdcText } from "../x402/select"

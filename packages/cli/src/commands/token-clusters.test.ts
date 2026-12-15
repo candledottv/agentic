@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test"
+import { CLUSTER_CAVEAT, CLUSTER_LABEL, CLUSTER_REASONS, clusterUnavailable } from "../../../sdk/src/token-clusters"
 import { humanText } from "../human-output.test-support"
 import { run } from "../index"
 import { createCapture, createTestDeps, jsonResponse } from "../test-support"
-import { CLUSTER_CAVEAT, CLUSTER_LABEL, CLUSTER_REASONS, clusterUnavailable } from "../token-clusters"
 
 const mint = "11111111111111111111111111111111"
 function setup(body: unknown, status = 200) {

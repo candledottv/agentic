@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
+import { CLUSTER_CAVEAT, CLUSTER_LABEL, CLUSTER_MESSAGE, CLUSTER_REASONS } from "../../sdk/src/token-clusters"
 import { CLUSTER_READ_DESCRIPTION, tokenClustersShape } from "./cluster-read"
-import { CLUSTER_CAVEAT, CLUSTER_LABEL, CLUSTER_MESSAGE, CLUSTER_REASONS } from "./token-clusters"
 import { registerToolSubset } from "./tools"
 
 const MINT = "So11111111111111111111111111111111111111112"

@@ -1722,6 +1722,61 @@ export const HELP: Record<string, Topic> = {
     ],
     env: [...ENV_API, "CANDLE_HACC_URL"],
   },
+  monitor: {
+    group: "Account",
+    intro: "Watchlist webhooks and personal signal follows together",
+    summary: "Inspect and manage Agent watchlist webhooks and Candle Data personal follows independently",
+    description:
+      "Shows both wallet monitoring subscriptions together at read time, joined by verified Candle account, chain, and normalized wallet address (Solana base58 case preserved; Hood/EVM lowercased), with each owner's enforced limit and status. Watchlist webhooks live on Agent /api/v1/agent/tracked-wallets (Free/Pro/Max, returned max currently 200); personal signal follows live on Candle Data /v1/me/follows and /v1/me/limits (Pro/Max with a production cndl_live_ key; 25 Pro / 1,000 Max defaults plus overrides). If one service is unavailable or plan-gated, its state is marked unknown or plan_gated rather than empty while retaining results from the available owner. Writes strictly target one chosen owner and never mirror across lists.",
+    usage: ["candle monitor [list|watch|unwatch|import|from-holdings|follow|unfollow] [flags]"],
+    rows: [
+      {
+        invocation: "list [--chain solana|hood]",
+        description: "Show aggregated watchlist and personal follow status with each owner's enforced limits",
+      },
+      {
+        invocation: "watch <solana|hood> <address> [--label <name>] [--reconcile]",
+        description: "Add one wallet to the Agent watchlist (webhooks only; never mirrors to follows)",
+      },
+      {
+        invocation: "unwatch <id> [--reconcile]",
+        description: "Remove one wallet from the Agent watchlist by id",
+      },
+      {
+        invocation: "import <solana|hood> (--file <path> | --text <paste>) [--label <name>]",
+        description: "Bulk paste-import wallets into the Agent watchlist (/tracked-wallets/bulk)",
+      },
+      {
+        invocation: "from-holdings <mint> [<mint>...]",
+        description: "Add developers of held Solana mints to the Agent watchlist (/tracked-wallets/from-holdings)",
+      },
+      {
+        invocation: "follow <solana|hood> <address> [--reconcile]",
+        description:
+          "Follow one wallet on Candle Data for personal signals (Pro/Max, cndl_live_ key; never mirrors to watchlist)",
+      },
+      {
+        invocation: "unfollow <id> [--reconcile]",
+        description: "Remove one personal follow on Candle Data by numeric follow id",
+      },
+    ],
+    flags: [
+      { invocation: "--chain <solana|hood>", description: "Filter monitor list output to one chain" },
+      { invocation: "--label <name>", description: "Optional watchlist label for watch or import" },
+      { invocation: "--file <path>", description: "Read pasted wallet addresses from a file for import" },
+      { invocation: "--text <paste>", description: "Pass pasted wallet addresses inline for import" },
+      {
+        invocation: "--reconcile",
+        description: "Read the single owner first before retrying an add or remove write",
+      },
+    ],
+    examples: [
+      "candle monitor list --json",
+      "candle monitor watch solana 9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin --label whale",
+      "candle monitor follow hood 0x1111111111111111111111111111111111111111",
+    ],
+    env: [...ENV_API, "CANDLE_DATA_URL", "CANDLE_HACC_URL"],
+  },
   pit: {
     group: "Account",
     intro: "Candle Data's point-in-time wallet data and first-buyer tape",

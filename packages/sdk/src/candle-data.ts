@@ -245,5 +245,14 @@ export function createCandleDataClient(options: CandleDataClientOptions = {}): C
       records: guardAsync(checkKey, signalRecordsClient.records),
       record: guardAsync(checkKey, signalRecordsClient.record),
     },
+    me: {
+      limits: guardAsync(checkKey, hacc.me.limits),
+      follows: {
+        list: guardAsync(checkKey, hacc.me.follows.list),
+        add: guardAsync(checkKey, hacc.me.follows.add),
+        remove: guardAsync(checkKey, hacc.me.follows.remove),
+      },
+      signals: guardAsync(checkKey, hacc.me.signals),
+    },
   }
 }

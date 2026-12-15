@@ -147,6 +147,7 @@ test("all registered tools are listed", () => {
     "candle_updates",
     "candle_upload_profile_image",
     "candle_vamp_candidates",
+    "candle_wallet_monitor",
   ])
 })
 

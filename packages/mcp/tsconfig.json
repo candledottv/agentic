@@ -3,5 +3,15 @@
   "compilerOptions": {
     "outDir": "./dist"
   },
-  "include": ["src", "../sdk/src/hacc.ts", "../sdk/src/lab.ts", "../sdk/src/signal-records.ts"]
+  "include": [
+    "src",
+    "../sdk/src/hacc.ts",
+    "../sdk/src/lab.ts",
+    "../sdk/src/plans.ts",
+    "../sdk/src/redirect-guard.ts",
+    "../sdk/src/signal-records.ts",
+    "../sdk/src/token-clusters.ts",
+    "../sdk/src/token-inspect.ts",
+    "../sdk/src/wallet-monitor.ts"
+  ]
 }

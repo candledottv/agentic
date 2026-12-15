@@ -4,7 +4,7 @@
  * T-13 (codes reach the view), T-20 and T-21.
  */
 import { describe, expect, test } from "bun:test"
-import { createQuantKeyClient, newClientTurnId } from "../quant"
+import { createQuantKeyClient, newClientTurnId } from "../../../sdk/src/quant"
 import { QuantService, TOO_MANY_POLLS_RETRIES } from "./quant"
 import { Redactor } from "./redact"
 import { RpcError } from "./rpc"

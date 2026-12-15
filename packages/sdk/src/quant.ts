@@ -16,9 +16,7 @@
  * The key is sent as `x-api-key` and never follows a redirect (`redirect: "error"`), so it cannot be
  * forwarded to another host. Use a Read key (`account:read`): Quant needs nothing more.
  *
- * Dependency-free on purpose. The CLI carries a byte-identical copy (`packages/cli/src/quant.ts`,
- * kept equal by `quant.drift.test.ts`). Copy any change verbatim:
- * `cp packages/sdk/src/quant.ts packages/cli/src/quant.ts`.
+ * Dependency-free shared leaf module imported directly by the CLI by relative source path.
  */
 
 export const QUANT_AGENT_PATH = "/api/v1/agent/quant"

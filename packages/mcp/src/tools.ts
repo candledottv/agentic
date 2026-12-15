@@ -53,6 +53,7 @@ import { randomUUID } from "node:crypto"
 import type { McpServer, RegisteredTool } from "@modelcontextprotocol/sdk/server/mcp.js"
 import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js"
 import { z } from "zod"
+import { PLAN_CAPABILITY_NOTE, type PlanTable, planPromotionLine, planTableMarkdown } from "../../sdk/src/plans"
 import { chainSchema } from "./chain-registry"
 import { keyedRedirectGuard, type RequestConfig, resolveConfig, withClientSurface } from "./client"
 import { CLUSTER_READ_DESCRIPTION, readTokenClusters, tokenClustersShape } from "./cluster-read"
@@ -104,7 +105,6 @@ import {
   perpsMarketShapes,
 } from "./perps-markets"
 import { perpsRiskShapes, withPortfolioSection } from "./perps-risk"
-import { PLAN_CAPABILITY_NOTE, type PlanTable, planPromotionLine, planTableMarkdown } from "./plans"
 import {
   executeSignalRecordTool,
   SIGNAL_RECORD_ANNOTATIONS,
@@ -133,6 +133,13 @@ import {
 import { buildTokenPageRequest, isTokenPageTool, tokenPageRelay, tokenPageShapes } from "./token-pages"
 import { noteVersionHeaders } from "./update-notice"
 import { readCandleUpdates, updatesToolShape } from "./updates"
+import {
+  executeWalletMonitorTool,
+  WALLET_MONITOR_DESCRIPTIONS,
+  WALLET_MONITOR_TITLES,
+  type WalletMonitorToolName,
+  walletMonitorShapes,
+} from "./wallet-monitor-tools"
 
 /**
  * candle_vamp_candidates' description, shared word for word with the hosted server
@@ -323,6 +330,9 @@ export const TOOL_NAMES = [
   "candle_market_intel",
   "candle_lab_export",
   "candle_slices",
+  // Phase 3A: read-time aggregated wallet monitoring and explicit single-writer subscriptions.
+  // Local stdio only: never registered on the hosted server.
+  "candle_wallet_monitor",
 ] as const
 
 export type ToolName = (typeof TOOL_NAMES)[number]
@@ -352,6 +362,10 @@ export const HACC_TOOL_NAMES = [
   "candle_lab_export",
   "candle_slices",
 ] as const satisfies readonly (ToolName & HaccToolName)[]
+
+/** Phase 3A wallet monitoring tool. Local stdio only: hosted never proxies Candle Data follows. */
+export const WALLET_MONITOR_TOOL_NAMES = ["candle_wallet_monitor"] as const satisfies readonly (ToolName &
+  WalletMonitorToolName)[]
 const isSignalRecordTool = (name: ToolName): name is SignalRecordToolName =>
   (SIGNAL_RECORD_TOOL_NAMES as readonly ToolName[]).includes(name)
 
@@ -417,6 +431,7 @@ type RestToolName = Exclude<
   | LabToolName
   | SignalRecordToolName
   | HaccToolName
+  | WalletMonitorToolName
 >
 
 /**
@@ -4164,6 +4179,23 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     },
     haccTool("candle_slices"),
+  )
+
+  const walletMonitorTool = (tool: WalletMonitorToolName) => async (args: Record<string, unknown>) => {
+    const result = await executeWalletMonitorTool(tool, args, getConfig(), env, doFetch)
+    return { content: [{ type: "text" as const, text: result.text }], ...(result.isError ? { isError: true } : {}) }
+  }
+
+  register(
+    "candle_wallet_monitor",
+    {
+      title: WALLET_MONITOR_TITLES.candle_wallet_monitor,
+      description: WALLET_MONITOR_DESCRIPTIONS.candle_wallet_monitor,
+      inputSchema: walletMonitorShapes.candle_wallet_monitor,
+      // Moves no funds. Read actions aggregate both owners; write actions explicitly target one owner only.
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    },
+    walletMonitorTool("candle_wallet_monitor"),
   )
 }
 

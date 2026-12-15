@@ -5,12 +5,40 @@
  * A caller on a plan past a daily cap gets the 429 `lab_quota`; Candle Data offers x402 only to a
  * client built with `pay: "x402"`, and this client never pays: a 402 is a refusal carrying the offer.
  */
-import { type CandleDataAuthHeader } from "./hacc";
+import { type CandleDataAuthHeader, type HaccDatasetManifest } from "./hacc";
 export declare const LAB_DEFAULT_URL = "https://api.hacc.fun";
 export declare const LAB_PATH = "/v1/strategy-lab";
 export declare const LAB_CALL_TIMEOUT_MS = 10000;
 export declare const LAB_REPLAY_INTERVAL_MS = 5000;
 export declare const LAB_REPLAY_TIMEOUT_MS = 660000;
+export declare const LAB_MEMBER_FEE_TIMEOUT_MS = 10000;
+/**
+ * Shared member trade-fee lookup (`GET /api/v1/agent/tier`) used by Strategy Lab replay and slice
+ * backtest commands across SDK, CLI, and MCP. Returns `undefined` when unavailable or out of range.
+ */
+export declare function fetchMemberFeeBps(options: {
+    apiUrl: string;
+    apiKey: string;
+    fetch?: typeof fetch;
+    timeoutMs?: number;
+}): Promise<number | undefined>;
+/** Unified plan access, allowance, and historical coverage summary across Lab status and datasets. */
+export interface LabEvaluationAccess {
+    plan: string;
+    labAllowed: boolean;
+    replays: LabAllowance;
+    exports: LabAllowance | null;
+    activeJobId: LabJobId | null;
+    datasetWindowDays: number | null;
+    oldestSettledDay: string | null;
+    newestSettledDay: string | null;
+    bulkHistoryGuidance: string;
+}
+/**
+ * Combines Strategy Lab status with an optional settled-dataset manifest so callers read one
+ * definition of plan access, daily allowances, historical coverage, and bulk-history routing.
+ */
+export declare function summarizeEvaluationAccess(status: LabStatus, datasets?: Pick<HaccDatasetManifest, "window_days" | "oldest_day" | "newest_settled_day"> | null): LabEvaluationAccess;
 export type LabRecord = Record<string, unknown>;
 export type LabJobId = string | number;
 /** One daily allowance: `cap` and `used` are null for a desk key, which has none. */

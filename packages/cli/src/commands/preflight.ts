@@ -13,6 +13,11 @@ import {
   type HaccPreflightBatchItem,
   isHaccChain,
 } from "../../../sdk/src/hacc"
+import {
+  parsePreflightBatchInline,
+  parsePreflightBatchText,
+  resolvePreflightFreshOption,
+} from "../../../sdk/src/token-inspect"
 import { parseArgs, refuseUnexpandedTilde } from "../args"
 import type { CommandContext } from "../deps"
 import { haccFlag } from "../hacc-flags"
@@ -24,70 +29,9 @@ const USAGE =
   `Usage: candle preflight <${HACC_CHAINS.join("|")}> <mint> [--usd <n>] [--fresh] [--pay x402]\n` +
   "       candle preflight --batch <file-or-csv> [--usd <n>] [--fresh] [--pay x402]"
 
-function parseBatchItemToken(raw: string): HaccPreflightBatchItem | null {
-  const token = raw.trim()
-  if (!token) return null
-  // Supports "solana:Mint", "solana,Mint", or "solana,Mint,500".
-  const parts = token.includes(":") && !token.includes(",") ? token.split(":") : token.split(",")
-  const chain = parts[0]?.trim()
-  const mint = parts[1]?.trim()
-  const usdRaw = parts[2]?.trim()
-  if (!isHaccChain(chain) || !mint) return null
-  if (usdRaw !== undefined && usdRaw.length > 0) {
-    const usd = Number(usdRaw)
-    if (!Number.isFinite(usd) || usd <= 0) return null
-    return { chain, mint, usd }
-  }
-  return { chain, mint }
-}
-
-function parseBatchText(content: string): HaccPreflightBatchItem[] | null {
-  const trimmed = content.trim()
-  if (!trimmed) return []
-  if (trimmed.startsWith("[")) {
-    try {
-      const parsed: unknown = JSON.parse(trimmed)
-      if (!Array.isArray(parsed)) return null
-      const items: HaccPreflightBatchItem[] = []
-      for (const entry of parsed) {
-        const obj = haccObject(entry)
-        if (!isHaccChain(obj.chain) || typeof obj.mint !== "string" || !obj.mint.trim()) return null
-        const usd = obj.usd !== undefined ? Number(obj.usd) : undefined
-        if (usd !== undefined && (!Number.isFinite(usd) || usd <= 0)) return null
-        items.push({ chain: obj.chain, mint: obj.mint.trim(), ...(usd !== undefined ? { usd } : {}) })
-      }
-      return items
-    } catch {
-      return null
-    }
-  }
-  const items: HaccPreflightBatchItem[] = []
-  for (const line of trimmed.split(/\r?\n/)) {
-    const clean = line.trim()
-    if (!clean || clean.startsWith("#")) continue
-    if (/^chain\s*,\s*mint\b/i.test(clean)) continue
-    const item = parseBatchItemToken(clean)
-    if (!item) return null
-    items.push(item)
-  }
-  return items
-}
-
 async function resolveBatchItems(raw: string, ctx: CommandContext): Promise<HaccPreflightBatchItem[] | null> {
-  // Inline CSV of chain:mint pairs (e.g. "solana:MintA,hood:0x123").
-  const inlineParts = raw
-    .split(",")
-    .map((p) => p.trim())
-    .filter(Boolean)
-  if (inlineParts.length > 0 && inlineParts.every((p) => /^(?:solana|hood):.+/.test(p))) {
-    const items: HaccPreflightBatchItem[] = []
-    for (const part of inlineParts) {
-      const item = parseBatchItemToken(part)
-      if (!item) return null
-      items.push(item)
-    }
-    return items
-  }
+  const inline = parsePreflightBatchInline(raw)
+  if (inline) return inline
   const tilde = refuseUnexpandedTilde("--batch", raw)
   if (tilde) {
     writeUsageFailure(ctx.deps, tilde, ctx.json)
@@ -95,7 +39,7 @@ async function resolveBatchItems(raw: string, ctx: CommandContext): Promise<Hacc
   }
   try {
     const content = await ctx.deps.readFile(raw)
-    return parseBatchText(content)
+    return parsePreflightBatchText(content)
   } catch {
     return null
   }
@@ -151,7 +95,7 @@ export async function preflight(args: string[], ctx: CommandContext): Promise<nu
     writeUsageFailure(ctx.deps, `${PAY_USAGE}\n${USAGE}`, ctx.json)
     return 2
   }
-  const fresh = parsed.booleans.has("--fresh")
+  const { fresh } = resolvePreflightFreshOption(parsed.booleans.has("--fresh"))
   const batchArg = parsed.values["--batch"]
 
   if (batchArg !== undefined) {

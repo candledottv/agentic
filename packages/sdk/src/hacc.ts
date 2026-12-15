@@ -1671,6 +1671,120 @@ export interface HaccDatasetStream extends HaccDatasetFileFacts {
   body: AsyncIterable<Uint8Array>
 }
 
+/** Whether a personal Candle Data follow is currently active on live ingest or paused. */
+export type HaccFollowHeat = "live" | "paused"
+
+/** Why a personal Candle Data follow is paused rather than live on ingest. */
+export type HaccFollowPausedReason = "capacity" | "budget" | "plan" | "plumbing"
+
+/** One personal follow row returned by `GET /v1/me/follows` or `POST /v1/me/follows`. */
+export interface HaccFollowRow extends HaccRecord {
+  id: number
+  user_address: string
+  wallet_id: number
+  chain: HaccChain
+  address: string
+  heat: HaccFollowHeat
+  paused_reason: HaccFollowPausedReason | null
+  paused_at: string | null
+  created_at: string
+}
+
+/** `GET /v1/me/follows`. */
+export interface HaccMeFollowsListResponse extends HaccRecord {
+  follows: HaccFollowRow[]
+}
+
+/** `POST /v1/me/follows` input. */
+export interface HaccCreateFollowInput {
+  chain: HaccChain
+  address: string
+}
+
+/** `POST /v1/me/follows` response (`201` with `already: false`, or `200` with `already: true`). */
+export interface HaccCreateFollowResponse extends HaccRecord {
+  follow: HaccFollowRow
+  already: boolean
+}
+
+/** One used/cap counter in `GET /v1/me/limits`. */
+export interface HaccAccountLimitCounter {
+  cap: number
+  used: number
+}
+
+/**
+ * `GET /v1/me/limits`: effective account plan and caps (Pro defaults to 25 follows, Max to 1,000,
+ * Free to 0, plus any per-account override). Available to any production `cndl_live_` key, Free included.
+ */
+export interface HaccMeLimits extends HaccRecord {
+  plan: string
+  follows: HaccAccountLimitCounter
+  rules: HaccAccountLimitCounter
+  groups: HaccAccountLimitCounter
+  group_wallets: { cap: number }
+}
+
+/** Maximum rows per `GET /v1/me/signals` page. */
+export const HACC_ME_SIGNALS_LIMIT_MAX = 200
+
+/** `GET /v1/me/signals` query parameters. */
+export interface HaccMeSignalsParams {
+  after?: number
+  limit?: number
+}
+
+/** `GET /v1/me/signals` response. */
+export interface HaccMeSignalsResponse extends HaccRecord {
+  signals: HaccRecord[]
+  next_after: number | null
+}
+
+/** Distinct delivery guarantees across Candle Data activity surfaces (Phase 3A). */
+export interface CandleActivityDeliveryMode {
+  mode: "list" | "sse" | "ws" | "datasets"
+  paths: readonly string[]
+  resumeCursor: string
+  guarantee: string
+  recommendedFor: string
+}
+
+/**
+ * Shared delivery-guarantee definitions for following activity across SDK, CLI, and MCP.
+ * Keeps list polling, resumable SSE, raw WebSocket frames, and settled Parquet files distinct.
+ */
+export const CANDLE_ACTIVITY_DELIVERY_MODES: readonly CandleActivityDeliveryMode[] = [
+  {
+    mode: "list",
+    paths: ["/v1/signals", "/v1/me/signals"],
+    resumeCursor: "after_id (or after on /v1/me/signals)",
+    guarantee: "Paginated point-in-time snapshots with server-side filters and event-time context.",
+    recommendedFor: "Bounded lookups, recent lookbacks, and batch agent turns.",
+  },
+  {
+    mode: "sse",
+    paths: ["/v1/signals/events", "/v1/me/signals/events"],
+    resumeCursor: "Last-Event-ID / after_id",
+    guarantee: "Resumable live signal stream with explicit gap frames and 20s heartbeat comments.",
+    recommendedFor: "Resumable live signal consumption over standard HTTP.",
+  },
+  {
+    mode: "ws",
+    paths: ["/v1/signals/stream", "/v1/me/signals/stream"],
+    resumeCursor: "after_id",
+    guarantee: "Low-latency live JSON frames with explicit gap and ping frames; reconnect carries after_id.",
+    recommendedFor: "Low-latency bot streams that maintain persistent WebSocket sessions.",
+  },
+  {
+    mode: "datasets",
+    paths: ["/v1/datasets", "/v1/datasets/:dataset/:chain/:day.parquet"],
+    resumeCursor: "UTC day or hour + sha256",
+    guarantee:
+      "Immutable settled Parquet history with known_at columns and verified sha256 checksums; spends zero export pages.",
+    recommendedFor: "Bulk historical analysis, model training, and reproducible backtests.",
+  },
+] as const
+
 export interface HaccClient {
   signals: {
     list(params?: HaccSignalsListParams): Promise<HaccSignalsListResponse>
@@ -1811,6 +1925,19 @@ export interface HaccClient {
      * Pass `next_after_at` and `next_after_mint` back as `after_at` and `after_mint` while `truncated`.
      */
     launchMarksExport(params?: HaccLaunchMarksExportParams): Promise<HaccLaunchMarksExportPage>
+  }
+  /** Personal Candle Data account limits, followed wallets, and personal alert-rule signals. */
+  me: {
+    /** Effective plan and caps (`GET /v1/me/limits`). Works for any production key, Free included. */
+    limits(): Promise<HaccMeLimits>
+    /** Personal followed wallets (`candle_follows`, Pro/Max with production key). */
+    follows: {
+      list(): Promise<HaccMeFollowsListResponse>
+      add(input: HaccCreateFollowInput): Promise<HaccCreateFollowResponse>
+      remove(id: number): Promise<void>
+    }
+    /** Poll personal alert-rule signals (`GET /v1/me/signals`, Pro/Max). */
+    signals(params?: HaccMeSignalsParams): Promise<HaccMeSignalsResponse>
   }
 }
 
@@ -2873,6 +3000,26 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
       )
     }
     return received
+  }
+
+  async function callNoContent(method: HttpMethod, path: string): Promise<void> {
+    const route = routeOf(method, path)
+    const response = await fetchWithX402(method, path, {
+      accept: "application/json",
+      timeoutMs: callMs,
+    })
+    if (response.status === 204) return
+    const received: unknown = await response.json().catch(() => undefined)
+    if (!response.ok) {
+      const code = isRecord(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`
+      const message =
+        isRecord(received) && typeof received.error === "string"
+          ? received.error
+          : isRecord(received) && typeof received.message === "string"
+            ? received.message
+            : `Candle Data ${route} failed (${response.status}).`
+      throw new HaccApiError(message, response.status, code, received, route)
+    }
   }
 
   async function datasetManifest<P extends "day" | "hour">(search: string, period: P) {
@@ -4191,6 +4338,81 @@ export function createHaccClient(options: HaccClientOptions): HaccClient {
           ...(nextAt && nextMint ? { next_after_at: nextAt, next_after_mint: nextMint } : {}),
           rows,
         }
+      },
+    },
+
+    me: {
+      async limits() {
+        const body = await callJson("GET", "/v1/me/limits")
+        if (typeof body.plan !== "string" || !isRecord(body.follows)) {
+          throw new HaccApiError(
+            "Candle Data GET /v1/me/limits returned an invalid limits payload.",
+            200,
+            "BAD_RESPONSE",
+            body,
+            "GET /v1/me/limits",
+          )
+        }
+        return body as HaccMeLimits
+      },
+
+      follows: {
+        async list() {
+          const body = await callJson("GET", "/v1/me/follows")
+          if (!Array.isArray(body.follows)) {
+            throw new HaccApiError(
+              "Candle Data GET /v1/me/follows returned an invalid follows payload.",
+              200,
+              "BAD_RESPONSE",
+              body,
+              "GET /v1/me/follows",
+            )
+          }
+          return body as HaccMeFollowsListResponse
+        },
+
+        async add(input) {
+          assertChain(input.chain)
+          const trimmed = typeof input.address === "string" ? input.address.trim() : ""
+          if (!trimmed) {
+            throw new HaccValidationError("INVALID_ADDRESS", "address must be a non-empty string.")
+          }
+          const address = input.chain === "solana" ? trimmed : trimmed.toLowerCase()
+          const body = await callJson("POST", "/v1/me/follows", { chain: input.chain, address })
+          if (!isRecord(body.follow) || typeof body.already !== "boolean") {
+            throw new HaccApiError(
+              "Candle Data POST /v1/me/follows returned an invalid follow payload.",
+              200,
+              "BAD_RESPONSE",
+              body,
+              "POST /v1/me/follows",
+            )
+          }
+          return body as HaccCreateFollowResponse
+        },
+
+        async remove(id) {
+          if (!Number.isSafeInteger(id) || id <= 0) {
+            throw new HaccValidationError("INVALID_ID", "follow id must be a positive integer.")
+          }
+          await callNoContent("DELETE", `/v1/me/follows/${encodeURIComponent(String(id))}`)
+        },
+      },
+
+      async signals(params = {}) {
+        assertRangeNumber(params.after, 1, Number.MAX_SAFE_INTEGER, "INVALID_AFTER", "after", true)
+        assertRangeNumber(params.limit, 1, HACC_ME_SIGNALS_LIMIT_MAX, "INVALID_LIMIT", "limit", true)
+        const body = await callJson("GET", `/v1/me/signals${buildSearch({ after: params.after, limit: params.limit })}`)
+        if (!Array.isArray(body.signals)) {
+          throw new HaccApiError(
+            "Candle Data GET /v1/me/signals returned an invalid signals payload.",
+            200,
+            "BAD_RESPONSE",
+            body,
+            "GET /v1/me/signals",
+          )
+        }
+        return body as HaccMeSignalsResponse
       },
     },
   }
