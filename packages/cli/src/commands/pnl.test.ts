@@ -161,9 +161,11 @@ function harness(
   opts: { env?: Record<string, string>; books?: Response; profile?: Response; withProfiles?: boolean } = {},
 ) {
   const calls: { path: string; key: string | null }[] = []
+  const queries: string[] = []
   const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(String(input))
     calls.push({ path: url.pathname, key: new Headers(init?.headers).get("x-api-key") })
+    queries.push(url.search)
     if (url.pathname === "/api/v1/agent/books") return opts.books ?? Response.json(BOOKS)
     if (url.pathname === "/api/v1/agent/keys/BBBBBBBB/pnl") return opts.profile ?? Response.json(PROFILE_PNL)
     throw new Error(`Unexpected ${url.pathname}`)
@@ -183,7 +185,7 @@ function harness(
     env: { CANDLE_API_URL: API, ...(opts.withProfiles ? {} : { CANDLE_API_KEY: KEY_A }), ...(opts.env ?? {}) },
     ...profiles,
   })
-  return { deps, stdout, stderr, calls }
+  return { deps, stdout, stderr, calls, queries }
 }
 
 describe("candle pnl", () => {
@@ -306,6 +308,27 @@ describe("candle pnl", () => {
     expect(doc.positions).toHaveLength(2)
     expect(doc.success).toBeUndefined()
     expect(h.stdout.text.trim().split("\n")).toHaveLength(1)
+  })
+
+  test("--since maps to closedSinceMs on both reads, and --json asks for each round's legs", async () => {
+    const text = harness()
+    expect(await run(["pnl", "--since", "1764547200000"], text.deps)).toBe(0)
+    expect(text.queries.at(-1)).toBe("?closedSinceMs=1764547200000")
+
+    const json = harness()
+    expect(await run(["pnl", "--json"], json.deps)).toBe(0)
+    expect(json.queries.at(-1)).toBe("?include=legs")
+
+    const profile = harness({ withProfiles: true })
+    expect(await run(["pnl", "--profile", "scalper", "--since", "5", "--json"], profile.deps)).toBe(0)
+    expect(profile.calls.at(-1)?.path).toBe("/api/v1/agent/keys/BBBBBBBB/pnl")
+    expect(profile.queries.at(-1)).toBe("?include=legs&closedSinceMs=5")
+
+    for (const bad of ["-1", "soon", "1.5"]) {
+      const refused = harness()
+      expect(await run(["pnl", "--since", bad], refused.deps)).toBe(2)
+      expect(refused.calls.filter((call) => call.path.includes("pnl") || call.path.includes("books"))).toEqual([])
+    }
   })
 
   test("--profile <name> reads that key's own P&L on the per-key route, as that key", async () => {

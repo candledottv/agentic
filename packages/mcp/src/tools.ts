@@ -1063,8 +1063,17 @@ export function buildRequest(name: RestToolName, args: Record<string, unknown>, 
 
     case "candle_get_profile_pnl": {
       const apiKey = requireApiKey(cfg)
-      const { keyPrefix, sinceMs } = args as { keyPrefix: string; sinceMs?: number }
-      const query = sinceMs !== undefined ? `?sinceMs=${encodeURIComponent(String(sinceMs))}` : ""
+      const { keyPrefix, sinceMs, closedSinceMs, legs } = args as {
+        keyPrefix: string
+        sinceMs?: number
+        closedSinceMs?: number
+        legs?: boolean
+      }
+      const params = new URLSearchParams()
+      if (sinceMs !== undefined) params.set("sinceMs", String(sinceMs))
+      if (legs === true) params.set("include", "legs")
+      if (closedSinceMs !== undefined) params.set("closedSinceMs", String(closedSinceMs))
+      const query = params.size > 0 ? `?${params}` : ""
       return {
         url: `${base}/api/v1/agent/keys/${encodeURIComponent(keyPrefix)}/pnl${query}`,
         init: { method: "GET", headers: jsonHeaders(apiKey) },
@@ -1746,6 +1755,20 @@ const profilePnlShape = {
     .optional()
     .describe(
       "Unix time in milliseconds. Adds a `window` block: realized and open mark changes since then, including older holdings. Buy and sell fees are charged once. Read complete and incompleteReasons; windowedUsd is null when incomplete. The all-time `pnl` is unchanged.",
+    ),
+  closedSinceMs: z
+    .number()
+    .int()
+    .nonnegative()
+    .optional()
+    .describe(
+      "Unix time in milliseconds. Keeps only the `closedPositions` that closed at or after it; the figures and open positions are not cut. Not the same as sinceMs.",
+    ),
+  legs: z
+    .boolean()
+    .optional()
+    .describe(
+      "true adds each round's `legs`: one per transaction in chain order, with signature, slot, raw amounts, fees, rent and the clientTradeId and clientTag behind it, null where unknown.",
     ),
 }
 
@@ -3205,7 +3228,9 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
         "both buy and sell fees once, separately from basis. `windowedUsd` is " +
         "realizedNetUsd plus unrealizedUsd. Missing boundary/current marks or incomplete history return " +
         "complete:false, incompleteReasons and windowedUsd:null; component sums are partial then. " +
-        "This is spot trading P&L; LP, perps and fee income remain separate. Reads only.",
+        "This is spot trading P&L; LP, perps and fee income remain separate. " +
+        "Every open and closed round carries a stable `roundId`; pass `legs: true` for its transactions, and " +
+        "`closedSinceMs` to keep only rounds closed since then. Reads only.",
       inputSchema: profilePnlShape,
     },
     async (args) => callAndRelay("candle_get_profile_pnl", args, getConfig(), doFetch),

@@ -1449,6 +1449,16 @@ describe("buildRequest: profile P&L window (BE-2655)", () => {
       "https://api.test/api/v1/agent/keys/cndl_a/pnl?sinceMs=1700000000000",
     )
   })
+
+  test("legs and closedSinceMs map to include=legs and closedSinceMs, and are absent otherwise", () => {
+    expect(
+      buildRequest("candle_get_profile_pnl", { keyPrefix: "cndl_a", legs: true, closedSinceMs: 1700000000000 }, cfg)
+        .url,
+    ).toBe("https://api.test/api/v1/agent/keys/cndl_a/pnl?include=legs&closedSinceMs=1700000000000")
+    expect(buildRequest("candle_get_profile_pnl", { keyPrefix: "cndl_a", legs: false }, cfg).url).toBe(
+      "https://api.test/api/v1/agent/keys/cndl_a/pnl",
+    )
+  })
 })
 
 test("profile P&L window schema and relay preserve boundary coverage and null totals", async () => {

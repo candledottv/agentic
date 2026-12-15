@@ -5086,6 +5086,66 @@ describe("getProfilePnl: per-wallet rows", () => {
   })
 })
 
+describe("round legs and the trade jobs list", () => {
+  test("getProfilePnl asks for legs and closedSinceMs only when given, and types roundId and legs", async () => {
+    const leg = {
+      signature: "S1",
+      slot: 9,
+      blockTime: 2,
+      side: "sell",
+      tokenRaw: "5",
+      quoteMint: "native",
+      quoteRaw: "10",
+      networkFeeLamports: "5000",
+      priorityFeeLamports: "0",
+      tipLamports: null,
+      candleFeeRaw: null,
+      rentLamports: "-2039280",
+      clientTradeId: "ct_1",
+      clientTag: "run-7",
+      basis: "observed",
+    }
+    const closed = { mint: "M", openedTs: 1, closedTs: 2, quantity: 5, soldQuantity: 5, costBasisUsd: 1 }
+    const body = { success: true, keyPrefix: "ck_a", pnl: { openPositions: [], closedPositions: [] } }
+    const { client, calls } = makeClient(KEYED, [
+      json(200, body),
+      json(200, {
+        ...body,
+        pnl: {
+          openPositions: [],
+          closedPositions: [{ ...closed, proceedsUsd: 2, realizedNetUsd: 1, roundId: "rnd_0", legs: [leg] }],
+        },
+      }),
+    ])
+    await client.getProfilePnl("ck_a")
+    const result = await client.getProfilePnl("ck_a", { legs: true, closedSinceMs: 1700000000000, sinceMs: 5 })
+    expect(calls.map((call) => call.url)).toEqual([
+      "https://api.test/api/v1/agent/keys/ck_a/pnl",
+      "https://api.test/api/v1/agent/keys/ck_a/pnl?sinceMs=5&include=legs&closedSinceMs=1700000000000",
+    ])
+    const round = result.pnl.closedPositions?.[0]
+    expect(round?.roundId).toBe("rnd_0")
+    expect(round?.legs?.[0]?.rentLamports).toBe("-2039280")
+    expect(round?.legs?.[0]?.tipLamports).toBeNull()
+  })
+
+  test("listTradeJobs pages with since, cursor and limit and returns the page without success", async () => {
+    const job = { clientTradeId: "ct_1", status: "failed", failureCode: "SLIPPAGE_EXCEEDED", slot: null }
+    const { client, calls } = makeClient(KEYED, [
+      json(200, { success: true, jobs: [job], nextCursor: "abc" }),
+      json(200, { success: true, jobs: [], nextCursor: null }),
+    ])
+    const first = await client.listTradeJobs({ since: 1700000000000, limit: 1 })
+    expect(first).toEqual({ jobs: [job], nextCursor: "abc" } as never)
+    const last = await client.listTradeJobs({ cursor: first.nextCursor as string })
+    expect(last.nextCursor).toBeNull()
+    expect(calls.map((call) => call.url)).toEqual([
+      "https://api.test/api/v1/trade/agent/jobs?since=1700000000000&limit=1",
+      "https://api.test/api/v1/trade/agent/jobs?cursor=abc",
+    ])
+  })
+})
+
 describe("getProfilePnl: per-chain figures (Ember Phase 4d)", () => {
   const chainSummary = (counted: number) => ({
     realizedGrossUsd: 0,

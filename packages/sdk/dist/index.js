@@ -10787,7 +10787,14 @@ class CandleClient {
   }
   async getProfilePnl(keyPrefix, options = {}) {
     this.requireKey("getProfilePnl()");
-    const query2 = options.sinceMs !== undefined ? `?sinceMs=${encodeURIComponent(String(options.sinceMs))}` : "";
+    const params = new URLSearchParams;
+    if (options.sinceMs !== undefined)
+      params.set("sinceMs", String(options.sinceMs));
+    if (options.legs === true)
+      params.set("include", "legs");
+    if (options.closedSinceMs !== undefined)
+      params.set("closedSinceMs", String(options.closedSinceMs));
+    const query2 = params.size > 0 ? `?${params}` : "";
     return this.requestJson("GET", `/api/v1/agent/keys/${encodeURIComponent(keyPrefix)}/pnl${query2}`);
   }
   async getPortfolio() {
@@ -10941,6 +10948,19 @@ class CandleClient {
     this.requireKey("recoverHoodTeeOperation()");
     const body = await this.requestJson("POST", `/api/v1/agent/hood-tee/operations/${encodeURIComponent(operationId)}/recover`, options);
     return body.operation;
+  }
+  async listTradeJobs(options = {}) {
+    this.requireKey("listTradeJobs()");
+    const params = new URLSearchParams;
+    if (options.since !== undefined)
+      params.set("since", String(options.since));
+    if (options.cursor !== undefined)
+      params.set("cursor", options.cursor);
+    if (options.limit !== undefined)
+      params.set("limit", String(options.limit));
+    const query2 = params.size > 0 ? `?${params}` : "";
+    const body = await this.requestJson("GET", `/api/v1/trade/agent/jobs${query2}`);
+    return { jobs: body.jobs, nextCursor: body.nextCursor };
   }
   async getTradeJob(clientTradeId) {
     this.requireKey("getTradeJob()");
@@ -11097,6 +11117,7 @@ class CandleClient {
       payer: req.from === "main" ? { type: "main" } : { type: "linked", linkedWalletId: req.from.linkedWalletId },
       ...req.maxSlippageBps !== undefined ? { maxSlippageBps: req.maxSlippageBps } : {},
       ...req.quoteAsset !== undefined ? { quoteAsset: req.quoteAsset } : {},
+      ...req.clientTag !== undefined ? { clientTag: req.clientTag } : {},
       ...hideField(req.hide)
     };
     const flow = req.from === "main" ? "server-executed" : "caller-broadcast";

@@ -1,5 +1,10 @@
 /**
- * `candle pnl [--profile <name>] [--dust] [--json]` (Ember Phase 3 R7, P3-ED-9 and P3-ED-10; BE-316).
+ * `candle pnl [--profile <name>] [--since <ms>] [--dust] [--json]` (Ember Phase 3 R7, P3-ED-9 and P3-ED-10; BE-316).
+ *
+ * `--since <ms>` keeps the closed rounds that closed at or after that epoch-ms time (the API's
+ * `closedSinceMs`); the figures and the open positions are not cut. `--json` also asks for each
+ * round's `legs` (`include=legs`): its transactions with signatures, raw amounts, fees and rent, so
+ * a caller can reconcile a round to the lamport. Each round carries a stable `roundId` either way.
  *
  * Two reads, and which one runs is decided by whether `--profile` was typed on THIS invocation:
  *
@@ -298,7 +303,7 @@ const NO_API_KEY = {
 
 export async function pnl(args: string[], ctx: CommandContext): Promise<number> {
   const { deps, apiUrl, json } = ctx
-  const parsed = parseArgs(args, { booleanFlags: ["--dust"] })
+  const parsed = parseArgs(args, { booleanFlags: ["--dust"], valueFlags: ["--since"] })
   if ("error" in parsed) {
     writeUsageFailure(deps, parsed.error, json)
     return 2
@@ -307,9 +312,14 @@ export async function pnl(args: string[], ctx: CommandContext): Promise<number> 
   if (parsed.positionals.length > 0) {
     writeUsageFailure(
       deps,
-      `Unexpected argument: ${parsed.positionals[0]}. Usage: candle pnl [--profile <name>] [--dust]`,
+      `Unexpected argument: ${parsed.positionals[0]}. Usage: candle pnl [--profile <name>] [--since <ms>] [--dust]`,
       json,
     )
+    return 2
+  }
+  const sinceRaw = parsed.values["--since"]
+  if (sinceRaw !== undefined && !/^\d{1,16}$/.test(sinceRaw)) {
+    writeUsageFailure(deps, "--since takes a unix time in milliseconds, for example --since 1764547200000", json)
     return 2
   }
 
@@ -338,7 +348,11 @@ export async function pnl(args: string[], ctx: CommandContext): Promise<number> 
   }
 
   await printIdentity(ctx)
-  const path = perProfile ? `/api/v1/agent/keys/${encodeURIComponent(keyPrefix as string)}/pnl` : "/api/v1/agent/books"
+  const query = new URLSearchParams()
+  if (json) query.set("include", "legs")
+  if (sinceRaw !== undefined) query.set("closedSinceMs", sinceRaw)
+  const base = perProfile ? `/api/v1/agent/keys/${encodeURIComponent(keyPrefix as string)}/pnl` : "/api/v1/agent/books"
+  const path = query.size > 0 ? `${base}?${query}` : base
   const result = await apiRequest(path, {
     auth: "key",
     credentials: { apiKey },

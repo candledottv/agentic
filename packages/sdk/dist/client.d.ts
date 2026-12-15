@@ -1909,6 +1909,41 @@ export interface ProfileOpenPosition {
      * out. An unpriced position is never dust. Optional: a server that predates 2026-10-02 omits it.
      */
     dust?: true;
+    /** Stable id of the round behind this position (`rnd_` + 16 hex). Absent on an older server. */
+    roundId?: string;
+    /** The round's transactions so far, in chain order. Only when asked for with `legs: true`. */
+    legs?: RoundLeg[];
+}
+/**
+ * One transaction of a round on `/keys/{prefix}/pnl` or `/books` (`legs: true`): the round's fills
+ * in it on one side, summed. Raw amounts are base-unit strings. A figure Candle does not know is
+ * null, never 0.
+ */
+export interface RoundLeg {
+    signature: string;
+    /** Null until the ledger has read the transaction. */
+    slot: number | null;
+    /** The block's time, epoch ms. */
+    blockTime: number | null;
+    side: "buy" | "sell";
+    tokenRaw: string;
+    /** `native` for SOL or ETH, else the quote token's address. */
+    quoteMint: string | null;
+    quoteRaw: string | null;
+    /** The base fee when the round's wallet paid it, "0" when another wallet did. Wei on Hood. */
+    networkFeeLamports: string | null;
+    priorityFeeLamports: string | null;
+    /** Always null today: a fast-send tip is not recorded. */
+    tipLamports: string | null;
+    /** Candle's fee on these fills, raw units of the quote asset. */
+    candleFeeRaw: string | null;
+    /** Rent paid into token accounts less rent returned (negative when more came back); "0" on a failed transaction. */
+    rentLamports: string | null;
+    /** The agent trade behind it; null outside the trade API. */
+    clientTradeId: string | null;
+    clientTag: string | null;
+    /** `observed` from the chain, or `intent`: the trade API's record of a trade not yet booked. */
+    basis: "observed" | "intent";
 }
 /** One fully closed private position, with optional recorded-arrival provenance. */
 export interface ProfileClosedPosition extends Pick<ProfileOpenPosition, "mint" | "wallet" | "agent" | "transferredIn" | "basisSource" | "basisComplete" | "movedInFromWallet" | "basisCoveragePct" | "zeroCostQuantity"> {
@@ -1920,6 +1955,10 @@ export interface ProfileClosedPosition extends Pick<ProfileOpenPosition, "mint" 
     costBasisUsd: number;
     proceedsUsd: number;
     realizedNetUsd: number;
+    /** Stable id of this round (`rnd_` + 16 hex). Absent on an older server. */
+    roundId?: string;
+    /** The round's transactions in chain order. Only when asked for with `legs: true`. */
+    legs?: RoundLeg[];
 }
 /**
  * Closed positions as one equation (P&L spec PNL-ED-8): `madeUsd + lostUsd + partialSellsUsd`
@@ -2532,6 +2571,12 @@ export interface BuildTradeRequest extends ConfirmedQuoteBounds {
      * stay public.
      */
     hide?: boolean;
+    /**
+     * Your own opaque label, 1 to 64 characters (a strategy, a run, a decision id). Returned on the
+     * job, on `listTradeJobs()` and on the legs of the round the trade lands in, to your own keys
+     * only. Not in the idempotency hash: a resend with another tag keeps the first.
+     */
+    clientTag?: string;
 }
 /**
  * The platform fee actually itemized on this trade.
@@ -2796,11 +2841,58 @@ export interface TradeJob {
     status: "built" | "confirmed" | "failed";
     signature?: string;
     errorCode?: string;
+    /** The `clientTag` the build was sent with. Absent when none, or on an older server. */
+    clientTag?: string;
     createdAt: number;
     updatedAt: number;
     /** A Hood TEE trade only: its sequenced operation, leg by leg. `kind` and `status` are open strings. */
     operation?: HoodTeeOperation;
     guard?: HoodTeeOperation["guard"];
+}
+/**
+ * One attempt from GET /api/v1/trade/agent/jobs (`listTradeJobs()`): landed, failed or still built.
+ * Chain facts (`slot` and the fees) are for the payer wallet and null until the ledger has read the
+ * transaction. Times are epoch ms; a step that did not happen or was not recorded is null.
+ */
+export interface TradeJobListItem {
+    clientTradeId: string;
+    chain: Chain;
+    side: TradeSide;
+    mint: string;
+    quoteAsset: string;
+    amountRaw: string;
+    /** What the accepted quote said the trade would return, raw. */
+    expectedOutRaw: string;
+    /** The least the build would accept, raw. */
+    minOutRaw: string;
+    status: "built" | "confirmed" | "failed";
+    failureCode: string | null;
+    signature: string | null;
+    slot: number | null;
+    networkFeeLamports: string | null;
+    priorityFeeLamports: string | null;
+    rentLamports: string | null;
+    clientTag: string | null;
+    createdAt: number;
+    builtAt: number;
+    signedAt: number | null;
+    sentAt: number | null;
+    landedAt: number | null;
+    updatedAt: number;
+}
+/** One page of `listTradeJobs()`. Pass `nextCursor` back as `cursor`; null on the last page. */
+export interface TradeJobListResult {
+    jobs: TradeJobListItem[];
+    nextCursor: string | null;
+}
+/** Options for `listTradeJobs()`. */
+export interface ListTradeJobsOptions {
+    /** Only attempts built at or after this time, epoch ms. */
+    since?: number;
+    /** The previous page's `nextCursor`. */
+    cursor?: string;
+    /** 1 to 500, default 100. */
+    limit?: number;
 }
 type TradeWaitMode = "sent" | "confirmed";
 /**
@@ -4091,6 +4183,12 @@ export interface TradeRequest<Wait extends TradeWaitMode = "confirmed"> {
      * stay public.
      */
     hide?: boolean;
+    /**
+     * Your own opaque label, 1 to 64 characters (a strategy, a run, a decision id). Returned on the
+     * job, on `listTradeJobs()` and on the legs of the round the trade lands in, to your own keys
+     * only. Not in the idempotency hash: a resend with another tag keeps the first.
+     */
+    clientTag?: string;
 }
 /** selfLaunch()'s one-call request: BuildSelfLaunchRequest plus the linked wallet's Privy wallet id. */
 export type SelfLaunchRequest = BuildSelfLaunchRequest & {
@@ -4651,6 +4749,10 @@ export declare class CandleClient {
      */
     getProfilePnl(keyPrefix: string, options?: {
         sinceMs?: number;
+        /** Only closed rounds that closed at or after this time, epoch ms. The figures are not cut. */
+        closedSinceMs?: number;
+        /** Add each round's `legs`. */
+        legs?: boolean;
     }): Promise<ProfilePnlResult>;
     /**
      * What the account holds in the wallets Candle knows, on Solana and Hood, with prices
@@ -4903,6 +5005,12 @@ export declare class CandleClient {
     recoverHoodTeeOperation(operationId: string, options?: {
         candidateHash?: string;
     }): Promise<HoodTeeOperation>;
+    /**
+     * Every trade attempt this key made, oldest first (GET /api/v1/trade/agent/jobs): landed, failed
+     * and still built, with the quote, failure code, signature, the chain's slot and fees, and each
+     * step's time. One page; pass `nextCursor` back as `cursor` until it is null.
+     */
+    listTradeJobs(options?: ListTradeJobsOptions): Promise<TradeJobListResult>;
     getTradeJob(clientTradeId: string): Promise<TradeJob>;
     /** Poll a trade until booked or failed. A timeout leaves the server-side trade running. */
     waitForTrade(clientTradeId: string, opts?: {
