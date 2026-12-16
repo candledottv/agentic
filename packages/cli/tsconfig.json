@@ -6,6 +6,7 @@
   "include": [
     "src",
     "../mcp/src",
+    "../sdk/src/firehose-stream.ts",
     "../sdk/src/hacc.ts",
     "../sdk/src/lab.ts",
     "../sdk/src/plans.ts",

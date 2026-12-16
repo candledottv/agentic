@@ -1,3 +1,4 @@
+import { type FeedSwapsStreamFrame, type FeedSwapsStreamOptions, streamFeedSwaps } from "./firehose-stream"
 import type { HoodTeeOperation } from "./hood-tee"
 import { type OwnTransferBuild, transferAmountMicros, verifyOwnTransferBuild } from "./hyperliquid-transfer"
 /**
@@ -4956,9 +4957,29 @@ function assertTransportSecurity(apiUrl: string, allowInsecureHttp: boolean): vo
 
 export { CrossOriginRedirectError, keyedRedirectGuard }
 
+/** Public Agent Feed surface (`client.feed.get` and `client.feed.streamSwaps`). */
+export interface CandleFeedClient {
+  /** Fetches one feed bucket (`GET /api/v1/markets/feed`). Public, no API key required. */
+  get(bucket: FeedBucket, chain?: Chain): Promise<FeedResult>
+  /**
+   * Streams live per-mint Solana swaps (`swaps:solana:<mint>`) over `/api/v1/feed/stream`.
+   * Public channel (up to 5 mints per socket), zero API key required.
+   */
+  streamSwaps(
+    mints: string | readonly string[],
+    opts?: Omit<FeedSwapsStreamOptions, "apiUrl">,
+  ): AsyncIterable<FeedSwapsStreamFrame>
+}
+
 export class CandleClient {
-  /** Candle Data, Strategy Lab (`client.data.lab`), and Signal Records (`client.data.signalRecords`). */
+  /** Candle Data, Strategy Lab (`client.data.lab`), Signal Records (`client.data.signalRecords`), and Firehose/Swap/Price streams. */
   readonly data: CandleDataClient
+
+  /** Public market feed reads and live per-mint Solana swap streams (`swaps:solana:<mint>`). */
+  readonly feed: CandleFeedClient = {
+    get: (bucket, chain) => this.getFeed(bucket, chain),
+    streamSwaps: (mints, opts) => streamFeedSwaps(mints, { ...opts, apiUrl: this.apiUrl }),
+  }
 
   /**
    * Read-time wallet monitoring across Agent watchlist (`/api/v1/agent/tracked-wallets`) and

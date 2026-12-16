@@ -56,7 +56,13 @@ test("hacc client is exported from the SDK root", () => {
 // Phase 2B & 3A: unified Candle Data client and shared leaf modules are public exports.
 test("candle-data, signal-records, wallet-monitor, and token-inspect are exported from the SDK root", () => {
   const index = readFileSync(join(import.meta.dir, "index.ts"), "utf8")
-  for (const file of ["candle-data.ts", "signal-records.ts", "wallet-monitor.ts", "token-inspect.ts"]) {
+  for (const file of [
+    "candle-data.ts",
+    "firehose-stream.ts",
+    "signal-records.ts",
+    "wallet-monitor.ts",
+    "token-inspect.ts",
+  ]) {
     const source = readFileSync(join(import.meta.dir, file), "utf8")
     const declared = [...source.matchAll(/^export (?:async )?(?:interface|type|const|class|function\*?) (\w+)/gm)].map(
       (m) => m[1] as string,

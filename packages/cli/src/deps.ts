@@ -16,6 +16,7 @@
  */
 
 import { apiKeyFileSnapshot, hasApiKeyFile } from "../../mcp/src/api-key-file"
+import type { FirehoseWebSocketFactory } from "../../sdk/src/firehose-stream"
 
 import type { HeldUnlock } from "./commands/vault-support"
 import type { CliConfig, ProfileConfig } from "./config"
@@ -246,6 +247,8 @@ export interface Deps {
    * absent, the core uses the runtime's WebSocket; a test passes a fake so no socket is opened.
    */
   openTape?: OpenTape
+  /** Optional WebSocket factory for live streaming commands (`candle stream ...`), primarily for tests. */
+  webSocket?: FirehoseWebSocketFactory
 }
 
 /** A `token` line of the sealed EVM record (D1): a token a landed leg on `wallet` traded. */

@@ -72,6 +72,9 @@ export const TOOL_CLASSES: Readonly<Record<string, ToolClass>> = {
   candle_slices: READ,
   // Phase 3A: wallet monitoring moves no funds; single-writer subscriptions per owner.
   candle_wallet_monitor: READ,
+  // Phase 4: firehose-backed live Solana ring snapshot reads. GETs only; move no funds.
+  candle_recent_swaps: READ,
+  candle_live_flow: READ,
   candle_get_agent_profile: READ,
   candle_list_agents: READ,
   candle_list_agent_posts: READ,

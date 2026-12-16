@@ -1722,6 +1722,77 @@ export const HELP: Record<string, Topic> = {
     ],
     env: [...ENV_API, "CANDLE_HACC_URL"],
   },
+  stream: {
+    group: "Trade",
+    intro: "Live Solana firehose and per-mint swap streams",
+    summary: "Stream live Solana firehose events or per-mint swaps as NDJSON (--json) or compact text",
+    description:
+      "Connects to Candle Data's Solana firehose (/v1/firehose/stream WebSocket or /v1/firehose/events SSE, requiring a production cndl_live_ key via x-api-key on Pro/Max) or the public per-mint Agent Feed swap channel (swaps:solana:<mint> on /api/v1/feed/stream, zero API key required; pass --source data for /v1/swaps/stream). Under --json, prints one NDJSON line per event (and gap frames when cursor replay falls behind) while reconnect notices go to stderr.",
+    usage: [
+      "candle stream firehose [--scope filtered|all] [--events <csv>] [--mints <csv>] [--wallets <csv>] [--venues <csv>] [--min-usd <n>] [--min-sol <n>] [--json]",
+      "candle stream swaps <mint> [--source feed|data] [--events <csv>] [--json]",
+    ],
+    rows: [
+      {
+        invocation:
+          "firehose [--scope filtered|all] [--events <csv>] [--mints <csv>] [--wallets <csv>] [--venues <csv>] [--min-usd <n>] [--min-sol <n>] [--batch-ms <n>] [--since <seq>] [--epoch <id>] [--transport ws|sse] [--reconnect] [--max-events <n>]",
+        description:
+          "Stream normalized Solana firehose events (trade, create, createPool, migrate, liquidity, transfer) from Candle Data",
+      },
+      {
+        invocation: "swaps <mint> [--source feed|data] [--events <csv>] [--reconnect] [--max-events <n>]",
+        description:
+          "Stream live Solana swaps for one or more comma-separated mints (public Agent Feed by default; --source data for Candle Data /v1/swaps/stream)",
+      },
+    ],
+    flags: [
+      {
+        invocation: "--scope <filtered|all>",
+        description: "firehose: filtered (Pro/Max) or all (Max/read key, WS only)",
+      },
+      {
+        invocation: "--events <csv>",
+        description:
+          "firehose: subset of trade,create,createPool,migrate,liquidity,transfer; swaps --source data: create,createPool,migrate",
+      },
+      { invocation: "--mints <csv>", description: "firehose: comma-separated Solana base58 mint addresses (max 500)" },
+      {
+        invocation: "--wallets <csv>",
+        description: "firehose: comma-separated Solana base58 wallet addresses (max 500)",
+      },
+      { invocation: "--venues <csv>", description: "firehose: comma-separated lowercase venue slugs (max 32)" },
+      { invocation: "--min-usd <n>", description: "firehose: minimum USD trade size (>= 0)" },
+      { invocation: "--min-sol <n>", description: "firehose: minimum SOL trade/transfer size (>= 0)" },
+      { invocation: "--batch-ms <n>", description: "firehose: WebSocket batch window in ms (0 or 50..250)" },
+      { invocation: "--since <seq>", description: "firehose: resume cursor sequence number (>= 0)" },
+      { invocation: "--epoch <id>", description: "firehose: boot epoch paired with --since" },
+      {
+        invocation: "--transport <ws|sse>",
+        description: "firehose: ws (/v1/firehose/stream, default) or sse (/v1/firehose/events)",
+      },
+      {
+        invocation: "--source <feed|data>",
+        description:
+          "swaps: public Agent Feed swaps:solana:<mint> (default) or authenticated Candle Data /v1/swaps/stream",
+      },
+      { invocation: "--max-events <n>", description: "Stop cleanly after printing n events" },
+      {
+        invocation: "--reconnect",
+        description: "Reconnect automatically with jittered exponential backoff and cursor resume",
+      },
+      {
+        invocation: "--max-reconnects <n>",
+        description: `Implies --reconnect; consecutive reconnect attempts before exiting (default ${HACC_STREAM_MAX_RECONNECTS})`,
+      },
+      { invocation: "--heartbeat-ms <n>", description: "Heartbeat silence watchdog timeout in ms (0 disables)" },
+    ],
+    examples: [
+      "candle stream firehose --mints So11111111111111111111111111111111111111112 --min-usd 100 --json",
+      "candle stream firehose --scope all --events trade,migrate --reconnect --json",
+      "candle stream swaps DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263 --json",
+    ],
+    env: [...ENV_API, "CANDLE_DATA_URL", "CANDLE_HACC_URL"],
+  },
   monitor: {
     group: "Account",
     intro: "Watchlist webhooks and personal signal follows together",

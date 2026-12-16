@@ -155,6 +155,7 @@ import {
 } from "./commands/slices"
 import { spendLimit, spendMaxPerCall, spendPause, spendResume, spendShow } from "./commands/spend"
 import { stake, stakeAdd, stakeClaim, stakeFinish, stakeRemove } from "./commands/stake"
+import { streamFirehose, streamSwaps } from "./commands/stream"
 import { swap, swapCancel, swapReceipt, swapRecover, swapStatus } from "./commands/swap"
 import { teeDisable, teeEnable, teeFund, teeNew, teeStatus, teeSweep } from "./commands/tee"
 import { teeRebind, teeRebinds } from "./commands/tee-rebind"
@@ -431,6 +432,13 @@ const COMMANDS: Record<string, CommandRoute> = {
       "trade-calls": signalsTradeCalls,
       catalog: signalsCatalog,
       stream: signalsStream,
+    },
+  },
+  // Phase 4: live Solana firehose and per-mint swap streams (NDJSON with --json). Read-only.
+  stream: {
+    subcommands: {
+      firehose: streamFirehose,
+      swaps: streamSwaps,
     },
   },
   // hacc custom wallet slices: list or predicate, coverage, scorecard, backtest, live group and stream.
@@ -808,6 +816,8 @@ export const NEVER_GUARDED = new Set([
   "plugins",
   // BE-1665: `tui` acts as no identity; the core it starts guards itself.
   "tui",
+  // Phase 4: `stream swaps` is keyless public FeedHub; `stream firehose` hits Candle Data directly.
+  "stream",
 ])
 
 /**

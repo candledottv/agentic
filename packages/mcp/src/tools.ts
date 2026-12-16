@@ -58,6 +58,13 @@ import { chainSchema } from "./chain-registry"
 import { keyedRedirectGuard, type RequestConfig, resolveConfig, withClientSurface } from "./client"
 import { CLUSTER_READ_DESCRIPTION, readTokenClusters, tokenClustersShape } from "./cluster-read"
 import { decimalToRaw, QUOTE_DECIMALS } from "./convert"
+import {
+  executeFirehoseTool,
+  FIREHOSE_TOOL_DESCRIPTIONS,
+  FIREHOSE_TOOL_TITLES,
+  type FirehoseToolName,
+  firehoseShapes,
+} from "./firehose-tools"
 import { executeHaccTool, HACC_TOOL_DESCRIPTIONS, HACC_TOOL_TITLES, type HaccToolName, haccShapes } from "./hacc-tools"
 import {
   hideEchoedText,
@@ -333,6 +340,10 @@ export const TOOL_NAMES = [
   // Phase 3A: read-time aggregated wallet monitoring and explicit single-writer subscriptions.
   // Local stdio only: never registered on the hosted server.
   "candle_wallet_monitor",
+  // Phase 4: firehose-backed bounded live Solana snapshots from FirehoseHub's in-memory ring.
+  // Local stdio only: never registered on the hosted server.
+  "candle_recent_swaps",
+  "candle_live_flow",
 ] as const
 
 export type ToolName = (typeof TOOL_NAMES)[number]
@@ -366,6 +377,10 @@ export const HACC_TOOL_NAMES = [
 /** Phase 3A wallet monitoring tool. Local stdio only: hosted never proxies Candle Data follows. */
 export const WALLET_MONITOR_TOOL_NAMES = ["candle_wallet_monitor"] as const satisfies readonly (ToolName &
   WalletMonitorToolName)[]
+
+/** Phase 4 firehose ring snapshot tools. Local stdio only: hosted never proxies Candle Data firehose. */
+export const FIREHOSE_TOOL_NAMES = ["candle_recent_swaps", "candle_live_flow"] as const satisfies readonly (ToolName &
+  FirehoseToolName)[]
 const isSignalRecordTool = (name: ToolName): name is SignalRecordToolName =>
   (SIGNAL_RECORD_TOOL_NAMES as readonly ToolName[]).includes(name)
 
@@ -432,6 +447,7 @@ type RestToolName = Exclude<
   | SignalRecordToolName
   | HaccToolName
   | WalletMonitorToolName
+  | FirehoseToolName
 >
 
 /**
@@ -4222,6 +4238,24 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
     },
     walletMonitorTool("candle_wallet_monitor"),
   )
+
+  const firehoseTool = (tool: FirehoseToolName) => async (args: Record<string, unknown>) => {
+    const result = await executeFirehoseTool(tool, args, getConfig(), env, doFetch)
+    return { content: [{ type: "text" as const, text: result.text }], ...(result.isError ? { isError: true } : {}) }
+  }
+
+  for (const name of FIREHOSE_TOOL_NAMES) {
+    register(
+      name,
+      {
+        title: FIREHOSE_TOOL_TITLES[name],
+        description: FIREHOSE_TOOL_DESCRIPTIONS[name],
+        inputSchema: firehoseShapes[name],
+        annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+      },
+      firehoseTool(name),
+    )
+  }
 }
 
 /**

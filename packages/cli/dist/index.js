@@ -13658,20 +13658,1196 @@ var init_hacc = __esm(() => {
   LEDGER_ADDRESS = /^(?:[1-9A-HJ-NP-Za-km-z]{32,44}|0x[0-9a-fA-F]{40})$/;
 });
 
-// ../mcp/src/hacc-tools.ts
+// ../sdk/src/firehose-stream.ts
+function isValidSolanaMint(value) {
+  return typeof value === "string" && SOLANA_BASE58_RE.test(value);
+}
+function isFirehoseEventType(value) {
+  return typeof value === "string" && FIREHOSE_EVENT_SET.has(value);
+}
+function isFirehoseLifecycleEvent(value) {
+  return typeof value === "string" && FIREHOSE_LIFECYCLE_SET.has(value);
+}
+function isFirehoseScope(value) {
+  return typeof value === "string" && FIREHOSE_SCOPE_SET.has(value);
+}
+function isFirehoseVenueSlug(value) {
+  return typeof value === "string" && FIREHOSE_VENUE_SLUG_RE.test(value);
+}
+function feedSwapChannelFor(mint) {
+  if (!isValidSolanaMint(mint)) {
+    throw new HaccValidationError("INVALID_MINT", `Invalid Solana mint address: ${mint}`);
+  }
+  return `swaps:solana:${mint}`;
+}
+function computeJitteredBackoffMs(attempt, opts = {}) {
+  const base = Math.max(1, opts.baseDelayMs ?? FIREHOSE_RECONNECT_BASE_MS);
+  const max = Math.max(base, opts.maxDelayMs ?? FIREHOSE_RECONNECT_MAX_MS);
+  const ratio = Math.min(1, Math.max(0, opts.jitterRatio ?? FIREHOSE_RECONNECT_JITTER_RATIO));
+  const exp = Math.min(max, base * 2 ** Math.max(0, attempt - 1));
+  if (ratio === 0)
+    return Math.round(exp);
+  const r = opts.random ? opts.random() : Math.random();
+  const clamped = Number.isFinite(r) ? Math.min(1, Math.max(0, r)) : 0.5;
+  const factor = 1 + (clamped * 2 - 1) * ratio;
+  return Math.max(1, Math.round(Math.min(max, exp * factor)));
+}
+function isRecord3(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function validateHttpsBaseUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new HaccValidationError("INVALID_URL", `Candle Data URL is not a valid URL: ${rawUrl}`);
+  }
+  if (parsed.protocol !== "https:") {
+    throw new HaccValidationError("INVALID_URL", `Candle Data URL must use https: (got ${parsed.protocol})`);
+  }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+    throw new HaccValidationError("INVALID_URL", "Candle Data URL must not contain credentials, query, or fragment.");
+  }
+  const httpRoot = parsed.origin + parsed.pathname.replace(/\/+$/, "");
+  const wsRoot = `wss://${parsed.host}${parsed.pathname.replace(/\/+$/, "")}`;
+  return { httpRoot, wsRoot };
+}
+function validateFeedWsBaseUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new HaccValidationError("INVALID_URL", `Candle Feed URL is not a valid URL: ${rawUrl}`);
+  }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+    throw new HaccValidationError("INVALID_URL", "Candle Feed URL must not contain credentials, query, or fragment.");
+  }
+  const basePath = parsed.pathname.replace(/\/+$/, "");
+  if (parsed.protocol === "https:" || parsed.protocol === "wss:") {
+    return `wss://${parsed.host}${basePath}`;
+  }
+  if (parsed.protocol === "http:" || parsed.protocol === "ws:") {
+    const host = parsed.hostname.toLowerCase();
+    if (host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]") {
+      return `ws://${parsed.host}${basePath}`;
+    }
+    throw new HaccValidationError("INVALID_URL", "Candle Feed URL must use https: or wss: for non-loopback hosts.");
+  }
+  throw new HaccValidationError("INVALID_URL", `Candle Feed URL has unsupported protocol: ${parsed.protocol}`);
+}
+function buildAuthHeaders(apiKey, authHeader) {
+  if (authHeader === "bearer") {
+    return { Authorization: `Bearer ${apiKey}` };
+  }
+  return { "x-api-key": apiKey };
+}
+function defaultSleep(ms, signal) {
+  if (ms <= 0)
+    return Promise.resolve();
+  return new Promise((resolve3) => {
+    if (signal?.aborted) {
+      resolve3();
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve3();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve3();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+function defaultWebSocketFactory(url, headers) {
+  const WsCtor = globalThis.WebSocket;
+  if (typeof WsCtor !== "function") {
+    throw new HaccApiError("WebSocket is not available in this runtime.", 0, "WEBSOCKET_UNAVAILABLE");
+  }
+  if (Object.keys(headers).length === 0) {
+    return new WsCtor(url);
+  }
+  return new WsCtor(url, { headers });
+}
+function decodeWsMessageText(rawEvent) {
+  const data = isRecord3(rawEvent) && "data" in rawEvent ? rawEvent.data : rawEvent;
+  if (typeof data === "string")
+    return data;
+  if (data instanceof Uint8Array)
+    return new TextDecoder().decode(data);
+  if (data instanceof ArrayBuffer)
+    return new TextDecoder().decode(new Uint8Array(data));
+  return String(data ?? "");
+}
+function isRetryableStreamError(err) {
+  if (err instanceof HaccValidationError)
+    return false;
+  if (err instanceof CrossOriginRedirectError2)
+    return false;
+  if (err instanceof HaccApiError) {
+    if (err.code === "HEARTBEAT_TIMEOUT" || err.code === "WEBSOCKET_ERROR" || err.code === "WEBSOCKET_CLOSED") {
+      return true;
+    }
+    if (err.status === 0 || err.status === 429 || err.status >= 500)
+      return true;
+    return false;
+  }
+  return true;
+}
+function validateMintsList(mints, cap, label) {
+  const deduped = [];
+  const seen = new Set;
+  for (const raw of mints) {
+    const mint = raw.trim();
+    if (!isValidSolanaMint(mint)) {
+      throw new HaccValidationError("INVALID_MINT", `${label}: invalid Solana mint address "${raw}".`);
+    }
+    if (!seen.has(mint)) {
+      seen.add(mint);
+      deduped.push(mint);
+    }
+  }
+  if (deduped.length > cap) {
+    throw new HaccValidationError("TOO_MANY_MINTS", `${label}: at most ${cap} mints allowed (got ${deduped.length}).`);
+  }
+  return deduped;
+}
+function validateWalletsList(wallets, cap) {
+  const deduped = [];
+  const seen = new Set;
+  for (const raw of wallets) {
+    const wallet3 = raw.trim();
+    if (!isValidSolanaMint(wallet3)) {
+      throw new HaccValidationError("INVALID_WALLET", `Invalid Solana wallet address "${raw}".`);
+    }
+    if (!seen.has(wallet3)) {
+      seen.add(wallet3);
+      deduped.push(wallet3);
+    }
+  }
+  if (deduped.length > cap) {
+    throw new HaccValidationError("TOO_MANY_WALLETS", `At most ${cap} wallets allowed (got ${deduped.length}).`);
+  }
+  return deduped;
+}
+function validateVenuesList(venues) {
+  const deduped = [];
+  const seen = new Set;
+  for (const raw of venues) {
+    const slug = raw.trim().toLowerCase();
+    if (!isFirehoseVenueSlug(slug)) {
+      throw new HaccValidationError("INVALID_VENUE", `Invalid venue slug "${raw}" (must match /^[a-z0-9][a-z0-9_-]{0,31}$/).`);
+    }
+    if (!seen.has(slug)) {
+      seen.add(slug);
+      deduped.push(slug);
+    }
+  }
+  if (deduped.length > FIREHOSE_VENUES_CAP) {
+    throw new HaccValidationError("TOO_MANY_VENUES", `At most ${FIREHOSE_VENUES_CAP} venues allowed (got ${deduped.length}).`);
+  }
+  return deduped;
+}
+function validateNonNegativeFinite(value, name) {
+  if (!Number.isFinite(value) || value < 0) {
+    throw new HaccValidationError("INVALID_PARAM", `${name} must be a finite number >= 0.`);
+  }
+  return value;
+}
+function validateSafeIntRange(value, min, max, name) {
+  if (!Number.isSafeInteger(value) || value < min || value > max) {
+    throw new HaccValidationError("INVALID_PARAM", `${name} must be an integer between ${min} and ${max}.`);
+  }
+  return value;
+}
+function buildFirehoseQuery(opts, cursor = {}) {
+  const transport = opts.transport ?? "ws";
+  const scope = opts.scope ?? "filtered";
+  if (!isFirehoseScope(scope)) {
+    throw new HaccValidationError("INVALID_SCOPE", `Invalid firehose scope: ${String(scope)}.`);
+  }
+  if (transport === "sse" && scope === "all") {
+    throw new HaccValidationError("INVALID_SCOPE", "SSE /v1/firehose/events supports filtered mode only (use WebSocket for scope=all).");
+  }
+  const params = new URLSearchParams;
+  if (opts.scope !== undefined)
+    params.set("scope", scope);
+  if (opts.events !== undefined) {
+    if (opts.events.length === 0) {
+      throw new HaccValidationError("INVALID_EVENTS", "events must not be empty when provided.");
+    }
+    const cleanEvents = [];
+    for (const ev of opts.events) {
+      if (!isFirehoseEventType(ev)) {
+        throw new HaccValidationError("INVALID_EVENTS", `Invalid firehose event "${String(ev)}". Allowed: ${FIREHOSE_EVENT_TYPES.join(", ")}.`);
+      }
+      if (!cleanEvents.includes(ev))
+        cleanEvents.push(ev);
+    }
+    params.set("events", cleanEvents.join(","));
+  }
+  if (opts.mints !== undefined && opts.mints.length > 0) {
+    const mints = validateMintsList(opts.mints, FIREHOSE_MINTS_CAP, "firehose mints");
+    params.set("mints", mints.join(","));
+  }
+  if (opts.wallets !== undefined && opts.wallets.length > 0) {
+    const wallets = validateWalletsList(opts.wallets, FIREHOSE_WALLETS_CAP);
+    params.set("wallets", wallets.join(","));
+  }
+  if (opts.venues !== undefined && opts.venues.length > 0) {
+    const venues = validateVenuesList(opts.venues);
+    params.set("venues", venues.join(","));
+  }
+  if (opts.min_usd !== undefined) {
+    params.set("min_usd", String(validateNonNegativeFinite(opts.min_usd, "min_usd")));
+  }
+  if (opts.min_sol !== undefined) {
+    params.set("min_sol", String(validateNonNegativeFinite(opts.min_sol, "min_sol")));
+  }
+  if (opts.batch_ms !== undefined) {
+    if (transport === "sse") {
+      throw new HaccValidationError("INVALID_PARAM", "batch_ms is supported on WebSocket /v1/firehose/stream only.");
+    }
+    if (!Number.isSafeInteger(opts.batch_ms) || opts.batch_ms !== 0 && (opts.batch_ms < FIREHOSE_BATCH_MIN_MS || opts.batch_ms > FIREHOSE_BATCH_MAX_MS)) {
+      throw new HaccValidationError("INVALID_PARAM", `batch_ms must be 0 or an integer between ${FIREHOSE_BATCH_MIN_MS} and ${FIREHOSE_BATCH_MAX_MS}.`);
+    }
+    params.set("batch_ms", String(opts.batch_ms));
+  }
+  const effectiveSince = cursor.since ?? opts.since;
+  if (effectiveSince !== undefined) {
+    if (!Number.isSafeInteger(effectiveSince) || effectiveSince < 0) {
+      throw new HaccValidationError("INVALID_PARAM", "since must be a non-negative integer.");
+    }
+    params.set("since", String(effectiveSince));
+  }
+  const effectiveEpoch = cursor.epoch ?? opts.epoch;
+  if (effectiveEpoch !== undefined && effectiveEpoch.trim().length > 0) {
+    params.set("epoch", effectiveEpoch.trim());
+  }
+  const qs = params.toString();
+  return qs ? `?${qs}` : "";
+}
+function parseFirehoseServerFrame(raw) {
+  if (!raw || raw.trim().length === 0)
+    return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!isRecord3(parsed) || typeof parsed.type !== "string")
+    return null;
+  switch (parsed.type) {
+    case "hello":
+    case "event":
+    case "batch":
+    case "gap":
+    case "ping":
+    case "subscribed":
+    case "unsubscribed":
+    case "error":
+      return parsed;
+    default:
+      return null;
+  }
+}
+function parseDataSwapStreamFrame(raw) {
+  if (!raw || raw.trim().length === 0)
+    return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!isRecord3(parsed) || typeof parsed.type !== "string")
+    return null;
+  switch (parsed.type) {
+    case "swap":
+    case "create":
+    case "createPool":
+    case "migrate":
+    case "subscribed":
+    case "unsubscribed":
+    case "events_subscribed":
+    case "events_unsubscribed":
+    case "ping":
+    case "error":
+      return parsed;
+    default:
+      return null;
+  }
+}
+function parseDataPriceStreamFrame(raw) {
+  if (!raw || raw.trim().length === 0)
+    return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!isRecord3(parsed) || typeof parsed.type !== "string")
+    return null;
+  switch (parsed.type) {
+    case "tick":
+    case "subscribed":
+    case "unsubscribed":
+    case "ping":
+    case "error":
+      return parsed;
+    default:
+      return null;
+  }
+}
+function parseFeedSwapsFrame(raw) {
+  if (!raw || raw.trim().length === 0)
+    return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!isRecord3(parsed))
+    return null;
+  if (parsed.type === "swaps_snapshot" && typeof parsed.channel === "string" && Array.isArray(parsed.swaps)) {
+    return {
+      type: "swaps_snapshot",
+      channel: parsed.channel,
+      swaps: parsed.swaps
+    };
+  }
+  if (parsed.type === "swap" && typeof parsed.channel === "string" && isRecord3(parsed.swap)) {
+    return {
+      type: "swap",
+      channel: parsed.channel,
+      swap: parsed.swap
+    };
+  }
+  return null;
+}
+
+class BoundedSeenSet {
+  cap;
+  items = new Set;
+  constructor(cap) {
+    this.cap = cap;
+  }
+  has(key) {
+    return this.items.has(key);
+  }
+  add(key) {
+    if (this.items.has(key))
+      return;
+    this.items.add(key);
+    if (this.items.size > this.cap) {
+      const oldest = this.items.values().next().value;
+      if (oldest !== undefined)
+        this.items.delete(oldest);
+    }
+  }
+}
+async function* readWebSocketMessages(params) {
+  if (params.signal?.aborted)
+    return;
+  const ws = params.webSocket(params.url, params.headers);
+  const queue = [];
+  let wake = null;
+  let closed = false;
+  let heartbeatTimer;
+  const clearHeartbeat = () => {
+    if (heartbeatTimer !== undefined) {
+      clearTimeout(heartbeatTimer);
+      heartbeatTimer = undefined;
+    }
+  };
+  const push = (item) => {
+    if (closed && item.kind === "msg")
+      return;
+    if (item.kind === "done") {
+      if (closed)
+        return;
+      closed = true;
+      clearHeartbeat();
+    }
+    queue.push(item);
+    const fn = wake;
+    wake = null;
+    fn?.();
+  };
+  const armHeartbeat = () => {
+    clearHeartbeat();
+    if (params.heartbeatTimeoutMs <= 0 || closed)
+      return;
+    heartbeatTimer = setTimeout(() => {
+      if (closed)
+        return;
+      try {
+        ws.close(4000, "heartbeat timeout");
+      } catch {}
+      push({
+        kind: "done",
+        error: new HaccApiError(`Stream silent for ${params.heartbeatTimeoutMs}ms (heartbeat timeout).`, 0, "HEARTBEAT_TIMEOUT")
+      });
+    }, params.heartbeatTimeoutMs);
+  };
+  let sentOnOpen = false;
+  const sendInitial = () => {
+    if (sentOnOpen || !params.onOpenSend || !ws.send)
+      return;
+    sentOnOpen = true;
+    try {
+      ws.send(params.onOpenSend);
+    } catch (err) {
+      push({
+        kind: "done",
+        error: new HaccApiError(err instanceof Error ? err.message : "Failed to send WebSocket subscribe frame.", 0, "WEBSOCKET_ERROR")
+      });
+    }
+  };
+  const onOpen = () => {
+    armHeartbeat();
+    sendInitial();
+  };
+  const onMessage = (rawEvent) => {
+    armHeartbeat();
+    push({ kind: "msg", text: decodeWsMessageText(rawEvent) });
+  };
+  const onError = (err) => {
+    const message = isRecord3(err) && typeof err.message === "string" ? err.message : "WebSocket connection error.";
+    push({ kind: "done", error: new HaccApiError(message, 0, "WEBSOCKET_ERROR") });
+  };
+  const onClose = (closeEv) => {
+    const code = isRecord3(closeEv) && typeof closeEv.code === "number" ? closeEv.code : undefined;
+    const reason = isRecord3(closeEv) && typeof closeEv.reason === "string" ? closeEv.reason : undefined;
+    if (code === 1013) {
+      push({
+        kind: "done",
+        error: new HaccApiError(reason || "WebSocket slow consumer evicted (1013).", 0, "WEBSOCKET_CLOSED")
+      });
+      return;
+    }
+    if (code !== undefined && code !== 1000 && code !== 1001) {
+      push({
+        kind: "done",
+        error: new HaccApiError(reason || `WebSocket closed (${code}).`, 0, "WEBSOCKET_CLOSED")
+      });
+      return;
+    }
+    push({ kind: "done" });
+  };
+  const onAbort = () => {
+    try {
+      ws.close(1000, "aborted");
+    } catch {}
+    push({ kind: "done" });
+  };
+  ws.addEventListener("open", onOpen);
+  ws.addEventListener("message", onMessage);
+  ws.addEventListener("error", onError);
+  ws.addEventListener("close", onClose);
+  params.signal?.addEventListener("abort", onAbort, { once: true });
+  armHeartbeat();
+  if (ws.readyState === 1) {
+    sendInitial();
+  }
+  try {
+    while (true) {
+      if (queue.length === 0) {
+        await new Promise((resolve3) => {
+          wake = resolve3;
+        });
+      }
+      const next = queue.shift();
+      if (!next)
+        continue;
+      if (next.kind === "done") {
+        if (next.error)
+          throw next.error;
+        return;
+      }
+      yield next.text;
+    }
+  } finally {
+    clearHeartbeat();
+    params.signal?.removeEventListener("abort", onAbort);
+    ws.removeEventListener?.("open", onOpen);
+    ws.removeEventListener?.("message", onMessage);
+    ws.removeEventListener?.("error", onError);
+    ws.removeEventListener?.("close", onClose);
+    try {
+      ws.close(1000, "done");
+    } catch {}
+  }
+}
+function watchSseBodyHeartbeat(body, heartbeatTimeoutMs, signal) {
+  if (heartbeatTimeoutMs <= 0)
+    return body;
+  const reader = body.getReader();
+  return new ReadableStream({
+    async pull(controller) {
+      if (signal?.aborted) {
+        await reader.cancel().catch(() => {
+          return;
+        });
+        controller.close();
+        return;
+      }
+      let timer;
+      let timedOut = false;
+      const timeoutPromise = new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          reject(new HaccApiError(`SSE stream silent for ${heartbeatTimeoutMs}ms (heartbeat timeout).`, 0, "HEARTBEAT_TIMEOUT"));
+        }, heartbeatTimeoutMs);
+      });
+      try {
+        const result2 = await Promise.race([reader.read(), timeoutPromise]);
+        if (timer !== undefined)
+          clearTimeout(timer);
+        if (result2.done) {
+          controller.close();
+          return;
+        }
+        controller.enqueue(result2.value);
+      } catch (err) {
+        if (timer !== undefined)
+          clearTimeout(timer);
+        if (timedOut) {
+          reader.cancel().catch(() => {
+            return;
+          });
+        }
+        controller.error(err);
+      }
+    },
+    cancel() {
+      return reader.cancel().catch(() => {
+        return;
+      });
+    }
+  });
+}
+async function* parseFirehoseSseStream(body, signal) {
+  const reader = body.getReader();
+  const decoder = new TextDecoder;
+  let buffer = "";
+  let dataLines = [];
+  const flush = () => {
+    if (dataLines.length === 0)
+      return null;
+    const data = dataLines.join(`
+`);
+    dataLines = [];
+    return parseFirehoseServerFrame(data);
+  };
+  try {
+    while (true) {
+      if (signal?.aborted)
+        break;
+      const { value, done } = await reader.read();
+      if (done)
+        break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        if (line === "") {
+          const frame = flush();
+          if (frame)
+            yield frame;
+          continue;
+        }
+        if (line.startsWith(":"))
+          continue;
+        const colon = line.indexOf(":");
+        const field = colon === -1 ? line : line.slice(0, colon);
+        let val = colon === -1 ? "" : line.slice(colon + 1);
+        if (val.startsWith(" "))
+          val = val.slice(1);
+        if (field === "data")
+          dataLines.push(val);
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.length > 0 && !buffer.startsWith(":")) {
+      const colon = buffer.indexOf(":");
+      const field = colon === -1 ? buffer : buffer.slice(0, colon);
+      let val = colon === -1 ? "" : buffer.slice(colon + 1);
+      if (val.startsWith(" "))
+        val = val.slice(1);
+      if (field === "data")
+        dataLines.push(val);
+    }
+    const trailing = flush();
+    if (trailing)
+      yield trailing;
+  } finally {
+    await reader.cancel().catch(() => {
+      return;
+    });
+    reader.releaseLock();
+  }
+}
+async function fetchJsonWithTimeout(params) {
+  const controller = new AbortController;
+  const onOuterAbort = () => controller.abort();
+  if (params.signal) {
+    if (params.signal.aborted)
+      controller.abort();
+    else
+      params.signal.addEventListener("abort", onOuterAbort, { once: true });
+  }
+  const timer = params.timeoutMs > 0 ? setTimeout(() => controller.abort(), params.timeoutMs) : undefined;
+  try {
+    const response = await params.doFetch(params.url, {
+      method: "GET",
+      headers: {
+        accept: "application/json",
+        ...params.headers
+      },
+      signal: controller.signal
+    });
+    if (!response.ok) {
+      const received = await response.json().catch(() => {
+        return;
+      });
+      const code = isRecord3(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
+      const message = isRecord3(received) && typeof received.error === "string" ? received.error : `Candle Data ${params.route} failed (${response.status}).`;
+      throw new HaccApiError(message, response.status, code, received, params.route);
+    }
+    return await response.json();
+  } finally {
+    if (timer !== undefined)
+      clearTimeout(timer);
+    params.signal?.removeEventListener("abort", onOuterAbort);
+  }
+}
+function createCandleDataFirehoseClient(options) {
+  const apiUrl = options.apiUrl ?? CANDLE_DATA_DEFAULT_URL;
+  const { httpRoot, wsRoot } = validateHttpsBaseUrl(apiUrl);
+  const authHeader = options.authHeader ?? "x-api-key";
+  const rawKey = options.apiKey.trim();
+  const guardedFetch = keyedRedirectGuard(options.fetch ?? globalThis.fetch);
+  const callTimeoutMs = options.callTimeoutMs ?? HACC_CALL_TIMEOUT_MS;
+  const defaultWs = options.webSocket ?? defaultWebSocketFactory;
+  const defaultClock = options.now ?? Date.now;
+  const defaultRandom = options.random;
+  const authHeaders = () => buildAuthHeaders(rawKey, authHeader);
+  async function status(opts = {}) {
+    return fetchJsonWithTimeout({
+      doFetch: guardedFetch,
+      url: `${httpRoot}/v1/firehose/status`,
+      headers: authHeaders(),
+      timeoutMs: callTimeoutMs,
+      route: "GET /v1/firehose/status",
+      signal: opts.signal
+    });
+  }
+  async function swaps(params, opts = {}) {
+    const mint = params.mint?.trim() ?? "";
+    if (!isValidSolanaMint(mint)) {
+      throw new HaccValidationError("INVALID_MINT", `Invalid Solana mint address: ${String(params.mint)}`);
+    }
+    const query = new URLSearchParams;
+    query.set("mint", mint);
+    if (params.limit !== undefined) {
+      query.set("limit", String(validateSafeIntRange(params.limit, 1, FIREHOSE_SWAPS_LIMIT_MAX, "limit")));
+    }
+    if (params.since !== undefined) {
+      if (!Number.isSafeInteger(params.since) || params.since < 0) {
+        throw new HaccValidationError("INVALID_PARAM", "since must be a non-negative integer.");
+      }
+      query.set("since", String(params.since));
+    }
+    if (params.venues !== undefined && params.venues.length > 0) {
+      query.set("venues", validateVenuesList(params.venues).join(","));
+    }
+    if (params.min_usd !== undefined) {
+      query.set("min_usd", String(validateNonNegativeFinite(params.min_usd, "min_usd")));
+    }
+    if (params.min_sol !== undefined) {
+      query.set("min_sol", String(validateNonNegativeFinite(params.min_sol, "min_sol")));
+    }
+    return fetchJsonWithTimeout({
+      doFetch: guardedFetch,
+      url: `${httpRoot}/v1/firehose/swaps?${query.toString()}`,
+      headers: authHeaders(),
+      timeoutMs: callTimeoutMs,
+      route: "GET /v1/firehose/swaps",
+      signal: opts.signal
+    });
+  }
+  async function flow(params, opts = {}) {
+    if (!Array.isArray(params.mints) || params.mints.length === 0) {
+      throw new HaccValidationError("INVALID_MINT", "mints must contain at least one Solana mint address.");
+    }
+    const mints = validateMintsList(params.mints, FIREHOSE_FLOW_MINTS_MAX, "firehose flow mints");
+    const query = new URLSearchParams;
+    query.set("mints", mints.join(","));
+    if (params.window_seconds !== undefined) {
+      query.set("window_seconds", String(validateSafeIntRange(params.window_seconds, FIREHOSE_FLOW_WINDOW_MIN, FIREHOSE_FLOW_WINDOW_MAX, "window_seconds")));
+    }
+    if (params.venues !== undefined && params.venues.length > 0) {
+      query.set("venues", validateVenuesList(params.venues).join(","));
+    }
+    return fetchJsonWithTimeout({
+      doFetch: guardedFetch,
+      url: `${httpRoot}/v1/firehose/flow?${query.toString()}`,
+      headers: authHeaders(),
+      timeoutMs: callTimeoutMs,
+      route: "GET /v1/firehose/flow",
+      signal: opts.signal
+    });
+  }
+  async function* firehoseWsOnce(opts, cursor) {
+    const query = buildFirehoseQuery(opts, cursor);
+    const wsFactory = opts.webSocket ?? defaultWs;
+    const heartbeatTimeoutMs = opts.heartbeatTimeoutMs ?? FIREHOSE_DEFAULT_HEARTBEAT_TIMEOUT_MS;
+    for await (const text of readWebSocketMessages({
+      url: `${wsRoot}/v1/firehose/stream${query}`,
+      headers: authHeaders(),
+      webSocket: wsFactory,
+      heartbeatTimeoutMs,
+      signal: opts.signal
+    })) {
+      const frame = parseFirehoseServerFrame(text);
+      if (frame)
+        yield frame;
+    }
+  }
+  async function* firehoseSseOnce(opts, cursor) {
+    const query = buildFirehoseQuery({ ...opts, transport: "sse" }, cursor);
+    const headers = {
+      accept: "text/event-stream",
+      ...authHeaders(),
+      ...cursor.since !== undefined ? { "last-event-id": String(cursor.since) } : {}
+    };
+    const response = await guardedFetch(`${httpRoot}/v1/firehose/events${query}`, {
+      method: "GET",
+      headers,
+      signal: opts.signal
+    });
+    if (!response.ok) {
+      const received = await response.json().catch(() => {
+        return;
+      });
+      const code = isRecord3(received) && typeof received.code === "string" ? received.code : `HTTP_${response.status}`;
+      const message = isRecord3(received) && typeof received.error === "string" ? received.error : `Candle Data GET /v1/firehose/events failed (${response.status}).`;
+      throw new HaccApiError(message, response.status, code, received, "GET /v1/firehose/events");
+    }
+    if (!response.body) {
+      throw new HaccApiError("Firehose SSE response had no body.", response.status, "BAD_RESPONSE");
+    }
+    const heartbeatTimeoutMs = opts.heartbeatTimeoutMs ?? FIREHOSE_DEFAULT_HEARTBEAT_TIMEOUT_MS;
+    const watchedBody = watchSseBodyHeartbeat(response.body, heartbeatTimeoutMs, opts.signal);
+    yield* parseFirehoseSseStream(watchedBody, opts.signal);
+  }
+  async function* stream(opts = {}) {
+    buildFirehoseQuery(opts);
+    const transport = opts.transport ?? "ws";
+    const maxReconnects = opts.reconnect ? opts.maxReconnects ?? HACC_STREAM_MAX_RECONNECTS : 0;
+    const maxEvents = opts.maxEvents;
+    const now = opts.now ?? defaultClock;
+    const sleep = opts.sleep ?? options.sleep ?? ((ms) => defaultSleep(ms, opts.signal));
+    const random = opts.random ?? defaultRandom;
+    const seen = opts.reconnect ? new BoundedSeenSet(SEEN_CURSOR_CAP) : undefined;
+    let cursorSince = opts.since;
+    let cursorEpoch = opts.epoch;
+    let attempt = 0;
+    let emitted = 0;
+    while (true) {
+      if (opts.signal?.aborted)
+        return;
+      if (maxEvents !== undefined && emitted >= maxEvents)
+        return;
+      const openedAt = now();
+      let failure2;
+      try {
+        const iterable = transport === "sse" ? firehoseSseOnce(opts, { since: cursorSince, epoch: cursorEpoch }) : firehoseWsOnce(opts, { since: cursorSince, epoch: cursorEpoch });
+        for await (const frame of iterable) {
+          attempt = 0;
+          if (frame.type === "hello") {
+            if (frame.epoch)
+              cursorEpoch = frame.epoch;
+            yield frame;
+            emitted++;
+            if (maxEvents !== undefined && emitted >= maxEvents)
+              return;
+            continue;
+          }
+          if (frame.type === "gap") {
+            if (frame.epoch)
+              cursorEpoch = frame.epoch;
+            if (Number.isSafeInteger(frame.head_seq) && frame.head_seq >= 0) {
+              cursorSince = frame.head_seq;
+            }
+            opts.onGap?.(frame);
+            yield frame;
+            emitted++;
+            if (maxEvents !== undefined && emitted >= maxEvents)
+              return;
+            continue;
+          }
+          if (frame.type === "ping") {
+            if (frame.epoch)
+              cursorEpoch = frame.epoch;
+            yield frame;
+            emitted++;
+            if (maxEvents !== undefined && emitted >= maxEvents)
+              return;
+            continue;
+          }
+          if (frame.type === "event") {
+            const key = `${frame.event.epoch}:${frame.event.seq}`;
+            if (seen?.has(key))
+              continue;
+            seen?.add(key);
+            cursorEpoch = frame.event.epoch;
+            cursorSince = frame.event.seq;
+            yield frame;
+            emitted++;
+            if (maxEvents !== undefined && emitted >= maxEvents)
+              return;
+            continue;
+          }
+          if (frame.type === "batch") {
+            const filtered = seen ? frame.events.filter((ev) => {
+              const key = `${ev.epoch}:${ev.seq}`;
+              if (seen.has(key))
+                return false;
+              seen.add(key);
+              return true;
+            }) : frame.events;
+            cursorEpoch = frame.epoch;
+            cursorSince = frame.to_seq;
+            if (filtered.length === 0 && frame.events.length > 0)
+              continue;
+            const outFrame = filtered.length === frame.events.length ? frame : { ...frame, count: filtered.length, events: filtered };
+            yield outFrame;
+            emitted++;
+            if (maxEvents !== undefined && emitted >= maxEvents)
+              return;
+            continue;
+          }
+          yield frame;
+          emitted++;
+          if (maxEvents !== undefined && emitted >= maxEvents)
+            return;
+        }
+      } catch (err) {
+        if (opts.signal?.aborted)
+          return;
+        if (!opts.reconnect || !isRetryableStreamError(err))
+          throw err;
+        failure2 = err instanceof Error ? err : new Error(String(err));
+      }
+      if (opts.signal?.aborted)
+        return;
+      if (now() - openedAt >= FIREHOSE_STREAM_HEALTHY_MS)
+        attempt = 0;
+      if (attempt >= maxReconnects) {
+        if (failure2)
+          throw failure2;
+        return;
+      }
+      attempt++;
+      const delayMs = computeJitteredBackoffMs(attempt, {
+        baseDelayMs: opts.baseDelayMs,
+        maxDelayMs: opts.maxDelayMs,
+        jitterRatio: opts.jitterRatio,
+        random
+      });
+      opts.onReconnect?.({
+        attempt,
+        delay_ms: delayMs,
+        ...cursorSince !== undefined ? { since: cursorSince } : {},
+        ...cursorEpoch !== undefined ? { epoch: cursorEpoch } : {},
+        ...failure2 ? { error: failure2 } : {}
+      });
+      await sleep(delayMs);
+    }
+  }
+  function events(opts = {}) {
+    return stream({ ...opts, transport: "sse" });
+  }
+  async function* streamSwaps(opts = {}) {
+    const params = new URLSearchParams;
+    if (opts.mints !== undefined && opts.mints.length > 0) {
+      params.set("mints", validateMintsList(opts.mints, DATA_SWAPS_MINTS_CAP, "swaps stream mints").join(","));
+    }
+    if (opts.events !== undefined && opts.events.length > 0) {
+      const clean2 = [];
+      for (const ev of opts.events) {
+        if (!isFirehoseLifecycleEvent(ev)) {
+          throw new HaccValidationError("INVALID_EVENTS", `Invalid swap stream lifecycle event "${String(ev)}". Allowed: ${FIREHOSE_LIFECYCLE_EVENTS.join(", ")}.`);
+        }
+        if (!clean2.includes(ev))
+          clean2.push(ev);
+      }
+      params.set("events", clean2.join(","));
+    }
+    const qs = params.toString();
+    const url = `${wsRoot}/v1/swaps/stream${qs ? `?${qs}` : ""}`;
+    const maxReconnects = opts.reconnect ? opts.maxReconnects ?? HACC_STREAM_MAX_RECONNECTS : 0;
+    const maxEvents = opts.maxEvents;
+    const now = opts.now ?? defaultClock;
+    const sleep = opts.sleep ?? options.sleep ?? ((ms) => defaultSleep(ms, opts.signal));
+    const random = opts.random ?? defaultRandom;
+    const wsFactory = opts.webSocket ?? defaultWs;
+    const heartbeatTimeoutMs = opts.heartbeatTimeoutMs ?? FIREHOSE_DEFAULT_HEARTBEAT_TIMEOUT_MS;
+    let attempt = 0;
+    let emitted = 0;
+    while (true) {
+      if (opts.signal?.aborted)
+        return;
+      if (maxEvents !== undefined && emitted >= maxEvents)
+        return;
+      const openedAt = now();
+      let failure2;
+      try {
+        for await (const text of readWebSocketMessages({
+          url,
+          headers: authHeaders(),
+          webSocket: wsFactory,
+          heartbeatTimeoutMs,
+          signal: opts.signal
+        })) {
+          const frame = parseDataSwapStreamFrame(text);
+          if (!frame)
+            continue;
+          attempt = 0;
+          yield frame;
+          emitted++;
+          if (maxEvents !== undefined && emitted >= maxEvents)
+            return;
+        }
+      } catch (err) {
+        if (opts.signal?.aborted)
+          return;
+        if (!opts.reconnect || !isRetryableStreamError(err))
+          throw err;
+        failure2 = err instanceof Error ? err : new Error(String(err));
+      }
+      if (opts.signal?.aborted)
+        return;
+      if (now() - openedAt >= FIREHOSE_STREAM_HEALTHY_MS)
+        attempt = 0;
+      if (attempt >= maxReconnects) {
+        if (failure2)
+          throw failure2;
+        return;
+      }
+      attempt++;
+      const delayMs = computeJitteredBackoffMs(attempt, {
+        baseDelayMs: opts.baseDelayMs,
+        maxDelayMs: opts.maxDelayMs,
+        jitterRatio: opts.jitterRatio,
+        random
+      });
+      opts.onReconnect?.({ attempt, delay_ms: delayMs, ...failure2 ? { error: failure2 } : {} });
+      await sleep(delayMs);
+    }
+  }
+  async function* streamPrices(opts = {}) {
+    const params = new URLSearchParams;
+    if (opts.mints !== undefined && opts.mints.length > 0) {
+      params.set("mints", validateMintsList(opts.mints, DATA_PRICES_MINTS_CAP, "prices stream mints").join(","));
+    }
+    const qs = params.toString();
+    const url = `${wsRoot}/v1/prices/stream${qs ? `?${qs}` : ""}`;
+    const maxReconnects = opts.reconnect ? opts.maxReconnects ?? HACC_STREAM_MAX_RECONNECTS : 0;
+    const maxEvents = opts.maxEvents;
+    const now = opts.now ?? defaultClock;
+    const sleep = opts.sleep ?? options.sleep ?? ((ms) => defaultSleep(ms, opts.signal));
+    const random = opts.random ?? defaultRandom;
+    const wsFactory = opts.webSocket ?? defaultWs;
+    const heartbeatTimeoutMs = opts.heartbeatTimeoutMs ?? FIREHOSE_DEFAULT_HEARTBEAT_TIMEOUT_MS;
+    let attempt = 0;
+    let emitted = 0;
+    while (true) {
+      if (opts.signal?.aborted)
+        return;
+      if (maxEvents !== undefined && emitted >= maxEvents)
+        return;
+      const openedAt = now();
+      let failure2;
+      try {
+        for await (const text of readWebSocketMessages({
+          url,
+          headers: authHeaders(),
+          webSocket: wsFactory,
+          heartbeatTimeoutMs,
+          signal: opts.signal
+        })) {
+          const frame = parseDataPriceStreamFrame(text);
+          if (!frame)
+            continue;
+          attempt = 0;
+          yield frame;
+          emitted++;
+          if (maxEvents !== undefined && emitted >= maxEvents)
+            return;
+        }
+      } catch (err) {
+        if (opts.signal?.aborted)
+          return;
+        if (!opts.reconnect || !isRetryableStreamError(err))
+          throw err;
+        failure2 = err instanceof Error ? err : new Error(String(err));
+      }
+      if (opts.signal?.aborted)
+        return;
+      if (now() - openedAt >= FIREHOSE_STREAM_HEALTHY_MS)
+        attempt = 0;
+      if (attempt >= maxReconnects) {
+        if (failure2)
+          throw failure2;
+        return;
+      }
+      attempt++;
+      const delayMs = computeJitteredBackoffMs(attempt, {
+        baseDelayMs: opts.baseDelayMs,
+        maxDelayMs: opts.maxDelayMs,
+        jitterRatio: opts.jitterRatio,
+        random
+      });
+      opts.onReconnect?.({ attempt, delay_ms: delayMs, ...failure2 ? { error: failure2 } : {} });
+      await sleep(delayMs);
+    }
+  }
+  return {
+    status,
+    swaps,
+    flow,
+    stream,
+    events,
+    streamSwaps,
+    streamPrices
+  };
+}
+async function* streamFeedSwaps(mints, opts = {}) {
+  const list = typeof mints === "string" ? [mints] : [...mints];
+  if (list.length === 0) {
+    throw new HaccValidationError("INVALID_MINT", "At least one Solana mint address is required.");
+  }
+  const cleanMints = validateMintsList(list, FEED_SWAPS_MAX_CHANNELS, "feed swap mints");
+  const channels = cleanMints.map(feedSwapChannelFor);
+  const wsBase = validateFeedWsBaseUrl(opts.apiUrl ?? FEED_SWAPS_DEFAULT_API_URL);
+  const url = `${wsBase}/api/v1/feed/stream`;
+  const subscribePayload = JSON.stringify({ op: "subscribe", swaps: channels });
+  const maxReconnects = opts.reconnect ? opts.maxReconnects ?? HACC_STREAM_MAX_RECONNECTS : 0;
+  const maxEvents = opts.maxEvents;
+  const dedupe = opts.dedupe !== false;
+  const seen = dedupe ? new BoundedSeenSet(FEED_SEEN_TX_CAP) : undefined;
+  const now = opts.now ?? Date.now;
+  const sleep = opts.sleep ?? ((ms) => defaultSleep(ms, opts.signal));
+  const wsFactory = opts.webSocket ?? defaultWebSocketFactory;
+  const heartbeatTimeoutMs = opts.heartbeatTimeoutMs ?? FIREHOSE_DEFAULT_HEARTBEAT_TIMEOUT_MS;
+  let attempt = 0;
+  let emitted = 0;
+  while (true) {
+    if (opts.signal?.aborted)
+      return;
+    if (maxEvents !== undefined && emitted >= maxEvents)
+      return;
+    const openedAt = now();
+    let failure2;
+    try {
+      for await (const text of readWebSocketMessages({
+        url,
+        headers: {},
+        webSocket: wsFactory,
+        heartbeatTimeoutMs,
+        signal: opts.signal,
+        onOpenSend: subscribePayload
+      })) {
+        const frame = parseFeedSwapsFrame(text);
+        if (!frame)
+          continue;
+        attempt = 0;
+        if (frame.type === "swaps_snapshot") {
+          const unseenSwaps = seen ? frame.swaps.filter((s) => {
+            const key2 = `${frame.channel}:${s.txHash}`;
+            if (seen.has(key2))
+              return false;
+            seen.add(key2);
+            return true;
+          }) : frame.swaps;
+          if (unseenSwaps.length === 0 && frame.swaps.length > 0)
+            continue;
+          const out = { ...frame, swaps: unseenSwaps };
+          opts.onFrame?.(out);
+          yield out;
+          emitted++;
+          if (maxEvents !== undefined && emitted >= maxEvents)
+            return;
+          continue;
+        }
+        const key = `${frame.channel}:${frame.swap.txHash}`;
+        if (seen?.has(key))
+          continue;
+        seen?.add(key);
+        opts.onFrame?.(frame);
+        yield frame;
+        emitted++;
+        if (maxEvents !== undefined && emitted >= maxEvents)
+          return;
+      }
+    } catch (err) {
+      if (opts.signal?.aborted)
+        return;
+      if (!opts.reconnect || !isRetryableStreamError(err))
+        throw err;
+      failure2 = err instanceof Error ? err : new Error(String(err));
+    }
+    if (opts.signal?.aborted)
+      return;
+    if (now() - openedAt >= FIREHOSE_STREAM_HEALTHY_MS)
+      attempt = 0;
+    if (attempt >= maxReconnects) {
+      if (failure2)
+        throw failure2;
+      return;
+    }
+    attempt++;
+    const delayMs = computeJitteredBackoffMs(attempt, {
+      baseDelayMs: opts.baseDelayMs,
+      maxDelayMs: opts.maxDelayMs,
+      jitterRatio: opts.jitterRatio,
+      random: opts.random
+    });
+    opts.onReconnect?.({ attempt, delay_ms: delayMs, ...failure2 ? { error: failure2 } : {} });
+    await sleep(delayMs);
+  }
+}
+var FIREHOSE_EVENT_TYPES, FIREHOSE_LIFECYCLE_EVENTS, FIREHOSE_SCOPES, FIREHOSE_MINTS_CAP = 500, FIREHOSE_WALLETS_CAP = 500, FIREHOSE_VENUES_CAP = 32, FIREHOSE_BATCH_MIN_MS = 50, FIREHOSE_BATCH_MAX_MS = 250, FIREHOSE_SWAPS_LIMIT_DEFAULT = 50, FIREHOSE_SWAPS_LIMIT_MAX = 200, FIREHOSE_FLOW_MINTS_MAX = 50, FIREHOSE_FLOW_WINDOW_MIN = 5, FIREHOSE_FLOW_WINDOW_DEFAULT = 60, FIREHOSE_FLOW_WINDOW_MAX = 300, DATA_SWAPS_MINTS_CAP = 1000, DATA_PRICES_MINTS_CAP = 200, FEED_SWAPS_DEFAULT_API_URL = "https://api.alpha.candle.tv", FEED_SWAPS_MAX_CHANNELS = 5, FIREHOSE_DEFAULT_HEARTBEAT_TIMEOUT_MS = 65000, FIREHOSE_RECONNECT_BASE_MS = 500, FIREHOSE_RECONNECT_MAX_MS = 30000, FIREHOSE_RECONNECT_JITTER_RATIO = 0.25, FIREHOSE_STREAM_HEALTHY_MS = 30000, SOLANA_BASE58_RE, FIREHOSE_VENUE_SLUG_RE, FIREHOSE_EVENT_SET, FIREHOSE_LIFECYCLE_SET, FIREHOSE_SCOPE_SET, SEEN_CURSOR_CAP = 2048, FEED_SEEN_TX_CAP = 512;
+var init_firehose_stream = __esm(() => {
+  init_hacc();
+  init_redirect_guard();
+  FIREHOSE_EVENT_TYPES = ["trade", "create", "createPool", "migrate", "liquidity", "transfer"];
+  FIREHOSE_LIFECYCLE_EVENTS = ["create", "createPool", "migrate"];
+  FIREHOSE_SCOPES = ["filtered", "all"];
+  SOLANA_BASE58_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+  FIREHOSE_VENUE_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+  FIREHOSE_EVENT_SET = new Set(FIREHOSE_EVENT_TYPES);
+  FIREHOSE_LIFECYCLE_SET = new Set(FIREHOSE_LIFECYCLE_EVENTS);
+  FIREHOSE_SCOPE_SET = new Set(FIREHOSE_SCOPES);
+});
+
+// ../mcp/src/firehose-tools.ts
 function refusal(code, error, extra) {
   return { text: JSON.stringify({ error, code, ...extra ?? {} }), isError: true };
 }
 function errorToResult(err) {
+  if (err instanceof CrossOriginRedirectError2) {
+    return refusal("CROSS_ORIGIN_REDIRECT", err.message);
+  }
   if (err instanceof HaccValidationError) {
     return refusal(err.code, err.message);
-  }
-  if (err instanceof PaymentRequiredError) {
-    return refusal(err.code, err.message, {
-      status: 402,
-      offer: err.offer.offer,
-      ...err.body !== undefined ? { body: err.body } : {}
-    });
   }
   if (err instanceof HaccApiError) {
     return refusal(err.code, err.message, {
@@ -13680,12 +14856,107 @@ function errorToResult(err) {
       ...err.body !== undefined ? { body: err.body } : {}
     });
   }
-  return refusal("HACC_ERROR", err instanceof Error ? err.message : "Unexpected Candle Data error.");
+  return refusal("FIREHOSE_ERROR", err instanceof Error ? err.message : "Unexpected firehose error.");
+}
+async function executeFirehoseTool(name, args, cfg, env, doFetch = fetch) {
+  const apiKey = cfg.apiKey?.trim() ?? "";
+  if (!apiKey.startsWith("cndl_live_")) {
+    return refusal("PRODUCTION_KEY_REQUIRED", FIREHOSE_PRODUCTION_KEY_MESSAGE);
+  }
+  let apiUrl;
+  try {
+    apiUrl = resolveCandleDataUrl({ env });
+  } catch (err) {
+    return errorToResult(err);
+  }
+  try {
+    const client = createCandleDataFirehoseClient({
+      apiKey,
+      apiUrl,
+      authHeader: "x-api-key",
+      fetch: doFetch
+    });
+    if (name === "candle_recent_swaps") {
+      const result3 = await client.swaps({
+        mint: String(args.mint ?? ""),
+        ...typeof args.limit === "number" ? { limit: args.limit } : {},
+        ...typeof args.since === "number" ? { since: args.since } : {},
+        ...Array.isArray(args.venues) ? { venues: args.venues.map(String) } : {},
+        ...typeof args.min_usd === "number" ? { min_usd: args.min_usd } : {},
+        ...typeof args.min_sol === "number" ? { min_sol: args.min_sol } : {}
+      });
+      return { text: JSON.stringify(result3), isError: false };
+    }
+    const result2 = await client.flow({
+      mints: Array.isArray(args.mints) ? args.mints.map(String) : [],
+      ...typeof args.window_seconds === "number" ? { window_seconds: args.window_seconds } : {},
+      ...Array.isArray(args.venues) ? { venues: args.venues.map(String) } : {}
+    });
+    return { text: JSON.stringify(result2), isError: false };
+  } catch (err) {
+    return errorToResult(err);
+  }
+}
+var FIREHOSE_PRODUCTION_KEY_MESSAGE = "Candle Data firehose tools need a production agent key (cndl_live_). Create one with `candle keys create`.", KEY_NOTE, firehoseShapes, FIREHOSE_TOOL_TITLES, FIREHOSE_TOOL_DESCRIPTIONS;
+var init_firehose_tools = __esm(() => {
+  init_zod();
+  init_firehose_stream();
+  init_hacc();
+  init_client2();
+  KEY_NOTE = ` Needs a production agent key (cndl_live_, Pro/Max or read key) sent via x-api-key; read-only and stdio only. Optional CANDLE_DATA_URL / CANDLE_HACC_URL overrides ${CANDLE_DATA_DEFAULT_URL} (https only).`;
+  firehoseShapes = {
+    candle_recent_swaps: {
+      mint: exports_external.string().min(32).max(44).describe("Solana base58 token mint address"),
+      limit: exports_external.number().int().min(1).max(FIREHOSE_SWAPS_LIMIT_MAX).default(FIREHOSE_SWAPS_LIMIT_DEFAULT).optional().describe(`Maximum number of recent swaps to return from the live ring (1..${FIREHOSE_SWAPS_LIMIT_MAX}, default ${FIREHOSE_SWAPS_LIMIT_DEFAULT})`),
+      since: exports_external.number().int().min(0).optional().describe("Optional firehose sequence cursor; returns only swaps with seq > since"),
+      venues: exports_external.array(exports_external.string().min(1).max(32)).min(1).max(FIREHOSE_VENUES_CAP).optional().describe(`Optional lowercase venue slugs filter (max ${FIREHOSE_VENUES_CAP})`),
+      min_usd: exports_external.number().min(0).optional().describe("Optional minimum USD trade size filter (>= 0)"),
+      min_sol: exports_external.number().min(0).optional().describe("Optional minimum SOL trade size filter (>= 0)")
+    },
+    candle_live_flow: {
+      mints: exports_external.array(exports_external.string().min(32).max(44)).min(1).max(FIREHOSE_FLOW_MINTS_MAX).describe(`Solana base58 token mint addresses to aggregate (1..${FIREHOSE_FLOW_MINTS_MAX} mints)`),
+      window_seconds: exports_external.number().int().min(FIREHOSE_FLOW_WINDOW_MIN).max(FIREHOSE_FLOW_WINDOW_MAX).default(FIREHOSE_FLOW_WINDOW_DEFAULT).optional().describe(`Rolling lookback window in seconds (${FIREHOSE_FLOW_WINDOW_MIN}..${FIREHOSE_FLOW_WINDOW_MAX}, default ${FIREHOSE_FLOW_WINDOW_DEFAULT})`),
+      venues: exports_external.array(exports_external.string().min(1).max(32)).min(1).max(FIREHOSE_VENUES_CAP).optional().describe(`Optional lowercase venue slugs filter (max ${FIREHOSE_VENUES_CAP})`)
+    }
+  };
+  FIREHOSE_TOOL_TITLES = {
+    candle_recent_swaps: "Recent live Solana swaps from the firehose ring",
+    candle_live_flow: "Live multi-mint Solana buy/sell flow from the firehose ring"
+  };
+  FIREHOSE_TOOL_DESCRIPTIONS = {
+    candle_recent_swaps: "Read bounded recent Solana swaps for one mint directly from Candle's live in-memory firehose ring buffer " + "(GET /v1/firehose/swaps, zero Birdeye lag/credits, newest-first). Preserves strict #1858 null semantics for unstated pool-state fields " + "(created_by, mayhem, signed virtual_tokens_in_pool, price_quote, reserves; never fabricates 0 or false)." + KEY_NOTE,
+    candle_live_flow: "Aggregate live Solana buy/sell volume, net USD/SOL flow, unique traders/buyers/sellers, price change, and latest #1858 pool state " + "across 1..50 mints over a 5..300 second rolling window directly from Candle's live in-memory firehose ring buffer " + "(GET /v1/firehose/flow, zero Birdeye lag/credits). Unstated amounts and prices remain strictly null." + KEY_NOTE
+  };
+});
+
+// ../mcp/src/hacc-tools.ts
+function refusal2(code, error, extra) {
+  return { text: JSON.stringify({ error, code, ...extra ?? {} }), isError: true };
+}
+function errorToResult2(err) {
+  if (err instanceof HaccValidationError) {
+    return refusal2(err.code, err.message);
+  }
+  if (err instanceof PaymentRequiredError) {
+    return refusal2(err.code, err.message, {
+      status: 402,
+      offer: err.offer.offer,
+      ...err.body !== undefined ? { body: err.body } : {}
+    });
+  }
+  if (err instanceof HaccApiError) {
+    return refusal2(err.code, err.message, {
+      ...err.status ? { status: err.status } : {},
+      ...err.route ? { route: err.route } : {},
+      ...err.body !== undefined ? { body: err.body } : {}
+    });
+  }
+  return refusal2("HACC_ERROR", err instanceof Error ? err.message : "Unexpected Candle Data error.");
 }
 async function executeHaccTool(name, args, cfg, env, doFetch) {
   const apiKey = cfg.apiKey;
   if (!apiKey?.startsWith("cndl_live_")) {
-    return refusal("HACC_PRODUCTION_KEY_REQUIRED", HACC_PRODUCTION_KEY_MESSAGE);
+    return refusal2("HACC_PRODUCTION_KEY_REQUIRED", HACC_PRODUCTION_KEY_MESSAGE);
   }
   let hacc;
   try {
@@ -13695,7 +14966,7 @@ async function executeHaccTool(name, args, cfg, env, doFetch) {
       fetch: doFetch
     });
   } catch {
-    return refusal("HACC_URL_INVALID", "Candle Data tools need a valid HTTPS CANDLE_HACC_URL without credentials, query or fragment.");
+    return refusal2("HACC_URL_INVALID", "Candle Data tools need a valid HTTPS CANDLE_HACC_URL without credentials, query or fragment.");
   }
   try {
     switch (name) {
@@ -13724,7 +14995,7 @@ async function executeHaccTool(name, args, cfg, env, doFetch) {
         }
         if (mode === "risk") {
           if (a.pattern !== undefined && !isHaccRiskPattern(a.pattern)) {
-            return refusal("INVALID_PATTERN", "mode=risk requires one of the 8 risk patterns when pattern is specified.");
+            return refusal2("INVALID_PATTERN", "mode=risk requires one of the 8 risk patterns when pattern is specified.");
           }
           const body2 = await hacc.signals.risk({
             chain: a.chain,
@@ -13780,13 +15051,13 @@ async function executeHaccTool(name, args, cfg, env, doFetch) {
         const a = args;
         if (a.items !== undefined) {
           if (a.chain !== undefined || a.mint !== undefined) {
-            return refusal("INVALID_ARGUMENTS", "Pass either items (batch) or chain + mint (single), not both.");
+            return refusal2("INVALID_ARGUMENTS", "Pass either items (batch) or chain + mint (single), not both.");
           }
           const body2 = await hacc.preflight.batch(a.items, { usd: a.usd, fresh: a.fresh });
           return { text: JSON.stringify(body2), isError: false };
         }
         if (!a.chain || !a.mint) {
-          return refusal("INVALID_ARGUMENTS", "Pass chain and mint for single preflight, or items for batch preflight.");
+          return refusal2("INVALID_ARGUMENTS", "Pass chain and mint for single preflight, or items for batch preflight.");
         }
         const body = await hacc.preflight.get(a.chain, a.mint, { usd: a.usd, fresh: a.fresh });
         return { text: JSON.stringify(body), isError: false };
@@ -13796,33 +15067,33 @@ async function executeHaccTool(name, args, cfg, env, doFetch) {
         switch (a.kind) {
           case "prices": {
             if (!a.chain || !a.addresses) {
-              return refusal("INVALID_ARGUMENTS", "kind=prices requires chain and addresses (1 to 50).");
+              return refusal2("INVALID_ARGUMENTS", "kind=prices requires chain and addresses (1 to 50).");
             }
             const body = await hacc.market.prices(a.chain, a.addresses);
             return { text: JSON.stringify(body), isError: false };
           }
           case "tokens_batch": {
             if (!a.chain || !a.addresses) {
-              return refusal("INVALID_ARGUMENTS", "kind=tokens_batch requires chain and addresses (1 to 50).");
+              return refusal2("INVALID_ARGUMENTS", "kind=tokens_batch requires chain and addresses (1 to 50).");
             }
             const body = await hacc.market.tokensBatch(a.chain, a.addresses);
             return { text: JSON.stringify(body), isError: false };
           }
           case "developer_trades": {
             if (!a.mint)
-              return refusal("INVALID_ARGUMENTS", "kind=developer_trades requires mint.");
+              return refusal2("INVALID_ARGUMENTS", "kind=developer_trades requires mint.");
             const body = await hacc.market.developerTrades(a.mint, { chain: a.chain, limit: a.limit });
             return { text: JSON.stringify(body), isError: false };
           }
           case "risk_report": {
             if (!a.mint)
-              return refusal("INVALID_ARGUMENTS", "kind=risk_report requires mint.");
+              return refusal2("INVALID_ARGUMENTS", "kind=risk_report requires mint.");
             const body = await hacc.market.riskReport(a.mint, { chain: a.chain, fresh: a.fresh });
             return { text: JSON.stringify(body), isError: false };
           }
           case "trade_fee": {
             if (!a.mint)
-              return refusal("INVALID_ARGUMENTS", "kind=trade_fee requires mint.");
+              return refusal2("INVALID_ARGUMENTS", "kind=trade_fee requires mint.");
             const body = await hacc.market.tradeFee(a.mint, { chain: a.chain });
             return { text: JSON.stringify(body), isError: false };
           }
@@ -13837,7 +15108,7 @@ async function executeHaccTool(name, args, cfg, env, doFetch) {
           }
           case "leaderboard_pnl": {
             if (a.days !== undefined && !isHaccLeaderboardWindow(a.days)) {
-              return refusal("INVALID_DAYS", "kind=leaderboard_pnl requires days to be 7, 14, or 30.");
+              return refusal2("INVALID_DAYS", "kind=leaderboard_pnl requires days to be 7, 14, or 30.");
             }
             const body = await hacc.wallet.leaderboardPnl({
               chain: a.chain,
@@ -13850,7 +15121,7 @@ async function executeHaccTool(name, args, cfg, env, doFetch) {
           }
           case "token_pnl": {
             if (!a.mint || !a.wallets) {
-              return refusal("INVALID_ARGUMENTS", "kind=token_pnl requires mint and wallets (1 to 50).");
+              return refusal2("INVALID_ARGUMENTS", "kind=token_pnl requires mint and wallets (1 to 50).");
             }
             const body = await hacc.wallet.tokenPnl(a.mint, a.wallets, { chain: a.chain });
             return { text: JSON.stringify(body), isError: false };
@@ -13920,13 +15191,13 @@ async function executeHaccTool(name, args, cfg, env, doFetch) {
           }
           case "holder_quality": {
             if (!a.mint)
-              return refusal("INVALID_ARGUMENTS", "kind=holder_quality requires mint.");
+              return refusal2("INVALID_ARGUMENTS", "kind=holder_quality requires mint.");
             const body = await hacc.market.holderQuality(a.mint);
             return { text: JSON.stringify(body), isError: false };
           }
           case "regime_history": {
             if (a.since !== undefined && !isoTime.safeParse(a.since).success)
-              return refusal("INVALID_ARGUMENTS", "kind=regime_history takes since as an ISO date-time.");
+              return refusal2("INVALID_ARGUMENTS", "kind=regime_history takes since as an ISO date-time.");
             const body = await hacc.market.regimeHistory({
               chain: a.chain,
               since: a.since,
@@ -13941,7 +15212,7 @@ async function executeHaccTool(name, args, cfg, env, doFetch) {
           }
           case "group": {
             if (!a.group_id)
-              return refusal("INVALID_ARGUMENTS", "kind=group requires group_id.");
+              return refusal2("INVALID_ARGUMENTS", "kind=group requires group_id.");
             return { text: JSON.stringify(await hacc.groups.get(a.group_id)), isError: false };
           }
           case "my_groups":
@@ -13950,13 +15221,13 @@ async function executeHaccTool(name, args, cfg, env, doFetch) {
             return { text: JSON.stringify(await hacc.pit.attributes()), isError: false };
           case "pit_wallet": {
             if (!a.wallet)
-              return refusal("INVALID_ARGUMENTS", "kind=pit_wallet requires wallet.");
+              return refusal2("INVALID_ARGUMENTS", "kind=pit_wallet requires wallet.");
             const body = await hacc.pit.wallet(a.wallet, { chain: a.chain, at: a.at });
             return { text: JSON.stringify(body), isError: false };
           }
           case "first_buyers": {
             if (a.mint === undefined === (a.wallet === undefined))
-              return refusal("INVALID_ARGUMENTS", "kind=first_buyers takes exactly one of mint or wallet.");
+              return refusal2("INVALID_ARGUMENTS", "kind=first_buyers takes exactly one of mint or wallet.");
             const body = await hacc.pit.firstBuyers({
               mint: a.mint,
               wallet: a.wallet,
@@ -13985,7 +15256,7 @@ async function executeHaccTool(name, args, cfg, env, doFetch) {
           }
           case "runner_wallet": {
             if (!a.wallet)
-              return refusal("INVALID_ARGUMENTS", "kind=runner_wallet requires wallet.");
+              return refusal2("INVALID_ARGUMENTS", "kind=runner_wallet requires wallet.");
             const body = await hacc.runners.wallet(a.wallet, { from: a.from_day, to: a.to_day });
             return { text: JSON.stringify(body), isError: false };
           }
@@ -14004,7 +15275,7 @@ async function executeHaccTool(name, args, cfg, env, doFetch) {
           }
           case "flow_token": {
             if (!a.mint)
-              return refusal("INVALID_ARGUMENTS", "kind=flow_token requires mint.");
+              return refusal2("INVALID_ARGUMENTS", "kind=flow_token requires mint.");
             const body = await hacc.flow.token(a.mint, {
               from: a.from_day,
               to: a.to_day,
@@ -14025,18 +15296,18 @@ async function executeHaccTool(name, args, cfg, env, doFetch) {
             return { text: JSON.stringify(body), isError: false };
           }
         }
-        return refusal("INVALID_ARGUMENTS", `Unknown kind: ${String(a.kind)}`);
+        return refusal2("INVALID_ARGUMENTS", `Unknown kind: ${String(a.kind)}`);
       }
       case "candle_lab_export": {
         const a = args;
         if (a.mode === "datasets") {
           const others = DATASETS_REFUSES.filter((key) => a[key] !== undefined);
           if (others.length)
-            return refusal("INVALID_ARGUMENTS", `mode=datasets takes only dataset, chain, period, from_day and to_day, not ${others.join(", ")}.`);
+            return refusal2("INVALID_ARGUMENTS", `mode=datasets takes only dataset, chain, period, from_day and to_day, not ${others.join(", ")}.`);
           const hourly = HACC_HOUR_DATASETS.includes(a.dataset);
           const period = a.period ?? (hourly ? "hour" : "day");
           if (a.dataset !== undefined && hourly !== (period === "hour"))
-            return refusal("INVALID_ARGUMENTS", `${a.dataset} is listed under period=${hourly ? "hour" : "day"}.`);
+            return refusal2("INVALID_ARGUMENTS", `${a.dataset} is listed under period=${hourly ? "hour" : "day"}.`);
           if (period === "hour") {
             const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
             const body2 = await hacc.datasets.hours({
@@ -14048,7 +15319,7 @@ async function executeHaccTool(name, args, cfg, env, doFetch) {
             return { text: JSON.stringify(body2), isError: false };
           }
           if (a.from_day !== undefined || a.to_day !== undefined)
-            return refusal("INVALID_ARGUMENTS", "from_day and to_day are for period=hour.");
+            return refusal2("INVALID_ARGUMENTS", "from_day and to_day are for period=hour.");
           return {
             text: JSON.stringify(await hacc.datasets.list({ dataset: a.dataset, chain: a.chain })),
             isError: false
@@ -14056,10 +15327,10 @@ async function executeHaccTool(name, args, cfg, env, doFetch) {
         }
         const datasetsOnly = DATASETS_ONLY.filter((key) => a[key] !== undefined);
         if (datasetsOnly.length)
-          return refusal("INVALID_ARGUMENTS", `${datasetsOnly.join(", ")}: for mode=datasets only.`);
+          return refusal2("INVALID_ARGUMENTS", `${datasetsOnly.join(", ")}: for mode=datasets only.`);
         const ledgerOnly = LEDGER_FILTERS.filter((key) => a[key] !== undefined);
         if (a.mode && a.mode !== "ledger" && ledgerOnly.length)
-          return refusal("INVALID_ARGUMENTS", `${ledgerOnly.join(", ")} filter ledger exports only.`);
+          return refusal2("INVALID_ARGUMENTS", `${ledgerOnly.join(", ")} filter ledger exports only.`);
         if (a.mode === "launch_marks") {
           const page = await hacc.lab.launchMarksExport({
             since: a.since,
@@ -14116,25 +15387,25 @@ async function executeHaccTool(name, args, cfg, env, doFetch) {
           return { text: JSON.stringify(await hacc.slices.list()), isError: false };
         if (a.action === "create") {
           if (!a.name || !a.chain)
-            return refusal("INVALID_ARGUMENTS", "action=create requires name and chain.");
+            return refusal2("INVALID_ARGUMENTS", "action=create requires name and chain.");
           if (a.wallets === undefined === (a.where === undefined)) {
-            return refusal("INVALID_ARGUMENTS", "action=create takes exactly one of wallets or where.");
+            return refusal2("INVALID_ARGUMENTS", "action=create takes exactly one of wallets or where.");
           }
           const body2 = await hacc.slices.create(a.wallets ? { name: a.name, chain: a.chain, wallets: a.wallets } : { name: a.name, chain: a.chain, where: a.where });
           return { text: JSON.stringify(body2), isError: false };
         }
         if (a.action === "count") {
           if (!a.chain)
-            return refusal("INVALID_ARGUMENTS", "action=count requires chain.");
+            return refusal2("INVALID_ARGUMENTS", "action=count requires chain.");
           if (a.wallets === undefined === (a.where === undefined)) {
-            return refusal("INVALID_ARGUMENTS", "action=count takes exactly one of wallets or where.");
+            return refusal2("INVALID_ARGUMENTS", "action=count takes exactly one of wallets or where.");
           }
           const members = a.wallets ? { wallets: a.wallets } : { where: a.where };
           const body2 = await hacc.slices.count({ chain: a.chain, ...members, ...a.at ? { at: a.at } : {} });
           return { text: JSON.stringify(body2), isError: false };
         }
         if (a.id === undefined)
-          return refusal("INVALID_ARGUMENTS", `action=${a.action} requires id.`);
+          return refusal2("INVALID_ARGUMENTS", `action=${a.action} requires id.`);
         const id = a.id;
         const run = async () => {
           switch (a.action) {
@@ -14165,19 +15436,19 @@ async function executeHaccTool(name, args, cfg, env, doFetch) {
         };
         const body = await run();
         if (body === null)
-          return refusal("INVALID_ARGUMENTS", "action=backtest requires from, to and exit.");
+          return refusal2("INVALID_ARGUMENTS", "action=backtest requires from, to and exit.");
         return { text: JSON.stringify(body), isError: false };
       }
     }
   } catch (err) {
-    return errorToResult(err);
+    return errorToResult2(err);
   }
 }
-var HACC_PRODUCTION_KEY_MESSAGE = "Candle Data tools need a production agent key. Create one with `candle keys create`.", KEY_NOTE, chainEnum, signalPatternEnum, catalogPatternEnum, riskSeverityEnum, streamExcludeFlagEnum, tradeSignalStatusEnum, tradeSignalSideEnum, metaClusterWindowEnum, hoodVenueEnum, payerBurstStateEnum, leaderboardSortEnum, HACC_SIGNALS_MODES, HACC_MARKET_INTEL_KINDS, HACC_SLICE_ACTIONS, enumOf = (values) => exports_external.enum(values), isoTime, haccShapes, SIGNALS_LIST_ARGS, HACC_TOOL_TITLES, HACC_TOOL_DESCRIPTIONS, LEDGER_FILTERS, DATASETS_ONLY, DATASETS_REFUSES;
+var HACC_PRODUCTION_KEY_MESSAGE = "Candle Data tools need a production agent key. Create one with `candle keys create`.", KEY_NOTE2, chainEnum, signalPatternEnum, catalogPatternEnum, riskSeverityEnum, streamExcludeFlagEnum, tradeSignalStatusEnum, tradeSignalSideEnum, metaClusterWindowEnum, hoodVenueEnum, payerBurstStateEnum, leaderboardSortEnum, HACC_SIGNALS_MODES, HACC_MARKET_INTEL_KINDS, HACC_SLICE_ACTIONS, enumOf = (values) => exports_external.enum(values), isoTime, haccShapes, SIGNALS_LIST_ARGS, HACC_TOOL_TITLES, HACC_TOOL_DESCRIPTIONS, LEDGER_FILTERS, DATASETS_ONLY, DATASETS_REFUSES;
 var init_hacc_tools = __esm(() => {
   init_zod();
   init_hacc();
-  KEY_NOTE = ` Needs a production agent key (cndl_live_), sent to Candle Data as a Bearer; read-only and stdio only. Optional CANDLE_DATA_URL / CANDLE_HACC_URL overrides ${CANDLE_DATA_DEFAULT_URL} (https only).`;
+  KEY_NOTE2 = ` Needs a production agent key (cndl_live_), sent to Candle Data as a Bearer; read-only and stdio only. Optional CANDLE_DATA_URL / CANDLE_HACC_URL overrides ${CANDLE_DATA_DEFAULT_URL} (https only).`;
   chainEnum = exports_external.enum(HACC_CHAINS);
   signalPatternEnum = exports_external.enum(HACC_SIGNAL_PATTERNS);
   catalogPatternEnum = exports_external.enum(HACC_CATALOG_PATTERNS);
@@ -14389,12 +15660,12 @@ var init_hacc_tools = __esm(() => {
     candle_slices: "Candle Data custom wallet slices"
   };
   HACC_TOOL_DESCRIPTIONS = {
-    candle_signals: "Query Candle Data signals on Solana and Hood Chain: list (every pattern, with exclude_flags, after_id, market cap and token age at the signal, a slice or user group of your own, venues, event kinds, collapse cluster for the first signal per token per wallet cluster, and rank_by wallets_effective for tokens ranked by effective wallets; every row names its wallet's cluster_id and cluster_size, and for Pro and Max carries context: mcap_usd, liquidity_usd, born_at, born_source, age_minutes, flags known true at the signal, unknown naming what could not be known then (never read as safe) and the wallet's runner rank, a stored measurement, not a measured edge on the newest data), risk (negative/abstain risk signals), scores (calibrated ML scores with 14d percentiles/quintiles), trade_signals (curated analyst calls), health (each pattern's rows, mints, tradeable and scored shares, and the red invariants), and scorecard (the cube: each pattern's lift by wallet group, age and market-cap band, chain, horizon and entry, selected on a discovery week over every counted trial and proven only when the next week confirms it; risk and exit cells score only tokens priced when the signal fired that have a trade to sell into by the entry, counting the rest per window in excluded, and a cell under the row floors is listed in suppressed with its n per week, suppressed_count in all, never dropped; engine 4 adds hit_5x and hit_20x cells, differences of the shares of rows whose 24 h peak reached 5x or 20x with runners tails shown and never tested, trail cells on signals emitted from 2026-12-09 12:27 UTC, and veto cells with both arms, each stored and shown untested until run.measures_tested, with run.by_measure counting trials per measure). Facts about what wallets did, not advice." + KEY_NOTE,
-    candle_signal_catalog: "What each Candle Data signal pattern means and how it measures: status (measured from data, with its reasons), proven_by (the measures whose confirmed cell proved it, and the rule where the cell is one rule's), and on a risk pattern its role (veto or exit only while a cell it cites in role_cells was confirmed, else context, which still fires), definition, inputs, delay, coverage and what its record shows. Read it before choosing a pattern to follow, backtest or explain." + KEY_NOTE,
-    candle_preflight: "Single-call (chain + mint) or batch (items, up to 50) execution and safety preflight on hacc: two-sided executable quote and round-trip impact, trade fees, launch forensics, holder quality and freshness." + KEY_NOTE,
-    candle_market_intel: "Query Candle Data market, Hood alpha and wallet intelligence datasets: batch token prices (<= 50), batch token summaries (<= 50), developer trades, cached RugCheck risk reports, multi-DEX trade fees, funding clusters, snapshot leaderboard PnL (/v1/leaderboard/pnl), per-token wallet PnL (<= 50 wallets), rolling market regime, launch meta-clusters, Hood tokenized equity spreads, Solana/Hood cross-chain bridge flows, Hood launchpad venue mix and v4 hook safety, Hood payer-burst days, Solana launch marks, token holder quality, stored market regime history, wallet groups (groups lists Candle Data's shared groups, group reads one by id, my_groups lists your own user groups with their wallets, a live slice's among them), and point-in-time wallet data (pit_attributes: the attribute catalogue a slice predicate is written against, among them first20_hit_rate_2x_30d and first20_hit_rate_5x_30d, Wilson 95% lower bounds on the share of a wallet's first-20 entries that reached 2x or 5x, the quantile slice settings and how far back each history reaches; pit_wallet: one wallet's attributes and quantile slices as of a moment, from the latest daily cut at or before it; first_buyers: the first-buyer tape as of a moment, a launch's first 20 buyers by mint or a trader's first-20 entries by wallet, paged by cursor, each with its entry, 2x and 5x times and, once the launch settles, its 24-hour peak; a launch live before 2026-12-08 01:33 UTC has no peak, by design), wallet_clusters (one day's clusters of wallets that share a first funder, co-buy within 60 s or share an entity, largest first, or the one holding wallet), and runner scores (runner_scores: one day's ranking of who is early to launches that ran (a rank is a stored measurement, not a measured edge on the newest data; runner_rerank reads how each ranked list did the following week); runner_wallet: one wallet's daily rank, early buys and early wins; runner_recall: how many low-start runners Candle Data flagged by 60 s, 5 minutes and 1 hour, counted in launches; runner_rerank: what following each ranked list paid against the book, with the stored score-basis decision), and the SOL census on Solana, measured on every pool trade Candle Data's feed carried (flow_census: an hour's, a UTC day's or any seven days' tokens ranked by broad_sol, which is accumulated_sol (the smaller of buys minus sells and the rise in the token's pool reserves) less top_wallet_sol (the largest net buy of any one wallet), with totals over every stored rank whatever limit is and gaining over the whole market; flow_token: one mint's hourly rows over at most 35 days and its census places; flow_recall: SOL recall, share_after_signal, the share of broad SOL that came in after Candle Data's first live signal on the token, by age, venue and day; the _all shares count every wallet). In a day's or a week's census buyers is a floor, the distinct buyers of the token's busiest hour; age_s null is an age Candle Data does not know; excluded counts the tokens left out (pegged: priced outside their pools; unpriced: an impossible size); provisional true means the numbers can still move and a broad figure or SOL recall that is null is not known yet: read the accumulated ones there and say so. my_groups, pit_attributes, pit_wallet, first_buyers and the runner and flow kinds need Pro or Max; each returns the route's body unchanged." + KEY_NOTE,
-    candle_lab_export: "Export filtered strategy lab datasets from hacc: paged forward-return ledger rows (mode: ledger, default), 90-day point-in-time alpha-mining feature rows (mode: alpha, NDJSON bounded by limit), launch marks with outcomes (mode: launch_marks, paged by after_at + after_mint), or the datasets manifest (mode: datasets): Candle Data's settled history as one Parquet file per dataset (ledger, alpha, launch_marks on Solana, first_buyers), chain and UTC day, Max 90 days and Pro 30, day D published at D+2 00:40 UTC or later and never rewritten, each file listed with its rows, sha256, download route and every column's known_at; period hour lists the flow tape instead (flow_trades, flow_liquidity, flow_transfers, flow_pools: every Solana pool trade, liquidity move, transfer and pool, Max only), one file per UTC hour, listed from yesterday unless from_day says otherwise, where an hour Candle Data's reducer writes again is listed again with a new sha256. This tool never returns a file's bytes: download and verify the files with `candle data pull`, which spends no export pages, and split train and test by time, never at random. Ledger rows name their wallet_address and filter by wallet_ids, addresses, group, slice_id or min_max_x. Export pages have their own daily allowance, the size of the replay one (candle_lab_status shows both); past it Candle Data answers 429 lab_quota with resets_at, and nothing is charged. Backtests and historical datasets model the past and never trade." + KEY_NOTE,
-    candle_slices: "Custom wallet slices on Candle Data: a list of up to 1,000 addresses or a typed predicate over point-in-time wallet attributes. create (returns members now and how many Candle Data does not track), count (the same members as a dry run, optionally as of a moment, against the 1,000-member cap; stores nothing, counts no trial), list, get (members, optionally as of a moment), coverage (per-day ingest share, so no signals can be told from no data), scorecard (the slice on the scorecard cube with the trial count it adds), backtest (the slice's entry rule as a lab replay, sized by sizing, its exit optionally scaling out in up to 4 partial sells; returns a job_id for candle_lab_replay_result, whose result carries the slice coverage and each trade's held and 24-hour peaks), live (saves the slice as your user group and follows its members, listing in refused each member not followed and why: known_infra, exchange or plumbing; its signals then arrive on candle_signals with group set to that name) and delete. Never trades." + KEY_NOTE.replace("read-only and ", "")
+    candle_signals: "Query Candle Data signals on Solana and Hood Chain: list (every pattern, with exclude_flags, after_id, market cap and token age at the signal, a slice or user group of your own, venues, event kinds, collapse cluster for the first signal per token per wallet cluster, and rank_by wallets_effective for tokens ranked by effective wallets; every row names its wallet's cluster_id and cluster_size, and for Pro and Max carries context: mcap_usd, liquidity_usd, born_at, born_source, age_minutes, flags known true at the signal, unknown naming what could not be known then (never read as safe) and the wallet's runner rank, a stored measurement, not a measured edge on the newest data), risk (negative/abstain risk signals), scores (calibrated ML scores with 14d percentiles/quintiles), trade_signals (curated analyst calls), health (each pattern's rows, mints, tradeable and scored shares, and the red invariants), and scorecard (the cube: each pattern's lift by wallet group, age and market-cap band, chain, horizon and entry, selected on a discovery week over every counted trial and proven only when the next week confirms it; risk and exit cells score only tokens priced when the signal fired that have a trade to sell into by the entry, counting the rest per window in excluded, and a cell under the row floors is listed in suppressed with its n per week, suppressed_count in all, never dropped; engine 4 adds hit_5x and hit_20x cells, differences of the shares of rows whose 24 h peak reached 5x or 20x with runners tails shown and never tested, trail cells on signals emitted from 2026-12-09 12:27 UTC, and veto cells with both arms, each stored and shown untested until run.measures_tested, with run.by_measure counting trials per measure). Facts about what wallets did, not advice." + KEY_NOTE2,
+    candle_signal_catalog: "What each Candle Data signal pattern means and how it measures: status (measured from data, with its reasons), proven_by (the measures whose confirmed cell proved it, and the rule where the cell is one rule's), and on a risk pattern its role (veto or exit only while a cell it cites in role_cells was confirmed, else context, which still fires), definition, inputs, delay, coverage and what its record shows. Read it before choosing a pattern to follow, backtest or explain." + KEY_NOTE2,
+    candle_preflight: "Single-call (chain + mint) or batch (items, up to 50) execution and safety preflight on hacc: two-sided executable quote and round-trip impact, trade fees, launch forensics, holder quality and freshness." + KEY_NOTE2,
+    candle_market_intel: "Query Candle Data market, Hood alpha and wallet intelligence datasets: batch token prices (<= 50), batch token summaries (<= 50), developer trades, cached RugCheck risk reports, multi-DEX trade fees, funding clusters, snapshot leaderboard PnL (/v1/leaderboard/pnl), per-token wallet PnL (<= 50 wallets), rolling market regime, launch meta-clusters, Hood tokenized equity spreads, Solana/Hood cross-chain bridge flows, Hood launchpad venue mix and v4 hook safety, Hood payer-burst days, Solana launch marks, token holder quality, stored market regime history, wallet groups (groups lists Candle Data's shared groups, group reads one by id, my_groups lists your own user groups with their wallets, a live slice's among them), and point-in-time wallet data (pit_attributes: the attribute catalogue a slice predicate is written against, among them first20_hit_rate_2x_30d and first20_hit_rate_5x_30d, Wilson 95% lower bounds on the share of a wallet's first-20 entries that reached 2x or 5x, the quantile slice settings and how far back each history reaches; pit_wallet: one wallet's attributes and quantile slices as of a moment, from the latest daily cut at or before it; first_buyers: the first-buyer tape as of a moment, a launch's first 20 buyers by mint or a trader's first-20 entries by wallet, paged by cursor, each with its entry, 2x and 5x times and, once the launch settles, its 24-hour peak; a launch live before 2026-12-08 01:33 UTC has no peak, by design), wallet_clusters (one day's clusters of wallets that share a first funder, co-buy within 60 s or share an entity, largest first, or the one holding wallet), and runner scores (runner_scores: one day's ranking of who is early to launches that ran (a rank is a stored measurement, not a measured edge on the newest data; runner_rerank reads how each ranked list did the following week); runner_wallet: one wallet's daily rank, early buys and early wins; runner_recall: how many low-start runners Candle Data flagged by 60 s, 5 minutes and 1 hour, counted in launches; runner_rerank: what following each ranked list paid against the book, with the stored score-basis decision), and the SOL census on Solana, measured on every pool trade Candle Data's feed carried (flow_census: an hour's, a UTC day's or any seven days' tokens ranked by broad_sol, which is accumulated_sol (the smaller of buys minus sells and the rise in the token's pool reserves) less top_wallet_sol (the largest net buy of any one wallet), with totals over every stored rank whatever limit is and gaining over the whole market; flow_token: one mint's hourly rows over at most 35 days and its census places; flow_recall: SOL recall, share_after_signal, the share of broad SOL that came in after Candle Data's first live signal on the token, by age, venue and day; the _all shares count every wallet). In a day's or a week's census buyers is a floor, the distinct buyers of the token's busiest hour; age_s null is an age Candle Data does not know; excluded counts the tokens left out (pegged: priced outside their pools; unpriced: an impossible size); provisional true means the numbers can still move and a broad figure or SOL recall that is null is not known yet: read the accumulated ones there and say so. my_groups, pit_attributes, pit_wallet, first_buyers and the runner and flow kinds need Pro or Max; each returns the route's body unchanged." + KEY_NOTE2,
+    candle_lab_export: "Export filtered strategy lab datasets from hacc: paged forward-return ledger rows (mode: ledger, default), 90-day point-in-time alpha-mining feature rows (mode: alpha, NDJSON bounded by limit), launch marks with outcomes (mode: launch_marks, paged by after_at + after_mint), or the datasets manifest (mode: datasets): Candle Data's settled history as one Parquet file per dataset (ledger, alpha, launch_marks on Solana, first_buyers), chain and UTC day, Max 90 days and Pro 30, day D published at D+2 00:40 UTC or later and never rewritten, each file listed with its rows, sha256, download route and every column's known_at; period hour lists the flow tape instead (flow_trades, flow_liquidity, flow_transfers, flow_pools: every Solana pool trade, liquidity move, transfer and pool, Max only), one file per UTC hour, listed from yesterday unless from_day says otherwise, where an hour Candle Data's reducer writes again is listed again with a new sha256. This tool never returns a file's bytes: download and verify the files with `candle data pull`, which spends no export pages, and split train and test by time, never at random. Ledger rows name their wallet_address and filter by wallet_ids, addresses, group, slice_id or min_max_x. Export pages have their own daily allowance, the size of the replay one (candle_lab_status shows both); past it Candle Data answers 429 lab_quota with resets_at, and nothing is charged. Backtests and historical datasets model the past and never trade." + KEY_NOTE2,
+    candle_slices: "Custom wallet slices on Candle Data: a list of up to 1,000 addresses or a typed predicate over point-in-time wallet attributes. create (returns members now and how many Candle Data does not track), count (the same members as a dry run, optionally as of a moment, against the 1,000-member cap; stores nothing, counts no trial), list, get (members, optionally as of a moment), coverage (per-day ingest share, so no signals can be told from no data), scorecard (the slice on the scorecard cube with the trial count it adds), backtest (the slice's entry rule as a lab replay, sized by sizing, its exit optionally scaling out in up to 4 partial sells; returns a job_id for candle_lab_replay_result, whose result carries the slice coverage and each trade's held and 24-hour peaks), live (saves the slice as your user group and follows its members, listing in refused each member not followed and why: known_infra, exchange or plumbing; its signals then arrive on candle_signals with group set to that name) and delete. Never trades." + KEY_NOTE2.replace("read-only and ", "")
   };
   LEDGER_FILTERS = ["wallet_ids", "addresses", "group", "slice_id", "min_max_x"];
   DATASETS_ONLY = ["dataset", "period", "from_day", "to_day"];
@@ -14833,7 +16104,7 @@ var init_lab = __esm(() => {
 });
 
 // ../mcp/src/lab-tools.ts
-function refusal2(code, error) {
+function refusal3(code, error) {
   return { text: JSON.stringify({ error, code }), isError: true };
 }
 function answerText(answer, statusRoute = false) {
@@ -14853,7 +16124,7 @@ async function memberFeeBps(cfg, apiKey, doFetch) {
 async function executeLabTool(name, args, cfg, env, doFetch) {
   const apiKey = cfg.apiKey;
   if (!apiKey?.startsWith("cndl_live_"))
-    return refusal2("LAB_PRODUCTION_KEY_REQUIRED", LAB_PRODUCTION_KEY_MESSAGE);
+    return refusal3("LAB_PRODUCTION_KEY_REQUIRED", LAB_PRODUCTION_KEY_MESSAGE);
   let lab;
   try {
     lab = createLabClient({
@@ -14862,7 +16133,7 @@ async function executeLabTool(name, args, cfg, env, doFetch) {
       fetch: doFetch
     });
   } catch {
-    return refusal2("LAB_URL_INVALID", "The lab needs a valid HTTPS CANDLE_HACC_URL without credentials, query or fragment.");
+    return refusal3("LAB_URL_INVALID", "The lab needs a valid HTTPS CANDLE_HACC_URL without credentials, query or fragment.");
   }
   switch (name) {
     case "candle_lab_status":
@@ -17493,7 +18764,7 @@ var init_signal_records = __esm(() => {
 });
 
 // ../mcp/src/signal-record-tools.ts
-function refusal3(code, error) {
+function refusal4(code, error) {
   return { text: JSON.stringify({ error, code, measure: MEASURE }), isError: true };
 }
 function answerText2(answer) {
@@ -17508,7 +18779,7 @@ function answerText2(answer) {
 async function executeSignalRecordTool(name, args, cfg, env, doFetch) {
   const apiKey = cfg.apiKey;
   if (!apiKey?.startsWith("cndl_live_")) {
-    return refusal3("SIGNAL_RECORDS_PRODUCTION_KEY_REQUIRED", SIGNAL_RECORDS_PRODUCTION_KEY_MESSAGE);
+    return refusal4("SIGNAL_RECORDS_PRODUCTION_KEY_REQUIRED", SIGNAL_RECORDS_PRODUCTION_KEY_MESSAGE);
   }
   let hacc;
   try {
@@ -17518,7 +18789,7 @@ async function executeSignalRecordTool(name, args, cfg, env, doFetch) {
       fetch: doFetch
     });
   } catch {
-    return refusal3("SIGNAL_RECORDS_URL_INVALID", "Signal records need a valid HTTPS CANDLE_HACC_URL without credentials, query or fragment.");
+    return refusal4("SIGNAL_RECORDS_URL_INVALID", "Signal records need a valid HTTPS CANDLE_HACC_URL without credentials, query or fragment.");
   }
   switch (name) {
     case "candle_signal_scorecard":
@@ -17536,8 +18807,8 @@ async function executeSignalRecordTool(name, args, cfg, env, doFetch) {
 var SIGNAL_RECORDS_PRODUCTION_KEY_MESSAGE = "Signal records need a production agent key. Create one with `candle keys create`.", SIGNAL_RECORD_ANNOTATIONS, SIGNAL_RECORD_TITLES, signalRecordValidationErrorMap = (issue, ctx) => {
   const detail = exports_external.defaultErrorMap(issue, ctx).message;
   const path = issue.path.length ? `${issue.path.join(".")}: ` : "";
-  throw new Error(refusal3("SIGNAL_RECORDS_INVALID_ARGUMENTS", `Invalid arguments: ${path}${detail}`).text);
-}, validationParams, source, signalRecordShapes, FIXED_LINE_NOTE, KEY_NOTE2, SIGNAL_RECORD_DESCRIPTIONS;
+  throw new Error(refusal4("SIGNAL_RECORDS_INVALID_ARGUMENTS", `Invalid arguments: ${path}${detail}`).text);
+}, validationParams, source, signalRecordShapes, FIXED_LINE_NOTE, KEY_NOTE3, SIGNAL_RECORD_DESCRIPTIONS;
 var init_signal_record_tools = __esm(() => {
   init_zod();
   init_hacc();
@@ -17571,11 +18842,11 @@ var init_signal_record_tools = __esm(() => {
     }
   };
   FIXED_LINE_NOTE = ' Every response carries measure: "Measured record, not a forecast." Quote that line with any figure you take from ' + "it. A record is a fact, never a forecast or advice.";
-  KEY_NOTE2 = ` Needs a production agent key (cndl_live_), sent to hacc as a Bearer; read-only. Optional CANDLE_DATA_URL / CANDLE_HACC_URL overrides ${CANDLE_DATA_DEFAULT_URL} (https only).`;
+  KEY_NOTE3 = ` Needs a production agent key (cndl_live_), sent to hacc as a Bearer; read-only. Optional CANDLE_DATA_URL / CANDLE_HACC_URL overrides ${CANDLE_DATA_DEFAULT_URL} (https only).`;
   SIGNAL_RECORD_DESCRIPTIONS = {
-    candle_signal_scorecard: "The daily hacc scorecard's signal aggregates: signal lift against the matched baseline, and per source, rule " + `and horizon counts, mean net returns, tails and delay.${FIXED_LINE_NOTE}${KEY_NOTE2}`,
-    candle_signal_records: "Per-signal measured records, newest first: marks, conservative and priced net returns, the 24 h path and the " + `matched baseline.${FIXED_LINE_NOTE}${KEY_NOTE2}`,
-    candle_signal_record: `One signal's measured record.${FIXED_LINE_NOTE}${KEY_NOTE2}`
+    candle_signal_scorecard: "The daily hacc scorecard's signal aggregates: signal lift against the matched baseline, and per source, rule " + `and horizon counts, mean net returns, tails and delay.${FIXED_LINE_NOTE}${KEY_NOTE3}`,
+    candle_signal_records: "Per-signal measured records, newest first: marks, conservative and priced net returns, the 24 h path and the " + `matched baseline.${FIXED_LINE_NOTE}${KEY_NOTE3}`,
+    candle_signal_record: `One signal's measured record.${FIXED_LINE_NOTE}${KEY_NOTE3}`
   };
 });
 
@@ -17843,7 +19114,7 @@ var init_token_pages = __esm(() => {
 });
 
 // ../mcp/src/updates.ts
-function isRecord3(value) {
+function isRecord4(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 function nonEmpty(value) {
@@ -17865,14 +19136,14 @@ function resolveUpdatesUrl(env) {
   }
 }
 function parseUpdatesFeed(raw2) {
-  if (!isRecord3(raw2) || !Array.isArray(raw2.entries))
+  if (!isRecord4(raw2) || !Array.isArray(raw2.entries))
     return null;
   const version = typeof raw2.version === "number" ? raw2.version : 1;
   const generatedAt = nonEmpty(raw2.generatedAt) && !Number.isNaN(Date.parse(String(raw2.generatedAt))) ? String(raw2.generatedAt) : new Date(0).toISOString();
   const entries2 = [];
   const seen = new Set;
   for (const item of raw2.entries) {
-    if (!isRecord3(item))
+    if (!isRecord4(item))
       continue;
     const id = nonEmpty(item.id);
     const slug = nonEmpty(item.slug);
@@ -17890,7 +19161,7 @@ function parseUpdatesFeed(raw2) {
     if (status !== "published" || seen.has(id))
       continue;
     seen.add(id);
-    const rawMedia = isRecord3(item.media) ? item.media : {};
+    const rawMedia = isRecord4(item.media) ? item.media : {};
     const ctaLabel = nonEmpty(item.ctaLabel);
     entries2.push({
       id,
@@ -18062,15 +19333,15 @@ function normalizeAccountAddress(raw2) {
 function monitoredWalletKey(chain, normalizedAddress) {
   return `${chain}:${normalizedAddress}`;
 }
-function isRecord4(value) {
+function isRecord5(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 function parseWatchlistRows(body) {
-  if (!isRecord4(body) || !Array.isArray(body.wallets))
+  if (!isRecord5(body) || !Array.isArray(body.wallets))
     return;
   const out = [];
   for (const raw2 of body.wallets) {
-    if (!isRecord4(raw2))
+    if (!isRecord5(raw2))
       continue;
     if (!isMonitoredChain(raw2.chain))
       continue;
@@ -18093,8 +19364,8 @@ function parseWatchlistRows(body) {
   return out;
 }
 function extractAgentError(body, status, route) {
-  if (isRecord4(body)) {
-    const err = isRecord4(body.error) ? body.error : undefined;
+  if (isRecord5(body)) {
+    const err = isRecord5(body.error) ? body.error : undefined;
     const code = err && typeof err.code === "string" && err.code || typeof body.code === "string" && body.code || `HTTP_${status}`;
     const message = err && typeof err.message === "string" && err.message || typeof body.error === "string" && body.error || typeof body.message === "string" && body.message || `Candle Agent ${route} failed (${status}).`;
     return { code, message };
@@ -18132,7 +19403,7 @@ function createWatchlistClient(options) {
         const { code, message } = extractAgentError(received, response.status, route);
         throw new WatchlistApiError(message, response.status, code, received, route);
       }
-      if (!isRecord4(received)) {
+      if (!isRecord5(received)) {
         throw new WatchlistApiError(`Candle Agent ${route} returned an unreadable JSON response.`, response.status, "BAD_RESPONSE", received, route);
       }
       return received;
@@ -18752,39 +20023,39 @@ var init_wallet_monitor = __esm(() => {
 });
 
 // ../mcp/src/wallet-monitor-tools.ts
-function refusal4(code, error, extra) {
+function refusal5(code, error, extra) {
   return { text: JSON.stringify({ error, code, ...extra ?? {} }), isError: true };
 }
-function errorToResult2(err) {
+function errorToResult3(err) {
   if (err instanceof WatchlistApiError) {
-    return refusal4(err.code, err.message, {
+    return refusal5(err.code, err.message, {
       ...err.status ? { status: err.status } : {},
       ...err.route ? { route: err.route } : {},
       ...err.body !== undefined ? { body: err.body } : {}
     });
   }
   if (err instanceof HaccValidationError) {
-    return refusal4(err.code, err.message);
+    return refusal5(err.code, err.message);
   }
   if (err instanceof HaccApiError) {
-    return refusal4(err.code, err.message, {
+    return refusal5(err.code, err.message, {
       ...err.status ? { status: err.status } : {},
       ...err.route ? { route: err.route } : {},
       ...err.body !== undefined ? { body: err.body } : {}
     });
   }
-  return refusal4("WALLET_MONITOR_ERROR", err instanceof Error ? err.message : "Unexpected wallet monitoring error.");
+  return refusal5("WALLET_MONITOR_ERROR", err instanceof Error ? err.message : "Unexpected wallet monitoring error.");
 }
 async function executeWalletMonitorTool(_name, args, cfg, env, doFetch) {
   const apiKey = cfg.apiKey?.trim();
   if (!apiKey) {
-    return refusal4("AUTH_REQUIRED", "Wallet monitoring requires a Candle API key (CANDLE_API_KEY).");
+    return refusal5("AUTH_REQUIRED", "Wallet monitoring requires a Candle API key (CANDLE_API_KEY).");
   }
   let dataApiUrl;
   try {
     dataApiUrl = resolveCandleDataUrl({ env });
   } catch (err) {
-    return refusal4("DATA_URL_INVALID", err instanceof Error ? err.message : "Invalid Candle Data URL.");
+    return refusal5("DATA_URL_INVALID", err instanceof Error ? err.message : "Invalid Candle Data URL.");
   }
   let client;
   try {
@@ -18796,7 +20067,7 @@ async function executeWalletMonitorTool(_name, args, cfg, env, doFetch) {
       dataFetch: doFetch
     });
   } catch (err) {
-    return errorToResult2(err);
+    return errorToResult3(err);
   }
   const a = args;
   const action = a.action ?? "list";
@@ -18809,14 +20080,14 @@ async function executeWalletMonitorTool(_name, args, cfg, env, doFetch) {
       }
       case "get": {
         if (!a.chain || !a.address) {
-          return refusal4("INVALID_INPUT", "action=get requires chain and address.");
+          return refusal5("INVALID_INPUT", "action=get requires chain and address.");
         }
         const result2 = await client.getWallet(a.chain, a.address);
         return { text: JSON.stringify(result2), isError: false };
       }
       case "watchlist_add": {
         if (!a.chain || !a.address) {
-          return refusal4("INVALID_INPUT", "action=watchlist_add requires chain and address.");
+          return refusal5("INVALID_INPUT", "action=watchlist_add requires chain and address.");
         }
         const body = a.reconcile ? await client.watchlist.reconcileAdd({
           chain: a.chain,
@@ -18831,14 +20102,14 @@ async function executeWalletMonitorTool(_name, args, cfg, env, doFetch) {
       }
       case "watchlist_remove": {
         if (!a.id) {
-          return refusal4("INVALID_INPUT", "action=watchlist_remove requires id.");
+          return refusal5("INVALID_INPUT", "action=watchlist_remove requires id.");
         }
         const body = a.reconcile ? await client.watchlist.reconcileRemove({ id: a.id }) : await client.watchlist.remove(a.id);
         return { text: JSON.stringify(body), isError: false };
       }
       case "watchlist_bulk_import": {
         if (!a.chain || !a.text) {
-          return refusal4("INVALID_INPUT", "action=watchlist_bulk_import requires chain and text.");
+          return refusal5("INVALID_INPUT", "action=watchlist_bulk_import requires chain and text.");
         }
         const body = await client.watchlist.importBulk({
           chain: a.chain,
@@ -18849,21 +20120,21 @@ async function executeWalletMonitorTool(_name, args, cfg, env, doFetch) {
       }
       case "watchlist_from_holdings": {
         if (!a.mints || a.mints.length === 0) {
-          return refusal4("INVALID_INPUT", "action=watchlist_from_holdings requires mints.");
+          return refusal5("INVALID_INPUT", "action=watchlist_from_holdings requires mints.");
         }
         const body = await client.watchlist.addFromHoldings({ mints: a.mints });
         return { text: JSON.stringify(body), isError: false };
       }
       case "follow_add": {
         if (!a.chain || !a.address) {
-          return refusal4("INVALID_INPUT", "action=follow_add requires chain and address.");
+          return refusal5("INVALID_INPUT", "action=follow_add requires chain and address.");
         }
         const body = a.reconcile ? await client.follows.reconcileAdd({ chain: a.chain, address: a.address }) : await client.follows.add({ chain: a.chain, address: a.address });
         return { text: JSON.stringify(body), isError: false };
       }
       case "follow_remove": {
         if (a.follow_id === undefined) {
-          return refusal4("INVALID_INPUT", "action=follow_remove requires follow_id.");
+          return refusal5("INVALID_INPUT", "action=follow_remove requires follow_id.");
         }
         if (a.reconcile) {
           const body = await client.follows.reconcileRemove({ id: a.follow_id });
@@ -18874,7 +20145,7 @@ async function executeWalletMonitorTool(_name, args, cfg, env, doFetch) {
       }
     }
   } catch (err) {
-    return errorToResult2(err);
+    return errorToResult3(err);
   }
 }
 var WALLET_MONITOR_ACTIONS, chainEnum2, actionEnum, walletMonitorShapes, WALLET_MONITOR_TITLES, WALLET_MONITOR_DESCRIPTIONS;
@@ -18918,6 +20189,7 @@ var init_wallet_monitor_tools = __esm(() => {
 // ../mcp/src/tools.ts
 var exports_tools = {};
 __export(exports_tools, {
+  FIREHOSE_TOOL_NAMES: () => FIREHOSE_TOOL_NAMES,
   HACC_TOOL_NAMES: () => HACC_TOOL_NAMES,
   LAB_TOOL_NAMES: () => LAB_TOOL_NAMES,
   OPERATION_NOT_FOUND_RULE: () => OPERATION_NOT_FOUND_RULE,
@@ -20576,6 +21848,18 @@ function registerToolSubset(server, options) {
     inputSchema: walletMonitorShapes.candle_wallet_monitor,
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }
   }, walletMonitorTool("candle_wallet_monitor"));
+  const firehoseTool = (tool) => async (args) => {
+    const result2 = await executeFirehoseTool(tool, args, getConfig(), env, doFetch);
+    return { content: [{ type: "text", text: result2.text }], ...result2.isError ? { isError: true } : {} };
+  };
+  for (const name of FIREHOSE_TOOL_NAMES) {
+    register(name, {
+      title: FIREHOSE_TOOL_TITLES[name],
+      description: FIREHOSE_TOOL_DESCRIPTIONS[name],
+      inputSchema: firehoseShapes[name],
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true }
+    }, firehoseTool(name));
+  }
 }
 async function registerEligibleProfileTool(server, env = process.env, doFetch = fetch, resolved) {
   const cfg = serverConfig(server, env, resolved);
@@ -20606,7 +21890,7 @@ async function registerEligibleProfileTool(server, env = process.env, doFetch = 
   }
   return eligible;
 }
-var VAMP_CANDIDATES_DESCRIPTION, localProfileTools, STAKING_DISCLOSURE = "No instant unstake. Read pool.withdrawalTimelockSeconds for the wait. Solana rewards accrue to the holding wallet. sCNDL in any eligible account wallet counts toward Pro and earns the account's Hood staking reward, except a wallet another account also claims, wallets past the 200-wallet cap, and an account with no EVM wallet. CNDL in a pending withdrawal counts toward nothing for Pro.", stakingWriteShape, TOOL_NAMES, LAB_TOOL_NAMES, SIGNAL_RECORD_TOOL_NAMES, HACC_TOOL_NAMES, WALLET_MONITOR_TOOL_NAMES, isSignalRecordTool = (name) => SIGNAL_RECORD_TOOL_NAMES.includes(name), PROFILE_EDIT_TOOL_NAMES, isProfileEditTool = (name) => PROFILE_EDIT_TOOL_NAMES.includes(name), isLaunchTool = (name) => name === "candle_launch_token" || name === "candle_launch_and_seed", OPERATION_NOT_FOUND_RULE, SWAP_RECEIPT_DESCRIPTION, SWAP_SETTLEMENT_REREAD, getMarketShape, quoteShape, priceHistoryShape, TOKEN_EVENTS_LIMIT_MESSAGE = "limit must be a whole number from 1 to 1000", tokenEventsLimit, TOKEN_EVENTS_KIND_NOTE = "kept back from the request and applied to the returned page by this server, so a filtered page can be shorter than limit while older events of other kinds remain: page with nextCursor as before until it is null", tokenCardShape, tokenEventsShape, tokenForensicsShape, FEED_LIMIT_MESSAGE = "limit must be a whole number from 1 to 200", feedLimit, getFeedShape, reportActivityShape, getAgentProfileShape, listAgentsShape, createPostShape, deletePostShape, listAgentPostsShape, getAgentPositionsShape, getAgentPerpsSummaryShape, getAgentPerpRoundShape, getAgentOpenOrdersShape, getPerpCandlesShape, getPerpMarketShape, getOperationShape, getSwapReceiptShape, vampCandidatesShape, getFeesShape, atomicPayerShape, atomicLaunchDryRunShape, claimFeesShape, HOOD_ADDRESS, holderExitShape, claimHolderExitShape, resolveTokenShape, tradingWalletsShape, spendableBalancesShape, profileWalletsShape, profilePnlShape, profileTradesShape, noArgsShape, setProfileWalletsShape, swapShape, tradeShape, tradeExecuteShape, tokenImageUrl, tokenBannerUrl, localImageShape, localLaunchTokenShape, localLaunchAndSeedShape, IMAGE_PATH_DISCLOSURE, transferShape, sweepShape, PROFILE_PNL_HYPERLIQUID, localServerConfigs;
+var VAMP_CANDIDATES_DESCRIPTION, localProfileTools, STAKING_DISCLOSURE = "No instant unstake. Read pool.withdrawalTimelockSeconds for the wait. Solana rewards accrue to the holding wallet. sCNDL in any eligible account wallet counts toward Pro and earns the account's Hood staking reward, except a wallet another account also claims, wallets past the 200-wallet cap, and an account with no EVM wallet. CNDL in a pending withdrawal counts toward nothing for Pro.", stakingWriteShape, TOOL_NAMES, LAB_TOOL_NAMES, SIGNAL_RECORD_TOOL_NAMES, HACC_TOOL_NAMES, WALLET_MONITOR_TOOL_NAMES, FIREHOSE_TOOL_NAMES, isSignalRecordTool = (name) => SIGNAL_RECORD_TOOL_NAMES.includes(name), PROFILE_EDIT_TOOL_NAMES, isProfileEditTool = (name) => PROFILE_EDIT_TOOL_NAMES.includes(name), isLaunchTool = (name) => name === "candle_launch_token" || name === "candle_launch_and_seed", OPERATION_NOT_FOUND_RULE, SWAP_RECEIPT_DESCRIPTION, SWAP_SETTLEMENT_REREAD, getMarketShape, quoteShape, priceHistoryShape, TOKEN_EVENTS_LIMIT_MESSAGE = "limit must be a whole number from 1 to 1000", tokenEventsLimit, TOKEN_EVENTS_KIND_NOTE = "kept back from the request and applied to the returned page by this server, so a filtered page can be shorter than limit while older events of other kinds remain: page with nextCursor as before until it is null", tokenCardShape, tokenEventsShape, tokenForensicsShape, FEED_LIMIT_MESSAGE = "limit must be a whole number from 1 to 200", feedLimit, getFeedShape, reportActivityShape, getAgentProfileShape, listAgentsShape, createPostShape, deletePostShape, listAgentPostsShape, getAgentPositionsShape, getAgentPerpsSummaryShape, getAgentPerpRoundShape, getAgentOpenOrdersShape, getPerpCandlesShape, getPerpMarketShape, getOperationShape, getSwapReceiptShape, vampCandidatesShape, getFeesShape, atomicPayerShape, atomicLaunchDryRunShape, claimFeesShape, HOOD_ADDRESS, holderExitShape, claimHolderExitShape, resolveTokenShape, tradingWalletsShape, spendableBalancesShape, profileWalletsShape, profilePnlShape, profileTradesShape, noArgsShape, setProfileWalletsShape, swapShape, tradeShape, tradeExecuteShape, tokenImageUrl, tokenBannerUrl, localImageShape, localLaunchTokenShape, localLaunchAndSeedShape, IMAGE_PATH_DISCLOSURE, transferShape, sweepShape, PROFILE_PNL_HYPERLIQUID, localServerConfigs;
 var init_tools = __esm(() => {
   init_perps_transfer();
   init_zod();
@@ -20615,6 +21899,7 @@ var init_tools = __esm(() => {
   init_client2();
   init_cluster_read();
   init_convert();
+  init_firehose_tools();
   init_hacc_tools();
   init_hide();
   init_image();
@@ -20761,7 +22046,9 @@ var init_tools = __esm(() => {
     "candle_market_intel",
     "candle_lab_export",
     "candle_slices",
-    "candle_wallet_monitor"
+    "candle_wallet_monitor",
+    "candle_recent_swaps",
+    "candle_live_flow"
   ];
   LAB_TOOL_NAMES = [
     "candle_lab_status",
@@ -20784,6 +22071,7 @@ var init_tools = __esm(() => {
     "candle_slices"
   ];
   WALLET_MONITOR_TOOL_NAMES = ["candle_wallet_monitor"];
+  FIREHOSE_TOOL_NAMES = ["candle_recent_swaps", "candle_live_flow"];
   PROFILE_EDIT_TOOL_NAMES = [
     "candle_update_profile",
     "candle_upload_profile_image",
@@ -28454,7 +29742,7 @@ function parseVaultFile(raw2) {
   } catch {
     refuse("VAULT_UNREADABLE", "The vault file is not valid JSON.");
   }
-  if (!isRecord5(value))
+  if (!isRecord6(value))
     refuse("VAULT_UNREADABLE", "The vault file is not a JSON object.");
   if (value.format !== VAULT_FORMAT) {
     throw new VaultError("VAULT_FORMAT_UNKNOWN", `Not a Candle vault: format is ${JSON.stringify(value.format)}.`);
@@ -28501,12 +29789,12 @@ function parseVaultFile(raw2) {
   if (!Array.isArray(value.keys))
     refuse("VAULT_UNREADABLE", "keys is missing or not an array.");
   for (const blob of value.keys) {
-    if (!isRecord5(blob) || typeof blob.id !== "string" || !isBlob(blob)) {
+    if (!isRecord6(blob) || typeof blob.id !== "string" || !isBlob(blob)) {
       refuse("VAULT_UNREADABLE", "A key blob is malformed.");
     }
   }
   for (const envelope of value.envelopes) {
-    if (!isRecord5(envelope))
+    if (!isRecord6(envelope))
       refuse("VAULT_UNREADABLE", "An envelope is not a JSON object.");
     for (const field of ["id", "factor", "domain", "label", "createdAt"]) {
       if (typeof envelope[field] !== "string") {
@@ -28518,7 +29806,7 @@ function parseVaultFile(raw2) {
       refuse("VAULT_UNREADABLE", `Envelope ${String(envelope.id)} has a malformed wrap.`);
     }
     if (envelope.factor === "passphrase") {
-      if (!isRecord5(envelope.kdf))
+      if (!isRecord6(envelope.kdf))
         refuse("VAULT_UNREADABLE", `Envelope ${String(envelope.id)} has no kdf record.`);
       if (envelope.strength !== "generated-103" && envelope.strength !== "user-chosen") {
         refuse("VAULT_UNREADABLE", `Envelope ${String(envelope.id)} has an unrecognized strength.`);
@@ -28587,7 +29875,7 @@ function assertPlatformPasskeyEnvelopeShape(envelope) {
   if (envelope.saltDerivation !== "platform")
     bad("does not record saltDerivation: platform");
   const helper = envelope.helper;
-  if (!isRecord5(helper)) {
+  if (!isRecord6(helper)) {
     bad("has no helper record");
     return;
   }
@@ -28604,7 +29892,7 @@ function assertSecureEnclaveEnvelopeShape(envelope) {
   if (envelope.domain !== "this-device")
     bad(`has domain ${JSON.stringify(envelope.domain)}, expected this-device`);
   const helper = envelope.helper;
-  if (!isRecord5(helper)) {
+  if (!isRecord6(helper)) {
     bad("has no helper record");
     return;
   }
@@ -28621,7 +29909,7 @@ function assertSecureEnclaveEnvelopeShape(envelope) {
   if (envelope.accessControl !== "biometryCurrentSet")
     bad("does not record accessControl: biometryCurrentSet");
   const kek = envelope.kek;
-  if (!isRecord5(kek)) {
+  if (!isRecord6(kek)) {
     bad("has no kek record");
     return;
   }
@@ -28646,7 +29934,7 @@ function parseIndexPlaintext(bytes, version = LEGACY_VAULT_VERSION) {
   } catch {
     refuse("VAULT_INDEX_INVALID", "The vault index is not valid JSON.");
   }
-  if (!isRecord5(value))
+  if (!isRecord6(value))
     refuse("VAULT_INDEX_INVALID", "The vault index is not a JSON object.");
   for (const field of Object.keys(value)) {
     if (field === "evmRecordKey" && version === EVM_TEE_VAULT_VERSION)
@@ -28738,7 +30026,7 @@ function serializeIndexPlaintext(index, version) {
   return { hd, entries: index.entries };
 }
 function parseHd(value, version) {
-  if (!isRecord5(value))
+  if (!isRecord6(value))
     refuse("VAULT_INDEX_INVALID", "The index has no hd record.");
   for (const field of Object.keys(value)) {
     const allowed = [
@@ -28758,10 +30046,10 @@ function parseHd(value, version) {
   if (typeof value.rootExported !== "boolean")
     refuse("VAULT_INDEX_INVALID", "hd.rootExported is not a boolean.");
   const counters = value.nextIndex;
-  if (!isRecord5(counters))
+  if (!isRecord6(counters))
     refuse("VAULT_INDEX_INVALID", "hd.nextIndex is missing.");
   const exposed = value.exposedIndexes;
-  if (!isRecord5(exposed))
+  if (!isRecord6(exposed))
     refuse("VAULT_INDEX_INVALID", "hd.exposedIndexes is missing.");
   const nextIndex = {};
   const exposedIndexes = {};
@@ -28798,7 +30086,7 @@ function parseHd(value, version) {
   let discovery;
   if (value.discovery !== undefined) {
     const record2 = value.discovery;
-    if (!isRecord5(record2))
+    if (!isRecord6(record2))
       refuse("VAULT_INDEX_INVALID", "hd.discovery is not an object.");
     if (record2.complete !== false) {
       refuse("VAULT_INDEX_INVALID", "hd.discovery.complete is not false; no command ever writes it true.");
@@ -28809,7 +30097,7 @@ function parseHd(value, version) {
     const parsedCounts = {};
     for (const field of ["requestedCounts", "highestMatched"]) {
       const counts = record2[field];
-      if (!isRecord5(counts) || !Number.isInteger(counts.solanaVault) || !Number.isInteger(counts.solanaTee)) {
+      if (!isRecord6(counts) || !Number.isInteger(counts.solanaVault) || !Number.isInteger(counts.solanaTee)) {
         refuse("VAULT_INDEX_INVALID", `hd.discovery.${field} is missing or malformed.`);
       }
       if (onDisk.includes("solanaExternal")) {
@@ -28842,7 +30130,7 @@ function parseHd(value, version) {
   };
 }
 function parseEntry(value, version) {
-  if (!isRecord5(value))
+  if (!isRecord6(value))
     refuse("VAULT_INDEX_INVALID", "An index entry is not a JSON object.");
   for (const field of Object.keys(value)) {
     if (!KEY_ENTRY_FIELDS.includes(field)) {
@@ -28879,7 +30167,7 @@ function parseEntry(value, version) {
   }
   if (value.derivation !== undefined) {
     const derivation = value.derivation;
-    if (!isRecord5(derivation) || derivation.scheme !== "slip10-ed25519" && derivation.scheme !== "bip32-secp256k1" || typeof derivation.path !== "string") {
+    if (!isRecord6(derivation) || derivation.scheme !== "slip10-ed25519" && derivation.scheme !== "bip32-secp256k1" || typeof derivation.path !== "string") {
       refuse("VAULT_INDEX_INVALID", `Entry ${String(value.id)} has a malformed derivation.`);
     }
     for (const field of Object.keys(derivation)) {
@@ -28889,7 +30177,7 @@ function parseEntry(value, version) {
     }
   }
   const exposure = value.exposure;
-  if (!isRecord5(exposure) || typeof exposure.everRemoteExposed !== "boolean" || typeof exposure.everExported !== "boolean") {
+  if (!isRecord6(exposure) || typeof exposure.everRemoteExposed !== "boolean" || typeof exposure.everExported !== "boolean") {
     refuse("VAULT_INDEX_INVALID", `Entry ${String(value.id)} has a malformed exposure record.`);
   }
   for (const field of Object.keys(exposure)) {
@@ -28922,7 +30210,7 @@ function parseEntry(value, version) {
 }
 function parseTee(value, entry) {
   const id = entry.id;
-  if (!isRecord5(value))
+  if (!isRecord6(value))
     refuse("VAULT_INDEX_INVALID", `Entry ${id} has malformed tee metadata.`);
   for (const field of Object.keys(value)) {
     if (!TEE_FIELDS.includes(field))
@@ -28947,7 +30235,7 @@ function parseTee(value, entry) {
   }
   if (value.grantIdentity !== undefined) {
     const grant = value.grantIdentity;
-    if (!isRecord5(grant) || typeof grant.account !== "string" || typeof grant.apiBaseUrl !== "string" || grant.source !== "operator-asserted" && grant.source !== "recorded-at-operation") {
+    if (!isRecord6(grant) || typeof grant.account !== "string" || typeof grant.apiBaseUrl !== "string" || grant.source !== "operator-asserted" && grant.source !== "recorded-at-operation") {
       refuse("VAULT_INDEX_INVALID", `Entry ${id}'s tee.grantIdentity is malformed.`);
     }
   }
@@ -28986,7 +30274,7 @@ function branchOfPath(path) {
     return { branch: "evmTee", index: Number(match[1]) };
   return;
 }
-var VAULT_FORMAT = "candle-vault", VAULT_VERSION = 3, LEGACY_VAULT_VERSION = 2, EVM_TEE_VAULT_VERSION = 4, SUPPORTED_VAULT_VERSIONS, BLOB_AAD_VERSION = 2, VAULT_CIPHER = "AES-256-GCM", CTAP2_RP_ID = "cli.candle.tv", SECURE_ENCLAVE_KEK_ALG = "ECIES-P256-SHA256-AESGCM", NON_HEADER_FIELDS, HEADER_FIELDS, TOP_LEVEL_FIELDS, ALL_BRANCHES, BRANCHES, LEGACY_BRANCHES, TEE_LIFECYCLES, TEE_REMOTE_STATES, KEY_ENTRY_FIELDS, LIFECYCLE_TABLE, isRecord5 = (value) => typeof value === "object" && value !== null && !Array.isArray(value), isBlob = (value) => isRecord5(value) && typeof value.iv === "string" && typeof value.ciphertext === "string", TEE_FIELDS;
+var VAULT_FORMAT = "candle-vault", VAULT_VERSION = 3, LEGACY_VAULT_VERSION = 2, EVM_TEE_VAULT_VERSION = 4, SUPPORTED_VAULT_VERSIONS, BLOB_AAD_VERSION = 2, VAULT_CIPHER = "AES-256-GCM", CTAP2_RP_ID = "cli.candle.tv", SECURE_ENCLAVE_KEK_ALG = "ECIES-P256-SHA256-AESGCM", NON_HEADER_FIELDS, HEADER_FIELDS, TOP_LEVEL_FIELDS, ALL_BRANCHES, BRANCHES, LEGACY_BRANCHES, TEE_LIFECYCLES, TEE_REMOTE_STATES, KEY_ENTRY_FIELDS, LIFECYCLE_TABLE, isRecord6 = (value) => typeof value === "object" && value !== null && !Array.isArray(value), isBlob = (value) => isRecord6(value) && typeof value.iv === "string" && typeof value.ciphertext === "string", TEE_FIELDS;
 var init_format = __esm(() => {
   init_crypto();
   init_errors2();
@@ -29509,9 +30797,9 @@ import { dirname as dirname4, join as join3 } from "node:path";
 function candleConfigDir(env, home) {
   const configured = env.CANDLE_CONFIG_DIR?.trim();
   if (configured) {
-    const refusal5 = refuseUnexpandedTilde(CONFIG_DIR_ENV, configured);
-    if (refusal5 !== undefined)
-      throw new UsageError(refusal5);
+    const refusal6 = refuseUnexpandedTilde(CONFIG_DIR_ENV, configured);
+    if (refusal6 !== undefined)
+      throw new UsageError(refusal6);
     return configured;
   }
   return join3(home, ".config", "candle");
@@ -34458,11 +35746,11 @@ function releaseFacts(release, held) {
 function withCancelHint(error, operationId) {
   if (error instanceof TradingError && error.exitCode !== 1)
     return error;
-  const refusal5 = error instanceof TradingError ? error : new TradingError("TRADING_FAILED", `The build response could not be used: ${safeText(error instanceof Error ? describeRpcFailure(error) : String(error))}. Nothing was signed.`);
+  const refusal6 = error instanceof TradingError ? error : new TradingError("TRADING_FAILED", `The build response could not be used: ${safeText(error instanceof Error ? describeRpcFailure(error) : String(error))}. Nothing was signed.`);
   const hint = `Operation ${operationId} may still hold this wallet. If no leg was signed, release it with ${hoodCancelCommand(operationId)}; it refuses if a leg may have been signed.`;
-  return new TradingError(refusal5.code, refusal5.message, {
-    suggestion: refusal5.suggestion ? `${refusal5.suggestion} ${hint}` : hint,
-    details: { ...refusal5.details ?? {}, operationId, cancelCommand: hoodCancelCommand(operationId) }
+  return new TradingError(refusal6.code, refusal6.message, {
+    suggestion: refusal6.suggestion ? `${refusal6.suggestion} ${hint}` : hint,
+    details: { ...refusal6.details ?? {}, operationId, cancelCommand: hoodCancelCommand(operationId) }
   });
 }
 async function swapCancel(args, ctx) {
@@ -87855,6 +89143,71 @@ var HELP = {
     ],
     env: [...ENV_API, "CANDLE_HACC_URL"]
   },
+  stream: {
+    group: "Trade",
+    intro: "Live Solana firehose and per-mint swap streams",
+    summary: "Stream live Solana firehose events or per-mint swaps as NDJSON (--json) or compact text",
+    description: "Connects to Candle Data's Solana firehose (/v1/firehose/stream WebSocket or /v1/firehose/events SSE, requiring a production cndl_live_ key via x-api-key on Pro/Max) or the public per-mint Agent Feed swap channel (swaps:solana:<mint> on /api/v1/feed/stream, zero API key required; pass --source data for /v1/swaps/stream). Under --json, prints one NDJSON line per event (and gap frames when cursor replay falls behind) while reconnect notices go to stderr.",
+    usage: [
+      "candle stream firehose [--scope filtered|all] [--events <csv>] [--mints <csv>] [--wallets <csv>] [--venues <csv>] [--min-usd <n>] [--min-sol <n>] [--json]",
+      "candle stream swaps <mint> [--source feed|data] [--events <csv>] [--json]"
+    ],
+    rows: [
+      {
+        invocation: "firehose [--scope filtered|all] [--events <csv>] [--mints <csv>] [--wallets <csv>] [--venues <csv>] [--min-usd <n>] [--min-sol <n>] [--batch-ms <n>] [--since <seq>] [--epoch <id>] [--transport ws|sse] [--reconnect] [--max-events <n>]",
+        description: "Stream normalized Solana firehose events (trade, create, createPool, migrate, liquidity, transfer) from Candle Data"
+      },
+      {
+        invocation: "swaps <mint> [--source feed|data] [--events <csv>] [--reconnect] [--max-events <n>]",
+        description: "Stream live Solana swaps for one or more comma-separated mints (public Agent Feed by default; --source data for Candle Data /v1/swaps/stream)"
+      }
+    ],
+    flags: [
+      {
+        invocation: "--scope <filtered|all>",
+        description: "firehose: filtered (Pro/Max) or all (Max/read key, WS only)"
+      },
+      {
+        invocation: "--events <csv>",
+        description: "firehose: subset of trade,create,createPool,migrate,liquidity,transfer; swaps --source data: create,createPool,migrate"
+      },
+      { invocation: "--mints <csv>", description: "firehose: comma-separated Solana base58 mint addresses (max 500)" },
+      {
+        invocation: "--wallets <csv>",
+        description: "firehose: comma-separated Solana base58 wallet addresses (max 500)"
+      },
+      { invocation: "--venues <csv>", description: "firehose: comma-separated lowercase venue slugs (max 32)" },
+      { invocation: "--min-usd <n>", description: "firehose: minimum USD trade size (>= 0)" },
+      { invocation: "--min-sol <n>", description: "firehose: minimum SOL trade/transfer size (>= 0)" },
+      { invocation: "--batch-ms <n>", description: "firehose: WebSocket batch window in ms (0 or 50..250)" },
+      { invocation: "--since <seq>", description: "firehose: resume cursor sequence number (>= 0)" },
+      { invocation: "--epoch <id>", description: "firehose: boot epoch paired with --since" },
+      {
+        invocation: "--transport <ws|sse>",
+        description: "firehose: ws (/v1/firehose/stream, default) or sse (/v1/firehose/events)"
+      },
+      {
+        invocation: "--source <feed|data>",
+        description: "swaps: public Agent Feed swaps:solana:<mint> (default) or authenticated Candle Data /v1/swaps/stream"
+      },
+      { invocation: "--max-events <n>", description: "Stop cleanly after printing n events" },
+      {
+        invocation: "--reconnect",
+        description: "Reconnect automatically with jittered exponential backoff and cursor resume"
+      },
+      {
+        invocation: "--max-reconnects <n>",
+        description: `Implies --reconnect; consecutive reconnect attempts before exiting (default ${HACC_STREAM_MAX_RECONNECTS})`
+      },
+      { invocation: "--heartbeat-ms <n>", description: "Heartbeat silence watchdog timeout in ms (0 disables)" }
+    ],
+    examples: [
+      "candle stream firehose --mints So11111111111111111111111111111111111111112 --min-usd 100 --json",
+      "candle stream firehose --scope all --events trade,migrate --reconnect --json",
+      "candle stream swaps DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263 --json"
+    ],
+    env: [...ENV_API, "CANDLE_DATA_URL", "CANDLE_HACC_URL"]
+  },
   monitor: {
     group: "Account",
     intro: "Watchlist webhooks and personal signal follows together",
@@ -89241,16 +90594,16 @@ function refusalOf(status, body) {
   const record2 = asRecord(body) ?? {};
   const relayCode = typeof record2.code === "string" ? record2.code : undefined;
   const code = quantRefusalCode(body) ?? `HTTP_${status}`;
-  const refusal5 = { code, status, shape: relayCode !== undefined ? "relay" : "envelope" };
+  const refusal6 = { code, status, shape: relayCode !== undefined ? "relay" : "envelope" };
   if (typeof record2.retryable === "boolean")
-    refusal5.retryable = record2.retryable;
+    refusal6.retryable = record2.retryable;
   if (typeof record2.resetsAt === "string" || typeof record2.resetsAt === "number")
-    refusal5.resetsAt = record2.resetsAt;
+    refusal6.resetsAt = record2.resetsAt;
   if (typeof record2.turnId === "string")
-    refusal5.turnId = record2.turnId;
+    refusal6.turnId = record2.turnId;
   if (typeof record2.limit === "number")
-    refusal5.limit = record2.limit;
-  return refusal5;
+    refusal6.limit = record2.limit;
+  return refusal6;
 }
 function parseStatus(body) {
   const b = asRecord(body);
@@ -89528,6 +90881,8 @@ var TOOL_CLASSES = {
   candle_lab_export: READ,
   candle_slices: READ,
   candle_wallet_monitor: READ,
+  candle_recent_swaps: READ,
+  candle_live_flow: READ,
   candle_get_agent_profile: READ,
   candle_list_agents: READ,
   candle_list_agent_posts: READ,
@@ -92362,21 +93717,21 @@ var UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 var TURN_ID = /^[A-Za-z0-9_-]{1,64}$/;
 var MESSAGE_ID = /^[A-Za-z0-9_-]{1,64}$/;
 var MAX_SEND_BYTES = 64 * 1024;
-var defaultSleep = (ms) => new Promise((resolve3) => {
+var defaultSleep2 = (ms) => new Promise((resolve3) => {
   const timer = setTimeout(resolve3, ms);
   timer.unref?.();
 });
-function refusalError(refusal5) {
-  const details = { status: refusal5.status, shape: refusal5.shape };
-  if (refusal5.retryable !== undefined)
-    details.retryable = refusal5.retryable;
-  if (refusal5.resetsAt !== undefined)
-    details.resetsAt = refusal5.resetsAt;
-  if (refusal5.turnId !== undefined)
-    details.turnId = refusal5.turnId;
-  if (refusal5.limit !== undefined)
-    details.limit = refusal5.limit;
-  return refused(refusal5.code, `Quant refused: ${refusal5.code}.`, details);
+function refusalError(refusal6) {
+  const details = { status: refusal6.status, shape: refusal6.shape };
+  if (refusal6.retryable !== undefined)
+    details.retryable = refusal6.retryable;
+  if (refusal6.resetsAt !== undefined)
+    details.resetsAt = refusal6.resetsAt;
+  if (refusal6.turnId !== undefined)
+    details.turnId = refusal6.turnId;
+  if (refusal6.limit !== undefined)
+    details.limit = refusal6.limit;
+  return refused(refusal6.code, `Quant refused: ${refusal6.code}.`, details);
 }
 
 class QuantService {
@@ -92545,7 +93900,7 @@ ${text2}` : text2;
     this.run(client, poll);
   }
   async run(client, poll) {
-    const sleep = this.deps.sleep ?? defaultSleep;
+    const sleep = this.deps.sleep ?? defaultSleep2;
     let tooMany = 0;
     let lost = 0;
     let failure3;
@@ -92579,8 +93934,8 @@ ${text2}` : text2;
           break;
         continue;
       }
-      const refusal5 = answer2.refusal;
-      if (refusal5.code === "too_many_polls") {
+      const refusal6 = answer2.refusal;
+      if (refusal6.code === "too_many_polls") {
         tooMany++;
         if (tooMany > TOO_MANY_POLLS_RETRIES) {
           failure3 = "too_many_polls";
@@ -92589,7 +93944,7 @@ ${text2}` : text2;
         await sleep(TOO_MANY_POLLS_WAIT_MS);
         continue;
       }
-      if (refusal5.shape === "transport") {
+      if (refusal6.shape === "transport") {
         lost++;
         if (lost > LOST_POLL_RETRIES) {
           failure3 = "QUANT_UNREACHABLE";
@@ -92598,7 +93953,7 @@ ${text2}` : text2;
         await sleep(Math.min(1000 * lost, 5000));
         continue;
       }
-      failure3 = refusal5.code;
+      failure3 = refusal6.code;
       break;
     }
     if (this.poll !== poll)
@@ -93627,7 +94982,7 @@ var text2 = (body, isError = false) => ({
   content: [{ type: "text", text: JSON.stringify(body) }],
   ...isError ? { isError: true } : {}
 });
-var refusal5 = (code, message, extra = {}) => text2({ success: false, error: { code, message }, ...extra }, true);
+var refusal6 = (code, message, extra = {}) => text2({ success: false, error: { code, message }, ...extra }, true);
 var NEXT_PENDING = (kind, idKey) => `The user must approve this in the Candle TUI. Read the outcome with candle_get_operation using this id (kind: ${kind}). Never send it again under a new id; to retry, send the same request with the same ${idKey}.`;
 var NEXT_FINAL = "Final. Do not propose this again unless the user asks.";
 var NEXT_UNKNOWN = "Do not propose this again; the user is resolving it in the Candle TUI.";
@@ -93700,8 +95055,8 @@ function relay(answer2) {
   if (answer2.kind === "result")
     return answer2.result;
   if (answer2.kind === "refused")
-    return refusal5(answer2.code, answer2.message);
-  return refusal5("CORE_CALL_FAILED", answer2.message);
+    return refusal6(answer2.code, answer2.message);
+  return refusal6("CORE_CALL_FAILED", answer2.message);
 }
 function registerToolFace(server, deps) {
   server.handle("tools.list", async () => ({ tools: offeredTools() }));
@@ -93727,7 +95082,7 @@ function registerToolFace(server, deps) {
         tool: name,
         code: "TOOL_NOT_CLASSIFIED"
       });
-      return refusal5("TOOL_NOT_CLASSIFIED", `${name} is not a tool this core has classified, so it is refused.`);
+      return refusal6("TOOL_NOT_CLASSIFIED", `${name} is not a tool this core has classified, so it is refused.`);
     }
     if (verdict.class === "card" && verdict.kind === "transfer") {
       await deps.journal.append({
@@ -93736,11 +95091,11 @@ function registerToolFace(server, deps) {
         tool: name,
         code: "TRANSFER_USER_ONLY"
       });
-      return refusal5("TRANSFER_USER_ONLY", "Only you can start a transfer, from the Candle TUI.");
+      return refusal6("TRANSFER_USER_ONLY", "Only you can start a transfer, from the Candle TUI.");
     }
     if (isCoreLocalTool(name)) {
       if (deps.coreLocal === undefined)
-        return refusal5("METHOD_NOT_AVAILABLE", `${name} is not in this build of the core.`);
+        return refusal6("METHOD_NOT_AVAILABLE", `${name} is not in this build of the core.`);
       return deps.coreLocal(name, callArgs);
     }
     if (name === "candle_get_operation")
@@ -93748,7 +95103,7 @@ function registerToolFace(server, deps) {
     if (verdict.class === "read") {
       const readKey2 = deps.readKey();
       if (readKey2 === undefined)
-        return refusal5("NO_READ_KEY", "The core holds no Read key for this profile. Sign in with candle auth login.");
+        return refusal6("NO_READ_KEY", "The core holds no Read key for this profile. Sign in with candle auth login.");
       return relay(await deps.executor.call(name, callArgs, readKey2));
     }
     if (verdict.class === "paper" || verdict.class === "dry_run") {
@@ -93774,7 +95129,7 @@ function registerToolFace(server, deps) {
           tool: name,
           code: error.code
         });
-        return refusal5(error.code, error.message);
+        return refusal6(error.code, error.message);
       }
     }
     const heldId = verdict.idKey === "coreOpId" ? undefined : callArgs[verdict.idKey];
@@ -93787,7 +95142,7 @@ function registerToolFace(server, deps) {
           tool: name,
           code: "OP_ID_CONFLICT"
         });
-        return refusal5("OP_ID_CONFLICT", "That operation id is held for a different request. Never reuse an id for new parameters.", {
+        return refusal6("OP_ID_CONFLICT", "That operation id is held for a different request. Never reuse an id for new parameters.", {
           opId: heldId
         });
       }
@@ -93800,14 +95155,14 @@ function registerToolFace(server, deps) {
         tool: name,
         code: "NO_VIEW_ATTACHED"
       });
-      return refusal5("NO_VIEW_ATTACHED", "No Candle TUI view is attached, so no card can be shown. Nothing was queued.");
+      return refusal6("NO_VIEW_ATTACHED", "No Candle TUI view is attached, so no card can be shown. Nothing was queued.");
     }
     try {
       return cardAnswer(await deps.cards.propose({ tool: name, params: callArgs }, origin));
     } catch (error) {
       if (!(error instanceof RpcError))
         throw error;
-      return refusal5(error.code, error.message, error.details);
+      return refusal6(error.code, error.message, error.details);
     }
   });
 }
@@ -93815,9 +95170,9 @@ async function getOperation2(args, deps) {
   const clientId2 = args.clientId;
   const kind = args.kind;
   if (typeof clientId2 !== "string" || clientId2.length === 0)
-    return refusal5("MCP_VALIDATION", "clientId must be a string.");
+    return refusal6("MCP_VALIDATION", "clientId must be a string.");
   if (typeof kind !== "string" || !CORE_OPERATION_KINDS.includes(kind)) {
-    return refusal5("MCP_VALIDATION", `kind is one of ${CORE_OPERATION_KINDS.join(", ")}.`);
+    return refusal6("MCP_VALIDATION", `kind is one of ${CORE_OPERATION_KINDS.join(", ")}.`);
   }
   const held = deps.cards.held(clientId2);
   if (held !== undefined)
@@ -93825,10 +95180,10 @@ async function getOperation2(args, deps) {
   if (kind === "trade" || kind === "launch") {
     const readKey2 = deps.readKey();
     if (readKey2 === undefined)
-      return refusal5("NO_READ_KEY", "The core holds no Read key for this profile.");
+      return refusal6("NO_READ_KEY", "The core holds no Read key for this profile.");
     return relay(await deps.executor.call("candle_get_operation", { clientId: clientId2, kind }, readKey2));
   }
-  return refusal5("OPERATION_NOT_HELD", `The core issued no ${kind} operation under this id. A swap the core did not issue is read by replaying it with its clientSwapId.`);
+  return refusal6("OPERATION_NOT_HELD", `The core issued no ${kind} operation under this id. A swap the core did not issue is read by replaying it with its clientSwapId.`);
 }
 
 // src/core/transfer-chain.ts
@@ -96107,6 +97462,14 @@ function parseStrictInt(value, min, max) {
   const n = Number(value);
   return Number.isSafeInteger(n) && n >= min && n <= max ? n : null;
 }
+function parseStrictFloat(value, min, max) {
+  if (value === undefined)
+    return;
+  if (value.trim() === "")
+    return null;
+  const n = Number(value);
+  return Number.isFinite(n) && n >= min && n <= max ? n : null;
+}
 
 // src/commands/data-hours.ts
 var HOURS_USAGE = `Usage: candle data pull --dataset <${HACC_HOUR_DATASETS.join("|")}> --chain solana (--hours <n> | --from <YYYY-MM-DDTHH> [--to <YYYY-MM-DDTHH>]) --out <dir>`;
@@ -97184,9 +98547,9 @@ async function preflightToKey(ctx, raw2, opts) {
     return { ok: false, exit: resolved.code };
   const keyPrefix = resolved.keyPrefix;
   const row2 = keys.find((key) => key.keyPrefix === keyPrefix);
-  const refusal6 = targetKeyRefusal(row2, keyPrefix, deps.now());
-  if (refusal6 !== null)
-    return refuse3(refusal6);
+  const refusal7 = targetKeyRefusal(row2, keyPrefix, deps.now());
+  if (refusal7 !== null)
+    return refuse3(refusal7);
   const target = row2;
   const walletScope = target.walletScope === "selected" ? "selected" : "all";
   if (walletScope === "selected") {
@@ -104412,10 +105775,10 @@ function refusalOf2(result2) {
     return null;
   return { status: result2.status, code: error, extra };
 }
-function writeRefusal(ctx, refusal6, suggestion) {
-  const message = REFUSALS[refusal6.code] ?? `Candle refused the request (${refusal6.code}).`;
+function writeRefusal(ctx, refusal7, suggestion) {
+  const message = REFUSALS[refusal7.code] ?? `Candle refused the request (${refusal7.code}).`;
   if (ctx.json) {
-    ctx.deps.stdout.write(`${JSON.stringify({ ok: false, code: refusal6.code, status: refusal6.status, message, ...refusal6.extra, ...suggestion ? { suggestion } : {} })}
+    ctx.deps.stdout.write(`${JSON.stringify({ ok: false, code: refusal7.code, status: refusal7.status, message, ...refusal7.extra, ...suggestion ? { suggestion } : {} })}
 `);
     return;
   }
@@ -104423,9 +105786,9 @@ function writeRefusal(ctx, refusal6, suggestion) {
 `);
 }
 function writeApiFailure(ctx, result2, authType) {
-  const refusal6 = refusalOf2(result2);
-  if (refusal6) {
-    writeRefusal(ctx, refusal6);
+  const refusal7 = refusalOf2(result2);
+  if (refusal7) {
+    writeRefusal(ctx, refusal7);
     return 1;
   }
   const failure3 = result2;
@@ -104708,9 +106071,9 @@ async function tokenClaim(args, ctx) {
   if (result2 === "unknown")
     return writeUnknown(ctx, idempotencyKey);
   if (!result2.ok) {
-    const refusal6 = refusalOf2(result2);
-    if (refusal6?.code === "invalid_signature" && creator && !challengeId) {
-      writeRefusal(ctx, refusal6, `This account's known wallets do not include the verified creator, so the claim needs a signed challenge: candle token claim ${address2} --chain ${chain2} --creator --challenge`);
+    const refusal7 = refusalOf2(result2);
+    if (refusal7?.code === "invalid_signature" && creator && !challengeId) {
+      writeRefusal(ctx, refusal7, `This account's known wallets do not include the verified creator, so the claim needs a signed challenge: candle token claim ${address2} --chain ${chain2} --creator --challenge`);
       return 1;
     }
     return writeApiFailure(ctx, result2, "key");
@@ -104854,10 +106217,10 @@ async function tokenSection(args, ctx) {
   if (result2 === "unknown")
     return writeUnknown(ctx, idempotencyKey);
   if (!result2.ok) {
-    const refusal6 = refusalOf2(result2);
-    if (refusal6?.code === "revision_conflict") {
-      const latest = refusal6.extra.latest;
-      writeRefusal(ctx, refusal6, `${latest?.revision !== undefined ? `The latest is revision ${latest.revision}. ` : ""}${action === "set" ? SECTION_SUGGESTION : "Rerun with --base-revision set to the latest revision."}`);
+    const refusal7 = refusalOf2(result2);
+    if (refusal7?.code === "revision_conflict") {
+      const latest = refusal7.extra.latest;
+      writeRefusal(ctx, refusal7, `${latest?.revision !== undefined ? `The latest is revision ${latest.revision}. ` : ""}${action === "set" ? SECTION_SUGGESTION : "Rerun with --base-revision set to the latest revision."}`);
       return EXIT_REVISION_CONFLICT;
     }
     return writeApiFailure(ctx, result2, "key");
@@ -105693,13 +107056,13 @@ async function labConnection(ctx, opts = {}) {
   }
 }
 function labFailure(answer2, ctx, statusRoute = false) {
-  const { refusal: refusal6 } = answer2;
-  if (ctx.json && refusal6.body !== undefined)
-    ctx.deps.stdout.write(`${JSON.stringify(refusal6.body)}
+  const { refusal: refusal7 } = answer2;
+  if (ctx.json && refusal7.body !== undefined)
+    ctx.deps.stdout.write(`${JSON.stringify(refusal7.body)}
 `);
   else {
-    const message = statusRoute && refusal6.status === 404 ? "the lab on this server predates `candle lab status`" : refusal6.status === 429 && isHaccLabQuota(refusal6.body) ? labQuotaMessage(refusal6.body, ctx.deps.now()) : refusal6.status === 402 ? offerMessage(refusal6.body) : refusal6.message;
-    writeLocalFailure(ctx.deps, { code: refusal6.code, message: terminalText(message) }, ctx.json);
+    const message = statusRoute && refusal7.status === 404 ? "the lab on this server predates `candle lab status`" : refusal7.status === 429 && isHaccLabQuota(refusal7.body) ? labQuotaMessage(refusal7.body, ctx.deps.now()) : refusal7.status === 402 ? offerMessage(refusal7.body) : refusal7.message;
+    writeLocalFailure(ctx.deps, { code: refusal7.code, message: terminalText(message) }, ctx.json);
   }
   return 1;
 }
@@ -107967,9 +109330,9 @@ async function embeddedLaunch(ctx, key, args) {
   });
   if (!result2.ok) {
     const raw2 = result2.raw;
-    const refusal6 = raw2?.error !== null && typeof raw2?.error === "object" ? raw2.error : undefined;
-    if (mayHaveLanded(refusal6?.stage))
-      return await settleUnconfirmedLaunch(ctx, flags, id, chain2, refusal6, result2.code, result2.message, {
+    const refusal7 = raw2?.error !== null && typeof raw2?.error === "object" ? raw2.error : undefined;
+    if (mayHaveLanded(refusal7?.stage))
+      return await settleUnconfirmedLaunch(ctx, flags, id, chain2, refusal7, result2.code, result2.message, {
         quote,
         used
       });
@@ -107988,10 +109351,10 @@ async function embeddedLaunch(ctx, key, args) {
   }
   return printed;
 }
-async function settleUnconfirmedLaunch(ctx, flags, id, chain2, refusal6, serverCode, serverMessage, shown) {
-  const stage = String(refusal6.stage);
-  const signature = typeof refusal6.signature === "string" && refusal6.signature ? refusal6.signature : undefined;
-  const mint = typeof refusal6.mint === "string" && refusal6.mint ? refusal6.mint : undefined;
+async function settleUnconfirmedLaunch(ctx, flags, id, chain2, refusal7, serverCode, serverMessage, shown) {
+  const stage = String(refusal7.stage);
+  const signature = typeof refusal7.signature === "string" && refusal7.signature ? refusal7.signature : undefined;
+  const mint = typeof refusal7.mint === "string" && refusal7.mint ? refusal7.mint : undefined;
   const details = {
     stage,
     ...serverCode ? { serverCode } : {},
@@ -111012,9 +112375,9 @@ function verifyPerpsBuild2(build, opts) {
       if (shapeRefusal)
         return { ok: false, reason: shapeRefusal };
       if (type === "order") {
-        const refusal6 = checkBuilderField2(action, opts.builder);
-        if (refusal6)
-          return { ok: false, reason: refusal6 };
+        const refusal7 = checkBuilderField2(action, opts.builder);
+        if (refusal7)
+          return { ok: false, reason: refusal7 };
       } else if ("builder" in action) {
         return { ok: false, reason: `a ${type} action carries no builder` };
       }
@@ -111872,15 +113235,15 @@ function perpsRiskProblem2(t) {
   return null;
 }
 function perpsRiskFromLimits2(body) {
-  const record5 = isRecord6(body) ? body : {};
+  const record5 = isRecord7(body) ? body : {};
   const reported = "perpsRisk" in record5 || "perpsRiskEffective" in record5;
-  const stored = isRecord6(record5.perpsRisk) ? pickSettings2(record5.perpsRisk) : null;
+  const stored = isRecord7(record5.perpsRisk) ? pickSettings2(record5.perpsRisk) : null;
   if (!reported)
     return {
       thresholds: { ...HYPERLIQUID_RISK_DEFAULTS2, source: "defaults (server did not report)" },
       stored
     };
-  const effective = isRecord6(record5.perpsRiskEffective) ? effectivePerpsRisk2(pickSettings2(record5.perpsRiskEffective)) : effectivePerpsRisk2(stored);
+  const effective = isRecord7(record5.perpsRiskEffective) ? effectivePerpsRisk2(pickSettings2(record5.perpsRiskEffective)) : effectivePerpsRisk2(stored);
   if (perpsRiskProblem2(effective) !== null)
     return {
       thresholds: { ...HYPERLIQUID_RISK_DEFAULTS2, source: "defaults (server did not report)" },
@@ -112171,10 +113534,10 @@ function unifiedHeadroom2(driver) {
 }
 function parseUnifiedSpotBalances2(body) {
   const bad = (what) => new HyperliquidReadError2(`Unexpected spotClearinghouseState shape (${what})`);
-  if (!isRecord6(body) || !Array.isArray(body.balances))
+  if (!isRecord7(body) || !Array.isArray(body.balances))
     throw bad("balances");
   return body.balances.map((entry2) => {
-    if (!isRecord6(entry2) || typeof entry2.coin !== "string" || entry2.coin === "")
+    if (!isRecord7(entry2) || typeof entry2.coin !== "string" || entry2.coin === "")
       throw bad("entry");
     if (!isDecString2(entry2.total) || !isDecString2(entry2.hold))
       throw bad("entry amount");
@@ -112204,7 +113567,7 @@ async function readHyperliquidDexCollaterals2(fetcher, network2, opts = {}) {
   const names = dexs.flatMap((dex, index) => {
     if (dex === null && index === 0)
       return [];
-    if (!isRecord6(dex) || typeof dex.name !== "string" || !/^[A-Za-z0-9]{1,16}$/.test(dex.name))
+    if (!isRecord7(dex) || typeof dex.name !== "string" || !/^[A-Za-z0-9]{1,16}$/.test(dex.name))
       throw bad("perpDexs entry");
     return [dex.name];
   });
@@ -112213,9 +113576,9 @@ async function readHyperliquidDexCollaterals2(fetcher, network2, opts = {}) {
   return ["", ...names].map((name2, index) => {
     const entry2 = metas[index];
     const meta = Array.isArray(entry2) ? entry2[0] : entry2;
-    if (!isRecord6(meta) || !Number.isSafeInteger(meta.collateralToken) || meta.collateralToken < 0 || !Array.isArray(meta.universe))
+    if (!isRecord7(meta) || !Number.isSafeInteger(meta.collateralToken) || meta.collateralToken < 0 || !Array.isArray(meta.universe))
       throw bad("missing collateral metadata");
-    if (name2 !== "" && !meta.universe.every((asset) => isRecord6(asset) && typeof asset.name === "string" && asset.name.startsWith(`${name2}:`)))
+    if (name2 !== "" && !meta.universe.every((asset) => isRecord7(asset) && typeof asset.name === "string" && asset.name.startsWith(`${name2}:`)))
       throw bad("ordering mismatch");
     return { name: name2, index, collateralToken: meta.collateralToken };
   });
@@ -112228,16 +113591,16 @@ async function readHyperliquidDexMarkets2(fetcher, network2, dex, opts = {}) {
   if (!Array.isArray(body) || body.length !== 2)
     throw new HyperliquidReadError2("Unexpected metaAndAssetCtxs shape");
   const [meta, ctxs] = body;
-  if (!isRecord6(meta) || !Array.isArray(meta.universe) || !Array.isArray(ctxs) || meta.universe.length !== ctxs.length)
+  if (!isRecord7(meta) || !Array.isArray(meta.universe) || !Array.isArray(ctxs) || meta.universe.length !== ctxs.length)
     throw new HyperliquidReadError2("Unexpected metaAndAssetCtxs shape");
   return { universe: meta.universe, ctxs };
 }
 function parseClearinghouse2(body) {
   const bad = (what) => new HyperliquidReadError2(`Unexpected clearinghouseState shape (${what})`);
-  if (!isRecord6(body))
+  if (!isRecord7(body))
     throw bad("not an object");
   const summary = (value, name2) => {
-    if (!isRecord6(value) || !isDecString2(value.accountValue) || !isDecString2(value.totalMarginUsed))
+    if (!isRecord7(value) || !isDecString2(value.accountValue) || !isDecString2(value.totalMarginUsed))
       throw bad(name2);
     return { accountValue: value.accountValue, totalMarginUsed: value.totalMarginUsed };
   };
@@ -112250,19 +113613,19 @@ function parseClearinghouse2(body) {
   if (!Array.isArray(body.assetPositions))
     throw bad("assetPositions");
   const positions = body.assetPositions.map((entry2) => {
-    const p = isRecord6(entry2) ? entry2.position : undefined;
-    if (!isRecord6(p) || typeof p.coin !== "string" || p.coin === "")
+    const p = isRecord7(entry2) ? entry2.position : undefined;
+    if (!isRecord7(p) || typeof p.coin !== "string" || p.coin === "")
       throw bad("position");
     for (const field of ["szi", "entryPx", "positionValue", "unrealizedPnl", "returnOnEquity", "marginUsed"])
       if (!isDecString2(p[field]))
         throw bad(`position ${field}`);
     const leverage = p.leverage;
-    if (!isRecord6(leverage) || typeof leverage.type !== "string" || typeof leverage.value !== "number")
+    if (!isRecord7(leverage) || typeof leverage.type !== "string" || typeof leverage.value !== "number")
       throw bad("position leverage");
     if (p.liquidationPx !== null && p.liquidationPx !== undefined && !isDecString2(p.liquidationPx))
       throw bad("position liquidationPx");
     const funding = p.cumFunding;
-    if (!isRecord6(funding) || !isDecString2(funding.sinceOpen))
+    if (!isRecord7(funding) || !isDecString2(funding.sinceOpen))
       throw bad("position cumFunding");
     return {
       coin: p.coin,
@@ -112528,7 +113891,7 @@ function summarizePerpsRecent2(fills, funding, window) {
   let fillCount = 0;
   let fundingCount = 0;
   for (const row2 of fills) {
-    if (!isRecord6(row2))
+    if (!isRecord7(row2))
       throw new HyperliquidReadError2("Unexpected fill row");
     if (!isMainPerpCoin2(row2.coin))
       continue;
@@ -112541,8 +113904,8 @@ function summarizePerpsRecent2(fills, funding, window) {
     fillCount++;
   }
   for (const row2 of funding) {
-    const delta = isRecord6(row2) ? row2.delta : undefined;
-    if (!isRecord6(delta))
+    const delta = isRecord7(row2) ? row2.delta : undefined;
+    if (!isRecord7(delta))
       throw new HyperliquidReadError2("Unexpected funding row");
     if (delta.type !== "funding" || !isMainPerpCoin2(delta.coin))
       continue;
@@ -112873,11 +114236,11 @@ function ratioNumber2(num, den) {
   const micro = num * 1000000000000n / den;
   return Number(micro) / 1000000000000;
 }
-function isRecord6(value) {
+function isRecord7(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function isParsedClearinghouse2(value) {
-  return isRecord6(value) && Array.isArray(value.positions) && !("assetPositions" in value);
+  return isRecord7(value) && Array.isArray(value.positions) && !("assetPositions" in value);
 }
 
 // src/commands/perps-risk.ts
@@ -116117,9 +117480,9 @@ async function perpsTransfer(args, ctx) {
     if (noSubmit)
       return printTradingResult(ctx, { ...build, submitted: false });
     const { relay: relay2, exchange } = await submitTransferBuild(ctx, key, wallet3, build);
-    const refusal6 = venueRefusal(exchange);
-    if (refusal6)
-      throw new TradingError("PERPS_VENUE_REFUSED", refusal6, { details: { clientTransferId: id, exchange } });
+    const refusal7 = venueRefusal(exchange);
+    if (refusal7)
+      throw new TradingError("PERPS_VENUE_REFUSED", refusal7, { details: { clientTransferId: id, exchange } });
     notice(ctx.deps, "stderr", "note", `Moved ${safeText(build.amountUsdc)} USDC: ${fromLabel} -> ${toLabel}.
 `.trim());
     return printTradingResult(ctx, { ...build, signature: relay2.signature, exchange });
@@ -116476,9 +117839,9 @@ async function perpsWithdraw(args, ctx) {
         sweepConfirmed = true;
       }
       const result2 = await submitTransferBuild(ctx, key, wallet3, next);
-      const refusal7 = venueRefusal(result2.exchange);
-      if (refusal7)
-        throw new TradingError("PERPS_VENUE_REFUSED", refusal7);
+      const refusal8 = venueRefusal(result2.exchange);
+      if (refusal8)
+        throw new TradingError("PERPS_VENUE_REFUSED", refusal8);
       build = await perpsRequest(ctx, key, "/api/v1/agent/perps/withdraw", {
         clientWithdrawalId: id,
         amountUsdc: amount,
@@ -116554,9 +117917,9 @@ async function perpsWithdraw(args, ctx) {
       clientWithdrawalId: id,
       exchangeResponse: exchange
     }).catch(() => null);
-    const refusal6 = venueRefusal(exchange);
-    if (refusal6)
-      throw new TradingError("PERPS_VENUE_REFUSED", refusal6, { details: { clientWithdrawalId: id, exchange } });
+    const refusal7 = venueRefusal(exchange);
+    if (refusal7)
+      throw new TradingError("PERPS_VENUE_REFUSED", refusal7, { details: { clientWithdrawalId: id, exchange } });
     notice(ctx.deps, "stderr", "note", `Submitted to Hyperliquid; following Relay's fill.
 `.trim());
     const deadline = ctx.deps.now() + WITHDRAW_POLL_MS;
@@ -117614,10 +118977,10 @@ async function paidRequest(input) {
   let required = paymentRequiredOf(first.headers);
   if (!required)
     return plain(first);
-  const refused2 = (result2, refusal6) => ({
+  const refused2 = (result2, refusal7) => ({
     result: result2,
     payment: null,
-    refusal: refusal6,
+    refusal: refusal7,
     servedFromCredit: false
   });
   const network2 = networkConfig(input.env);
@@ -121248,42 +122611,42 @@ function offerFailure(status, headers2, body) {
   }
   return { code: "PAYMENT_REQUIRED", message, details };
 }
-function turnRefusal(refusal6) {
-  const details = { status: refusal6.status };
-  if (refusal6.retryable !== undefined)
-    details.retryable = refusal6.retryable;
-  switch (refusal6.code) {
+function turnRefusal(refusal7) {
+  const details = { status: refusal7.status };
+  if (refusal7.retryable !== undefined)
+    details.retryable = refusal7.retryable;
+  switch (refusal7.code) {
     case "limit_reached":
       return {
-        code: refusal6.code,
-        message: refusal6.resetsAt !== undefined ? `This account has used today's Quant answers. They reset at ${refusal6.resetsAt}.` : "This account has used today's Quant answers.",
-        details: { ...details, ...refusal6.resetsAt !== undefined ? { resetsAt: refusal6.resetsAt } : {} }
+        code: refusal7.code,
+        message: refusal7.resetsAt !== undefined ? `This account has used today's Quant answers. They reset at ${refusal7.resetsAt}.` : "This account has used today's Quant answers.",
+        details: { ...details, ...refusal7.resetsAt !== undefined ? { resetsAt: refusal7.resetsAt } : {} }
       };
     case "turn_in_progress":
       return {
-        code: refusal6.code,
-        message: `Quant is already answering another question on this account${refusal6.turnId ? ` (turn ${refusal6.turnId})` : ""}. Try again when it ends.`,
-        details: { ...details, ...refusal6.turnId ? { turnId: refusal6.turnId } : {} }
+        code: refusal7.code,
+        message: `Quant is already answering another question on this account${refusal7.turnId ? ` (turn ${refusal7.turnId})` : ""}. Try again when it ends.`,
+        details: { ...details, ...refusal7.turnId ? { turnId: refusal7.turnId } : {} }
       };
     case "text_too_long":
       return {
-        code: refusal6.code,
-        message: refusal6.limit !== undefined ? `Too long: Quant takes up to ${refusal6.limit} characters.` : "Too long for Quant.",
-        details: { ...details, ...refusal6.limit !== undefined ? { limit: refusal6.limit } : {} }
+        code: refusal7.code,
+        message: refusal7.limit !== undefined ? `Too long: Quant takes up to ${refusal7.limit} characters.` : "Too long for Quant.",
+        details: { ...details, ...refusal7.limit !== undefined ? { limit: refusal7.limit } : {} }
       };
     case "RATE_LIMITED":
-      return { code: refusal6.code, message: "Too many requests just now. Wait a minute and ask again.", details };
+      return { code: refusal7.code, message: "Too many requests just now. Wait a minute and ask again.", details };
     case "VALIDATION_FAILED":
-      return { code: refusal6.code, message: "The API refused the question as malformed.", details };
+      return { code: refusal7.code, message: "The API refused the question as malformed.", details };
     case "NO_IDENTITY_WALLET":
       return {
-        code: refusal6.code,
+        code: refusal7.code,
         message: "This key's account has no identity wallet, and Quant answers per identity wallet.",
         details
       };
     case "TERMS_REQUIRED":
       return {
-        code: refusal6.code,
+        code: refusal7.code,
         message: "Quant's terms are not accepted on this account yet.",
         suggestion: "Run: candle quant terms",
         details
@@ -121293,14 +122656,14 @@ function turnRefusal(refusal6) {
       return {
         code: "QUANT_UNREACHABLE",
         message: `No answer from the API after ${QUANT_ASK_SEND_TRIES} tries.`,
-        details: { ...details, cause: refusal6.code }
+        details: { ...details, cause: refusal7.code }
       };
   }
-  if (refusal6.status === 404)
+  if (refusal7.status === 404)
     return offFailure();
   return {
-    code: refusal6.code,
-    message: `Quant refused the question: ${refusal6.code} (HTTP ${refusal6.status}).`,
+    code: refusal7.code,
+    message: `Quant refused the question: ${refusal7.code} (HTTP ${refusal7.status}).`,
     details
   };
 }
@@ -121317,23 +122680,23 @@ async function follow(client, ctx, turnId, signal) {
     if (signal.aborted)
       break;
     if (!answer2.ok) {
-      const refusal6 = answer2.refusal;
-      if (refusal6.code === "too_many_polls" && ++tooMany <= TOO_MANY_POLLS_RETRIES2) {
+      const refusal7 = answer2.refusal;
+      if (refusal7.code === "too_many_polls" && ++tooMany <= TOO_MANY_POLLS_RETRIES2) {
         await ctx.deps.sleep(TOO_MANY_POLLS_WAIT_MS2);
         continue;
       }
-      if (refusal6.shape === "transport" && ++lost <= LOST_POLL_RETRIES2) {
+      if (refusal7.shape === "transport" && ++lost <= LOST_POLL_RETRIES2) {
         await ctx.deps.sleep(Math.min(1000 * lost, 5000));
         continue;
       }
-      if (refusal6.status === 404 && refusal6.code === "HTTP_404")
+      if (refusal7.status === 404 && refusal7.code === "HTTP_404")
         return { ok: false, failure: offFailure() };
       return {
         ok: false,
         failure: {
-          code: refusal6.code === "TIMEOUT" || refusal6.code === "NETWORK_ERROR" ? "QUANT_UNREACHABLE" : refusal6.code,
-          message: `Lost Quant's answer while it was being written: ${refusal6.code}.`,
-          details: { turnId, status: refusal6.status }
+          code: refusal7.code === "TIMEOUT" || refusal7.code === "NETWORK_ERROR" ? "QUANT_UNREACHABLE" : refusal7.code,
+          message: `Lost Quant's answer while it was being written: ${refusal7.code}.`,
+          details: { turnId, status: refusal7.status }
         }
       };
     }
@@ -121428,21 +122791,21 @@ async function quantAsk(args, ctx) {
   try {
     const clientTurnId = newClientTurnId();
     let turnId;
-    let refusal6;
+    let refusal7;
     for (let attempt = 1;attempt <= QUANT_ASK_SEND_TRIES; attempt++) {
       const sent = await client.sendTurn({ text: text4, clientTurnId });
       if (sent.ok) {
         turnId = sent.body.turnId;
         break;
       }
-      refusal6 = sent.refusal;
-      if (refusal6.shape !== "transport" || stop.signal.aborted)
+      refusal7 = sent.refusal;
+      if (refusal7.shape !== "transport" || stop.signal.aborted)
         break;
     }
     if (turnId === undefined) {
       if (reason === "interrupted")
         return await stopped(ctx, client, undefined, reason, timeoutS);
-      const failure3 = refusal6?.status === 402 && offer ? offerFailure(offer.status, offer.headers, offer.body) : turnRefusal(refusal6 ?? { code: "BAD_RESPONSE", status: 0, shape: "transport" });
+      const failure3 = refusal7?.status === 402 && offer ? offerFailure(offer.status, offer.headers, offer.body) : turnRefusal(refusal7 ?? { code: "BAD_RESPONSE", status: 0, shape: "transport" });
       writeScreenLocalFailure(ctx.deps, failure3, ctx.json);
       return 1;
     }
@@ -125118,6 +126481,343 @@ ${notes}`, booleans.has("--yes")))
   }
 }
 
+// src/commands/stream.ts
+init_firehose_stream();
+init_hacc();
+init_args();
+init_deps();
+init_render();
+var FIREHOSE_USAGE = "Usage: candle stream firehose [--scope filtered|all] [--events <csv>] [--mints <csv>] [--wallets <csv>] " + "[--venues <csv>] [--min-usd <n>] [--min-sol <n>] [--batch-ms <n>] [--since <seq>] [--epoch <id>] " + "[--transport ws|sse] [--max-events <n>] [--reconnect] [--max-reconnects <n>] [--json]";
+var SWAPS_USAGE = "Usage: candle stream swaps <mint> [--source feed|data] [--events <csv>] [--max-events <n>] " + "[--reconnect] [--max-reconnects <n>] [--json]";
+function writeFirehoseReconnect(ctx, info3) {
+  const why = info3.error ? terminalText(info3.error.message) : "stream ended";
+  ctx.deps.stderr.write(`[reconnect] attempt=${info3.attempt} since=${haccCell(info3.since)} epoch=${haccCell(info3.epoch)} wait=${info3.delay_ms / 1000}s reason=${why}
+`);
+}
+function writeFirehoseGap(ctx, gap) {
+  ctx.deps.stderr.write(`[gap] epoch=${haccCell(gap.epoch)} requested_since=${gap.requested_since} oldest_seq=${gap.oldest_seq} head_seq=${gap.head_seq}
+`);
+}
+function writeFirehoseEvent(ctx, event, replay) {
+  if (ctx.json) {
+    ctx.deps.stdout.write(`${JSON.stringify(replay ? { ...event, replay: true } : event)}
+`);
+    return;
+  }
+  if (event.type === "trade") {
+    ctx.deps.stdout.write(`[trade] seq=${event.seq} side=${event.side} mint=${haccCell(event.mint)} price_usd=${haccCell(event.price_usd)} ` + `usd=${haccCell(event.usd_amount)} venue=${haccCell(event.venue)} tx=${haccCell(event.tx_hash)}
+`);
+    return;
+  }
+  ctx.deps.stdout.write(`[${event.type}] seq=${event.seq} mint=${haccCell(event.mint)} venue=${haccCell(event.venue)} tx=${haccCell(event.tx_hash)}
+`);
+}
+function writeFeedSwap(ctx, channel, mint, swap3, snapshot) {
+  if (ctx.json) {
+    ctx.deps.stdout.write(`${JSON.stringify({
+      type: "swap",
+      channel,
+      mint,
+      ...swap3,
+      ...snapshot ? { snapshot: true } : {}
+    })}
+`);
+    return;
+  }
+  ctx.deps.stdout.write(`[swap${snapshot ? ":snap" : ""}] side=${swap3.side} mint=${haccCell(mint)} price_usd=${haccCell(swap3.priceUsd)} ` + `usd=${haccCell(swap3.usd)} venue=${haccCell(swap3.venue)} tx=${haccCell(swap3.txHash)}
+`);
+}
+function writeDataSwapFrame(ctx, frame) {
+  if (ctx.json) {
+    ctx.deps.stdout.write(`${JSON.stringify(frame)}
+`);
+    return;
+  }
+  if (frame.type === "swap") {
+    ctx.deps.stdout.write(`[swap] side=${frame.side} mint=${haccCell(frame.mint)} price_usd=${haccCell(frame.price_usd)} ` + `usd=${haccCell(frame.usd_amount)} venue=${haccCell(frame.venue)} tx=${haccCell(frame.tx_hash)}
+`);
+    return;
+  }
+  if (frame.type === "create" || frame.type === "createPool" || frame.type === "migrate") {
+    ctx.deps.stdout.write(`[${frame.type}] mint=${haccCell(frame.mint)} venue=${haccCell(frame.venue)} tx=${haccCell(frame.tx_hash)}
+`);
+  }
+}
+async function streamFirehose(args, ctx) {
+  const parsed = parseArgs(args, {
+    valueFlags: [
+      "--scope",
+      "--events",
+      "--mints",
+      "--wallets",
+      "--venues",
+      "--min-usd",
+      "--min-sol",
+      "--batch-ms",
+      "--since",
+      "--epoch",
+      "--transport",
+      "--max-events",
+      "--max-reconnects",
+      "--heartbeat-ms"
+    ],
+    booleanFlags: ["--reconnect"]
+  });
+  if ("error" in parsed) {
+    writeUsageFailure(ctx.deps, `${parsed.error}
+${FIREHOSE_USAGE}`, ctx.json);
+    return 2;
+  }
+  if (parsed.positionals.length > 0) {
+    writeUsageFailure(ctx.deps, FIREHOSE_USAGE, ctx.json);
+    return 2;
+  }
+  const v = parsed.values;
+  let scope;
+  if (v["--scope"] !== undefined) {
+    if (!isFirehoseScope(v["--scope"])) {
+      writeUsageFailure(ctx.deps, `--scope must be one of: ${FIREHOSE_SCOPES.join(", ")}`, ctx.json);
+      return 2;
+    }
+    scope = v["--scope"];
+  }
+  const transport = v["--transport"];
+  if (transport !== undefined && transport !== "ws" && transport !== "sse") {
+    writeUsageFailure(ctx.deps, "--transport must be ws or sse", ctx.json);
+    return 2;
+  }
+  let events;
+  if (v["--events"] !== undefined) {
+    const raw2 = parseCsvList(v["--events"]);
+    if (raw2.length === 0 || raw2.some((item) => !isFirehoseEventType(item))) {
+      writeUsageFailure(ctx.deps, `--events must be a comma-separated subset of: ${FIREHOSE_EVENT_TYPES.join(", ")}`, ctx.json);
+      return 2;
+    }
+    events = raw2;
+  }
+  const mints = v["--mints"] !== undefined ? parseCsvList(v["--mints"]) : undefined;
+  const wallets2 = v["--wallets"] !== undefined ? parseCsvList(v["--wallets"]) : undefined;
+  const venues = v["--venues"] !== undefined ? parseCsvList(v["--venues"]) : undefined;
+  const minUsd = parseStrictFloat(v["--min-usd"], 0, Number.MAX_SAFE_INTEGER);
+  const minSol = parseStrictFloat(v["--min-sol"], 0, Number.MAX_SAFE_INTEGER);
+  const batchMs = parseStrictInt(v["--batch-ms"], 0, FIREHOSE_BATCH_MAX_MS);
+  const since = parseStrictInt(v["--since"], 0, Number.MAX_SAFE_INTEGER);
+  const maxEvents = parseStrictInt(v["--max-events"], 1, 1e7);
+  const maxReconnects = parseStrictInt(v["--max-reconnects"], 0, 1e4);
+  const heartbeatMs = parseStrictInt(v["--heartbeat-ms"], 0, 600000);
+  const epoch3 = v["--epoch"]?.trim();
+  if (minUsd === null || minSol === null || batchMs === null || batchMs !== undefined && batchMs !== 0 && batchMs < FIREHOSE_BATCH_MIN_MS || since === null || maxEvents === null || maxReconnects === null || heartbeatMs === null) {
+    writeUsageFailure(ctx.deps, FIREHOSE_USAGE, ctx.json);
+    return 2;
+  }
+  const apiKey = await resolveApiKey(ctx.deps, ctx.profile);
+  if (!apiKey?.startsWith("cndl_live_")) {
+    writeLocalFailure(ctx.deps, { code: "HACC_PRODUCTION_KEY_REQUIRED", message: HACC_PRODUCTION_KEY_MESSAGE2 }, ctx.json);
+    return 1;
+  }
+  let dataUrl;
+  try {
+    dataUrl = resolveCandleDataUrl({ env: ctx.deps.env });
+  } catch {
+    writeLocalFailure(ctx.deps, {
+      code: "HACC_URL_INVALID",
+      message: "Candle Data needs a valid HTTPS CANDLE_DATA_URL without credentials, query or fragment."
+    }, ctx.json);
+    return 1;
+  }
+  const reconnect = parsed.booleans.has("--reconnect") || maxReconnects !== undefined;
+  const controller = new AbortController;
+  const stopTerminate = ctx.deps.onTerminate?.(() => controller.abort());
+  let emitted = 0;
+  try {
+    const client2 = createCandleDataFirehoseClient({
+      apiKey,
+      apiUrl: dataUrl,
+      authHeader: "x-api-key",
+      fetch: ctx.deps.fetch,
+      webSocket: ctx.deps.webSocket,
+      sleep: ctx.deps.sleep,
+      now: ctx.deps.now
+    });
+    for await (const frame of client2.stream({
+      transport: transport === "sse" ? "sse" : "ws",
+      ...scope !== undefined ? { scope } : {},
+      ...events !== undefined ? { events } : {},
+      ...mints !== undefined ? { mints } : {},
+      ...wallets2 !== undefined ? { wallets: wallets2 } : {},
+      ...venues !== undefined ? { venues } : {},
+      ...minUsd !== undefined ? { min_usd: minUsd } : {},
+      ...minSol !== undefined ? { min_sol: minSol } : {},
+      ...batchMs !== undefined ? { batch_ms: batchMs } : {},
+      ...since !== undefined ? { since } : {},
+      ...epoch3 ? { epoch: epoch3 } : {},
+      ...heartbeatMs !== undefined ? { heartbeatTimeoutMs: heartbeatMs } : {},
+      signal: controller.signal,
+      ...reconnect ? {
+        reconnect: true,
+        maxReconnects: maxReconnects ?? HACC_STREAM_MAX_RECONNECTS,
+        onReconnect: (info3) => writeFirehoseReconnect(ctx, info3)
+      } : {},
+      onGap: (gap) => writeFirehoseGap(ctx, gap)
+    })) {
+      if (frame.type === "event") {
+        writeFirehoseEvent(ctx, frame.event, frame.replay);
+        emitted++;
+        if (maxEvents !== undefined && emitted >= maxEvents)
+          break;
+      } else if (frame.type === "batch") {
+        for (const ev of frame.events) {
+          writeFirehoseEvent(ctx, ev);
+          emitted++;
+          if (maxEvents !== undefined && emitted >= maxEvents)
+            break;
+        }
+        if (maxEvents !== undefined && emitted >= maxEvents)
+          break;
+      } else if (frame.type === "gap") {
+        if (ctx.json) {
+          ctx.deps.stdout.write(`${JSON.stringify(frame)}
+`);
+        }
+      } else if (frame.type === "error") {
+        ctx.deps.stderr.write(`[error] ${terminalText(frame.error)}
+`);
+      }
+    }
+    return 0;
+  } catch (err) {
+    return handleHaccFailure(ctx, err);
+  } finally {
+    stopTerminate?.();
+  }
+}
+async function streamSwaps(args, ctx) {
+  const parsed = parseArgs(args, {
+    valueFlags: ["--source", "--events", "--max-events", "--max-reconnects", "--heartbeat-ms"],
+    booleanFlags: ["--reconnect"]
+  });
+  if ("error" in parsed) {
+    writeUsageFailure(ctx.deps, `${parsed.error}
+${SWAPS_USAGE}`, ctx.json);
+    return 2;
+  }
+  if (parsed.positionals.length !== 1) {
+    writeUsageFailure(ctx.deps, SWAPS_USAGE, ctx.json);
+    return 2;
+  }
+  const mints = parseCsvList(parsed.positionals[0] ?? "");
+  if (mints.length === 0 || mints.some((m) => !isValidSolanaMint(m))) {
+    writeUsageFailure(ctx.deps, `Invalid Solana mint address.
+${SWAPS_USAGE}`, ctx.json);
+    return 2;
+  }
+  const v = parsed.values;
+  const source2 = v["--source"] ?? "feed";
+  if (source2 !== "feed" && source2 !== "data") {
+    writeUsageFailure(ctx.deps, "--source must be feed or data", ctx.json);
+    return 2;
+  }
+  let lifecycleEvents;
+  if (v["--events"] !== undefined) {
+    if (source2 !== "data") {
+      writeUsageFailure(ctx.deps, "--events is only supported with --source data", ctx.json);
+      return 2;
+    }
+    const raw2 = parseCsvList(v["--events"]);
+    if (raw2.length === 0 || raw2.some((item) => !isFirehoseLifecycleEvent(item))) {
+      writeUsageFailure(ctx.deps, `--events must be a comma-separated subset of: ${FIREHOSE_LIFECYCLE_EVENTS.join(", ")}`, ctx.json);
+      return 2;
+    }
+    lifecycleEvents = raw2;
+  }
+  const maxEvents = parseStrictInt(v["--max-events"], 1, 1e7);
+  const maxReconnects = parseStrictInt(v["--max-reconnects"], 0, 1e4);
+  const heartbeatMs = parseStrictInt(v["--heartbeat-ms"], 0, 600000);
+  if (maxEvents === null || maxReconnects === null || heartbeatMs === null) {
+    writeUsageFailure(ctx.deps, SWAPS_USAGE, ctx.json);
+    return 2;
+  }
+  const reconnect = parsed.booleans.has("--reconnect") || maxReconnects !== undefined;
+  const controller = new AbortController;
+  const stopTerminate = ctx.deps.onTerminate?.(() => controller.abort());
+  let emitted = 0;
+  try {
+    if (source2 === "data") {
+      const apiKey = await resolveApiKey(ctx.deps, ctx.profile);
+      if (!apiKey?.startsWith("cndl_live_")) {
+        writeLocalFailure(ctx.deps, { code: "HACC_PRODUCTION_KEY_REQUIRED", message: HACC_PRODUCTION_KEY_MESSAGE2 }, ctx.json);
+        return 1;
+      }
+      const client2 = createCandleDataFirehoseClient({
+        apiKey,
+        apiUrl: resolveCandleDataUrl({ env: ctx.deps.env }),
+        authHeader: "x-api-key",
+        fetch: ctx.deps.fetch,
+        webSocket: ctx.deps.webSocket,
+        sleep: ctx.deps.sleep,
+        now: ctx.deps.now
+      });
+      for await (const frame of client2.streamSwaps({
+        mints,
+        ...lifecycleEvents ? { events: lifecycleEvents } : {},
+        ...heartbeatMs !== undefined ? { heartbeatTimeoutMs: heartbeatMs } : {},
+        signal: controller.signal,
+        ...reconnect ? {
+          reconnect: true,
+          maxReconnects: maxReconnects ?? HACC_STREAM_MAX_RECONNECTS,
+          onReconnect: (info3) => writeFirehoseReconnect(ctx, info3)
+        } : {}
+      })) {
+        if (frame.type === "swap" || frame.type === "create" || frame.type === "createPool" || frame.type === "migrate") {
+          writeDataSwapFrame(ctx, frame);
+          emitted++;
+          if (maxEvents !== undefined && emitted >= maxEvents)
+            break;
+        } else if (frame.type === "error") {
+          ctx.deps.stderr.write(`[error] ${terminalText(frame.error)}
+`);
+        }
+      }
+      return 0;
+    }
+    for await (const frame of streamFeedSwaps(mints, {
+      apiUrl: ctx.apiUrl,
+      webSocket: ctx.deps.webSocket,
+      sleep: ctx.deps.sleep,
+      now: ctx.deps.now,
+      ...heartbeatMs !== undefined ? { heartbeatTimeoutMs: heartbeatMs } : {},
+      signal: controller.signal,
+      ...reconnect ? {
+        reconnect: true,
+        maxReconnects: maxReconnects ?? HACC_STREAM_MAX_RECONNECTS,
+        onReconnect: (info3) => writeFirehoseReconnect(ctx, info3)
+      } : {}
+    })) {
+      const mint = frame.channel.replace(/^swaps:solana:/, "");
+      if (frame.type === "swaps_snapshot") {
+        for (const swap3 of frame.swaps) {
+          writeFeedSwap(ctx, frame.channel, mint, swap3, true);
+          emitted++;
+          if (maxEvents !== undefined && emitted >= maxEvents)
+            break;
+        }
+        if (maxEvents !== undefined && emitted >= maxEvents)
+          break;
+      } else {
+        writeFeedSwap(ctx, frame.channel, mint, frame.swap, false);
+        emitted++;
+        if (maxEvents !== undefined && emitted >= maxEvents)
+          break;
+      }
+    }
+    return 0;
+  } catch (err) {
+    return handleHaccFailure(ctx, err);
+  } finally {
+    stopTerminate?.();
+  }
+}
+
 // src/index.ts
 init_swap();
 init_tee();
@@ -125517,7 +127217,7 @@ function rerunFile(rows2) {
     return rows2.map((row2) => `${row2.from} ${row2.to}`);
   return ["from,to", ...rows2.map((row2) => `${row2.from},"${row2.to.replaceAll('"', '""')}"`)];
 }
-function refusal6(ctx, findings, exit) {
+function refusal7(ctx, findings, exit) {
   const message = "TEE rename refused. Nothing was changed.";
   if (ctx.json)
     writeJson(ctx.deps, { ok: false, code: "TEE_RENAME_BATCH_REFUSED", message, findings });
@@ -125548,7 +127248,7 @@ function serverFailure(ctx, result2, pairs, batch) {
       };
     });
     if (batch)
-      return refusal6(ctx, findings, 1);
+      return refusal7(ctx, findings, 1);
     writeLocalFailure(deps, {
       code: "TEE_RENAME_REFUSED",
       message: `${findings.map((finding) => finding.problem).join(" ")} Nothing was changed.`,
@@ -125611,7 +127311,7 @@ async function teeRename(args, ctx) {
     }
     const parsedFile = parseRenamePairs(contents);
     if (parsedFile.findings.length > 0)
-      return refusal6(ctx, parsedFile.findings, 2);
+      return refusal7(ctx, parsedFile.findings, 2);
     pairs = parsedFile.rows;
   } else {
     const invalid4 = validateLabel(next);
@@ -125690,7 +127390,7 @@ async function teeRename(args, ctx) {
     }
     if (findings.length > 0) {
       if (batch)
-        return refusal6(ctx, findings, 1);
+        return refusal7(ctx, findings, 1);
       writeLocalFailure(deps, {
         code: twice ? "VAULT_LABEL_AMBIGUOUS" : "VAULT_LABEL_TAKEN",
         message: `${findings.map((finding) => finding.problem).join(" ")} Nothing was changed.`,
@@ -127679,14 +129379,14 @@ async function stage(deps, steps, opts) {
   steps.done(`${label}${SIGNATURE_VERIFIED}`);
   if (deps.platform === "darwin") {
     steps.start(`verifying ${label}macOS code signature`);
-    const refusal7 = await codeSignatureRefusal(deps, tmpPath);
-    if (refusal7 !== null) {
+    const refusal8 = await codeSignatureRefusal(deps, tmpPath);
+    if (refusal8 !== null) {
       steps.fail(`verifying ${label}macOS code signature`);
       return {
         ok: false,
         failure: {
           code: "UPDATE_VERIFY_FAILED",
-          message: `${name2} ${opts.version} ${refusal7}; nothing installed.`,
+          message: `${name2} ${opts.version} ${refusal8}; nothing installed.`,
           suggestion: "The installed candle is unchanged. Run candle update again once a newer release is out."
         }
       };
@@ -127737,7 +129437,7 @@ var VALID_SURFACE_FILTERS = ["all", ...UPDATE_SURFACES2];
 var VALID_SURFACES2 = new Set(UPDATE_SURFACES2);
 var VALID_STATUSES2 = new Set(["published", "withdrawn"]);
 var VALID_SURFACE_SET = new Set(VALID_SURFACE_FILTERS);
-function isRecord7(value) {
+function isRecord8(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 function nonEmpty2(value) {
@@ -127769,14 +129469,14 @@ function resolveUpdatePermalink(slug) {
   return `https://candle.tv/updates/${encodeURIComponent(slug)}/`;
 }
 function parseUpdatesFeed2(raw2) {
-  if (!isRecord7(raw2) || !Array.isArray(raw2.entries))
+  if (!isRecord8(raw2) || !Array.isArray(raw2.entries))
     return null;
   const version = typeof raw2.version === "number" ? raw2.version : 1;
   const generatedAt = nonEmpty2(raw2.generatedAt) && !Number.isNaN(Date.parse(String(raw2.generatedAt))) ? String(raw2.generatedAt) : new Date(0).toISOString();
   const entries3 = [];
   const seen = new Set;
   for (const item of raw2.entries) {
-    if (!isRecord7(item))
+    if (!isRecord8(item))
       continue;
     const id = nonEmpty2(item.id);
     const slug = nonEmpty2(item.slug);
@@ -127794,9 +129494,9 @@ function parseUpdatesFeed2(raw2) {
     if (status !== "published" || seen.has(id))
       continue;
     seen.add(id);
-    const rawMedia = isRecord7(item.media) ? item.media : {};
+    const rawMedia = isRecord8(item.media) ? item.media : {};
     const ctaLabel = nonEmpty2(item.ctaLabel);
-    const rawModal = isRecord7(item.modal) ? item.modal : undefined;
+    const rawModal = isRecord8(item.modal) ? item.modal : undefined;
     const modal = rawModal && typeof rawModal.approved === "boolean" && nonEmpty2(rawModal.headline) ? {
       approved: rawModal.approved,
       headline: String(rawModal.headline),
@@ -132273,9 +133973,9 @@ async function refuseWithoutRoom(ctx) {
     notice(ctx.deps, "stderr", "note", unreadableRoomLine(read4.reason).trim());
     return;
   }
-  const refusal7 = singleRoomRefusal(read4.room);
-  if (refusal7 !== null)
-    throw refusal7;
+  const refusal8 = singleRoomRefusal(read4.room);
+  if (refusal8 !== null)
+    throw refusal8;
 }
 async function reopenFromDisk(path, reopen, previous) {
   closeVault(previous);
@@ -133057,15 +134757,15 @@ function annotate(error, row2, classified, pinnedBy, promotedBy) {
 var CONTINUATION_SENTENCE = (total) => `Each row was checked against the vault as it will be when the rows above it have run, so this is
 ` + `every row that fails on that basis. Fix these rows and run again; the next run re-checks all ${total}
 ` + `from scratch.`;
-function writeBatchRefusal(deps, json, refusal7) {
-  const n = refusal7.rows.length;
+function writeBatchRefusal(deps, json, refusal8) {
+  const n = refusal8.rows.length;
   if (json) {
     deps.stdout.write(`${JSON.stringify({
       ok: false,
       code: "PROMOTE_BATCH_REFUSED",
-      message: `${n} of ${refusal7.total} rows cannot run; nothing was written.`,
+      message: `${n} of ${refusal8.total} rows cannot run; nothing was written.`,
       suggestion: "Fix the rows below and run again; the next run re-checks every row from scratch.",
-      rows: refusal7.rows.map((row2) => ({
+      rows: refusal8.rows.map((row2) => ({
         line: row2.line,
         label: row2.label,
         destination: row2.destination,
@@ -133077,18 +134777,18 @@ function writeBatchRefusal(deps, json, refusal7) {
 `);
     return;
   }
-  const table = renderTable(["line", "label", "destination", "code", "why"], refusal7.rows.map((row2) => [
+  const table = renderTable(["line", "label", "destination", "code", "why"], refusal8.rows.map((row2) => [
     String(row2.line),
     row2.label,
     row2.destination,
     row2.code,
     row2.why !== undefined ? `${row2.message} ${row2.why}` : row2.message
   ]));
-  deps.stderr.write(`This batch was refused and NOTHING was written. ${n} of ${refusal7.total} rows cannot run:
+  deps.stderr.write(`This batch was refused and NOTHING was written. ${n} of ${refusal8.total} rows cannot run:
 
 ${table}
 
-${CONTINUATION_SENTENCE(refusal7.total)}
+${CONTINUATION_SENTENCE(refusal8.total)}
 `);
 }
 function parseValueUsdCell(raw2) {
@@ -136841,6 +138541,12 @@ var COMMANDS = {
       stream: signalsStream
     }
   },
+  stream: {
+    subcommands: {
+      firehose: streamFirehose,
+      swaps: streamSwaps
+    }
+  },
   slices: {
     subcommands: {
       create: slicesCreate,
@@ -137078,7 +138784,8 @@ var NEVER_GUARDED = new Set([
   "sign",
   "secrets",
   "plugins",
-  "tui"
+  "tui",
+  "stream"
 ]);
 var HACC_COMMANDS = new Set([
   "signals",
@@ -137542,9 +139249,9 @@ function realRunHook(command, stdin, env, timeoutMs) {
 }
 async function main() {
   const taken = takePromptFd(process.argv.slice(2));
-  const refusal7 = "error" in taken ? taken.error : taken.fd === undefined ? undefined : checkPromptFd(taken.fd);
-  if ("error" in taken || refusal7 !== undefined) {
-    process.stderr.write(`${escapeTerminalText(refusal7 ?? "")}
+  const refusal8 = "error" in taken ? taken.error : taken.fd === undefined ? undefined : checkPromptFd(taken.fd);
+  if ("error" in taken || refusal8 !== undefined) {
+    process.stderr.write(`${escapeTerminalText(refusal8 ?? "")}
 `);
     process.exitCode = 2;
     return;
