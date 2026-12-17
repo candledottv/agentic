@@ -1,21 +1,28 @@
 ---
 name: candle-setup
-description: "[SETUP] Install the Candle CLI, sign in with one single-consent browser approval for immediate embedded-wallet trading via CLI or candle mcp, and optionally upgrade to a local 24-word self-custody vault and TEE wallets. Use when the user asks to install, log in, authenticate, configure credentials, set up a wallet for an agent, or connect their Candle account."
+description: "[SETUP] Connect a coding agent to Candle: start with Hosted MCP on your computer, or install the CLI for servers/SSH, agent wallets (TEE), transfers, and the full local toolset (candle mcp), plus optional 24-word self-custody vault and TEE wallets. Use when the user asks to install, log in, authenticate, configure credentials, set up a wallet for an agent, or connect their Candle account."
 ---
 
 ## What this does
 
-Connects a user's Candle account to the CLI and local MCP server in **one browser approval** with
-zero API key copy-paste and zero vault setup required for a first trade. Single-consent device
-authorization delegates the account's embedded wallet in-page on `/dev/agent/device` and mints a
-trading-scoped agent API key (Write scopes, zero withdrawal scopes) plus a device token, both saved
-directly to the OS keychain. Every other skill that writes (`candle-launch`, `candle-trade`,
-`candle-webhooks`) works immediately after this fast path.
+Connects a user's Candle account to their agent in **one browser approval** with zero API key
+copy-paste and zero vault setup required for a first trade. Pick the route that matches where the
+agent runs:
 
-For users who later want dedicated agent wallets or self-custody on this machine, the optional
-[Self-Custody Upgrade (Optional)](#self-custody-upgrade-optional) section below covers the two
-custody tiers: the local 24-word vault (Tier 1) and TEE wallets (Tier 2) promoted out of it.
-Custody tiers are not the account plans (Free, Pro, Max).
+| Where the agent runs | Route |
+| --- | --- |
+| Coding agents on your computer (Claude Code, Cursor, Codex, OpenCode, Windsurf) and chat apps | **Hosted MCP first** (`https://mcp.candle.tv/mcp/account`). One browser approval on `/agents/connect`, nothing to install. Trade delegates the embedded wallet in-page and covers swaps, launches, and LP, plus an optional unchecked-by-default **Trade Hyperliquid perps** checkbox (embedded deposits included, withdrawals excluded). |
+| Servers and SSH (no browser on the same machine) | **CLI sign-in, then `candle mcp`**. Run `candle auth login --start --no-browser --json`, have the user approve on their laptop or phone, run `candle auth login --complete --json`, and trade through `candle mcp`. |
+| Agent wallets (TEE), transfers, or the full local toolset (lab replays, Candle Data signals/preflight, wallet tracking) | **Install the CLI** for setup, sign-in, and custody, and **trade through `candle mcp`** (never CLI trading commands). |
+
+Every other skill that writes (`candle-launch`, `candle-trade`, `candle-webhooks`) works once
+connected. Embedded-wallet trading, launching, LP, and Hyperliquid perps all work with zero vault
+or TEE setup.
+
+For users who later want dedicated agent wallets (TEE), transfers, or self-custody on this machine,
+the optional [Self-Custody Upgrade (Optional)](#self-custody-upgrade-optional) section below covers
+the two custody tiers: the local 24-word vault (Tier 1) and TEE wallets (Tier 2) promoted out of
+it. Custody tiers are not the account plans (Free, Pro, Max).
 
 ## Setup
 
@@ -23,10 +30,25 @@ This is the setup skill; there is no prerequisite. The `candle-market` skill's r
 need any of this: they work with no key at all. Never force 24-word vault setup or TEE wallet
 promotion before a user's first trade.
 
-## Fast Path: First Trade (Single-Consent Embedded Wallet)
+## Default Path on Your Computer: Hosted MCP (Zero Install)
 
-Use this path by default whenever a user wants to connect their account and start trading or
-launching.
+When the user is on their own computer in a coding agent or chat app and does not need TEE wallets,
+transfers, lab replays, or wallet tracking, start with Hosted MCP:
+
+1. Add `https://mcp.candle.tv/mcp/account` as a remote MCP server in the client.
+2. In the browser page (`/agents/connect`), the user chooses **Read** (no wallet delegation needed)
+   or **Trade** (delegates the embedded wallet automatically in-page on **Approve**; includes swaps,
+   launches, and LP). If they also want embedded-wallet Hyperliquid perps writes and deposits, they
+   tick the separate **Trade Hyperliquid perps** checkbox under Trade (unchecked by default;
+   withdrawals are never available hosted).
+3. Verify with `candle_execution_status` (spends nothing). Stop here unless the user needs servers/SSH,
+   TEE wallets, transfers, or the full local toolset.
+
+## CLI + Local MCP Path (Servers/SSH, Agent Wallets, Transfers, or Full Local Toolset)
+
+Use this path on servers and SSH (hosted OAuth needs a local browser) or when the user needs TEE
+wallets, transfers, or the full local toolset (lab replays, Candle Data signals/preflight, wallet
+tracking). Install the CLI for setup, sign-in, and custody, and trade through `candle mcp`.
 
 1. **Install the Candle CLI** (macOS 13 or later, or Linux):
    `curl -fsSL https://candle.tv/install.sh | bash`, or with Homebrew:
@@ -41,11 +63,12 @@ launching.
    ```bash
    candle auth login --start --json
    ```
-   (On a VPS or headless box without a local browser, add `--no-browser` and have the user open the
-   link from their laptop or phone. On a fresh install with no profiles, the CLI defaults to
-   `https://api.alpha.candle.tv`; pass `--api-url` only for another deployment. Pass `--perps` to
-   also request `perps:write`, `--read-only` for read-only access with embedded wallet denied, or
-   `--embedded-wallet deny` to opt out of single-consent.)
+   (On a server or over SSH without a local browser, pass `--no-browser` so the user approves from
+   their laptop or phone: `candle auth login --start --no-browser --json`. On a fresh install with no
+   profiles, the CLI defaults to `https://api.alpha.candle.tv`; pass `--api-url` only for another
+   deployment. Pass `--perps` to also request `perps:write` for embedded-wallet or TEE perps,
+   `--read-only` for read-only access with embedded wallet denied, or `--embedded-wallet deny` to
+   opt out of single-consent.)
    `--start` exits `0` immediately and prints `{ stage: "pending", profile, apiUrl, userCode, verificationUri, expiresAt }` on stdout without blocking or printing `deviceCode`.
 3. **Ask the user to approve once in their browser:**
    Show the user the 8-character `userCode` and `https://alpha.candle.tv/dev/agent/device` (or the
@@ -64,23 +87,24 @@ launching.
      Keychain or Linux Secret Service (or AES-256-GCM `~/.config/candle/credentials.enc` when no
      keyring exists; on a headless box set `CANDLE_KEYRING_PASSPHRASE` before `--start` so the
      encrypted-file store works without a TTY) and are never printed in plaintext.
-5. **Check balances and connect tools:**
+5. **Check balances and connect `candle mcp`:**
    Run `candle doctor --json` and `candle wallets --json` (or `candle_execution_status` and
    `candle_get_spendable_balances` once MCP is wired) to verify credentials, embedded wallet
-   delegation, and balances. To expose the full local toolset to an MCP client without putting any
-   key in a config file, print the client config with:
+   delegation, and balances. Wire the full local toolset without putting any key in a config file:
    ```bash
    candle mcp --print-config
    ```
-   The user is now ready to trade or launch via the CLI or `candle mcp` (continue with
-   `candle-trade` or `candle-launch`).
+   Trade, launch, manage LP, and run Hyperliquid perps through `candle mcp` (continue with
+   `candle-trade` or `candle-launch`). Standalone `npx --yes @candledottv/mcp` is strictly for
+   keyless public reads or an explicit key (`CANDLE_AGENT_API_KEY` / `CANDLE_API_KEY_FILE`).
 
 ## Self-Custody Upgrade (Optional)
 
 Skip this section unless the user explicitly asks for self-custody keys on this machine, dedicated
-per-strategy TEE wallets, Hyperliquid perps trading (which requires an EVM TEE wallet), or
-transfers out of a TEE wallet. Never run a vault unlock, `promote`, or `confirm` prompt on the
-user's behalf: the owner types those in their own terminal.
+per-strategy TEE wallets, or transfers out of a TEE wallet. (The account's embedded wallet already
+works for swaps, launches, LP, and Hyperliquid perps without a TEE wallet.) Never run a vault
+unlock, `promote`, or `confirm` prompt on the user's behalf: the owner types those in their own
+terminal.
 
 1. **Create the local vault (Tier 1):**
    `candle vault init` creates `~/.config/candle/vault.enc` with one passphrase factor (eight
@@ -169,13 +193,15 @@ https://docs.candle.tv/developers/cli-custody#in-an-emergency.
 ## Example
 
 "Set up Candle so my agent can trade."
-1. Install the Candle CLI if not already present, then run `candle auth login --start --json`.
-2. Show the user the 8-character code and `https://alpha.candle.tv/dev/agent/device`, and wait for
-   them to approve once in their browser (delegates their embedded wallet in-page and mints a Write
-   key with zero withdrawal scopes).
-3. Run `candle auth login --complete --json` (repeat if it exits `3` while pending; exits `0` once
-   approved).
-4. Run `candle doctor --json` and `candle wallets --json` (or `candle_execution_status` after wiring
-   `candle mcp --print-config`) to confirm credentials, delegation, and balances.
-5. Continue directly with `candle-trade` or `candle-launch` (skipping vault and TEE setup unless the
+1. On the user's own computer (when they do not need TEE wallets, transfers, lab replays, or wallet
+   tracking): have them connect Hosted MCP at `https://mcp.candle.tv/mcp/account`, choose Trade
+   (plus the optional Hyperliquid perps checkbox if wanted), click Approve once, and verify with
+   `candle_execution_status`.
+2. On a server/SSH or when they need agent wallets (TEE), transfers, or the full local toolset:
+   install the Candle CLI, run `candle auth login --start --no-browser --json` (or `--start --json`
+   locally), show the 8-character code and `https://alpha.candle.tv/dev/agent/device`, wait for
+   browser approval, run `candle auth login --complete --json` (exit `3` while pending, `0` once
+   approved), wire `candle mcp --print-config`, verify with `candle doctor --json` /
+   `candle_execution_status`, and trade through `candle mcp`.
+3. Continue directly with `candle-trade` or `candle-launch` (skipping vault and TEE setup unless the
    user asks for self-custody).

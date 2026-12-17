@@ -1,7 +1,7 @@
 # @candledottv/mcp
 
 An MCP (Model Context Protocol) server for the Candle agent rail. The current source exposes Candle's REST API as
-one hundred and seventeen tools over stdio, plus four Hyperliquid market reads (one hundred and twenty-one in all; the published 0.10.36 ships `candle_recover_operation`, `candle_get_swap_receipt`, `candle_perps_transfer` and the three hacc signal record tools along with the rest; `candle_perps_activity` is source only until the next release, and the four `candle_perps_spot_*` Hyperliquid spot tools are in 0.10.43 and later), so an MCP-capable agent can launch tokens (optionally seeded with a dev
+one hundred and twenty-three tools over stdio, plus four Hyperliquid market reads (one hundred and twenty-seven in all; the published 0.10.36 ships `candle_recover_operation`, `candle_get_swap_receipt`, `candle_perps_transfer` and the three hacc signal record tools along with the rest; `candle_perps_activity` is source only until the next release, and the four `candle_perps_spot_*` Hyperliquid spot tools are in 0.10.43 and later), so an MCP-capable agent can launch tokens (optionally seeded with a dev
 buy in the same call), trade, convert between base assets (including across chains), read market
 and feed data, read one token's signals and tracked-wallet trades and its card data, report on-chain activity,
 check an agent profile, backtest a strategy in hacc's strategy lab, and read hacc's scorecard and signal records without hand-rolling HTTP calls. The five
@@ -39,7 +39,7 @@ environment.
 To mint a key for another agent without keeping it as the CLI profile's working key, run `candle keys create --access write --label agent-one --no-store` after device login. The key is printed once; put it in the intended agent's secret store. `--json` reports `stored: false` and exits 0. The profile's existing working key, prefix and scopes stay unchanged, even when it has no working key. Add `--embedded-wallet allow` at a terminal if this key needs the account's embedded wallet. This is a CLI storage option; it adds no MCP tool and does not change tool counts.
 
 `CANDLE_MCP_TOOLS` (optional) is a comma-separated allowlist of tool names; only those register.
-Unset means all one hundred and twenty-one: the one hundred and seventeen tools in the table below plus the four Hyperliquid
+Unset means all one hundred and twenty-seven: the one hundred and twenty-three tools in the table below plus the four Hyperliquid
 market reads. An unknown name fails startup with the valid names in the message, rather
 than silently registering the wrong surface. `candle mcp --read-only` / `--tools` set this for
 you.
@@ -270,6 +270,12 @@ before installed-package support can be claimed.
 | `candle_unstake` | Start a withdrawal of raw sCNDL; no instant unstake | `POST /api/v1/agent/staking/unstake/build` |
 | `candle_finish_unstake` | Finish a wallet-owned withdrawal after its pool wait | `POST /api/v1/agent/staking/finish/build` |
 | `candle_claim_staking_reward` | Claim a Solana reward to its recorded owner; retry the same rewardId to resolve a pending claim | `POST /api/v1/agent/staking/rewards/:rewardId/claim` |
+| `candle_lp_pools` | List Meteora DAMM v2 pools for a Solana token mint | `GET /api/v1/agent/lp/pools/:token` | `CANDLE_AGENT_API_KEY` |
+| `candle_lp_positions` | List Meteora DAMM v2 LP positions and unclaimed fees (embedded wallet by default, or `linkedWalletId` locally) | `GET /api/v1/agent/lp/positions` | `CANDLE_AGENT_API_KEY` |
+| `candle_lp_add` | Add liquidity to a Meteora DAMM v2 pool from the embedded Solana wallet (idempotent `clientTradeId`) | `POST /api/v1/agent/lp/add` | `CANDLE_AGENT_API_KEY` (`lp:write`) |
+| `candle_lp_remove` | Remove liquidity from an embedded-wallet Meteora DAMM v2 position (`percent` 0.01 to 100) | `POST /api/v1/agent/lp/remove` | `CANDLE_AGENT_API_KEY` (`lp:write`) |
+| `candle_lp_claim` | Claim accrued trading fees from an embedded-wallet Meteora DAMM v2 position | `POST /api/v1/agent/lp/claim` | `CANDLE_AGENT_API_KEY` (`lp:write`) |
+| `candle_lp_operation` | Read and settle an LP operation by `clientTradeId` (read-only) | `GET /api/v1/agent/lp/operations/:clientTradeId` | `CANDLE_AGENT_API_KEY` (`lp:write`) |
 | `candle_perps_setup` | Approve Candle's Hyperliquid builder fee once; report the account's mode and balance | `POST /api/v1/agent/perps/setup`, then relay sign and Hyperliquid submit | `CANDLE_AGENT_API_KEY` (`perps:write`), `CANDLE_KEY_SIGNER_PEM_FILE` |
 | `candle_perps_open` | Open or add to a perps position, with optional take-profit and stop-loss | `POST /api/v1/agent/perps/open`, checked here, relay-signed, submitted to Hyperliquid | `CANDLE_AGENT_API_KEY` (`perps:write`), `CANDLE_KEY_SIGNER_PEM_FILE` |
 | `candle_perps_close` | Close all or part of a perps position, reduce-only | `POST /api/v1/agent/perps/close`, the same | `CANDLE_AGENT_API_KEY` (`perps:write`), `CANDLE_KEY_SIGNER_PEM_FILE` |
@@ -380,7 +386,7 @@ it: a same-id resend replays the stored first answer.
 ## Errors
 
 This package never reinterprets an error body, and that body is not one uniform shape across all
-one hundred and seventeen tools:
+one hundred and twenty-three tools:
 
 - `candle_token_events`, called with `kind`, is the one narrowing of a SUCCESS body, never an
   error one: the relayed `events` are filtered to that kind and the body gains `filteredByKind`.

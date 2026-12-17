@@ -204,7 +204,7 @@ function keyedRedirectGuard(doFetch) {
 }
 
 // src/version.ts
-var SERVER_VERSION = "0.10.77";
+var SERVER_VERSION = "0.10.78";
 
 // src/client.ts
 var DEFAULT_API_URL = "https://api.alpha.candle.tv";
