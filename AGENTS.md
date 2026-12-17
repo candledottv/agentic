@@ -17,16 +17,22 @@ Signing and funding stay with the key owner's own wallet. Candle never holds it.
    `candle_get_plans` and `candle_updates` need no API key. Use them to confirm the server is wired before asking anyone for a credential.
 2. **Get a key** when you need to write or read Hacc intelligence (below). Install the Candle CLI
    (`curl -fsSL https://candle.tv/install.sh | bash`, or `brew install candledottv/tap/candle`),
-   then `candle setup` (or `candle auth login` alone) authorizes a device from the browser and
-   stores a device token plus an agent key in the OS keychain. That key is Write (Read:Write); a key that
-   must also move funds out of its TEE wallet is Withdraw (Read:Write:Transfer), minted by the owner with
-   `candle keys create --access withdraw` (`read-write-transfer` still works as an alias). A perps-only key,
-   `--access trade-perps` (`account:read` plus `perps:write`), is in `@candledottv/cli` 0.11.33 (see
-   https://docs.candle.tv/developers/agent-access#access-levels). The
-   vault, TEE wallets and moving funds are covered in https://docs.candle.tv/developers/cli-custody. From then on `candle mcp` runs this MCP server with those stored
-   credentials -- no env block. The npm package `@candledottv/cli` stays published for CI,
-   programmatic use, and Windows until `install.ps1` ships; `npx -y @candledottv/cli@latest
-   <command>` runs it once without installing.
+   then run `candle setup` or `candle auth login` (coding agents should use non-blocking two-phase
+   `candle auth login --start --json` followed by `candle auth login --complete --json`, exit 3
+   while pending). By default this runs single-consent browser approval on `/dev/agent/device`,
+   delegating the account's embedded wallet in-page, minting a Write key (trading and launch scopes,
+   zero withdrawal scopes), and storing the device token plus agent key in the OS keychain. Pass
+   `--perps` to add `perps:write`, `--read-only` for read-only access with embedded wallet denied,
+   or `--embedded-wallet deny` to opt out of single-consent. A key that must also move funds out of
+   its TEE wallet is Withdraw (Read:Write:Transfer), minted by the owner with
+   `candle keys create --access withdraw` (`read-write-transfer` still works as an alias). A
+   perps-only key, `--access trade-perps` (`account:read` plus `perps:write`), is in
+   `@candledottv/cli` 0.11.33 (see
+   https://docs.candle.tv/developers/agent-access#access-levels). The optional self-custody
+   vault, TEE wallets and moving funds are covered in https://docs.candle.tv/developers/cli-custody.
+   From then on `candle mcp` runs this MCP server with those stored credentials -- no env block.
+   The npm package `@candledottv/cli` stays published for CI, programmatic use, and Windows until
+   `install.ps1` ships; `npx -y @candledottv/cli@latest <command>` runs it once without installing.
 3. **Check the setup** with `candle doctor` before concluding anything is broken.
 
 ## Signals and wallet intelligence (Hacc)
@@ -282,8 +288,11 @@ The same rule governs the coverage note on every individual forensics measuremen
 is not `clean`.
 
 **A key cannot widen its own scopes.** The owner can widen it in place with `candle keys access
-<prefix> --access ...` (device token); otherwise ask for the scope when the key is created. A scope
-such as `swap:write` is deliberately never granted by omission.
+<prefix> --access ...` (device token); otherwise ask for the scope when the key is created.
+`candle auth login` defaults to single-consent browser approval (explicitly naming `swap:write` and
+embedded-wallet delegation on `/dev/agent/device` before approval), while `candle keys create`
+still requires `--access write` for `swap:write` and `--embedded-wallet allow` for the embedded
+wallet.
 
 **Transaction writes have costs.** Transactions are signed and paid for by the key owner's wallet.
 Public-page edits consume the shared daily profile quota.
@@ -339,8 +348,9 @@ is written for humans and will change.
 
 Under `--json`, the CLI's stdout carries exactly one JSON value per invocation -- the result on
 success, or this failure envelope -- and stderr is diagnostics only. Exit codes: `0` success,
-`1` failure, `2` usage error, `3` not yet verified (for example a TEE wallet stop still pending):
-treat `3` as not done and follow the printed next step.
+`1` failure, `2` usage error, `3` pending or not yet verified (for example
+`candle auth login --complete --json` while browser approval is still pending, or a TEE wallet stop
+still pending): treat `3` as not done and follow the printed next step.
 
 ```json
 { "ok": false, "code": "TIER_REQUIRED", "status": 403, "message": "...", "suggestion": "Stake CNDL to reach Pro.", "docsUrl": "https://docs.candle.tv/developers/agent-access" }
