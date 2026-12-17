@@ -16,6 +16,8 @@ function runMonitor(
     dataDown?: boolean
     plan?: "free" | "pro" | "max"
     readFile?: (path: string) => Promise<string>
+    accountHeader?: boolean
+    whoamiDown?: boolean
   } = {},
 ) {
   const calls: Array<{ url: string; method: string; body?: string; headers: Record<string, string> }> = []
@@ -90,6 +92,7 @@ function runMonitor(
         }
       }
       if (u.pathname === "/api/v1/agent/wallets/embedded") {
+        if (opts.whoamiDown) return Response.json({ success: false }, { status: 503 })
         return Response.json({
           success: true,
           account: ACCOUNT,
@@ -98,7 +101,10 @@ function runMonitor(
         })
       }
       if (u.pathname === "/api/v1/agent/tracked-wallets" && method === "GET") {
-        return Response.json({ success: true, wallets: watchlist, max: 200 })
+        return Response.json(
+          { success: true, wallets: watchlist, max: 200 },
+          opts.accountHeader === false ? undefined : { headers: { "X-Candle-Account-Id": ACCOUNT } },
+        )
       }
       if (u.pathname === "/api/v1/agent/tracked-wallets" && method === "POST") {
         const parsed = JSON.parse(body ?? "{}") as { address: string }
@@ -144,6 +150,12 @@ describe("CLI candle monitor commands", () => {
     expect(body.wallets).toHaveLength(1)
     expect(body.wallets[0].watchlist.state).toBe("subscribed")
     expect(body.wallets[0].follows.state).toBe("subscribed")
+    expect(body.join).toEqual({ status: "joined", account: ACCOUNT })
+    expect(ok.calls.map((c) => `${c.method} ${new URL(c.url).pathname}`).sort()).toEqual([
+      "GET /api/v1/agent/tracked-wallets",
+      "GET /v1/me/follows",
+      "GET /v1/me/limits",
+    ])
 
     const outage = await runMonitor(["monitor", "--json"], { dataDown: true })
     expect(outage.code).toBe(0)
@@ -157,6 +169,34 @@ describe("CLI candle monitor commands", () => {
     const testBody = JSON.parse(testKey.stdout)
     expect(testBody.owners.follows).toMatchObject({ status: "plan_gated", reason: "test_key_unsupported" })
     expect(testKey.calls.filter((c) => c.url.startsWith("https://data.candle.test"))).toHaveLength(0)
+  })
+
+  test("list shows an unavailable join plainly and reports follows under their own credential", async () => {
+    const unknownAgent = { accountHeader: false, whoamiDown: true }
+    const json = await runMonitor(["monitor", "list", "--json"], unknownAgent)
+    expect(json.code).toBe(0)
+    const body = JSON.parse(json.stdout)
+    expect(body.account).toBeNull()
+    expect(body.wallets).toEqual([
+      expect.objectContaining({ follows: { state: "unknown", reason: "account_unverified" } }),
+    ])
+    expect(body.join).toMatchObject({
+      status: "unavailable",
+      reason: "agent_account_unknown",
+      follows: {
+        account: ACCOUNT,
+        wallets: [expect.objectContaining({ follows: expect.objectContaining({ id: 42 }) })],
+      },
+    })
+
+    const human = await runMonitor(["monitor", "list"], unknownAgent)
+    expect(human.code).toBe(0)
+    expect(human.stdout).toContain("not combined (agent_account_unknown)")
+    expect(human.stdout).toContain("Candle Data follows, reported separately (not merged)")
+    expect(human.stdout).toContain(ACCOUNT)
+
+    const otherChain = await runMonitor(["monitor", "list", "--chain", "solana", "--json"], unknownAgent)
+    expect(JSON.parse(otherChain.stdout).join.follows.wallets).toEqual([])
   })
 
   test("single-writer commands route exclusively to their owner without cross-mirroring", async () => {

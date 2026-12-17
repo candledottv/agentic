@@ -10,8 +10,10 @@ import { z } from "zod"
 import { CANDLE_DATA_DEFAULT_URL, HaccApiError, HaccValidationError, resolveCandleDataUrl } from "../../sdk/src/hacc"
 import {
   createWalletMonitorClient,
+  filterJoinWallets,
   MONITORED_CHAINS,
   type MonitoredChain,
+  type MonitoredWalletEntry,
   WatchlistApiError,
 } from "../../sdk/src/wallet-monitor"
 import type { RequestConfig } from "./client"
@@ -83,7 +85,8 @@ export const WALLET_MONITOR_DESCRIPTIONS: Record<WalletMonitorToolName, string> 
     "Read-time aggregated wallet monitoring and single-writer management across two distinct subscriptions: " +
     "(1) Agent watchlist & webhooks (/api/v1/agent/tracked-wallets; owns labels, adds, removals, /bulk paste imports, /from-holdings; Free/Pro/Max, uses returned max, currently 200) and " +
     "(2) Candle Data personal follows (/v1/me/follows, /v1/me/limits; owns live/paused admission and personal signal stream /v1/me/signals/events; Pro/Max with cndl_live_ key; 25 Pro / 1,000 Max defaults plus account overrides). " +
-    "Reads join by verified Candle account, chain, and normalized address (Solana base58 case preserved, Hood/EVM lowercased) and mark an unavailable or plan-gated owner explicitly as unknown or plan_gated rather than empty. " +
+    "Reads join by chain and normalized address (Solana base58 case preserved, Hood/EVM lowercased) only when both credentials are verified for one Candle account (join.status joined); otherwise join.status is unavailable with a reason, wallets holds only rows verified for account, and a follows read that could not be attributed is reported under its own credential in join.follows. " +
+    "An unavailable or plan-gated owner is marked explicitly as unknown or plan_gated rather than empty. " +
     "Writes strictly target the chosen single owner and never mirror across lists or trigger x402 billing. " +
     `Optional CANDLE_DATA_URL / CANDLE_HACC_URL overrides ${CANDLE_DATA_DEFAULT_URL} (https only). Moves no funds.`,
 }
@@ -151,8 +154,9 @@ export async function executeWalletMonitorTool(
     switch (action) {
       case "list": {
         const snapshot = await client.read()
+        const onChain = (w: MonitoredWalletEntry) => w.chain === a.chain
         const filtered = a.chain
-          ? { ...snapshot, wallets: snapshot.wallets.filter((w) => w.chain === a.chain) }
+          ? { ...snapshot, wallets: snapshot.wallets.filter(onChain), join: filterJoinWallets(snapshot.join, onChain) }
           : snapshot
         return { text: JSON.stringify(filtered), isError: false }
       }

@@ -106,7 +106,7 @@ import { hostname } from "node:os";
 import { z } from "zod";
 
 // ../sdk/src/version.ts
-var SDK_VERSION = "0.6.68";
+var SDK_VERSION = "0.6.69";
 
 // ../sdk/src/auth.ts
 var AUTH_DEFAULT_API_URL = "https://api.alpha.candle.tv";
@@ -495,7 +495,7 @@ function keyedRedirectGuard(doFetch) {
 }
 
 // src/version.ts
-var SERVER_VERSION = "0.10.75";
+var SERVER_VERSION = "0.10.76";
 
 // src/client.ts
 var DEFAULT_API_URL = "https://api.alpha.candle.tv";
@@ -13841,6 +13841,7 @@ var MONITORED_CHAINS = HACC_CHAINS;
 var INVALID_CHAIN_MESSAGE = `chain must be one of: ${MONITORED_CHAINS.join(", ")}.`;
 var WATCHLIST_DEFAULT_MAX = 200;
 var WATCHLIST_CALL_TIMEOUT_MS = 1e4;
+var ACCOUNT_ID_HEADER = "x-candle-account-id";
 var BASE58_ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 var EVM_ADDRESS2 = /^0x[0-9a-fA-F]{40}$/;
 function isMonitoredChain(value) {
@@ -13926,6 +13927,9 @@ function createWatchlistClient(options) {
   const timeoutMs = options.timeoutMs ?? WATCHLIST_CALL_TIMEOUT_MS;
   const authHeader = options.auth.kind === "apiKey" ? { "x-api-key": options.auth.apiKey } : { authorization: `Bearer ${options.auth.token}` };
   async function requestJson(method, path, body) {
+    return (await request(method, path, body)).received;
+  }
+  async function request(method, path, body) {
     const route = `${method} ${path}`;
     const controller = new AbortController;
     let timedOut = false;
@@ -13954,7 +13958,8 @@ function createWatchlistClient(options) {
       if (!isRecord5(received)) {
         throw new WatchlistApiError(`Candle Agent ${route} returned an unreadable JSON response.`, response.status, "BAD_RESPONSE", received, route);
       }
-      return received;
+      const account = response.headers?.get?.(ACCOUNT_ID_HEADER)?.trim();
+      return { received, account: account ? account : null };
     } catch (err) {
       if (err instanceof WatchlistApiError)
         throw err;
@@ -13977,13 +13982,13 @@ function createWatchlistClient(options) {
       };
     },
     async list() {
-      const body = await requestJson("GET", "/api/v1/agent/tracked-wallets");
+      const { received: body, account } = await request("GET", "/api/v1/agent/tracked-wallets");
       const wallets = parseWatchlistRows(body);
       if (wallets === undefined) {
         throw new WatchlistApiError("Candle Agent GET /api/v1/agent/tracked-wallets returned an invalid wallets payload.", 200, "BAD_RESPONSE", body, "GET /api/v1/agent/tracked-wallets");
       }
       const max = typeof body.max === "number" && Number.isFinite(body.max) && body.max >= 0 ? body.max : WATCHLIST_DEFAULT_MAX;
-      return { success: true, wallets, max };
+      return { success: true, wallets, max, ...account ? { account } : {} };
     },
     async add(input) {
       if (!isMonitoredChain(input.chain)) {
@@ -14026,27 +14031,131 @@ function createWatchlistClient(options) {
     }
   };
 }
-function aggregateWalletMonitoring(input) {
-  const verifiedAccount = typeof input.verifiedAccount === "string" && input.verifiedAccount.trim().length > 0 ? normalizeAccountAddress(input.verifiedAccount) : null;
-  let watchlistOutcome = input.watchlist;
-  if (watchlistOutcome.ok && verifiedAccount !== null) {
-    const mismatched = watchlistOutcome.wallets.find((row) => row.userAddress !== undefined && normalizeAccountAddress(row.userAddress) !== verifiedAccount);
-    if (mismatched) {
-      watchlistOutcome = {
-        ok: false,
-        reason: "account_mismatch",
-        error: "Agent watchlist rows did not match the verified Candle account; refused cross-account merge."
-      };
+function accountOrNull(raw2) {
+  return typeof raw2 === "string" && raw2.trim().length > 0 ? normalizeAccountAddress(raw2) : null;
+}
+function followsOwnerStatus(outcome) {
+  const limits = outcome.limits ?? undefined;
+  const limitsStatus = limits ? "available" : "unknown";
+  if (outcome.ok) {
+    const liveCount = outcome.follows.filter((row) => row.heat === "live").length;
+    return {
+      status: "available",
+      plan: limits?.plan ?? null,
+      used: outcome.follows.length,
+      cap: limits?.follows.cap ?? null,
+      liveCount,
+      pausedCount: outcome.follows.length - liveCount,
+      limitsStatus,
+      ...limits ? { limits } : {}
+    };
+  }
+  if (outcome.gated) {
+    return {
+      status: "plan_gated",
+      plan: limits?.plan ?? null,
+      reason: outcome.reason,
+      error: outcome.error,
+      used: limits?.follows.used ?? null,
+      cap: limits?.follows.cap ?? null,
+      liveCount: null,
+      pausedCount: null,
+      limitsStatus,
+      ...limits ? { limits } : {}
+    };
+  }
+  return {
+    status: "unknown",
+    plan: limits?.plan ?? null,
+    reason: outcome.reason,
+    error: outcome.error,
+    ...outcome.statusCode !== undefined ? { statusCode: outcome.statusCode } : {},
+    used: null,
+    cap: limits?.follows.cap ?? null,
+    liveCount: null,
+    pausedCount: null,
+    limitsStatus,
+    ...limits ? { limits } : {}
+  };
+}
+function unattributedFollows(reason, error, statusCode) {
+  return {
+    status: "unknown",
+    plan: null,
+    reason,
+    error,
+    ...statusCode !== undefined ? { statusCode } : {},
+    used: null,
+    cap: null,
+    liveCount: null,
+    pausedCount: null,
+    limitsStatus: "unknown"
+  };
+}
+function followsStateFor(owner) {
+  if (owner.status === "available")
+    return { state: "not_subscribed" };
+  if (owner.status === "plan_gated")
+    return { state: "plan_gated", reason: owner.reason };
+  return { state: "unknown", reason: owner.reason };
+}
+function watchlistStateFor(owner) {
+  return owner.status === "available" ? { state: "not_subscribed" } : { state: "unknown", reason: owner.reason };
+}
+function followsEntry(row, watchlist) {
+  if (!isMonitoredChain(row.chain))
+    return null;
+  const normalized = normalizeMonitoredAddress(row.chain, row.address);
+  if (!normalized.ok)
+    return null;
+  return {
+    chain: row.chain,
+    address: normalized.address,
+    key: monitoredWalletKey(row.chain, normalized.address),
+    label: null,
+    watchlist,
+    follows: {
+      state: "subscribed",
+      id: row.id,
+      walletId: row.wallet_id,
+      heat: row.heat,
+      pausedReason: row.paused_reason ?? null,
+      pausedAt: row.paused_at ?? null,
+      createdAt: row.created_at
     }
+  };
+}
+function sortWallets(wallets) {
+  return wallets.sort((a, b) => a.chain.localeCompare(b.chain) || a.address.localeCompare(b.address));
+}
+function filterJoinWallets(join, keep) {
+  return join.status === "unavailable" && join.follows ? { ...join, follows: { ...join.follows, wallets: join.follows.wallets.filter(keep) } } : join;
+}
+var JOIN_IDENTITY_ERRORS = {
+  agent_account_unknown: "Candle Agent did not confirm the watchlist's Candle account; follows are reported separately, not merged.",
+  data_account_unknown: "Candle Data did not confirm the follows' Candle account; follows are reported separately, not merged.",
+  account_mismatch: "Candle Agent and Candle Data credentials belong to different Candle accounts; refused cross-account merge."
+};
+function aggregateWalletMonitoring(input) {
+  const trusted = accountOrNull(input.verifiedAccount);
+  const served = input.watchlist.ok ? accountOrNull(input.watchlist.account) : null;
+  const agentAccount = trusted ?? served;
+  let watchlistOutcome = input.watchlist;
+  if (watchlistOutcome.ok && agentAccount !== null && (served !== null && served !== agentAccount || watchlistOutcome.wallets.some((row) => row.userAddress !== undefined && normalizeAccountAddress(row.userAddress) !== agentAccount))) {
+    watchlistOutcome = {
+      ok: false,
+      reason: "account_mismatch",
+      error: "Agent watchlist rows did not match the verified Candle account; refused cross-account merge."
+    };
   }
   let followsOutcome = input.follows;
-  let inferredDataAccount = null;
+  let rowAccount = null;
   if (followsOutcome.ok) {
     const accounts = new Set;
     for (const row of followsOutcome.follows) {
-      if (typeof row.user_address === "string" && row.user_address.trim().length > 0) {
-        accounts.add(normalizeAccountAddress(row.user_address));
-      }
+      const account = accountOrNull(row.user_address);
+      if (account !== null)
+        accounts.add(account);
     }
     if (accounts.size > 1) {
       followsOutcome = {
@@ -14055,20 +14164,20 @@ function aggregateWalletMonitoring(input) {
         error: "Candle Data follows returned rows for multiple Candle accounts; refused cross-account merge.",
         limits: followsOutcome.limits
       };
-    } else if (accounts.size === 1) {
-      inferredDataAccount = [...accounts][0] ?? null;
-      if (verifiedAccount !== null && inferredDataAccount !== verifiedAccount) {
-        followsOutcome = {
-          ok: false,
-          reason: "account_mismatch",
-          error: "Candle Data follows account did not match the verified Candle account; refused cross-account merge.",
-          limits: followsOutcome.limits
-        };
-      }
+    } else {
+      rowAccount = [...accounts][0] ?? null;
     }
   }
-  const limits = followsOutcome.limits ?? undefined;
-  const limitsStatus = limits ? "available" : "unknown";
+  const gate = !followsOutcome.ok && followsOutcome.gated ? followsOutcome.reason : null;
+  const followsAnswered = followsOutcome.ok || gate === "plan_required";
+  const followsRemote = gate === null || gate === "plan_required";
+  const anchoredOnAgent = input.watchlist.ok || agentAccount !== null;
+  const dataAccount = rowAccount ?? (input.sharedCredential ? agentAccount : null);
+  const attributed = !anchoredOnAgent || !followsRemote || agentAccount !== null && dataAccount === agentAccount;
+  const identityFailure = agentAccount === null ? "agent_account_unknown" : dataAccount === null ? "data_account_unknown" : "account_mismatch";
+  const unattributedReason = identityFailure === "account_mismatch" ? "account_mismatch" : "account_unverified";
+  const followsStatus = followsOwnerStatus(followsOutcome);
+  const anchorFollows = attributed ? followsStatus : followsOutcome.ok || followsOutcome.gated ? unattributedFollows(unattributedReason, "Candle Data follows are reported separately in join.follows, not merged.") : unattributedFollows(followsOutcome.reason, followsOutcome.error, followsOutcome.statusCode);
   const watchlistStatus = watchlistOutcome.ok ? { status: "available", used: watchlistOutcome.wallets.length, max: watchlistOutcome.max } : {
     status: "unknown",
     reason: watchlistOutcome.reason,
@@ -14077,58 +14186,9 @@ function aggregateWalletMonitoring(input) {
     used: null,
     max: null
   };
-  let followsStatus;
-  if (followsOutcome.ok) {
-    let liveCount = 0;
-    let pausedCount = 0;
-    for (const row of followsOutcome.follows) {
-      if (row.heat === "live")
-        liveCount += 1;
-      else
-        pausedCount += 1;
-    }
-    followsStatus = {
-      status: "available",
-      plan: limits?.plan ?? null,
-      used: followsOutcome.follows.length,
-      cap: limits?.follows.cap ?? null,
-      liveCount,
-      pausedCount,
-      limitsStatus,
-      ...limits ? { limits } : {}
-    };
-  } else if (followsOutcome.gated) {
-    followsStatus = {
-      status: "plan_gated",
-      plan: limits?.plan ?? null,
-      reason: followsOutcome.reason,
-      error: followsOutcome.error,
-      used: limits?.follows.used ?? null,
-      cap: limits?.follows.cap ?? null,
-      liveCount: null,
-      pausedCount: null,
-      limitsStatus,
-      ...limits ? { limits } : {}
-    };
-  } else {
-    followsStatus = {
-      status: "unknown",
-      plan: limits?.plan ?? null,
-      reason: followsOutcome.reason,
-      error: followsOutcome.error,
-      ...followsOutcome.statusCode !== undefined ? { statusCode: followsOutcome.statusCode } : {},
-      used: null,
-      cap: limits?.follows.cap ?? null,
-      liveCount: null,
-      pausedCount: null,
-      limitsStatus,
-      ...limits ? { limits } : {}
-    };
-  }
-  const defaultWatchlistState = watchlistStatus.status === "available" ? { state: "not_subscribed" } : { state: "unknown", reason: watchlistStatus.reason };
-  const defaultFollowsState = followsStatus.status === "available" ? { state: "not_subscribed" } : followsStatus.status === "plan_gated" ? { state: "plan_gated", reason: followsStatus.reason } : { state: "unknown", reason: followsStatus.reason };
   const byKey = new Map;
   if (watchlistOutcome.ok) {
+    const follows = followsStateFor(anchorFollows);
     for (const row of watchlistOutcome.wallets) {
       const normalized = normalizeMonitoredAddress(row.chain, row.address);
       if (!normalized.ok)
@@ -14140,57 +14200,48 @@ function aggregateWalletMonitoring(input) {
         address: normalized.address,
         key,
         label,
-        watchlist: {
-          state: "subscribed",
-          id: row.id,
-          label,
-          createdAt: row.createdAt
-        },
-        follows: defaultFollowsState
+        watchlist: { state: "subscribed", id: row.id, label, createdAt: row.createdAt },
+        follows
       });
     }
   }
-  if (followsOutcome.ok) {
+  if (attributed && followsOutcome.ok) {
+    const watchlist = watchlistStateFor(watchlistStatus);
     for (const row of followsOutcome.follows) {
-      if (!isMonitoredChain(row.chain))
+      const entry = followsEntry(row, watchlist);
+      if (!entry)
         continue;
-      const normalized = normalizeMonitoredAddress(row.chain, row.address);
-      if (!normalized.ok)
-        continue;
-      const key = monitoredWalletKey(row.chain, normalized.address);
-      const followsState = {
-        state: "subscribed",
-        id: row.id,
-        walletId: row.wallet_id,
-        heat: row.heat,
-        pausedReason: row.paused_reason ?? null,
-        pausedAt: row.paused_at ?? null,
-        createdAt: row.created_at
-      };
-      const existing = byKey.get(key);
-      if (existing) {
-        existing.follows = followsState;
-      } else {
-        byKey.set(key, {
-          chain: row.chain,
-          address: normalized.address,
-          key,
-          label: null,
-          watchlist: defaultWatchlistState,
-          follows: followsState
-        });
-      }
+      const existing = byKey.get(entry.key);
+      if (existing)
+        existing.follows = entry.follows;
+      else
+        byKey.set(entry.key, entry);
     }
   }
-  const wallets = [...byKey.values()].sort((a, b) => a.chain.localeCompare(b.chain) || a.address.localeCompare(b.address));
+  const unjoined = attributed || !(followsAnswered || followsOutcome.limits) ? undefined : {
+    account: rowAccount,
+    owner: followsStatus,
+    wallets: followsOutcome.ok ? sortWallets(followsOutcome.follows.flatMap((row) => followsEntry(row, { state: "unknown", reason: unattributedReason }) ?? [])) : []
+  };
+  let join;
+  if (watchlistOutcome.ok && followsAnswered && attributed && agentAccount !== null) {
+    join = { status: "joined", account: agentAccount };
+  } else {
+    const failure = !attributed && followsAnswered ? { reason: identityFailure, error: JOIN_IDENTITY_ERRORS[identityFailure] } : !watchlistOutcome.ok ? {
+      reason: watchlistOutcome.reason === "account_mismatch" ? "account_mismatch" : "watchlist_unavailable",
+      error: watchlistOutcome.error
+    } : !followsOutcome.ok ? {
+      reason: !followsOutcome.gated && followsOutcome.reason === "account_mismatch" ? "account_mismatch" : "follows_unavailable",
+      error: followsOutcome.error
+    } : { reason: identityFailure, error: JOIN_IDENTITY_ERRORS[identityFailure] };
+    join = { status: "unavailable", ...failure, ...unjoined ? { follows: unjoined } : {} };
+  }
   return {
-    account: verifiedAccount ?? inferredDataAccount,
-    accountVerified: verifiedAccount !== null,
-    owners: {
-      watchlist: watchlistStatus,
-      follows: followsStatus
-    },
-    wallets
+    account: anchoredOnAgent ? agentAccount : rowAccount,
+    accountVerified: agentAccount !== null,
+    owners: { watchlist: watchlistStatus, follows: anchorFollows },
+    wallets: sortWallets([...byKey.values()]),
+    join
   };
 }
 function classifyWatchlistFailure(err) {
@@ -14284,17 +14335,17 @@ function createWalletMonitorClient(options) {
     inFlight.set(key, promise);
     return promise;
   }
-  async function readVerifiedAccount() {
-    if (options.verifiedAccount && options.verifiedAccount.trim().length > 0) {
-      return normalizeAccountAddress(options.verifiedAccount);
+  const trustedAccount = options.verifiedAccount?.trim() ? normalizeAccountAddress(options.verifiedAccount) : null;
+  const sharedCredential = agentAuth?.kind === "apiKey" && dataClient !== null && agentAuth.apiKey === effectiveDataKey;
+  async function readAgentOwner() {
+    const watchlist = await readWatchlistOwner();
+    if (trustedAccount !== null || !watchlist.ok || watchlist.account || agentAuth?.kind !== "apiKey") {
+      return { watchlist, verifiedAccount: trustedAccount };
     }
-    if (!watchlistClient || agentAuth?.kind !== "apiKey")
-      return null;
     try {
-      const me = await watchlistClient.whoami();
-      return normalizeAccountAddress(me.account);
+      return { watchlist, verifiedAccount: normalizeAccountAddress((await requireWatchlistClient().whoami()).account) };
     } catch {
-      return null;
+      return { watchlist, verifiedAccount: null };
     }
   }
   async function readWatchlistOwner() {
@@ -14308,7 +14359,7 @@ function createWalletMonitorClient(options) {
     }
     try {
       const res = await watchlistClient.list();
-      return { ok: true, wallets: res.wallets, max: res.max };
+      return { ok: true, wallets: res.wallets, max: res.max, account: res.account ?? null };
     } catch (err) {
       return { ok: false, ...classifyWatchlistFailure(err) };
     }
@@ -14361,12 +14412,8 @@ function createWalletMonitorClient(options) {
     }
   }
   async function read() {
-    const [verifiedAccount, watchlist, follows] = await Promise.all([
-      readVerifiedAccount(),
-      readWatchlistOwner(),
-      readFollowsOwner()
-    ]);
-    return aggregateWalletMonitoring({ verifiedAccount, watchlist, follows });
+    const [agent, follows] = await Promise.all([readAgentOwner(), readFollowsOwner()]);
+    return aggregateWalletMonitoring({ ...agent, follows, sharedCredential });
   }
   return {
     read,
@@ -14380,27 +14427,19 @@ function createWalletMonitorClient(options) {
       }
       const snapshot = await read();
       const key = monitoredWalletKey(chain, normalized.address);
-      const existing = snapshot.wallets.find((w) => w.key === key);
-      if (existing) {
-        return {
-          account: snapshot.account,
-          accountVerified: snapshot.accountVerified,
-          owners: snapshot.owners,
-          wallet: existing
-        };
-      }
       return {
         account: snapshot.account,
         accountVerified: snapshot.accountVerified,
         owners: snapshot.owners,
-        wallet: {
+        wallet: snapshot.wallets.find((w) => w.key === key) ?? {
           chain,
           address: normalized.address,
           key,
           label: null,
-          watchlist: snapshot.owners.watchlist.status === "available" ? { state: "not_subscribed" } : { state: "unknown", reason: snapshot.owners.watchlist.reason },
-          follows: snapshot.owners.follows.status === "available" ? { state: "not_subscribed" } : snapshot.owners.follows.status === "plan_gated" ? { state: "plan_gated", reason: snapshot.owners.follows.reason } : { state: "unknown", reason: snapshot.owners.follows.reason }
-        }
+          watchlist: watchlistStateFor(snapshot.owners.watchlist),
+          follows: followsStateFor(snapshot.owners.follows)
+        },
+        join: filterJoinWallets(snapshot.join, (w) => w.key === key)
       };
     },
     watchlist: {
@@ -14577,7 +14616,7 @@ var WALLET_MONITOR_TITLES = {
   candle_wallet_monitor: "Candle wallet monitoring (watchlist + personal follows)"
 };
 var WALLET_MONITOR_DESCRIPTIONS = {
-  candle_wallet_monitor: "Read-time aggregated wallet monitoring and single-writer management across two distinct subscriptions: " + "(1) Agent watchlist & webhooks (/api/v1/agent/tracked-wallets; owns labels, adds, removals, /bulk paste imports, /from-holdings; Free/Pro/Max, uses returned max, currently 200) and " + "(2) Candle Data personal follows (/v1/me/follows, /v1/me/limits; owns live/paused admission and personal signal stream /v1/me/signals/events; Pro/Max with cndl_live_ key; 25 Pro / 1,000 Max defaults plus account overrides). " + "Reads join by verified Candle account, chain, and normalized address (Solana base58 case preserved, Hood/EVM lowercased) and mark an unavailable or plan-gated owner explicitly as unknown or plan_gated rather than empty. " + "Writes strictly target the chosen single owner and never mirror across lists or trigger x402 billing. " + `Optional CANDLE_DATA_URL / CANDLE_HACC_URL overrides ${CANDLE_DATA_DEFAULT_URL} (https only). Moves no funds.`
+  candle_wallet_monitor: "Read-time aggregated wallet monitoring and single-writer management across two distinct subscriptions: " + "(1) Agent watchlist & webhooks (/api/v1/agent/tracked-wallets; owns labels, adds, removals, /bulk paste imports, /from-holdings; Free/Pro/Max, uses returned max, currently 200) and " + "(2) Candle Data personal follows (/v1/me/follows, /v1/me/limits; owns live/paused admission and personal signal stream /v1/me/signals/events; Pro/Max with cndl_live_ key; 25 Pro / 1,000 Max defaults plus account overrides). " + "Reads join by chain and normalized address (Solana base58 case preserved, Hood/EVM lowercased) only when both credentials are verified for one Candle account (join.status joined); otherwise join.status is unavailable with a reason, wallets holds only rows verified for account, and a follows read that could not be attributed is reported under its own credential in join.follows. " + "An unavailable or plan-gated owner is marked explicitly as unknown or plan_gated rather than empty. " + "Writes strictly target the chosen single owner and never mirror across lists or trigger x402 billing. " + `Optional CANDLE_DATA_URL / CANDLE_HACC_URL overrides ${CANDLE_DATA_DEFAULT_URL} (https only). Moves no funds.`
 };
 function refusal5(code, error, extra) {
   return { text: JSON.stringify({ error, code, ...extra ?? {} }), isError: true };
@@ -14631,7 +14670,8 @@ async function executeWalletMonitorTool(_name, args, cfg, env, doFetch) {
     switch (action) {
       case "list": {
         const snapshot = await client.read();
-        const filtered = a.chain ? { ...snapshot, wallets: snapshot.wallets.filter((w) => w.chain === a.chain) } : snapshot;
+        const onChain = (w) => w.chain === a.chain;
+        const filtered = a.chain ? { ...snapshot, wallets: snapshot.wallets.filter(onChain), join: filterJoinWallets(snapshot.join, onChain) } : snapshot;
         return { text: JSON.stringify(filtered), isError: false };
       }
       case "get": {

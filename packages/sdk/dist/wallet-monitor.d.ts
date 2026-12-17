@@ -16,8 +16,12 @@
  *    deletion. Requires Pro or Max with a production `cndl_live_` key. Uses `/v1/me/limits` for
  *    effective caps (25 Pro / 1,000 Max plus account overrides).
  *
- * Read-time aggregation joins both owners by verified Candle account, chain, and normalized
- * wallet address (preserving Solana base58 case and normalizing EVM/Hood addresses to lowercase).
+ * Read-time aggregation joins both owners by chain and normalized wallet address (preserving
+ * Solana base58 case and normalizing EVM/Hood addresses to lowercase) only when both credentials
+ * are known to belong to one Candle account: the Agent account comes from the watchlist response's
+ * `X-Candle-Account-Id` header (`/wallets/embedded` only on hosts that omit it), the Data account
+ * from the follows rows or from reusing the Agent credential. Otherwise `join` is `unavailable`
+ * with a reason, nothing is merged, and the follows read is reported under its own credential.
  * Writes NEVER mirror across lists or infer consent. When one owner is unavailable or plan-gated,
  * its state is marked explicitly (`unknown` or `plan_gated`, distinct from empty) while retaining
  * successful results from the available owner.
@@ -65,6 +69,8 @@ export interface WatchlistListResponse {
     success: true;
     wallets: WatchlistEntry[];
     max: number;
+    /** Candle account the host resolved for this credential (`X-Candle-Account-Id`), when it sends one. */
+    account?: string;
 }
 /** `POST /api/v1/agent/tracked-wallets` input. */
 export interface WatchlistAddInput {
@@ -159,9 +165,9 @@ export interface WatchlistClient {
 export declare function parseWatchlistRows(body: unknown): WatchlistEntry[] | undefined;
 /** Creates a single-writer HTTP client for Agent `/api/v1/agent/tracked-wallets`. */
 export declare function createWatchlistClient(options: WatchlistClientOptions): WatchlistClient;
-export type WatchlistFailureReason = "unavailable" | "unauthorized" | "scope_missing" | "account_mismatch";
+export type WatchlistFailureReason = "unavailable" | "unauthorized" | "scope_missing" | "account_mismatch" | "account_unverified";
 export type FollowsGateReason = "plan_required" | "test_key_unsupported" | "production_key_required";
-export type FollowsFailureReason = "unavailable" | "unauthorized" | "account_mismatch";
+export type FollowsFailureReason = "unavailable" | "unauthorized" | "account_mismatch" | "account_unverified";
 export type WatchlistOwnerStatus = {
     status: "available";
     used: number;
@@ -246,8 +252,25 @@ export interface MonitoredWalletEntry {
     watchlist: WatchlistSubscriptionState;
     follows: FollowsSubscriptionState;
 }
+export type WalletMonitoringJoinFailure = "agent_account_unknown" | "data_account_unknown" | "account_mismatch" | "watchlist_unavailable" | "follows_unavailable";
+/** A Candle Data read that could not be attributed to the snapshot account, reported under its own credential. */
+export interface UnjoinedFollowsRead {
+    /** Candle account the follows rows name, or null when no row named one. */
+    account: string | null;
+    owner: FollowsOwnerStatus;
+    wallets: MonitoredWalletEntry[];
+}
+export type WalletMonitoringJoin = {
+    status: "joined";
+    account: string;
+} | {
+    status: "unavailable";
+    reason: WalletMonitoringJoinFailure;
+    error: string;
+    follows?: UnjoinedFollowsRead;
+};
 export interface WalletMonitoringSnapshot {
-    /** Verified Candle account address, or Data principal address when Agent was unavailable. */
+    /** Agent account (watchlist header, trusted session, or whoami), or the follows' account when the watchlist failed. */
     account: string | null;
     /** True when the account identity was verified through Agent identity or explicit session context. */
     accountVerified: boolean;
@@ -255,12 +278,15 @@ export interface WalletMonitoringSnapshot {
         watchlist: WatchlistOwnerStatus;
         follows: FollowsOwnerStatus;
     };
+    /** Every row here belongs to `account`; rows from both owners are merged only when `join` is `joined`. */
     wallets: MonitoredWalletEntry[];
+    join: WalletMonitoringJoin;
 }
 export type WatchlistReadInput = {
     ok: true;
     wallets: readonly WatchlistEntry[];
     max: number;
+    account?: string | null;
 } | {
     ok: false;
     reason: WatchlistFailureReason;
@@ -286,15 +312,22 @@ export type FollowsReadInput = {
     limits?: HaccMeLimits | null;
 };
 export interface AggregateWalletMonitoringInput {
+    /** Agent account from a trusted session or the whoami fallback. */
     verifiedAccount?: string | null;
     watchlist: WatchlistReadInput;
     follows: FollowsReadInput;
+    /** True when the Data read reused the Agent credential, so the Data account is the Agent account. */
+    sharedCredential?: boolean;
 }
+/** Applies a wallet filter (for example one chain) to a join's separately reported follows. */
+export declare function filterJoinWallets(join: WalletMonitoringJoin, keep: (wallet: MonitoredWalletEntry) => boolean): WalletMonitoringJoin;
 /**
  * Pure read-time join across Agent watchlist rows and Candle Data follows rows.
  *
  * Enforces:
- * - Verified account isolation (zero cross-account rows are ever joined).
+ * - Attribution: `wallets` only holds rows verified for `account`; the two owners are merged only
+ *   when the Agent account and the Data account are both known and equal (`join.status: "joined"`).
+ *   Otherwise a successful follows read is reported under its own credential in `join.follows`.
  * - Chain-aware address normalization (Solana base58 case preserved; Hood/EVM lowercased).
  * - Explicit `unknown` / `plan_gated` states when either owner is unavailable or tier-gated.
  */
@@ -366,6 +399,7 @@ export interface WalletMonitorClient {
         accountVerified: boolean;
         owners: WalletMonitoringSnapshot["owners"];
         wallet: MonitoredWalletEntry;
+        join: WalletMonitoringJoin;
     }>;
     /** Single-writer operations owned exclusively by Agent `/api/v1/agent/tracked-wallets`. */
     watchlist: {

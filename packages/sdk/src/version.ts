@@ -3,4 +3,4 @@
  * and the release-bump CI guard. Lives in a dependency-free leaf module so `auth.ts` and
  * `client.ts` can share it without pulling external dependencies into `packages/mcp`.
  */
-export const SDK_VERSION = "0.6.68"
+export const SDK_VERSION = "0.6.69"

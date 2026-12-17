@@ -11,11 +11,14 @@
 import { HaccApiError, HaccValidationError, resolveCandleDataUrl } from "../../../sdk/src/hacc"
 import {
   createWalletMonitorClient,
+  type FollowsOwnerStatus,
+  filterJoinWallets,
   isMonitoredChain,
   MONITORED_CHAINS,
   type MonitoredWalletEntry,
   normalizeMonitoredAddress,
   type WalletMonitorClient,
+  type WalletMonitoringJoin,
   type WalletMonitoringSnapshot,
   WatchlistApiError,
 } from "../../../sdk/src/wallet-monitor"
@@ -121,16 +124,25 @@ function formatFollowsCell(wallet: MonitoredWalletEntry): string {
   return `unknown (${wallet.follows.reason})`
 }
 
-function renderSnapshot(ctx: CommandContext, snapshot: WalletMonitoringSnapshot, chainFilter?: string): void {
+function followsSummary(fl: FollowsOwnerStatus): string {
+  if (fl.status === "available") {
+    return `${fl.used} / ${fl.cap ?? "unknown"} followed (${fl.liveCount} live, ${fl.pausedCount} paused${fl.plan ? `, plan: ${fl.plan}` : ""})`
+  }
+  if (fl.status === "plan_gated") {
+    return `plan-gated (${fl.reason}${fl.cap !== null ? `, cap ${fl.cap}` : ""}${fl.used !== null ? `, ${fl.used} on record` : ""})`
+  }
+  return `unknown (${fl.reason}: ${fl.error})`
+}
+
+function joinSummary(join: WalletMonitoringJoin): string {
+  return join.status === "joined"
+    ? "combined: both lists belong to this account"
+    : `not combined (${join.reason}): ${join.error}`
+}
+
+function renderSnapshot(ctx: CommandContext, snapshot: WalletMonitoringSnapshot): void {
   const wl = snapshot.owners.watchlist
-  const fl = snapshot.owners.follows
   const wlSummary = wl.status === "available" ? `${wl.used} / ${wl.max} watched` : `unknown (${wl.reason}: ${wl.error})`
-  const flSummary =
-    fl.status === "available"
-      ? `${fl.used} / ${fl.cap ?? "unknown"} followed (${fl.liveCount} live, ${fl.pausedCount} paused${fl.plan ? `, plan: ${fl.plan}` : ""})`
-      : fl.status === "plan_gated"
-        ? `plan-gated (${fl.reason}${fl.cap !== null ? `, cap ${fl.cap}` : ""}${fl.used !== null ? `, ${fl.used} on record` : ""})`
-        : `unknown (${fl.reason}: ${fl.error})`
 
   writeFields(
     ctx.deps,
@@ -138,30 +150,56 @@ function renderSnapshot(ctx: CommandContext, snapshot: WalletMonitoringSnapshot,
     [
       [
         "Account",
-        snapshot.account ? `${snapshot.account}${snapshot.accountVerified ? "" : " (unverified)"}` : "unknown",
+        snapshot.account
+          ? terminalText(`${snapshot.account}${snapshot.accountVerified ? "" : " (unverified)"}`)
+          : "unknown",
       ],
       ["Watchlist (webhooks)", terminalText(wlSummary)],
-      ["Follows (personal signals)", terminalText(flSummary)],
+      ["Follows (personal signals)", terminalText(followsSummary(snapshot.owners.follows))],
+      ["Join", terminalText(joinSummary(snapshot.join))],
     ],
     "Wallet monitoring",
   )
 
-  const wallets = chainFilter ? snapshot.wallets.filter((w) => w.chain === chainFilter) : snapshot.wallets
-  if (wallets.length === 0) {
+  if (snapshot.wallets.length === 0) {
     ctx.deps.stdout.write("No monitored wallets returned from available owners.\n")
+  } else {
+    writeTable(
+      ctx.deps,
+      "stdout",
+      ["Chain", "Address", "Watchlist", "Follows"],
+      snapshot.wallets.map((w) => [
+        w.chain,
+        terminalText(w.address),
+        terminalText(formatWatchlistCell(w)),
+        terminalText(formatFollowsCell(w)),
+      ]),
+      [{}, { id: true }, {}, {}],
+    )
+  }
+
+  const separate = snapshot.join.status === "unavailable" ? snapshot.join.follows : undefined
+  if (!separate) return
+  ctx.deps.stdout.write("\n")
+  writeFields(
+    ctx.deps,
+    "stdout",
+    [
+      ["Account", separate.account ? terminalText(separate.account) : "unknown"],
+      ["Follows (personal signals)", terminalText(followsSummary(separate.owner))],
+    ],
+    "Candle Data follows, reported separately (not merged)",
+  )
+  if (separate.wallets.length === 0) {
+    ctx.deps.stdout.write("No follows returned.\n")
     return
   }
   writeTable(
     ctx.deps,
     "stdout",
-    ["Chain", "Address", "Watchlist", "Follows"],
-    wallets.map((w) => [
-      w.chain,
-      terminalText(w.address),
-      terminalText(formatWatchlistCell(w)),
-      terminalText(formatFollowsCell(w)),
-    ]),
-    [{}, { id: true }, {}, {}],
+    ["Chain", "Address", "Follows"],
+    separate.wallets.map((w) => [w.chain, terminalText(w.address), terminalText(formatFollowsCell(w))]),
+    [{}, { id: true }, {}],
   )
 }
 
@@ -178,13 +216,14 @@ export async function monitorList(args: string[], ctx: CommandContext): Promise<
   if (!client) return 1
   try {
     const snapshot = await client.read()
+    const onChain = (w: MonitoredWalletEntry) => w.chain === chain
     const filtered: WalletMonitoringSnapshot = chain
-      ? { ...snapshot, wallets: snapshot.wallets.filter((w) => w.chain === chain) }
+      ? { ...snapshot, wallets: snapshot.wallets.filter(onChain), join: filterJoinWallets(snapshot.join, onChain) }
       : snapshot
     if (ctx.json) {
       ctx.deps.stdout.write(`${JSON.stringify(filtered)}\n`)
     } else {
-      renderSnapshot(ctx, snapshot, chain)
+      renderSnapshot(ctx, filtered)
     }
     return 0
   } catch (err) {

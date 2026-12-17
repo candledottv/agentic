@@ -184,7 +184,10 @@ function makeStatefulHarness(initial?: {
             { status: 403 },
           )
         }
-        return Response.json({ success: true, wallets: watchlist, max: watchlistMax })
+        return Response.json(
+          { success: true, wallets: watchlist, max: watchlistMax },
+          { headers: { "X-Candle-Account-Id": account } },
+        )
       }
       if (parsed.pathname === "/api/v1/agent/tracked-wallets" && method === "POST") {
         const payload = JSON.parse(body ?? "{}") as { chain: "solana" | "hood"; address: string; label?: string }

@@ -10,7 +10,15 @@ const SOL_ADDR = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"
 const HOOD_MIXED = "0xAbCdEf0123456789aBcDeF0123456789AbCdEf01"
 const HOOD_LOWER = HOOD_MIXED.toLowerCase()
 
-function fakeFetch(opts: { plan?: "free" | "pro" | "max"; dataDown?: boolean; foreignFollow?: boolean } = {}) {
+function fakeFetch(
+  opts: {
+    plan?: "free" | "pro" | "max"
+    dataDown?: boolean
+    foreignFollow?: boolean
+    accountHeader?: boolean
+    whoamiDown?: boolean
+  } = {},
+) {
   const seen: Array<{ url: string; method: string; headers: Record<string, string> }> = []
   const plan = opts.plan ?? "pro"
   const doFetch: FetchLike = async (url, init) => {
@@ -75,6 +83,9 @@ function fakeFetch(opts: { plan?: "free" | "pro" | "max"; dataDown?: boolean; fo
       }
     }
     if (u.pathname === "/api/v1/agent/wallets/embedded") {
+      if (opts.whoamiDown) {
+        return Response.json({ success: false }, { status: 503 }) as unknown as Awaited<ReturnType<FetchLike>>
+      }
       return Response.json({
         success: true,
         account: ACCOUNT,
@@ -83,11 +94,14 @@ function fakeFetch(opts: { plan?: "free" | "pro" | "max"; dataDown?: boolean; fo
       }) as unknown as Awaited<ReturnType<FetchLike>>
     }
     if (u.pathname === "/api/v1/agent/tracked-wallets" && method === "GET") {
-      return Response.json({
-        success: true,
-        wallets: [{ id: "tw_1", chain: "hood", address: HOOD_LOWER, label: "Whale", createdAt: 1000 }],
-        max: 200,
-      }) as unknown as Awaited<ReturnType<FetchLike>>
+      return Response.json(
+        {
+          success: true,
+          wallets: [{ id: "tw_1", chain: "hood", address: HOOD_LOWER, label: "Whale", createdAt: 1000 }],
+          max: 200,
+        },
+        opts.accountHeader === false ? undefined : { headers: { "X-Candle-Account-Id": ACCOUNT } },
+      ) as unknown as Awaited<ReturnType<FetchLike>>
     }
     if (u.pathname === "/api/v1/agent/tracked-wallets" && method === "POST") {
       return Response.json({ success: true, id: "tw_2", created: true, address: SOL_ADDR }) as unknown as Awaited<
@@ -139,6 +153,8 @@ describe("MCP candle_wallet_monitor tool", () => {
     expect(body.owners.watchlist).toEqual({ status: "available", used: 1, max: 200 })
     expect(body.owners.follows).toMatchObject({ status: "available", plan: "max", cap: 1000, used: 1 })
     expect(body.wallets).toHaveLength(1)
+    expect(body.join).toEqual({ status: "joined", account: ACCOUNT })
+    expect(seen).toHaveLength(3)
     expect(seen.every((s) => s.headers["x-hacc-pay"] === undefined)).toBe(true)
 
     const mismatch = fakeFetch({ foreignFollow: true })
@@ -152,6 +168,54 @@ describe("MCP candle_wallet_monitor tool", () => {
     expect(mismatchRes.isError).toBe(false)
     const mismatchBody = JSON.parse(mismatchRes.text)
     expect(mismatchBody.owners.follows).toMatchObject({ status: "unknown", reason: "account_mismatch" })
+    expect(mismatchBody.join).toMatchObject({
+      status: "unavailable",
+      reason: "account_mismatch",
+      follows: {
+        account: "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        wallets: [expect.objectContaining({ key: `hood:${HOOD_LOWER}` })],
+      },
+    })
+  })
+
+  test("reports an unavailable join plainly when the Agent account cannot be confirmed", async () => {
+    const unknownAgent = fakeFetch({ accountHeader: false, whoamiDown: true })
+    const res = await executeWalletMonitorTool(
+      "candle_wallet_monitor",
+      { action: "list" },
+      cfg,
+      env,
+      unknownAgent.doFetch,
+    )
+    expect(res.isError).toBe(false)
+    const body = JSON.parse(res.text)
+    expect(body.account).toBeNull()
+    expect(body.wallets).toEqual([
+      expect.objectContaining({ follows: { state: "unknown", reason: "account_unverified" } }),
+    ])
+    expect(body.join).toMatchObject({
+      status: "unavailable",
+      reason: "agent_account_unknown",
+      follows: {
+        account: ACCOUNT,
+        wallets: [expect.objectContaining({ follows: expect.objectContaining({ id: 51 }) })],
+      },
+    })
+    expect(unknownAgent.seen.map((s) => new URL(s.url).pathname).sort()).toEqual([
+      "/api/v1/agent/tracked-wallets",
+      "/api/v1/agent/wallets/embedded",
+      "/v1/me/follows",
+      "/v1/me/limits",
+    ])
+
+    const got = await executeWalletMonitorTool(
+      "candle_wallet_monitor",
+      { action: "get", chain: "solana", address: SOL_ADDR },
+      cfg,
+      env,
+      fakeFetch({ accountHeader: false, whoamiDown: true }).doFetch,
+    )
+    expect(JSON.parse(got.text).join).toMatchObject({ status: "unavailable", follows: { wallets: [] } })
   })
 
   test("routes single-writer actions strictly to one owner and rejects test keys on follow writes locally", async () => {
