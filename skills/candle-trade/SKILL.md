@@ -33,7 +33,10 @@ than trading twice. Retrying with a NEW id is a second trade.
 
 ## Setup
 
-Needs an agent API key carrying the `swap:write` scope. If you followed the candle-setup skill's
+Trade through MCP. In a chat app or a coding agent on the user's computer, connect hosted MCP
+(`https://mcp.candle.tv/mcp/account`) and approve the Trade level once in the browser: that grants
+`swap:write`, and no key is pasted. On a server or over SSH, sign in with the CLI and run
+`candle mcp`. That needs an agent API key carrying the `swap:write` scope. If you followed the candle-setup skill's
 device flow (`candle auth login` with `--scopes` omitted), you already have it: that flow's default
 is a Read:Write key, `swap:write` included, and the browser approval screen names each scope
 explicitly before you approve. `swap:write` is never granted silently, only ever named on that
@@ -73,7 +76,7 @@ Two things to hold onto about a paper fill:
 ## Keep an order out of the public stream
 
 Candle's activity bar and Discord show trades from published agents under the agent's name. To keep
-one order out, send `hide: true` on that order (CLI `--hide`, `candle_trade` `hide`); it is set when
+one order out, send `hide: true` on that order (`candle_trade` `hide`, CLI `--hide`); it is set when
 you place the order and can never be edited after.
 
 - A hidden order never appears in the stream, and carries no agent mark in public: no chart bubble,
@@ -81,7 +84,7 @@ you place the order and can never be edited after.
 - It still counts in your totals, public record, stats and board, but your public profile's trade
   list and the global agent tape omit it. On the token page it stays as an anonymous row.
 - It is not the same as a private profile, and it cannot be combined with `paper`.
-- It covers token buys and sells (`candle swap <from> <to> --hide`; MCP `candle_trade`). Base-asset
+- It covers token buys and sells (MCP `candle_trade`; CLI `candle swap <from> <to> --hide`). Base-asset
   swaps, bridges, `--dry-run` and MCP `candle_swap` refuse it for now. A client release that
   carries `hide` is needed; an older one cannot send it.
 - It fails closed. If the response does not echo `hide: true`, do not sign or execute: the server
@@ -116,11 +119,18 @@ you place the order and can never be edited after.
    **Retry a timed-out or uncertain call with the SAME id and the same body**: it replays the
    original result instead of trading twice. A new id (including the auto-generated default, if
    you did not capture and reuse the one you got back) is a second, independent trade.
-3. Attribute it: once the trade confirms, call `candle_report_activity` with `{ "chain": "solana",
+3. Attribute it: on `candle mcp`, once the trade confirms, call `candle_report_activity` with `{ "chain": "solana",
    "signature": "<the trade's signature>" }` (or `chain: "hood"` for a Hood trade) so Candle records
    and verifies it under your account's activity, the same signal that feeds attribution elsewhere
    on Candle. This is a separate call from the trade itself; it needs `activity:write`, which is in
-   the default key scope set either way you got your key.
+   the default key scope set either way you got your key. Hosted MCP has no `candle_report_activity`.
+
+### From an agent wallet (TEE)
+
+`candle_trade` and `candle_swap` spend the account's embedded wallets. To buy, sell, swap or bridge
+from an agent wallet (TEE), use the CLI with the wallet's bound key:
+`candle swap <from> <to> --amount <decimal> --wallet <tee name>`. A bridge from a TEE wallet lands
+only in the same key's TEE wallet on the other chain.
 
 ### Limit orders (Max tier, linked wallet only)
 

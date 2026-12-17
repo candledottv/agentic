@@ -14,10 +14,13 @@ created them, on every trade against that token afterward.
 
 ## Setup
 
-Needs an agent API key (see the candle-setup skill); the default key scopes already cover
-everything here (`launch:write`, `launch:read`, `activity:write`). There is no keyless path for
-launching: this always writes, and always costs a network fee unless `dryRun` is set. Point the
-MCP server anywhere: the CLI and MCP default to the alpha API host
+Launch through MCP. In a chat app or a coding agent on the user's computer, connect hosted MCP
+(`https://mcp.candle.tv/mcp/account`) and approve the Trade level once in the browser; no key is
+pasted. On a server or over SSH, sign in with the CLI and run `candle mcp` (see the candle-setup
+skill); the default key scopes already cover everything here (`launch:write`, `launch:read`,
+`activity:write`). Both launch from the embedded wallet only; a launch from an agent wallet (TEE)
+is step 6. There is no keyless path for launching: this always writes, and always costs a network
+fee unless `dryRun` is set. Point the MCP server anywhere: the CLI and MCP default to the alpha API host
 (`https://api.alpha.candle.tv`), where the launch routes run today. Set `CANDLE_API_URL` only to
 point at a different deployment.
 
@@ -56,8 +59,8 @@ point at a different deployment.
 5. Need a bigger seed than the dev-buy ceiling allows? Launch first, then top up with the
    candle-trade skill's `candle_trade` buy.
 6. Two other launch paths exist, both for the Pro or Max plan and neither an MCP tool. The SDK's
-   `selfLaunch` launches from a linked or TEE wallet the agent signs for locally (the CLI's
-   `candle launch` is this path, from a TEE wallet; `--buy <amount>` adds a first buy from the
+   `launch()` with a TEE `wallet` launches from a linked or TEE wallet the agent signs for locally (the CLI's
+   `candle launch --wallet <tee name>` is this path, from a TEE wallet; `--buy <amount>` adds a first buy from the
    same wallet unless the server turns it off with `TEE_LAUNCH_BUYS_ENABLED=0` (on by default), and
    without it the first buy is a separate swap). On Solana the CLI can also set where the launch's
    curve and pool fees earn with `--fee-wallet <address>` (an on-curve wallet, or a Squads v4 vault
@@ -74,10 +77,10 @@ point at a different deployment.
    resolved times. Neither is needed
    for a launch with a dev buy: steps 1 to 3 above do that on any plan. The MCP server never
    handles private key material by design, so both stay SDK routes.
-7. Attribute it: once the launch confirms, call `candle_report_activity` with `{ "chain": "solana",
+7. Attribute it: on `candle mcp`, once the launch confirms, call `candle_report_activity` with `{ "chain": "solana",
    "signature": "<the launch's signature>" }` (or `chain: "hood"` for a Hood launch) so Candle
    records and verifies it under your account's activity. `activity:write` is already in the
-   default key scope set, so this needs no extra setup.
+   default key scope set, so this needs no extra setup. Hosted MCP has no `candle_report_activity`.
 
 ## Choosing a curve (Solana, SOL or CNDL pairs)
 
