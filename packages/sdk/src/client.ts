@@ -44,6 +44,7 @@ import { type OwnTransferBuild, transferAmountMicros, verifyOwnTransferBuild } f
 
 import { keccak_256 } from "@noble/hashes/sha3"
 import { base58 } from "@scure/base"
+import { authenticateDevice, CandleAuthError, type DeviceAuthStartResult, resolveCliCredential } from "./auth"
 import { buildPrivyAuthorizationSignature } from "./authorization-signature"
 import { type CandleDataClient, type CandleDataTransportOptions, createCandleDataClient } from "./candle-data"
 import { withClientSurface } from "./client-surface"
@@ -177,6 +178,7 @@ import type { SecretStore } from "./secret-store"
 import type { CandleStaking, StakingPositions, StakingResult, StakingRewardClaim } from "./staking"
 import { type ClusterResult, clusterUnavailable, readClusterResult } from "./token-clusters"
 import { createTokenPagesClient } from "./token-pages"
+import { SDK_VERSION } from "./version"
 import { encryptWalletKeyForImport, type WalletChain } from "./wallet-import"
 import {
   createWalletMonitorClient,
@@ -293,6 +295,44 @@ export interface CandleClientOptions {
     url: string,
     options: PerpsStreamSocketOptions,
   ) => PerpsStreamWebSocket
+}
+
+/** Options for `CandleClient.fromAuth()`. */
+export interface CandleClientFromAuthOptions extends CandleClientOptions {
+  /** Explicit Candle CLI profile name (beats CANDLE_PROFILE and activeProfile). */
+  profile?: string
+  /** Read credentials from the local Candle CLI profile/keychain (default true; skipped if CANDLE_NO_KEYCHAIN=1). */
+  useCliProfile?: boolean
+  /** Run single-consent browser device auth when no credential is found (default false). */
+  interactive?: boolean
+  /** Return a keyless client when no credential is found instead of throwing (default false). */
+  allowKeyless?: boolean
+  /** Device-auth client name shown on `/dev/agent/device` when `interactive: true`. */
+  clientName?: string
+  /** Request `perps:write` alongside single-consent spot/launch scopes when `interactive: true`. */
+  tradePerps?: boolean
+  /** Callback invoked with the user code and approval URL when `interactive: true`. */
+  onDeviceCode?: (code: DeviceAuthStartResult) => void | Promise<void>
+  /** Environment override (defaults to `process.env`). */
+  env?: Record<string, string | undefined>
+  /** Home directory override when locating `~/.config/candle`. */
+  homedir?: string
+  /** Timeout in ms for OS keychain reads (default 2000). */
+  keychainTimeoutMs?: number
+  /** Platform override for keychain resolution tests. */
+  platform?: NodeJS.Platform
+  /** Injectable raw keychain reader for tests. */
+  readKeychain?: (service: string, account: string) => Promise<string | null>
+  /** Injectable API-key file reader for tests. */
+  loadApiKeyFile?: (path: string) => string | Promise<string>
+  /** Injectable hostname for device-auth clientName tests. */
+  hostname?: string
+  /** Injectable clock for device-auth tests. */
+  now?: () => number
+  /** Injectable sleep for device-auth tests. */
+  sleep?: (ms: number) => Promise<void>
+  /** Optional AbortSignal for cancelling interactive device auth. */
+  signal?: AbortSignal
 }
 
 // ---------------------------------------------------------------------------
@@ -5188,6 +5228,113 @@ export class CandleClient {
     if (opts.hyperliquidBuilder !== undefined) this.hyperliquidBuilder = opts.hyperliquidBuilder
   }
 
+  /**
+   * Resolves credentials in deterministic precedence order and constructs a `CandleClient`:
+   *   1. Explicit `options.apiKey`
+   *   2. `CANDLE_API_KEY_FILE` (POSIX descriptor-checked; conflicts with raw env keys throw `API_KEY_SOURCE_CONFLICT`)
+   *   3. `CANDLE_AGENT_API_KEY` or `CANDLE_API_KEY`
+   *   4. Active Candle CLI profile (`resolveCliCredential`, when `useCliProfile !== false` and `CANDLE_NO_KEYCHAIN !== "1"`)
+   *   5. Single-consent browser device auth when `interactive: true`
+   *   6. Throws `CandleAuthError("NO_CREDENTIALS", ...)` unless `allowKeyless: true`
+   */
+  static async fromAuth(options: CandleClientFromAuthOptions = {}): Promise<CandleClient> {
+    const {
+      profile,
+      useCliProfile,
+      interactive,
+      allowKeyless,
+      clientName,
+      tradePerps,
+      onDeviceCode,
+      env: envOpt,
+      homedir,
+      keychainTimeoutMs,
+      platform,
+      readKeychain,
+      loadApiKeyFile,
+      hostname,
+      now,
+      sleep,
+      signal,
+      ...clientOpts
+    } = options
+    const env: Record<string, string | undefined> =
+      envOpt ?? (typeof process !== "undefined" && process.env ? process.env : {})
+    const explicitApiUrl = clientOpts.apiUrl?.trim() || env.CANDLE_API_URL?.trim() || CANDLE_DEFAULT_API_URL
+
+    // 1. Explicit apiKey wins immediately.
+    const explicitKey = clientOpts.apiKey?.trim()
+    if (explicitKey) {
+      return new CandleClient({ ...clientOpts, apiUrl: explicitApiUrl, apiKey: explicitKey })
+    }
+
+    // 2. CANDLE_API_KEY_FILE (conflicts with raw env keys throw API_KEY_SOURCE_CONFLICT).
+    const { assertApiKeySources, hasApiKeyFile, readApiKeyFile } = await import("./api-key-file")
+    assertApiKeySources(env)
+    if (hasApiKeyFile(env)) {
+      const filePath = env.CANDLE_API_KEY_FILE?.trim() ?? ""
+      const fileKey = loadApiKeyFile ? await loadApiKeyFile(filePath) : readApiKeyFile(filePath)
+      return new CandleClient({ ...clientOpts, apiUrl: explicitApiUrl, apiKey: fileKey })
+    }
+
+    // 3. CANDLE_AGENT_API_KEY or CANDLE_API_KEY.
+    const envKey = env.CANDLE_AGENT_API_KEY?.trim() || env.CANDLE_API_KEY?.trim()
+    if (envKey) {
+      return new CandleClient({ ...clientOpts, apiUrl: explicitApiUrl, apiKey: envKey })
+    }
+
+    // 4. Active Candle CLI profile via OS keychain or encrypted credentials.enc.
+    if (useCliProfile !== false && !env.CANDLE_NO_KEYCHAIN?.trim()) {
+      const cli = await resolveCliCredential({
+        profile,
+        env,
+        homedir,
+        allowInsecureHttp: clientOpts.allowInsecureHttp,
+        keychainTimeoutMs,
+        platform,
+        readKeychain,
+      })
+      if (cli) {
+        const resolvedUrl = clientOpts.apiUrl?.trim() || env.CANDLE_API_URL?.trim() || cli.apiUrl
+        return new CandleClient({ ...clientOpts, apiUrl: resolvedUrl, apiKey: cli.apiKey })
+      }
+    }
+
+    // 5. Interactive single-consent browser device auth.
+    if (interactive === true) {
+      const approved = await authenticateDevice({
+        apiUrl: explicitApiUrl,
+        allowInsecureHttp: clientOpts.allowInsecureHttp,
+        clientName,
+        singleConsent: true,
+        tradePerps,
+        onCode: onDeviceCode,
+        fetch: clientOpts.fetch,
+        hostname,
+        now,
+        sleep,
+        signal,
+      })
+      if (!approved.apiKey?.key) {
+        throw new CandleAuthError(
+          "DEVICE_AUTH_FAILED",
+          approved.apiKeyError ?? "Device authorization succeeded but no API key was issued.",
+        )
+      }
+      return new CandleClient({ ...clientOpts, apiUrl: explicitApiUrl, apiKey: approved.apiKey.key })
+    }
+
+    // 6. Fail loud by default unless caller explicitly opted into keyless mode.
+    if (allowKeyless === true) {
+      return new CandleClient({ ...clientOpts, apiUrl: explicitApiUrl, apiKey: undefined })
+    }
+
+    throw new CandleAuthError(
+      "NO_CREDENTIALS",
+      "No Candle API credentials found. Run `candle auth login`, set CANDLE_API_KEY or CANDLE_API_KEY_FILE, pass { interactive: true }, or pass { allowKeyless: true } for public reads.",
+    )
+  }
+
   // -- reads ----------------------------------------------------------------
 
   async getQuotePairs(chain?: Chain): Promise<QuotePairsPayload> {
@@ -9153,7 +9300,7 @@ function generateClientTradeId(): string {
 // CANDLE_NO_UPDATE_NOTICE=1.
 
 /** This build's own version. Kept in lockstep with package.json by the release-bump CI guard. */
-export const SDK_VERSION = "0.6.67"
+export { SDK_VERSION }
 
 let sdkUpdateWarned = false
 

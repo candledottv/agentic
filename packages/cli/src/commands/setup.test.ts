@@ -264,4 +264,80 @@ describe("setup", () => {
     expect(humanText(stderr.text)).toContain(humanText("Setup stopped"))
     expect(stdout.text).not.toContain("Tell your agent")
   })
+
+  test("uses single-consent default, resolves post-login profile apiUrl in step 2, and shows embedded balances when available", async () => {
+    const STAGING = "https://staging.api.candle.tv"
+    const NEW_KEY = "cndl_live_staging_setup_key"
+    const { fetch, calls } = createRoutedFetch({
+      "/api/v1/agent/device/code": () =>
+        jsonResponse(200, {
+          deviceCode: "dc_stg",
+          userCode: "STAG-1234",
+          verificationUri: "https://staging.candle.tv/dev/agent/device",
+          verificationUriComplete: "https://staging.candle.tv/dev/agent/device?code=STAG-1234",
+          expiresIn: 600,
+          interval: 5,
+        }),
+      "/api/v1/agent/device/token": () =>
+        jsonResponse(200, {
+          deviceToken: "cndl_dvc_stg",
+          tokenPrefix: "dvcstg01",
+          apiKey: { key: NEW_KEY, keyPrefix: "ck_stgnn", embeddedWallet: "allowed", scopes: ["swap:write"] },
+        }),
+      "/api/v1/agent/wallets/embedded": () =>
+        jsonResponse(200, {
+          success: true,
+          account: "StagingAcct",
+          wallets: { solana: { address: SOL, delegated: true }, evm: { address: EVM, delegated: true } },
+        }),
+      "/api/v1/agent/wallets/self/balances": () =>
+        jsonResponse(200, {
+          success: true,
+          keyPrefix: "ck_stgnn",
+          isDone: true,
+          continueCursor: null,
+          page: [
+            {
+              kind: "embedded",
+              chain: "solana",
+              address: SOL,
+              balances: [{ asset: "SOL", mint: "So111", amountRaw: "1500000000", decimals: 9 }],
+            },
+            {
+              kind: "embedded",
+              chain: "hood",
+              address: EVM,
+              balances: [{ asset: "ETH", mint: "0x0", amountRaw: "50000000000000000", decimals: 18 }],
+            },
+          ],
+        }),
+      "/api/v1/agent/keys": () => jsonResponse(200, { success: true, tier: "free", keys: [] }),
+      "/api/v1/agent/wallets/trading": () => jsonResponse(200, { success: true }),
+      "/api/v1/agent/tier": () => jsonResponse(200, { success: true, tier: "free" }),
+      "/api/v1/status": () => jsonResponse(200, { ok: true }),
+    })
+    const store = createFakeStore()
+    // Pre-existing top-level apiUrl with empty profiles map: dispatch leaves ctx.profile undefined
+    // and ctx.apiUrl at PROD, then nested authLogin prompts and creates the profile on STAGING.
+    const config = createFakeConfigStore({ profiles: {}, apiUrl: "https://api.alpha.candle.tv" })
+    const stdout = createCapture()
+    const deps = createTestDeps({ fetch, store, stdout, ...config })
+    deps.promptLine = async () => STAGING
+
+    const code = await run(["setup", "--no-browser"], deps)
+    expect(code).toBe(0)
+
+    const codeCall = calls.find((c) => c.url.includes("/device/code"))
+    expect(JSON.parse(String(codeCall?.init.body))).toMatchObject({ singleConsent: true })
+
+    // Step 2 wallets & balances calls hit STAGING (resolved profile apiUrl), not stale ctx.apiUrl.
+    const walletsCall = calls.find((c) => c.url.includes("/api/v1/agent/wallets/embedded"))
+    const balancesCall = calls.find((c) => c.url.includes("/api/v1/agent/wallets/self/balances"))
+    expect(walletsCall?.url.startsWith(`${STAGING}/`)).toBe(true)
+    expect(balancesCall?.url.startsWith(`${STAGING}/`)).toBe(true)
+
+    expect(stdout.text).toContain("1.5 SOL")
+    expect(stdout.text).toContain("0.05 ETH")
+    expect(stdout.text).toContain(STAGING)
+  })
 })

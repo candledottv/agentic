@@ -1,6 +1,7 @@
 import { type FeedSwapsStreamFrame, type FeedSwapsStreamOptions } from "./firehose-stream";
 import type { HoodTeeOperation } from "./hood-tee";
 import { type OwnTransferBuild } from "./hyperliquid-transfer";
+import { type DeviceAuthStartResult } from "./auth";
 import { type CandleDataClient, type CandleDataTransportOptions } from "./candle-data";
 import { type SignedTradeLeg } from "./errors";
 import { type AgentHolderExitRequest, type AgentHolderExitResult, type AgentHolderExitSubmitRequest, type HolderExit, type HolderExitBuild, type HolderExitBuildRequest, type HolderExitList, type HolderExitRead, type HolderExitRecord, type HolderExitRecordRequest } from "./holder-exit";
@@ -18,6 +19,7 @@ import { CrossOriginRedirectError, keyedRedirectGuard } from "./redirect-guard";
 import type { SecretStore } from "./secret-store";
 import type { CandleStaking } from "./staking";
 import { type ClusterResult } from "./token-clusters";
+import { SDK_VERSION } from "./version";
 import { type WalletChain } from "./wallet-import";
 import { type WalletMonitorClient, type WatchlistAddInput, type WatchlistAddResponse, type WatchlistBulkImportInput, type WatchlistBulkImportResponse, type WatchlistFromHoldingsInput, type WatchlistFromHoldingsResponse, type WatchlistListResponse } from "./wallet-monitor";
 /** A chain slug: `solana`, `hood`, or any registry EVM chain a later release adds (Multi-EVM F5). */
@@ -118,6 +120,43 @@ export interface CandleClientOptions {
      * clear error. Inject one only to route through your own implementation or a pinned undici.
      */
     perpsStreamWebSocket?: new (url: string, options: PerpsStreamSocketOptions) => PerpsStreamWebSocket;
+}
+/** Options for `CandleClient.fromAuth()`. */
+export interface CandleClientFromAuthOptions extends CandleClientOptions {
+    /** Explicit Candle CLI profile name (beats CANDLE_PROFILE and activeProfile). */
+    profile?: string;
+    /** Read credentials from the local Candle CLI profile/keychain (default true; skipped if CANDLE_NO_KEYCHAIN=1). */
+    useCliProfile?: boolean;
+    /** Run single-consent browser device auth when no credential is found (default false). */
+    interactive?: boolean;
+    /** Return a keyless client when no credential is found instead of throwing (default false). */
+    allowKeyless?: boolean;
+    /** Device-auth client name shown on `/dev/agent/device` when `interactive: true`. */
+    clientName?: string;
+    /** Request `perps:write` alongside single-consent spot/launch scopes when `interactive: true`. */
+    tradePerps?: boolean;
+    /** Callback invoked with the user code and approval URL when `interactive: true`. */
+    onDeviceCode?: (code: DeviceAuthStartResult) => void | Promise<void>;
+    /** Environment override (defaults to `process.env`). */
+    env?: Record<string, string | undefined>;
+    /** Home directory override when locating `~/.config/candle`. */
+    homedir?: string;
+    /** Timeout in ms for OS keychain reads (default 2000). */
+    keychainTimeoutMs?: number;
+    /** Platform override for keychain resolution tests. */
+    platform?: NodeJS.Platform;
+    /** Injectable raw keychain reader for tests. */
+    readKeychain?: (service: string, account: string) => Promise<string | null>;
+    /** Injectable API-key file reader for tests. */
+    loadApiKeyFile?: (path: string) => string | Promise<string>;
+    /** Injectable hostname for device-auth clientName tests. */
+    hostname?: string;
+    /** Injectable clock for device-auth tests. */
+    now?: () => number;
+    /** Injectable sleep for device-auth tests. */
+    sleep?: (ms: number) => Promise<void>;
+    /** Optional AbortSignal for cancelling interactive device auth. */
+    signal?: AbortSignal;
 }
 /** The bonding-curve terms of one (chain, quote asset, tier) cell. */
 export interface CurveTerms {
@@ -4417,6 +4456,16 @@ export declare class CandleClient {
     readonly staking: CandleStaking;
     private stakingBuild;
     constructor(opts?: CandleClientOptions);
+    /**
+     * Resolves credentials in deterministic precedence order and constructs a `CandleClient`:
+     *   1. Explicit `options.apiKey`
+     *   2. `CANDLE_API_KEY_FILE` (POSIX descriptor-checked; conflicts with raw env keys throw `API_KEY_SOURCE_CONFLICT`)
+     *   3. `CANDLE_AGENT_API_KEY` or `CANDLE_API_KEY`
+     *   4. Active Candle CLI profile (`resolveCliCredential`, when `useCliProfile !== false` and `CANDLE_NO_KEYCHAIN !== "1"`)
+     *   5. Single-consent browser device auth when `interactive: true`
+     *   6. Throws `CandleAuthError("NO_CREDENTIALS", ...)` unless `allowKeyless: true`
+     */
+    static fromAuth(options?: CandleClientFromAuthOptions): Promise<CandleClient>;
     getQuotePairs(chain?: Chain): Promise<QuotePairsPayload>;
     getPresets(): Promise<PresetsPayload>;
     /** Lists Agent watchlist wallets (`GET /api/v1/agent/tracked-wallets`). */
@@ -5725,7 +5774,7 @@ export declare function __setEvmReceiptWaitForTest(opts: {
     pollMs?: number;
 } | null): void;
 /** This build's own version. Kept in lockstep with package.json by the release-bump CI guard. */
-export declare const SDK_VERSION = "0.6.67";
+export { SDK_VERSION };
 /** Test seam: the once-per-process latch would otherwise weld the suite's first case to the rest. */
 export declare function __resetSdkUpdateNoticeForTest(): void;
 //# sourceMappingURL=client.d.ts.map

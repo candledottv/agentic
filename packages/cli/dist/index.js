@@ -86,7 +86,7 @@ var __callDispose = (stack, error, hasError) => {
   return next();
 };
 
-// ../mcp/src/api-key-file.ts
+// ../sdk/src/api-key-file.ts
 import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { resolve } from "node:path";
 function hasApiKeyFile(env) {
@@ -205,6 +205,11 @@ var init_api_key_file = __esm(() => {
     read: (fd, buffer, offset, length) => readSync(fd, buffer, offset, length, null),
     close: closeSync
   };
+});
+
+// ../mcp/src/api-key-file.ts
+var init_api_key_file2 = __esm(() => {
+  init_api_key_file();
 });
 
 // src/version.ts
@@ -11318,7 +11323,7 @@ function resolveConfig(env = process.env) {
 var DEFAULT_API_URL2 = "https://api.alpha.candle.tv", CLIENT_SURFACE_HEADER2 = "x-candle-client", MCP_CLIENT_SURFACE;
 var init_client2 = __esm(() => {
   init_redirect_guard();
-  init_api_key_file();
+  init_api_key_file2();
   MCP_CLIENT_SURFACE = `mcp/${SERVER_VERSION}`;
 });
 
@@ -31591,7 +31596,7 @@ async function resolveApiKey(deps, profile) {
 }
 var fileSnapshots;
 var init_deps = __esm(() => {
-  init_api_key_file();
+  init_api_key_file2();
   init_ownership();
   init_profiles();
   init_secret_store();
@@ -36060,7 +36065,7 @@ async function swapRecover(args, ctx) {
 var isText = (value) => typeof value === "string" && value.length > 0, textsOf = (value) => Array.isArray(value) ? value.filter(isText) : [], AGENT_MAX_SLIPPAGE_BPS = 5000, SLIPPAGE_RANGE_MESSAGE, settlementSchema, SWAP_RECEIPT_USAGE = "Usage: candle swap receipt <hash> | candle swap receipt --client-swap-id <id>", BRIDGE_STATUS_WORDS, bridgeFactsSchema, HIDE_TOKEN_ONLY = "--hide applies to a token buy or sell (a curve trade). A swap between base assets and a bridge cannot be hidden; remove --hide.", HOOD_TRADE_LEGS, hoodPreviewSchema, HOOD_ERROR_FACTS, HOOD_LEG_NAMES, weiText = (value) => value !== undefined && /^\d+$/.test(value) ? `${formatUnits(BigInt(value), 18)} ETH` : "unknown", hoodCancelPath = (operationId) => `/api/v1/agent/hood-tee/operations/${encodeURIComponent(operationId)}/cancel`, hoodCancelCommand = (operationId) => `candle swap cancel --operation ${operationId}`, SWAP_CANCEL_USAGE = "Usage: candle swap cancel --operation <operationId>", bridgeBuildSchema;
 var init_swap = __esm(() => {
   init_zod();
-  init_api_key_file();
+  init_api_key_file2();
   init_swap_receipt();
   init_tools();
   init_args();
@@ -48247,7 +48252,7 @@ function takeRepeatedFlag(args, flag) {
 }
 var noTerminalRefusals, PASSPHRASE_ONLY_PREFIX = "Passphrase only: ";
 var init_vault_support = __esm(() => {
-  init_api_key_file();
+  init_api_key_file2();
   init_args();
   init_presentation();
   init_render();
@@ -58472,11 +58477,11 @@ var require_codegen = __commonJS(function(exports) {
       const rhs = this.rhs === undefined ? "" : ` = ${this.rhs}`;
       return `${varKind} ${this.name}${rhs};` + _n;
     }
-    optimizeNames(names, constants6) {
+    optimizeNames(names, constants7) {
       if (!names[this.name.str])
         return;
       if (this.rhs)
-        this.rhs = optimizeExpr(this.rhs, names, constants6);
+        this.rhs = optimizeExpr(this.rhs, names, constants7);
       return this;
     }
     get names() {
@@ -58494,10 +58499,10 @@ var require_codegen = __commonJS(function(exports) {
     render({ _n }) {
       return `${this.lhs} = ${this.rhs};` + _n;
     }
-    optimizeNames(names, constants6) {
+    optimizeNames(names, constants7) {
       if (this.lhs instanceof code_1.Name && !names[this.lhs.str] && !this.sideEffects)
         return;
-      this.rhs = optimizeExpr(this.rhs, names, constants6);
+      this.rhs = optimizeExpr(this.rhs, names, constants7);
       return this;
     }
     get names() {
@@ -58563,8 +58568,8 @@ var require_codegen = __commonJS(function(exports) {
     optimizeNodes() {
       return `${this.code}` ? this : undefined;
     }
-    optimizeNames(names, constants6) {
-      this.code = optimizeExpr(this.code, names, constants6);
+    optimizeNames(names, constants7) {
+      this.code = optimizeExpr(this.code, names, constants7);
       return this;
     }
     get names() {
@@ -58594,12 +58599,12 @@ var require_codegen = __commonJS(function(exports) {
       }
       return nodes.length > 0 ? this : undefined;
     }
-    optimizeNames(names, constants6) {
+    optimizeNames(names, constants7) {
       const { nodes } = this;
       let i = nodes.length;
       while (i--) {
         const n = nodes[i];
-        if (n.optimizeNames(names, constants6))
+        if (n.optimizeNames(names, constants7))
           continue;
         subtractNames(names, n.names);
         nodes.splice(i, 1);
@@ -58656,12 +58661,12 @@ var require_codegen = __commonJS(function(exports) {
         return;
       return this;
     }
-    optimizeNames(names, constants6) {
+    optimizeNames(names, constants7) {
       var _a;
-      this.else = (_a = this.else) === null || _a === undefined ? undefined : _a.optimizeNames(names, constants6);
-      if (!(super.optimizeNames(names, constants6) || this.else))
+      this.else = (_a = this.else) === null || _a === undefined ? undefined : _a.optimizeNames(names, constants7);
+      if (!(super.optimizeNames(names, constants7) || this.else))
         return;
-      this.condition = optimizeExpr(this.condition, names, constants6);
+      this.condition = optimizeExpr(this.condition, names, constants7);
       return this;
     }
     get names() {
@@ -58686,10 +58691,10 @@ var require_codegen = __commonJS(function(exports) {
     render(opts) {
       return `for(${this.iteration})` + super.render(opts);
     }
-    optimizeNames(names, constants6) {
-      if (!super.optimizeNames(names, constants6))
+    optimizeNames(names, constants7) {
+      if (!super.optimizeNames(names, constants7))
         return;
-      this.iteration = optimizeExpr(this.iteration, names, constants6);
+      this.iteration = optimizeExpr(this.iteration, names, constants7);
       return this;
     }
     get names() {
@@ -58727,10 +58732,10 @@ var require_codegen = __commonJS(function(exports) {
     render(opts) {
       return `for(${this.varKind} ${this.name} ${this.loop} ${this.iterable})` + super.render(opts);
     }
-    optimizeNames(names, constants6) {
-      if (!super.optimizeNames(names, constants6))
+    optimizeNames(names, constants7) {
+      if (!super.optimizeNames(names, constants7))
         return;
-      this.iterable = optimizeExpr(this.iterable, names, constants6);
+      this.iterable = optimizeExpr(this.iterable, names, constants7);
       return this;
     }
     get names() {
@@ -58775,11 +58780,11 @@ var require_codegen = __commonJS(function(exports) {
       (_b = this.finally) === null || _b === undefined || _b.optimizeNodes();
       return this;
     }
-    optimizeNames(names, constants6) {
+    optimizeNames(names, constants7) {
       var _a, _b;
-      super.optimizeNames(names, constants6);
-      (_a = this.catch) === null || _a === undefined || _a.optimizeNames(names, constants6);
-      (_b = this.finally) === null || _b === undefined || _b.optimizeNames(names, constants6);
+      super.optimizeNames(names, constants7);
+      (_a = this.catch) === null || _a === undefined || _a.optimizeNames(names, constants7);
+      (_b = this.finally) === null || _b === undefined || _b.optimizeNames(names, constants7);
       return this;
     }
     get names() {
@@ -59053,7 +59058,7 @@ var require_codegen = __commonJS(function(exports) {
   function addExprNames(names, from) {
     return from instanceof code_1._CodeOrName ? addNames(names, from.names) : names;
   }
-  function optimizeExpr(expr, names, constants6) {
+  function optimizeExpr(expr, names, constants7) {
     if (expr instanceof code_1.Name)
       return replaceName(expr);
     if (!canOptimize(expr))
@@ -59068,14 +59073,14 @@ var require_codegen = __commonJS(function(exports) {
       return items;
     }, []));
     function replaceName(n) {
-      const c = constants6[n.str];
+      const c = constants7[n.str];
       if (c === undefined || names[n.str] !== 1)
         return n;
       delete names[n.str];
       return c;
     }
     function canOptimize(e) {
-      return e instanceof code_1._Code && e._items.some((c) => c instanceof code_1.Name && names[c.str] === 1 && constants6[c.str] !== undefined);
+      return e instanceof code_1._Code && e._items.some((c) => c instanceof code_1.Name && names[c.str] === 1 && constants7[c.str] !== undefined);
     }
   }
   function subtractNames(names, from) {
@@ -84357,21 +84362,502 @@ var init_stdio4 = __esm(() => {
   init_stdio3();
 });
 
+// ../sdk/src/version.ts
+var SDK_VERSION = "0.6.67";
+
+// ../sdk/src/auth.ts
+function isLoopbackHost3(hostname) {
+  const host = hostname.toLowerCase();
+  if (host === "localhost" || host.endsWith(".localhost"))
+    return true;
+  if (host === "::1" || host === "[::1]")
+    return true;
+  return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
+}
+function isPrivateHost3(hostname) {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host.includes(".") && !host.includes(":"))
+    return true;
+  if (/\.(local|internal|home\.arpa)$/.test(host))
+    return true;
+  if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host))
+    return true;
+  if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(host))
+    return true;
+  if (/^172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}$/.test(host))
+    return true;
+  if (/^169\.254\.\d{1,3}\.\d{1,3}$/.test(host))
+    return true;
+  if (/^f[cd][0-9a-f]{2}:/.test(host))
+    return true;
+  return /^fe[89ab][0-9a-f]:/.test(host);
+}
+function assertAuthTransportSecurity(apiUrl, allowInsecureHttp = false) {
+  let parsed;
+  try {
+    parsed = new URL(apiUrl);
+  } catch {
+    throw new CandleAuthError("INSECURE_API_URL", `apiUrl is not a valid URL: ${JSON.stringify(apiUrl)}`);
+  }
+  if (parsed.protocol === "https:")
+    return apiUrl.trim().replace(/\/+$/, "");
+  if (parsed.protocol !== "http:") {
+    throw new CandleAuthError("INSECURE_API_URL", `apiUrl must use http or https, got ${parsed.protocol.replace(":", "")}`);
+  }
+  if (isLoopbackHost3(parsed.hostname))
+    return apiUrl.trim().replace(/\/+$/, "");
+  if (allowInsecureHttp && isPrivateHost3(parsed.hostname))
+    return apiUrl.trim().replace(/\/+$/, "");
+  throw new CandleAuthError("INSECURE_API_URL", `Refusing to send credentials in the clear to ${parsed.origin}. Use https://.` + (isPrivateHost3(parsed.hostname) ? " Pass allowInsecureHttp: true if this really is a trusted local endpoint." : " allowInsecureHttp covers private networks only, and this is a public address."));
+}
+function foldForBrandCheck(raw2) {
+  const map2 = {
+    "0": "o",
+    "1": "l",
+    "3": "e",
+    "4": "a",
+    "5": "s",
+    "7": "t",
+    "@": "a",
+    $: "s",
+    "!": "i"
+  };
+  return Array.from(raw2.normalize("NFKC").toLowerCase(), (ch) => map2[ch] ?? ch).join("").replace(/[^a-z]/g, "");
+}
+function containsBrandWord(raw2) {
+  const folded = foldForBrandCheck(raw2);
+  return DEVICE_BRAND_WORDS.some((word3) => folded.includes(word3));
+}
+function buildDefaultDeviceClientName(prefix, version2, host) {
+  const base2 = `${prefix}/${version2}`.slice(0, MAX_DEVICE_CLIENT_NAME_LENGTH);
+  const trimmedHost = host?.trim();
+  if (!trimmedHost)
+    return base2;
+  const candidate = `${base2}@${trimmedHost}`.slice(0, MAX_DEVICE_CLIENT_NAME_LENGTH);
+  return containsBrandWord(candidate) ? base2 : candidate;
+}
+async function resolveDefaultHostname(override) {
+  if (override !== undefined)
+    return override;
+  try {
+    const { hostname } = await import("node:os");
+    return hostname();
+  } catch {
+    return;
+  }
+}
+function parseJsonSafe(text5) {
+  if (!text5)
+    return;
+  try {
+    return JSON.parse(text5);
+  } catch {
+    return text5;
+  }
+}
+function extractApiErrorMessage(raw2, status) {
+  if (raw2 && typeof raw2 === "object" && !Array.isArray(raw2)) {
+    const obj = raw2;
+    if (typeof obj.error === "string") {
+      return typeof obj.error_description === "string" ? obj.error_description : obj.error;
+    }
+    if (obj.error && typeof obj.error === "object") {
+      const errObj = obj.error;
+      if (typeof errObj.message === "string" && errObj.message.length > 0)
+        return errObj.message;
+    }
+  }
+  return `Request failed with status ${status}`;
+}
+async function startDeviceAuth(options = {}) {
+  const apiUrl = assertAuthTransportSecurity(options.apiUrl ?? AUTH_DEFAULT_API_URL, options.allowInsecureHttp === true);
+  const singleConsent = options.singleConsent !== false;
+  const host = options.clientName ? undefined : await resolveDefaultHostname(options.hostname);
+  const clientName = (options.clientName?.trim() || buildDefaultDeviceClientName("agent-sdk", SDK_VERSION, host)).slice(0, MAX_DEVICE_CLIENT_NAME_LENGTH);
+  const doFetch = options.fetch ?? fetch;
+  const now = options.now ?? (() => Date.now());
+  const body = { clientName };
+  if (singleConsent)
+    body.singleConsent = true;
+  if (options.tradePerps === true)
+    body.tradePerps = true;
+  if (options.scopes && options.scopes.length > 0)
+    body.scopes = options.scopes;
+  let res;
+  try {
+    res = await doFetch(`${apiUrl}${DEVICE_CODE_PATH2}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json"
+      },
+      body: JSON.stringify(body)
+    });
+  } catch (cause) {
+    throw new CandleAuthError("DEVICE_AUTH_FAILED", `Could not reach ${apiUrl}${DEVICE_CODE_PATH2}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+  }
+  const raw2 = parseJsonSafe(await res.text());
+  if (!res.ok) {
+    throw new CandleAuthError("DEVICE_AUTH_FAILED", extractApiErrorMessage(raw2, res.status));
+  }
+  const obj = raw2;
+  if (!obj || typeof obj !== "object" || typeof obj.deviceCode !== "string" || typeof obj.userCode !== "string" || typeof obj.verificationUri !== "string" || typeof obj.verificationUriComplete !== "string" || typeof obj.expiresIn !== "number" || typeof obj.interval !== "number") {
+    throw new CandleAuthError("DEVICE_AUTH_FAILED", "Malformed device authorization response from server.");
+  }
+  const expiresIn = obj.expiresIn;
+  const interval = Math.max(1, obj.interval);
+  return {
+    deviceCode: obj.deviceCode,
+    userCode: obj.userCode,
+    verificationUri: obj.verificationUri,
+    verificationUriComplete: obj.verificationUriComplete,
+    expiresIn,
+    interval,
+    expiresAt: now() + expiresIn * 1000,
+    apiUrl
+  };
+}
+function defaultSleep3(ms, signal) {
+  if (ms <= 0)
+    return Promise.resolve();
+  if (signal?.aborted) {
+    return Promise.reject(new CandleAuthError("DEVICE_AUTH_ABORTED", "Device authorization was aborted."));
+  }
+  return new Promise((resolve8, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new CandleAuthError("DEVICE_AUTH_ABORTED", "Device authorization was aborted."));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve8();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+async function pollDeviceAuth(options) {
+  const apiUrl = assertAuthTransportSecurity(options.apiUrl ?? AUTH_DEFAULT_API_URL, options.allowInsecureHttp === true);
+  const doFetch = options.fetch ?? fetch;
+  const now = options.now ?? (() => Date.now());
+  const sleep = options.sleep ?? ((ms) => defaultSleep3(ms, options.signal));
+  const timeoutMs = Math.max(0, options.timeoutMs ?? 0);
+  const startMs = now();
+  let interval = Math.max(1, options.interval ?? 5);
+  let lastPolledAt = options.lastPolledAt;
+  const expiresAt = options.expiresAt;
+  const timeoutDeadline = startMs + timeoutMs;
+  const deadline = expiresAt !== undefined ? Math.min(timeoutDeadline, expiresAt) : timeoutDeadline;
+  for (;; ) {
+    if (options.signal?.aborted) {
+      throw new CandleAuthError("DEVICE_AUTH_ABORTED", "Device authorization was aborted.");
+    }
+    const currentMs = now();
+    if (expiresAt !== undefined && currentMs >= expiresAt) {
+      return { status: "expired" };
+    }
+    if (lastPolledAt !== undefined) {
+      const nextAllowedMs = lastPolledAt + interval * 1000;
+      if (currentMs < nextAllowedMs) {
+        if (timeoutMs === 0 || nextAllowedMs > deadline) {
+          return { status: "pending", interval, lastPolledAt };
+        }
+        await sleep(nextAllowedMs - currentMs);
+        if (options.signal?.aborted) {
+          throw new CandleAuthError("DEVICE_AUTH_ABORTED", "Device authorization was aborted.");
+        }
+        if (expiresAt !== undefined && now() >= expiresAt) {
+          return { status: "expired" };
+        }
+      }
+    }
+    let res;
+    try {
+      res = await doFetch(`${apiUrl}${DEVICE_TOKEN_PATH2}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json"
+        },
+        body: JSON.stringify({ deviceCode: options.deviceCode }),
+        ...options.signal ? { signal: options.signal } : {}
+      });
+    } catch (cause) {
+      if (options.signal?.aborted) {
+        throw new CandleAuthError("DEVICE_AUTH_ABORTED", "Device authorization was aborted.", { cause });
+      }
+      throw new CandleAuthError("DEVICE_AUTH_FAILED", `Could not reach ${apiUrl}${DEVICE_TOKEN_PATH2}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+    }
+    lastPolledAt = now();
+    const raw2 = parseJsonSafe(await res.text());
+    if (res.ok) {
+      const obj = raw2;
+      if (!obj || typeof obj !== "object" || typeof obj.deviceToken !== "string" || typeof obj.tokenPrefix !== "string") {
+        throw new CandleAuthError("DEVICE_AUTH_FAILED", "Malformed device token response from server.");
+      }
+      const rawKey = obj.apiKey;
+      const apiKey = rawKey && typeof rawKey === "object" && typeof rawKey.key === "string" && typeof rawKey.keyPrefix === "string" && Array.isArray(rawKey.scopes) ? {
+        key: rawKey.key,
+        keyPrefix: rawKey.keyPrefix,
+        scopes: rawKey.scopes.filter((s) => typeof s === "string"),
+        ...rawKey.embeddedWallet === "allowed" || rawKey.embeddedWallet === "denied" ? { embeddedWallet: rawKey.embeddedWallet } : {}
+      } : null;
+      return {
+        status: "approved",
+        deviceToken: obj.deviceToken,
+        tokenPrefix: obj.tokenPrefix,
+        apiKey,
+        ...typeof obj.apiKeyError === "string" ? { apiKeyError: obj.apiKeyError } : {}
+      };
+    }
+    const rfcError = raw2 && typeof raw2 === "object" && !Array.isArray(raw2) && typeof raw2.error === "string" ? raw2.error : undefined;
+    if (rfcError === "authorization_pending") {
+      if (timeoutMs === 0 || lastPolledAt + interval * 1000 > deadline) {
+        return { status: "pending", interval, lastPolledAt };
+      }
+      continue;
+    }
+    if (rfcError === "slow_down") {
+      interval += 5;
+      if (timeoutMs === 0 || lastPolledAt + interval * 1000 > deadline) {
+        return { status: "pending", interval, lastPolledAt };
+      }
+      continue;
+    }
+    if (rfcError === "access_denied")
+      return { status: "denied" };
+    if (rfcError === "expired_token")
+      return { status: "expired" };
+    if (rfcError === "invalid_grant")
+      return { status: "invalid_grant" };
+    throw new CandleAuthError("DEVICE_AUTH_FAILED", extractApiErrorMessage(raw2, res.status));
+  }
+}
+var AUTH_DEFAULT_API_URL = "https://api.alpha.candle.tv", MAX_DEVICE_CLIENT_NAME_LENGTH = 64, DEVICE_CODE_PATH2 = "/api/v1/agent/device/code", DEVICE_TOKEN_PATH2 = "/api/v1/agent/device/token", DEVICE_BRAND_WORDS, CandleAuthError;
+var init_auth = __esm(() => {
+  DEVICE_BRAND_WORDS = ["candle", "security", "support", "official"];
+  CandleAuthError = class CandleAuthError extends Error {
+    code;
+    constructor(code, message, options) {
+      super(message, options);
+      this.code = code;
+      this.name = "CandleAuthError";
+    }
+  };
+});
+
+// ../mcp/src/auth-tools.ts
+import { hostname } from "node:os";
+function jsonText(payload, isError = false) {
+  return {
+    content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+    ...isError ? { isError: true } : {}
+  };
+}
+function shouldRegisterStandaloneAuthTools(cfg, env, standalone) {
+  if (!standalone)
+    return false;
+  if (cfg.apiKey)
+    return false;
+  if (env.CANDLE_MCP_TOOLS?.trim())
+    return false;
+  return true;
+}
+function registerStandaloneAuthTools(server, cfg, env, options = {}) {
+  if (!shouldRegisterStandaloneAuthTools(cfg, env, true))
+    return false;
+  const baseFetch = options.fetch ?? ((input, init) => fetch(input, init));
+  const doFetch = withClientSurface((url, init) => baseFetch(url, init), () => cfg.apiUrl);
+  const now = options.now ?? (() => Date.now());
+  const sleep = options.sleep;
+  const allowInsecureHttp = Boolean(env.CANDLE_ALLOW_INSECURE_HTTP?.trim());
+  let pending = null;
+  let startTool;
+  let completeTool;
+  const removeAuthTools = () => {
+    startTool?.remove();
+    completeTool?.remove();
+    startTool = undefined;
+    completeTool = undefined;
+  };
+  const registerTool = server.registerTool.bind(server);
+  startTool = registerTool("candle_auth_start", {
+    title: "Start Candle Sign-In",
+    description: "Starts a single-consent browser sign-in flow for this MCP session (zero parameters). Returns a short user code and approval URL to show the user. After the user approves in the browser, call candle_auth_complete.",
+    inputSchema: exports_external.object({}).strict(),
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true
+    }
+  }, async () => {
+    if (cfg.apiKey) {
+      removeAuthTools();
+      return jsonText({ status: "already_connected", message: "This MCP session is already authenticated." });
+    }
+    const currentMs = now();
+    if (pending !== null && currentMs < pending.expiresAt) {
+      const remainingSeconds = Math.max(1, Math.ceil((pending.expiresAt - currentMs) / 1000));
+      return jsonText({
+        status: "pending",
+        userCode: pending.userCode,
+        verificationUri: pending.verificationUri,
+        verificationUriComplete: pending.verificationUriComplete,
+        expiresIn: remainingSeconds,
+        expiresAt: pending.expiresAt,
+        instructions: `Ask the user to open ${pending.verificationUriComplete} and approve code ${pending.userCode} once, then call candle_auth_complete.`
+      });
+    }
+    const host = options.hostname ?? hostname();
+    const clientName = buildDefaultDeviceClientName("agent-mcp", SERVER_VERSION, host);
+    try {
+      const started = await startDeviceAuth({
+        apiUrl: cfg.apiUrl,
+        allowInsecureHttp,
+        clientName,
+        singleConsent: true,
+        fetch: doFetch,
+        now
+      });
+      pending = {
+        deviceCode: started.deviceCode,
+        userCode: started.userCode,
+        verificationUri: started.verificationUri,
+        verificationUriComplete: started.verificationUriComplete,
+        expiresAt: started.expiresAt,
+        interval: started.interval
+      };
+      return jsonText({
+        status: "pending",
+        userCode: started.userCode,
+        verificationUri: started.verificationUri,
+        verificationUriComplete: started.verificationUriComplete,
+        expiresIn: started.expiresIn,
+        expiresAt: started.expiresAt,
+        instructions: `Ask the user to open ${started.verificationUriComplete} and approve code ${started.userCode} once, then call candle_auth_complete.`
+      });
+    } catch (error2) {
+      return jsonText({
+        status: "error",
+        message: error2 instanceof Error ? error2.message : String(error2)
+      }, true);
+    }
+  });
+  completeTool = registerTool("candle_auth_complete", {
+    title: "Complete Candle Sign-In",
+    description: "Checks or waits (1 to 30 seconds, default 10) for the user to finish approving the active candle_auth_start code in their browser. Once approved, activates the key in memory for this MCP session and removes both auth tools.",
+    inputSchema: exports_external.object({
+      timeoutSeconds: exports_external.number().finite().optional().describe("Seconds to wait for approval (clamped to 1..30, default 10).")
+    }).strict(),
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true
+    }
+  }, async (args) => {
+    if (cfg.apiKey) {
+      pending = null;
+      removeAuthTools();
+      return jsonText({ status: "already_connected", message: "This MCP session is already authenticated." });
+    }
+    if (pending === null) {
+      return jsonText({ status: "no_pending_auth", message: "No active sign-in flow. Call candle_auth_start first." }, true);
+    }
+    const rawTimeout = typeof args.timeoutSeconds === "number" ? args.timeoutSeconds : DEFAULT_COMPLETE_TIMEOUT_SECONDS2;
+    const timeoutSeconds = Math.min(MAX_COMPLETE_TIMEOUT_SECONDS2, Math.max(MIN_COMPLETE_TIMEOUT_SECONDS2, Math.floor(rawTimeout)));
+    try {
+      const result2 = await pollDeviceAuth({
+        apiUrl: cfg.apiUrl,
+        allowInsecureHttp,
+        deviceCode: pending.deviceCode,
+        interval: pending.interval,
+        lastPolledAt: pending.lastPolledAt,
+        expiresAt: pending.expiresAt,
+        timeoutMs: timeoutSeconds * 1000,
+        fetch: doFetch,
+        now,
+        ...sleep ? { sleep } : {}
+      });
+      if (result2.status === "pending") {
+        pending = {
+          ...pending,
+          interval: result2.interval,
+          lastPolledAt: result2.lastPolledAt
+        };
+        return jsonText({
+          status: "pending",
+          userCode: pending.userCode,
+          verificationUri: pending.verificationUri,
+          verificationUriComplete: pending.verificationUriComplete,
+          expiresAt: pending.expiresAt
+        });
+      }
+      if (result2.status === "denied") {
+        pending = null;
+        return jsonText({ status: "denied", message: "Authorization was denied in the browser." }, true);
+      }
+      if (result2.status === "expired") {
+        pending = null;
+        return jsonText({ status: "expired", message: "The device code expired before approval. Call candle_auth_start again." }, true);
+      }
+      if (result2.status === "invalid_grant") {
+        pending = null;
+        return jsonText({ status: "invalid_grant", message: "This device code is invalid or was already used." }, true);
+      }
+      pending = null;
+      if (!result2.apiKey?.key) {
+        return jsonText({
+          status: "error",
+          message: result2.apiKeyError ?? "Device authorization succeeded but no API key was issued."
+        }, true);
+      }
+      cfg.apiKey = result2.apiKey.key;
+      removeAuthTools();
+      return jsonText({
+        status: "connected",
+        keyPrefix: result2.apiKey.keyPrefix,
+        scopes: result2.apiKey.scopes,
+        ...result2.apiKey.embeddedWallet !== undefined ? { embeddedWallet: result2.apiKey.embeddedWallet } : {},
+        persistenceNote: PERSISTENCE_NOTE
+      });
+    } catch (error2) {
+      return jsonText({
+        status: "error",
+        message: error2 instanceof Error ? error2.message : String(error2)
+      }, true);
+    }
+  });
+  return true;
+}
+var DEFAULT_COMPLETE_TIMEOUT_SECONDS2 = 10, MIN_COMPLETE_TIMEOUT_SECONDS2 = 1, MAX_COMPLETE_TIMEOUT_SECONDS2 = 30, PERSISTENCE_NOTE = "Active for this MCP session. For persistent keychain auth across restarts, use `candle auth login` + `candle mcp` or hosted MCP at https://mcp.candle.tv/mcp/account.";
+var init_auth_tools = __esm(() => {
+  init_zod();
+  init_auth();
+  init_client2();
+});
+
 // ../mcp/src/server.ts
 var exports_server = {};
 __export(exports_server, {
   createCandleMcpServer: () => createCandleMcpServer,
   runStdioServer: () => runStdioServer
 });
-function createCandleMcpServer(env = process.env, resolved) {
-  const server = new McpServer2({ name: "candle-mcp", version: SERVER_VERSION }, { instructions: INSTRUCTIONS });
-  registerTools(server, env, resolved ?? resolveConfig(env));
+function createCandleMcpServer(env = process.env, resolved, options) {
+  const cfg = resolved ?? resolveConfig(env);
+  const standaloneAuth = shouldRegisterStandaloneAuthTools(cfg, env, options?.standalone === true);
+  const instructions = standaloneAuth ? `${INSTRUCTIONS}${STANDALONE_AUTH_INSTRUCTIONS}` : INSTRUCTIONS;
+  const server = new McpServer2({ name: "candle-mcp", version: SERVER_VERSION }, { instructions });
+  registerTools(server, env, cfg);
+  if (standaloneAuth) {
+    registerStandaloneAuthTools(server, cfg, env, options?.authTools);
+  }
   return server;
 }
-async function runStdioServer(env = process.env, transport = new StdioServerTransport2) {
+async function runStdioServer(env = process.env, transport = new StdioServerTransport2, options) {
   env = { ...env };
   const cfg = resolveConfig(env);
-  const server = createCandleMcpServer(env, cfg);
+  const server = createCandleMcpServer(env, cfg, options);
   await registerEligibleProfileTool(server, env, undefined, cfg);
   await server.connect(transport);
   const dispatch = transport.onmessage;
@@ -84389,10 +84875,13 @@ async function runStdioServer(env = process.env, transport = new StdioServerTran
     };
   });
 }
-var INSTRUCTIONS;
+var INSTRUCTIONS, STANDALONE_AUTH_INSTRUCTIONS = `
+
+SIGNING IN (standalone keyless session): This standalone MCP session currently has no API key loaded. To enable trading, launches, or account reads in this session, call candle_auth_start (zero arguments), ask the user to approve the short code at the URL it returns, and then call candle_auth_complete. Both sign-in tools disappear automatically once connected. For persistent keychain auth across restarts, tell the user to run \`candle auth login\` + \`candle mcp\` or connect hosted MCP at https://mcp.candle.tv/mcp/account.`;
 var init_server3 = __esm(() => {
   init_mcp2();
   init_stdio4();
+  init_auth_tools();
   init_client2();
   init_market_disclosure();
   init_tools();
@@ -84480,12 +84969,12 @@ Full reference, error catalogue and end-to-end recipes: https://docs.candle.tv â
 });
 
 // src/index.ts
-init_api_key_file();
+init_api_key_file2();
 init_client();
 import { spawn as spawn3 } from "node:child_process";
 import { realpathSync } from "node:fs";
-import { chmod as chmod17, readFile as readFile23, realpath as realpath2, rename as rename18, unlink, writeFile as writeFile17 } from "node:fs/promises";
-import { homedir as homedir6, hostname } from "node:os";
+import { chmod as chmod18, readFile as readFile23, realpath as realpath2, rename as rename19, unlink as unlink2, writeFile as writeFile17 } from "node:fs/promises";
+import { homedir as homedir6, hostname as hostname2 } from "node:os";
 import { pathToFileURL } from "node:url";
 
 // src/commands/agent-perps.ts
@@ -85426,7 +85915,7 @@ ${USAGE5}`);
 init_account();
 init_args();
 import { homedir as homedir3 } from "node:os";
-import { join as join9 } from "node:path";
+import { join as join10 } from "node:path";
 
 // src/checks.ts
 init_client();
@@ -85455,8 +85944,240 @@ init_secret_store();
 init_key_output();
 init_keys();
 init_keys_embedded_wallet();
+
+// src/commands/pending-login.ts
+init_profiles();
+import { constants as constants6 } from "node:fs";
+import { chmod as chmod7, lstat as lstat2, mkdir as mkdir8, open as open6, readdir, rename as rename5, unlink } from "node:fs/promises";
+import { join as join9 } from "node:path";
+var PENDING_LOGIN_DIR = "pending-login";
+function pendingLoginConfigDir(deps) {
+  return deps.env.CANDLE_CONFIG_DIR?.trim() || join9(deps.homedir(), ".config", "candle");
+}
+function pendingLoginDir(deps) {
+  return join9(pendingLoginConfigDir(deps), PENDING_LOGIN_DIR);
+}
+function pendingLoginPath(deps, profile) {
+  if (!isValidProfileName(profile)) {
+    throw new Error(`Invalid profile name for pending login: ${profile}`);
+  }
+  return join9(pendingLoginDir(deps), `${profile}.json`);
+}
+async function assertNotSymlinkDir(dirPath) {
+  try {
+    const info2 = await lstat2(dirPath);
+    if (info2.isSymbolicLink()) {
+      throw new Error(`Refusing to use symlinked directory: ${dirPath}`);
+    }
+    if (!info2.isDirectory()) {
+      throw new Error(`Expected directory at ${dirPath}`);
+    }
+    return "exists";
+  } catch (error) {
+    if (error.code === "ENOENT")
+      return "missing";
+    throw error;
+  }
+}
+async function ensureSafeDir(dirPath) {
+  const state = await assertNotSymlinkDir(dirPath);
+  if (state === "missing") {
+    await mkdir8(dirPath, { recursive: true, mode: 448 });
+  }
+  await assertNotSymlinkDir(dirPath);
+  await chmod7(dirPath, 448);
+}
+function parsePendingLoginState(raw2) {
+  if (!raw2 || typeof raw2 !== "object" || Array.isArray(raw2))
+    return null;
+  const obj = raw2;
+  if (obj.version !== 1)
+    return null;
+  if (typeof obj.profile !== "string" || !isValidProfileName(obj.profile))
+    return null;
+  if (typeof obj.profileExisted !== "boolean")
+    return null;
+  if (typeof obj.apiUrl !== "string" || obj.apiUrl.trim().length === 0)
+    return null;
+  if (typeof obj.deviceCode !== "string" || obj.deviceCode.length === 0)
+    return null;
+  if (typeof obj.userCode !== "string" || obj.userCode.length === 0)
+    return null;
+  if (typeof obj.verificationUri !== "string" || obj.verificationUri.length === 0)
+    return null;
+  if (typeof obj.verificationUriComplete !== "string" || obj.verificationUriComplete.length === 0)
+    return null;
+  if (typeof obj.expiresAt !== "number" || !Number.isFinite(obj.expiresAt) || obj.expiresAt <= 0)
+    return null;
+  if (typeof obj.interval !== "number" || !Number.isFinite(obj.interval) || obj.interval < 1)
+    return null;
+  if (obj.lastPolledAt !== undefined && (typeof obj.lastPolledAt !== "number" || !Number.isFinite(obj.lastPolledAt) || obj.lastPolledAt < 0)) {
+    return null;
+  }
+  if (typeof obj.singleConsent !== "boolean")
+    return null;
+  if (obj.embeddedWallet !== "allowed" && obj.embeddedWallet !== "denied" && obj.embeddedWallet !== "page-decides") {
+    return null;
+  }
+  if (obj.scopes !== undefined) {
+    if (!Array.isArray(obj.scopes) || obj.scopes.length === 0 || obj.scopes.some((s) => typeof s !== "string" || s.trim().length === 0)) {
+      return null;
+    }
+  }
+  if (obj.label !== undefined && (typeof obj.label !== "string" || obj.label.length === 0 || obj.label.length > 64)) {
+    return null;
+  }
+  if (typeof obj.createdAt !== "number" || !Number.isFinite(obj.createdAt) || obj.createdAt < 0)
+    return null;
+  return {
+    version: 1,
+    profile: obj.profile,
+    profileExisted: obj.profileExisted,
+    apiUrl: obj.apiUrl,
+    deviceCode: obj.deviceCode,
+    userCode: obj.userCode,
+    verificationUri: obj.verificationUri,
+    verificationUriComplete: obj.verificationUriComplete,
+    expiresAt: obj.expiresAt,
+    interval: obj.interval,
+    ...obj.lastPolledAt !== undefined ? { lastPolledAt: obj.lastPolledAt } : {},
+    singleConsent: obj.singleConsent,
+    embeddedWallet: obj.embeddedWallet,
+    ...obj.scopes !== undefined ? { scopes: obj.scopes } : {},
+    ...obj.label !== undefined ? { label: obj.label } : {},
+    createdAt: obj.createdAt
+  };
+}
+async function writePendingLogin(deps, state) {
+  const cfgDir = pendingLoginConfigDir(deps);
+  const dir = pendingLoginDir(deps);
+  const target = pendingLoginPath(deps, state.profile);
+  await ensureSafeDir(cfgDir);
+  await ensureSafeDir(dir);
+  try {
+    const existing = await lstat2(target);
+    if (existing.isSymbolicLink() || !existing.isFile()) {
+      throw new Error(`Refusing to overwrite non-regular pending login target: ${target}`);
+    }
+  } catch (error) {
+    if (error.code !== "ENOENT")
+      throw error;
+  }
+  const tmpPath = join9(dir, `.${state.profile}.${crypto.randomUUID()}.tmp`);
+  const noFollow = constants6.O_NOFOLLOW ?? 0;
+  const flags = constants6.O_WRONLY | constants6.O_CREAT | constants6.O_EXCL | noFollow;
+  const handle = await open6(tmpPath, flags, 384);
+  try {
+    await handle.writeFile(JSON.stringify(state, null, 2), "utf8");
+    await handle.chmod(384);
+  } catch (error) {
+    await handle.close().catch(() => {});
+    await unlink(tmpPath).catch(() => {});
+    throw error;
+  }
+  await handle.close();
+  try {
+    await rename5(tmpPath, target);
+  } catch (error) {
+    await unlink(tmpPath).catch(() => {});
+    throw error;
+  }
+}
+async function readPendingLogin(deps, profile) {
+  const cfgDir = pendingLoginConfigDir(deps);
+  const dir = pendingLoginDir(deps);
+  const target = pendingLoginPath(deps, profile);
+  if (await assertNotSymlinkDir(cfgDir) === "missing")
+    return { status: "missing" };
+  if (await assertNotSymlinkDir(dir) === "missing")
+    return { status: "missing" };
+  const noFollow = constants6.O_NOFOLLOW ?? 0;
+  let handle;
+  try {
+    handle = await open6(target, constants6.O_RDONLY | noFollow);
+  } catch (error) {
+    const code = error.code;
+    if (code === "ENOENT")
+      return { status: "missing" };
+    if (code === "ELOOP")
+      return { status: "invalid", reason: `Pending login file must not be a symlink: ${target}` };
+    throw error;
+  }
+  let rawText;
+  try {
+    const info2 = await handle.stat();
+    if (!info2.isFile()) {
+      return { status: "invalid", reason: `Pending login target is not a regular file: ${target}` };
+    }
+    rawText = await handle.readFile({ encoding: "utf8" });
+  } finally {
+    await handle.close();
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    return { status: "invalid", reason: `Pending login file for "${profile}" is not valid JSON.` };
+  }
+  const state = parsePendingLoginState(parsed);
+  if (!state) {
+    return { status: "invalid", reason: `Pending login file for "${profile}" failed schema validation.` };
+  }
+  return { status: "ok", state };
+}
+async function listPendingLoginProfiles(deps) {
+  const cfgDir = pendingLoginConfigDir(deps);
+  const dir = pendingLoginDir(deps);
+  if (await assertNotSymlinkDir(cfgDir) === "missing")
+    return [];
+  if (await assertNotSymlinkDir(dir) === "missing")
+    return [];
+  const entries3 = await readdir(dir);
+  const profiles = [];
+  for (const entry2 of entries3) {
+    if (!entry2.endsWith(".json"))
+      continue;
+    const name = entry2.slice(0, -".json".length);
+    if (isValidProfileName(name))
+      profiles.push(name);
+  }
+  return profiles.sort();
+}
+async function deletePendingLogin(deps, profile) {
+  const cfgDir = pendingLoginConfigDir(deps);
+  const dir = pendingLoginDir(deps);
+  const target = pendingLoginPath(deps, profile);
+  if (await assertNotSymlinkDir(cfgDir) === "missing")
+    return;
+  if (await assertNotSymlinkDir(dir) === "missing")
+    return;
+  try {
+    const info2 = await lstat2(target);
+    if (info2.isSymbolicLink()) {
+      throw new Error(`Refusing to remove symlinked pending login target: ${target}`);
+    }
+    await unlink(target);
+  } catch (error) {
+    if (error.code !== "ENOENT")
+      throw error;
+  }
+}
+
+// src/commands/auth.ts
 var DEVICE_CODE_PATH = "/api/v1/agent/device/code";
 var DEVICE_TOKEN_PATH = "/api/v1/agent/device/token";
+var EXIT_LOGIN_PENDING = 3;
+var DEFAULT_COMPLETE_TIMEOUT_SECONDS = 15;
+var MIN_COMPLETE_TIMEOUT_SECONDS = 1;
+var MAX_COMPLETE_TIMEOUT_SECONDS = 600;
+var READ_ONLY_SCOPES = ["account:read", "launch:read"];
+var SINGLE_CONSENT_BASE_SCOPES = [
+  "launch:write",
+  "launch:read",
+  "account:read",
+  "activity:write",
+  "swap:write"
+];
 var DEVICE_LOGIN_DEFAULT_SCOPES = ["launch:write", "launch:read", "account:read", "activity:write"];
 var MAX_CLIENT_NAME_LENGTH = 64;
 function expiresInWords(seconds) {
@@ -85491,6 +86212,10 @@ async function resolveLoginApiUrl(ctx) {
     }
     return { ok: true, apiUrl: explicit };
   }
+  const isFreshInstall = (!config.profiles || Object.keys(config.profiles).length === 0) && !config.apiUrl;
+  if (isFreshInstall) {
+    return { ok: true, apiUrl: DEFAULT_API_URL };
+  }
   const usage4 = "A new profile needs an API host. Pass --api-url <url> (or set CANDLE_API_URL).";
   if (!deps.isTTY.stdin) {
     writeScreenUsageFailure(deps, usage4, json, {
@@ -85514,11 +86239,292 @@ async function resolveLoginApiUrl(ctx) {
   }
   return { ok: true, apiUrl: answer };
 }
+function parseTimeoutSeconds(raw2) {
+  if (raw2 === undefined)
+    return { ok: true, seconds: DEFAULT_COMPLETE_TIMEOUT_SECONDS };
+  const trimmed = raw2.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    return {
+      ok: false,
+      message: `--timeout must be a whole number of seconds between ${MIN_COMPLETE_TIMEOUT_SECONDS} and ${MAX_COMPLETE_TIMEOUT_SECONDS}.`
+    };
+  }
+  const value = Number(trimmed);
+  if (value < MIN_COMPLETE_TIMEOUT_SECONDS || value > MAX_COMPLETE_TIMEOUT_SECONDS) {
+    return {
+      ok: false,
+      message: `--timeout must be a whole number of seconds between ${MIN_COMPLETE_TIMEOUT_SECONDS} and ${MAX_COMPLETE_TIMEOUT_SECONDS}.`
+    };
+  }
+  return { ok: true, seconds: value };
+}
+function normalizeUrlForCompare(url) {
+  return url.trim().replace(/\/+$/, "");
+}
+function writePendingStatus(deps, json, pending, stage) {
+  if (json) {
+    deps.stdout.write(`${JSON.stringify({
+      stage: "pending",
+      profile: pending.profile,
+      ...pending.apiUrl !== undefined ? { apiUrl: pending.apiUrl } : {},
+      userCode: pending.userCode,
+      verificationUri: pending.verificationUri,
+      verificationUriComplete: pending.verificationUriComplete,
+      expiresAt: pending.expiresAt
+    })}
+`);
+    return;
+  }
+  const style = terminalStyle(deps, "stdout");
+  const title = stage === "start" ? "Authorize this device" : "Authorization still pending";
+  const nextCmd = `candle auth login --complete --profile ${pending.profile}`;
+  const rows = [
+    ...pending.apiUrl !== undefined ? [["API", pending.apiUrl]] : [],
+    ["Profile", pending.profile],
+    ["Device code", pending.userCode],
+    ["Approve at", pending.verificationUriComplete],
+    ...pending.expiresIn !== undefined ? [["Code expires in", expiresInWords(pending.expiresIn)]] : [],
+    ["Next step", nextCmd]
+  ];
+  deps.stdout.write(`${heading(title, style)}
+
+${fields(rows, style).join(`
+`)}
+`);
+}
+async function resolvePendingTarget(ctx) {
+  const { deps, json } = ctx;
+  const explicitProfile = ctx.profileFlag?.trim() || deps.env.CANDLE_PROFILE?.trim() || undefined;
+  if (explicitProfile !== undefined) {
+    const read2 = await readPendingLogin(deps, explicitProfile);
+    if (read2.status === "missing") {
+      writeScreenLocalFailure(deps, {
+        code: "PENDING_LOGIN_NOT_FOUND",
+        message: `No pending login for profile "${explicitProfile}".`,
+        suggestion: `Run: candle auth login --start --profile ${explicitProfile}`
+      }, json);
+      return { ok: false, code: 1 };
+    }
+    if (read2.status === "invalid") {
+      writeScreenLocalFailure(deps, { code: "PENDING_LOGIN_INVALID", message: read2.reason }, json);
+      return { ok: false, code: 1 };
+    }
+    if (read2.state.profile !== explicitProfile) {
+      writeScreenUsageFailure(deps, `Pending login file profile "${read2.state.profile}" does not match requested profile "${explicitProfile}".`, json);
+      return { ok: false, code: 2 };
+    }
+    return { ok: true, state: read2.state };
+  }
+  if (ctx.profile !== undefined) {
+    const read2 = await readPendingLogin(deps, ctx.profile);
+    if (read2.status === "ok") {
+      if (read2.state.profile !== ctx.profile) {
+        writeScreenUsageFailure(deps, `Pending login file profile "${read2.state.profile}" does not match profile "${ctx.profile}".`, json);
+        return { ok: false, code: 2 };
+      }
+      return { ok: true, state: read2.state };
+    }
+    if (read2.status === "invalid") {
+      writeScreenLocalFailure(deps, { code: "PENDING_LOGIN_INVALID", message: read2.reason }, json);
+      return { ok: false, code: 1 };
+    }
+  }
+  const profiles = await listPendingLoginProfiles(deps);
+  if (profiles.length === 0) {
+    writeScreenLocalFailure(deps, {
+      code: "PENDING_LOGIN_NOT_FOUND",
+      message: "No pending login found.",
+      suggestion: "Run: candle auth login --start"
+    }, json);
+    return { ok: false, code: 1 };
+  }
+  if (profiles.length > 1) {
+    writeScreenUsageFailure(deps, `Multiple pending logins exist (${profiles.join(", ")}). Pass --profile <name>.`, json);
+    return { ok: false, code: 2 };
+  }
+  const sole = profiles[0];
+  const read = await readPendingLogin(deps, sole);
+  if (read.status === "missing") {
+    writeScreenLocalFailure(deps, {
+      code: "PENDING_LOGIN_NOT_FOUND",
+      message: "No pending login found.",
+      suggestion: "Run: candle auth login --start"
+    }, json);
+    return { ok: false, code: 1 };
+  }
+  if (read.status === "invalid") {
+    writeScreenLocalFailure(deps, { code: "PENDING_LOGIN_INVALID", message: read.reason }, json);
+    return { ok: false, code: 1 };
+  }
+  if (read.state.profile !== sole) {
+    writeScreenUsageFailure(deps, `Pending login file profile "${read.state.profile}" does not match filename "${sole}".`, json);
+    return { ok: false, code: 2 };
+  }
+  return { ok: true, state: read.state };
+}
+async function completePendingLogin(ctx, timeoutSeconds) {
+  const { deps, json } = ctx;
+  let resolved;
+  try {
+    resolved = await resolvePendingTarget(ctx);
+  } catch (error) {
+    writeScreenLocalFailure(deps, { code: "PENDING_LOGIN_INVALID", message: error instanceof Error ? error.message : String(error) }, json);
+    return 1;
+  }
+  if (!resolved.ok)
+    return resolved.code;
+  let pending = resolved.state;
+  const urlFault = loginApiUrlFault(pending.apiUrl, deps.env);
+  if (urlFault !== undefined) {
+    writeScreenLocalFailure(deps, { code: "INSECURE_API_URL", message: `Invalid pending login API host: ${pending.apiUrl}. ${urlFault}` }, json);
+    return 1;
+  }
+  const config = await deps.readConfig();
+  assertOrdinaryProfile(config, pending.profile);
+  if (await isCoreOwned(deps, config, pending.profile)) {
+    writeScreenLocalFailure(deps, {
+      code: PROFILE_CORE_OWNED,
+      message: coreOwnedMessage(pending.profile),
+      suggestion: CORE_OWNED_SUGGESTION
+    }, json);
+    return 1;
+  }
+  const currentlyExists = config.profiles?.[pending.profile] !== undefined;
+  if (currentlyExists !== pending.profileExisted) {
+    writeScreenLocalFailure(deps, {
+      code: "PROFILE_CHANGED",
+      message: `Profile "${pending.profile}" changed since login started.`,
+      suggestion: "Run: candle auth login --start"
+    }, json);
+    return 1;
+  }
+  if (currentlyExists) {
+    const storedUrl = config.profiles?.[pending.profile]?.apiUrl?.trim();
+    if (storedUrl && normalizeUrlForCompare(storedUrl) !== normalizeUrlForCompare(pending.apiUrl)) {
+      writeScreenLocalFailure(deps, {
+        code: "PROFILE_CHANGED",
+        message: `Profile "${pending.profile}" API host changed since login started.`,
+        suggestion: "Run: candle auth login --start"
+      }, json);
+      return 1;
+    }
+  }
+  await deps.store.prepareWrite?.();
+  if (deps.now() >= pending.expiresAt) {
+    await deletePendingLogin(deps, pending.profile);
+    if (json)
+      deps.stderr.write(`${JSON.stringify({ ok: false, reason: "expired_token" })}
+`);
+    else
+      writeLoginFailure(deps, "expired_token");
+    return 1;
+  }
+  const startMs = deps.now();
+  const deadline = Math.min(startMs + timeoutSeconds * 1000, pending.expiresAt);
+  let interval = pending.interval;
+  let lastPolledAt = pending.lastPolledAt;
+  for (;; ) {
+    const nowMs = deps.now();
+    if (nowMs >= pending.expiresAt) {
+      await deletePendingLogin(deps, pending.profile);
+      if (json)
+        deps.stderr.write(`${JSON.stringify({ ok: false, reason: "expired_token" })}
+`);
+      else
+        writeLoginFailure(deps, "expired_token");
+      return 1;
+    }
+    if (lastPolledAt !== undefined) {
+      const nextAllowedMs = lastPolledAt + interval * 1000;
+      if (nowMs < nextAllowedMs) {
+        if (nextAllowedMs > deadline)
+          break;
+        await deps.sleep(nextAllowedMs - nowMs);
+        if (deps.now() >= pending.expiresAt) {
+          await deletePendingLogin(deps, pending.profile);
+          if (json)
+            deps.stderr.write(`${JSON.stringify({ ok: false, reason: "expired_token" })}
+`);
+          else
+            writeLoginFailure(deps, "expired_token");
+          return 1;
+        }
+      }
+    }
+    const tokenResult = await apiRequest(DEVICE_TOKEN_PATH, {
+      method: "POST",
+      auth: "none",
+      credentials: {},
+      apiUrl: pending.apiUrl,
+      fetch: deps.fetch,
+      env: deps.env,
+      body: { deviceCode: pending.deviceCode }
+    });
+    lastPolledAt = deps.now();
+    if (tokenResult.ok) {
+      await deletePendingLogin(deps, pending.profile);
+      return finishLogin(tokenResult.body, ctx, {
+        profileName: pending.profile,
+        scopes: pending.scopes,
+        label: pending.label,
+        verificationUri: pending.verificationUri,
+        apiUrl: pending.apiUrl,
+        embeddedWallet: pending.embeddedWallet,
+        singleConsent: pending.singleConsent
+      });
+    }
+    if (tokenResult.rfcError === "authorization_pending") {
+      pending = { ...pending, interval, lastPolledAt };
+      await writePendingLogin(deps, pending);
+      if (lastPolledAt + interval * 1000 > deadline)
+        break;
+      continue;
+    }
+    if (tokenResult.rfcError === "slow_down") {
+      interval += 5;
+      pending = { ...pending, interval, lastPolledAt };
+      await writePendingLogin(deps, pending);
+      if (lastPolledAt + interval * 1000 > deadline)
+        break;
+      continue;
+    }
+    if (tokenResult.rfcError === "access_denied" || tokenResult.rfcError === "expired_token" || tokenResult.rfcError === "invalid_grant") {
+      await deletePendingLogin(deps, pending.profile);
+      if (json)
+        deps.stderr.write(`${JSON.stringify(tokenResult)}
+`);
+      else
+        writeLoginFailure(deps, tokenResult.rfcError);
+      return 1;
+    }
+    pending = { ...pending, interval, lastPolledAt };
+    await writePendingLogin(deps, pending);
+    writeScreenFailure(deps, tokenResult, { apiUrl: pending.apiUrl, authType: "none" }, json);
+    return 1;
+  }
+  if (deps.now() >= pending.expiresAt) {
+    await deletePendingLogin(deps, pending.profile);
+    if (json)
+      deps.stderr.write(`${JSON.stringify({ ok: false, reason: "expired_token" })}
+`);
+    else
+      writeLoginFailure(deps, "expired_token");
+    return 1;
+  }
+  writePendingStatus(deps, json, {
+    profile: pending.profile,
+    userCode: pending.userCode,
+    verificationUri: pending.verificationUri,
+    verificationUriComplete: pending.verificationUriComplete,
+    expiresAt: pending.expiresAt
+  }, "complete");
+  return EXIT_LOGIN_PENDING;
+}
 async function authLogin(args, ctx) {
   const { deps, json } = ctx;
   const parsed = parseArgs(args, {
-    valueFlags: ["--scopes", "--label", "--embedded-wallet"],
-    booleanFlags: ["--no-browser"]
+    valueFlags: ["--scopes", "--label", "--embedded-wallet", "--timeout"],
+    booleanFlags: ["--no-browser", "--perps", "--read-only", "--start", "--complete"]
   });
   if ("error" in parsed) {
     writeScreenUsageFailure(deps, parsed.error, json);
@@ -85535,7 +86541,48 @@ async function authLogin(args, ctx) {
     });
     return 2;
   }
-  const scopes = parsed.values["--scopes"] ? parseScopesList(parsed.values["--scopes"]) : undefined;
+  const isStart = parsed.booleans.has("--start");
+  const isComplete = parsed.booleans.has("--complete");
+  const perps = parsed.booleans.has("--perps");
+  const readOnly = parsed.booleans.has("--read-only");
+  const noBrowser = parsed.booleans.has("--no-browser");
+  const scopesRaw = parsed.values["--scopes"];
+  const labelRaw = parsed.values["--label"];
+  const embeddedFlagRaw = parsed.values["--embedded-wallet"];
+  const timeoutRaw = parsed.values["--timeout"];
+  if (isStart && isComplete) {
+    writeScreenUsageFailure(deps, "--start and --complete cannot be used together.", json);
+    return 2;
+  }
+  if (timeoutRaw !== undefined && !isComplete) {
+    writeScreenUsageFailure(deps, "--timeout can only be used with --complete.", json);
+    return 2;
+  }
+  if (isComplete && (scopesRaw !== undefined || labelRaw !== undefined || perps || readOnly || embeddedFlagRaw !== undefined || noBrowser)) {
+    writeScreenUsageFailure(deps, "--complete cannot be combined with --scopes, --label, --perps, --read-only, --embedded-wallet, or --no-browser.", json);
+    return 2;
+  }
+  if (readOnly && (perps || scopesRaw !== undefined || embeddedFlagRaw === "allow")) {
+    writeScreenUsageFailure(deps, "--read-only cannot be combined with --perps, --scopes, or --embedded-wallet allow.", json);
+    return 2;
+  }
+  if (perps && scopesRaw !== undefined) {
+    writeScreenUsageFailure(deps, "--perps cannot be combined with --scopes; include perps:write in --scopes directly.", json);
+    return 2;
+  }
+  if (isComplete) {
+    const parsedTimeout = parseTimeoutSeconds(timeoutRaw);
+    if (!parsedTimeout.ok) {
+      writeScreenUsageFailure(deps, parsedTimeout.message, json);
+      return 2;
+    }
+    return completePendingLogin(ctx, parsedTimeout.seconds);
+  }
+  if (embeddedFlagRaw !== undefined && EMBEDDED_WALLET_CHOICES[embeddedFlagRaw] === undefined) {
+    writeScreenUsageFailure(deps, "--embedded-wallet must be allow or deny.", json);
+    return 2;
+  }
+  const scopes = scopesRaw ? parseScopesList(scopesRaw) : undefined;
   if (scopes?.includes("transfer:bound")) {
     writeScreenUsageFailure(deps, "transfer:bound is not available on a device login. Mint a Withdraw key with: candle keys create --access withdraw, or widen an existing key with: candle keys access <prefix> --access withdraw", json, {
       message: "transfer:bound is not available on a device login.",
@@ -85546,23 +86593,111 @@ async function authLogin(args, ctx) {
     });
     return 2;
   }
-  const label = parsed.values["--label"]?.trim();
-  const noBrowser = parsed.booleans.has("--no-browser");
-  const embeddedFlag = parsed.values["--embedded-wallet"] ?? "deny";
-  const embeddedWallet = EMBEDDED_WALLET_CHOICES[embeddedFlag];
-  if (embeddedWallet === undefined) {
-    writeScreenUsageFailure(deps, "--embedded-wallet must be allow or deny.", json);
-    return 2;
-  }
-  if (parsed.values["--label"] !== undefined && (label === undefined || label.length < 1 || label.length > MAX_CLIENT_NAME_LENGTH)) {
+  const label = labelRaw?.trim();
+  if (labelRaw !== undefined && (label === undefined || label.length < 1 || label.length > MAX_CLIENT_NAME_LENGTH)) {
     writeScreenUsageFailure(deps, `--label must be 1 to ${MAX_CLIENT_NAME_LENGTH} characters.`, json);
     return 2;
   }
+  const singleConsent = scopes === undefined && !readOnly && embeddedFlagRaw !== "deny";
+  const effectiveScopes = readOnly ? [...READ_ONLY_SCOPES] : scopes;
+  const embeddedWallet = singleConsent ? "page-decides" : readOnly ? "denied" : EMBEDDED_WALLET_CHOICES[embeddedFlagRaw ?? "deny"];
   const clientName = (label ?? `candle-cli/${CLI_VERSION}@${deps.hostname}`).slice(0, MAX_CLIENT_NAME_LENGTH);
   const host = await resolveLoginApiUrl(ctx);
   if (!host.ok)
     return host.code;
   const apiUrl = host.apiUrl;
+  if (isStart) {
+    const config = await deps.readConfig();
+    const profileName = ctx.profileFlag ?? ctx.profile ?? defaultProfileNameFor(apiUrl, config.profiles);
+    if (!isValidProfileName(profileName)) {
+      writeScreenUsageFailure(deps, `Invalid profile name: ${profileName}.`, json);
+      return 2;
+    }
+    assertOrdinaryProfile(config, profileName);
+    if (await isCoreOwned(deps, config, profileName)) {
+      writeScreenLocalFailure(deps, {
+        code: PROFILE_CORE_OWNED,
+        message: coreOwnedMessage(profileName),
+        suggestion: CORE_OWNED_SUGGESTION
+      }, json);
+      return 1;
+    }
+    const needsEnvPassphrase = (deps.store instanceof EncryptedFileSecretStore || deps.backend === "encrypted-file" && typeof deps.store.prepareWrite === "function") && !deps.env.CANDLE_KEYRING_PASSPHRASE?.trim();
+    if (needsEnvPassphrase) {
+      writeScreenLocalFailure(deps, { code: "SECRET_STORE_UNAVAILABLE", message: NO_STORE_PASSPHRASE }, json);
+      return 1;
+    }
+    const unavailable3 = deps.store.unavailableReason?.();
+    if (unavailable3) {
+      writeScreenLocalFailure(deps, { code: "SECRET_STORE_UNAVAILABLE", message: unavailable3 }, json);
+      return 1;
+    }
+    await deps.store.prepareWrite?.();
+    if (embeddedWallet === "allowed") {
+      const stop = await confirmCreateAllow(ctx);
+      if (stop !== null)
+        return stop;
+    }
+    const codeResult2 = await apiRequest(DEVICE_CODE_PATH, {
+      method: "POST",
+      auth: "none",
+      credentials: {},
+      apiUrl,
+      fetch: deps.fetch,
+      env: deps.env,
+      body: {
+        clientName,
+        ...singleConsent ? { singleConsent: true } : {},
+        ...perps ? { tradePerps: true } : {},
+        ...effectiveScopes ? { scopes: effectiveScopes } : {}
+      }
+    });
+    if (!codeResult2.ok) {
+      writeScreenFailure(deps, codeResult2, { apiUrl, authType: "none" }, json);
+      return 1;
+    }
+    const code2 = codeResult2.body;
+    const nowMs = deps.now();
+    const expiresAt = nowMs + code2.expiresIn * 1000;
+    const pendingState = {
+      version: 1,
+      profile: profileName,
+      profileExisted: config.profiles?.[profileName] !== undefined,
+      apiUrl,
+      deviceCode: code2.deviceCode,
+      userCode: code2.userCode,
+      verificationUri: code2.verificationUri,
+      verificationUriComplete: code2.verificationUriComplete,
+      expiresAt,
+      interval: Math.max(1, code2.interval),
+      singleConsent,
+      embeddedWallet,
+      ...effectiveScopes ? { scopes: effectiveScopes } : {},
+      ...label ? { label } : {},
+      createdAt: nowMs
+    };
+    try {
+      await writePendingLogin(deps, pendingState);
+    } catch (error) {
+      writeScreenLocalFailure(deps, { code: "PENDING_LOGIN_WRITE_FAILED", message: error instanceof Error ? error.message : String(error) }, json);
+      return 1;
+    }
+    if (!noBrowser) {
+      try {
+        deps.openBrowser(code2.verificationUriComplete);
+      } catch {}
+    }
+    writePendingStatus(deps, json, {
+      profile: profileName,
+      apiUrl,
+      userCode: code2.userCode,
+      verificationUri: code2.verificationUri,
+      verificationUriComplete: code2.verificationUriComplete,
+      expiresAt,
+      expiresIn: code2.expiresIn
+    }, "start");
+    return 0;
+  }
   await deps.store.prepareWrite?.();
   if (embeddedWallet === "allowed") {
     const stop = await confirmCreateAllow(ctx);
@@ -85576,7 +86711,12 @@ async function authLogin(args, ctx) {
     apiUrl,
     fetch: deps.fetch,
     env: deps.env,
-    body: { clientName, ...scopes ? { scopes } : {} }
+    body: {
+      clientName,
+      ...singleConsent ? { singleConsent: true } : {},
+      ...perps ? { tradePerps: true } : {},
+      ...effectiveScopes ? { scopes: effectiveScopes } : {}
+    }
   });
   if (!codeResult.ok) {
     writeScreenFailure(deps, codeResult, { apiUrl, authType: "none" }, json);
@@ -85628,11 +86768,13 @@ ${fields([
     });
     if (tokenResult.ok) {
       return finishLogin(tokenResult.body, ctx, {
-        scopes,
+        scopes: effectiveScopes,
         label,
         verificationUri: code.verificationUri,
         apiUrl,
-        embeddedWallet
+        embeddedWallet,
+        singleConsent,
+        perps
       });
     }
     if (tokenResult.rfcError === "authorization_pending")
@@ -85721,10 +86863,10 @@ async function finishLogin(rawBody, ctx, requested) {
   const body = rawBody;
   const apiUrl = requested.apiUrl;
   const config = await deps.readConfig();
-  const profileName = ctx.profileFlag ?? ctx.profile ?? defaultProfileNameFor(apiUrl, config.profiles);
+  const profileName = requested.profileName ?? ctx.profileFlag ?? ctx.profile ?? defaultProfileNameFor(apiUrl, config.profiles);
   let reportedEmbedded = body.apiKey?.embeddedWallet;
   let embeddedCorrectError;
-  if (body.apiKey && reportedEmbedded !== requested.embeddedWallet) {
+  if (body.apiKey && requested.embeddedWallet !== "page-decides" && reportedEmbedded !== requested.embeddedWallet) {
     const aligned = await alignEmbeddedWallet(deps, apiUrl, body.deviceToken, body.apiKey.keyPrefix, requested.embeddedWallet, reportedEmbedded);
     if (aligned.ok)
       reportedEmbedded = requested.embeddedWallet;
@@ -85833,7 +86975,7 @@ Run: candle keys update ${body.apiKey.keyPrefix} --embedded-wallet ${requested.e
 Name it in the key manager: ${portalOrigin}/dev/agent` : ""}`);
     }
   } else if (body.apiKeyError) {
-    const authorizedScopes = requested.scopes ?? DEVICE_LOGIN_DEFAULT_SCOPES;
+    const authorizedScopes = requested.scopes ?? (requested.singleConsent ? [...SINGLE_CONSENT_BASE_SCOPES, ...requested.perps ? ["perps:write"] : []] : DEVICE_LOGIN_DEFAULT_SCOPES);
     deps.stdout.write(scopeSummary(authorizedScopes, style, "Authorized scopes (no key issued yet)"));
     notice(deps, "stdout", "warning", `${body.apiKeyError}
 Run: candle keys create`);
@@ -85917,8 +87059,8 @@ ${portalUrl}`);
   return 0;
 }
 function configFilePathForDisplay(env) {
-  const dir = env.CANDLE_CONFIG_DIR?.trim() || join9(homedir3(), ".config", "candle");
-  return join9(dir, "config.json");
+  const dir = env.CANDLE_CONFIG_DIR?.trim() || join10(homedir3(), ".config", "candle");
+  return join10(dir, "config.json");
 }
 async function authStatus(args, ctx) {
   const { deps, apiUrl, json } = ctx;
@@ -87826,11 +88968,11 @@ var HELP = {
   auth: {
     group: "Start here",
     summary: "Authorize this device, or show and clear its credentials",
-    description: "Device authorization: the API host is printed, a code is printed, an approval URL is opened or printed, and the device token and API key it returns are stored in this machine's keychain. Nothing here is ever written to a plaintext dotfile. A new profile needs --api-url or a prompt; it does not inherit another profile's host or the production default. --embedded-wallet defaults to deny, the same as keys create; allow is confirmed at a terminal. transfer:bound is refused on a device login and is granted afterwards with keys access <prefix> --access withdraw.",
+    description: "Device authorization: defaults to single-consent embedded-wallet trading (zero withdrawal scopes) in one browser approval, storing the device token and API key in this machine's keychain. Nothing here is ever written to a plaintext dotfile. On a fresh install with no profiles, defaults to https://api.alpha.candle.tv; adding a new profile on a configured machine requires --api-url or a prompt. Pass --perps to include perps:write, --read-only for read-only access with embedded wallet denied, or --scopes / --embedded-wallet deny to opt out of single-consent. Coding agents can run non-blocking two-phase login with --start and --complete [--timeout <seconds>] (exit 3 while still pending). transfer:bound is refused on a device login and is granted afterwards with keys access <prefix> --access withdraw.",
     usage: ["candle auth <subcommand> [flags]"],
     rows: [
       {
-        invocation: "login [--api-url <url>] [--scopes <a,b,c>] [--label <name>] [--embedded-wallet deny|allow] [--no-browser] [--profile <name>]",
+        invocation: "login [--api-url <url>] [--perps] [--read-only] [--scopes <a,b,c>] [--label <name>] [--embedded-wallet allow|deny] [--start | --complete [--timeout <seconds>]] [--no-browser] [--profile <name>]",
         description: "Authorize this device and mint its API key; --label names both"
       },
       { invocation: "status", description: "Show credential status" },
@@ -87838,7 +88980,9 @@ var HELP = {
     ],
     examples: [
       "candle auth login",
-      "candle auth login --no-browser --profile staging",
+      "candle auth login --start --json",
+      "candle auth login --complete --json",
+      "candle auth login --no-browser --profile staging --api-url https://staging.api.candle.tv",
       "candle auth status",
       "candle auth logout --keep-key"
     ],
@@ -90564,7 +91708,7 @@ async function completion(args, ctx) {
 
 // src/commands/core.ts
 import { closeSync as closeSync2, writeSync } from "node:fs";
-import { join as join11 } from "node:path";
+import { join as join12 } from "node:path";
 
 // ../sdk/src/quant.ts
 var QUANT_AGENT_PATH = "/api/v1/agent/quant";
@@ -90756,7 +91900,7 @@ init_client();
 
 // src/core/agent-profiles.ts
 import { randomBytes as randomBytes4 } from "node:crypto";
-import { readFile as readFile10, rename as rename5, writeFile as writeFile5 } from "node:fs/promises";
+import { readFile as readFile10, rename as rename6, writeFile as writeFile5 } from "node:fs/promises";
 var DEFAULT_QUANT_PROFILE = {
   id: "quant",
   kind: "hosted-quant",
@@ -90839,7 +91983,7 @@ class AgentProfiles {
     const temp = `${this.path}.tmp-${randomBytes4(6).toString("base64url")}`;
     await writeFile5(temp, `${JSON.stringify({ profiles: this.profiles }, null, 2)}
 `, { mode: 384, flag: "wx" });
-    await rename5(temp, this.path);
+    await rename6(temp, this.path);
   }
 }
 
@@ -91160,7 +92304,7 @@ function encodeLine(message) {
 
 // src/core/trading.ts
 import { randomBytes as randomBytes5 } from "node:crypto";
-import { readFile as readFile11, rename as rename6, writeFile as writeFile6 } from "node:fs/promises";
+import { readFile as readFile11, rename as rename7, writeFile as writeFile6 } from "node:fs/promises";
 var WITHDRAW_KEY_DAYS = 30;
 function formatKeyLimit(limit) {
   if (limit === undefined)
@@ -91560,7 +92704,7 @@ class TradingState {
     const body = { tradingOn: this.on, ...quiet ? {} : { withdraw: this.withdraw } };
     await writeFile6(temp, `${JSON.stringify(body, null, 2)}
 `, { mode: 384, flag: "wx" });
-    await rename6(temp, this.deps.settingsPath);
+    await rename7(temp, this.deps.settingsPath);
   }
   changed() {
     for (const listener of this.listeners)
@@ -92476,8 +93620,8 @@ class CardBook {
     if (action !== "check" && action !== "resend" && action !== "abandon") {
       throw invalidParams("action is check, resend or abandon.");
     }
-    const open6 = op.state === "unknown" || action === "check" && op.state === "pending";
-    if (!open6) {
+    const open7 = op.state === "unknown" || action === "check" && op.state === "pending";
+    if (!open7) {
       throw refused("OPERATION_NOT_UNKNOWN", `This operation is ${op.state}; there is nothing to resolve.`, {
         state: op.state
       });
@@ -93426,7 +94570,7 @@ function factorFailureKind(code) {
 }
 
 // src/core/instance-lock.ts
-import { link, open as open6, readFile as readFile12, rename as rename7, rm as rm3 } from "node:fs/promises";
+import { link, open as open7, readFile as readFile12, rename as rename8, rm as rm3 } from "node:fs/promises";
 
 class CoreAlreadyRunningError extends Error {
   pid;
@@ -93463,7 +94607,7 @@ async function acquireInstanceLock(input) {
   const now = input.now ?? Date.now;
   for (let attempt = 0;attempt < 2; attempt++) {
     try {
-      const handle = await open6(input.lockPath, "wx", 384);
+      const handle = await open7(input.lockPath, "wx", 384);
       try {
         await handle.write(`${JSON.stringify({ pid, startedAt: new Date(now()).toISOString() })}
 `);
@@ -93489,7 +94633,7 @@ async function acquireInstanceLock(input) {
         throw new CoreAlreadyRunningError(owner, input.socketPath);
       const aside = `${input.lockPath}.stale-${owner}-${pid}-${now()}`;
       try {
-        await rename7(input.lockPath, aside);
+        await rename8(input.lockPath, aside);
       } catch (renameError) {
         if (renameError.code !== "ENOENT")
           throw renameError;
@@ -93508,7 +94652,7 @@ async function acquireInstanceLock(input) {
 }
 
 // src/core/journal.ts
-import { chmod as chmod7, open as open7, readFile as readFile13 } from "node:fs/promises";
+import { chmod as chmod8, open as open8, readFile as readFile13 } from "node:fs/promises";
 var RESERVED = new Set(["seq", "at", "environment", "profile"]);
 
 class Journal {
@@ -93534,8 +94678,8 @@ class Journal {
     if (foreign !== undefined) {
       throw new JournalIdentityError(`This journal holds rows for profile "${foreign.profile}" on ${foreign.environment}; this core is profile "${input.profile}" on ${input.environment}.`);
     }
-    const handle = await open7(input.path, "a", 384);
-    await chmod7(input.path, 384);
+    const handle = await open8(input.path, "a", 384);
+    await chmod8(input.path, 384);
     const journal = new Journal(handle, input.redactor, { environment: input.environment, profile: input.profile }, input.now, history2);
     if (history2.tornTail) {
       await journal.raw(`
@@ -94074,7 +95218,7 @@ function withoutFactorValue(factor) {
 // src/core/server.ts
 init_render();
 import { randomBytes as randomBytes8 } from "node:crypto";
-import { chmod as chmod9, readFile as readFile15, rename as rename9, rm as rm4, writeFile as writeFile8 } from "node:fs/promises";
+import { chmod as chmod10, readFile as readFile15, rename as rename10, rm as rm4, writeFile as writeFile8 } from "node:fs/promises";
 import { createServer } from "node:net";
 
 // src/core/events.ts
@@ -94195,7 +95339,7 @@ class EventHub {
 // src/core/tokens.ts
 init_render();
 import { createHash as createHash4, randomBytes as randomBytes7, timingSafeEqual } from "node:crypto";
-import { chmod as chmod8, readFile as readFile14, rename as rename8, writeFile as writeFile7 } from "node:fs/promises";
+import { chmod as chmod9, readFile as readFile14, rename as rename9, writeFile as writeFile7 } from "node:fs/promises";
 var HARNESS_PREFIX = "cht_";
 var TOKEN_ID = /^[A-Za-z0-9]{12}$/;
 function b64u2(bytes) {
@@ -94290,8 +95434,8 @@ class TokenBook {
     const temp = `${this.path}.tmp-${b64u2(randomBytes7(6))}`;
     await writeFile7(temp, `${JSON.stringify({ version: 1, harness: records }, null, 2)}
 `, { mode: 384, flag: "wx" });
-    await chmod8(temp, 384);
-    await rename8(temp, this.path);
+    await chmod9(temp, 384);
+    await rename9(temp, this.path);
     this.records = records;
   }
 }
@@ -94401,7 +95545,7 @@ class CoreServer {
         resolve3();
       });
     });
-    await chmod9(path, 384);
+    await chmod10(path, 384);
     this.server = server;
   }
   async close() {
@@ -94662,7 +95806,7 @@ class CoreServer {
       const temp = `${this.options.layoutPath}.tmp-${randomBytes8(6).toString("base64url")}`;
       await writeFile8(temp, `${JSON.stringify({ layout }, null, 2)}
 `, { mode: 384, flag: "wx" });
-      await rename9(temp, this.options.layoutPath);
+      await rename10(temp, this.options.layoutPath);
       return { layout };
     });
     this.handle("subscribe", async (params, call2) => {
@@ -94761,7 +95905,7 @@ init_secret_store();
 init_canonical_json();
 init_crypto();
 init_ownership();
-import { open as openFile, readFile as readFile16, rename as rename10, rm as rm5 } from "node:fs/promises";
+import { open as openFile, readFile as readFile16, rename as rename11, rm as rm5 } from "node:fs/promises";
 var CORE_SLOT_FORMAT = "candle-core-slot";
 var CORE_SLOT_VERSION = 1;
 var HKDF_INFO = "candle-core/v1/slot";
@@ -94884,7 +96028,7 @@ async function writeSlotFile(paths, file) {
     await handle.close();
   }
   try {
-    await rename10(temp, paths.slot);
+    await rename11(temp, paths.slot);
   } catch (error) {
     await rm5(temp, { force: true });
     throw error;
@@ -95188,8 +96332,8 @@ async function getOperation2(args, deps) {
 
 // src/core/transfer-chain.ts
 init_esm();
-import { chmod as chmod10, mkdir as mkdir8, readFile as readFile17, rename as rename11, rm as rm6, writeFile as writeFile9 } from "node:fs/promises";
-import { join as join10 } from "node:path";
+import { chmod as chmod11, mkdir as mkdir9, readFile as readFile17, rename as rename12, rm as rm6, writeFile as writeFile9 } from "node:fs/promises";
+import { join as join11 } from "node:path";
 init_evm_lite();
 init_solana_lite();
 init_token_2022();
@@ -95735,7 +96879,7 @@ function createTransferChain(chainDeps) {
   const pendingPath = (opId) => {
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(opId))
       throw new Error(`Not an operation id: ${opId}`);
-    return join10(deps.pendingDir, `${opId}.tx`);
+    return join11(deps.pendingDir, `${opId}.tx`);
   };
   const engine = {
     async preview(params, wallet3) {
@@ -95824,13 +96968,13 @@ function createTransferChain(chainDeps) {
       }
     },
     async keepPending(opId, signed) {
-      await mkdir8(deps.pendingDir, { recursive: true, mode: 448 });
-      await chmod10(deps.pendingDir, 448);
+      await mkdir9(deps.pendingDir, { recursive: true, mode: 448 });
+      await chmod11(deps.pendingDir, 448);
       const path = pendingPath(opId);
       const temp = `${path}.tmp`;
       await writeFile9(temp, `${JSON.stringify(signed)}
 `, { mode: 384 });
-      await rename11(temp, path);
+      await rename12(temp, path);
     },
     async readPending(opId) {
       try {
@@ -95894,7 +97038,7 @@ function createTransferChain(chainDeps) {
 
 // src/core/transfers.ts
 import { randomBytes as randomBytes9 } from "node:crypto";
-import { rename as rename12, writeFile as writeFile10 } from "node:fs/promises";
+import { rename as rename13, writeFile as writeFile10 } from "node:fs/promises";
 init_render();
 function walletChain(wallet3) {
   return wallet3.chain === "evm" ? "hood" : "solana";
@@ -95938,7 +97082,7 @@ class DestinationHistory {
     const body = { note: "Display hint only; rebuilt from the journal at start.", destinations: [...this.seen].sort() };
     await writeFile10(temp, `${JSON.stringify(body, null, 2)}
 `, { mode: 384, flag: "wx" });
-    await rename12(temp, this.options.path);
+    await rename13(temp, this.options.path);
   }
 }
 function registerTransferHandlers(server, deps) {
@@ -96436,7 +97580,7 @@ ${USAGE7}`, json);
     });
     const withdrawScopes = scopesForPreset("readwritetransfer");
     const trading = await TradingState.open({
-      settingsPath: join11(paths.dir, "settings.json"),
+      settingsPath: join12(paths.dir, "settings.json"),
       now: deps.now,
       slotExists: async () => (await Promise.resolve().then(() => (init_ownership(), exports_ownership))).slotExists(paths),
       async unlockVault(factor, reason) {
@@ -96571,7 +97715,7 @@ ${USAGE7}`, json);
     });
     server = new CoreServer({
       socketPath: paths.socket,
-      layoutPath: join11(paths.dir, "config.json"),
+      layoutPath: join12(paths.dir, "config.json"),
       profile,
       environment,
       coreVersion: CLI_VERSION,
@@ -96584,7 +97728,7 @@ ${USAGE7}`, json);
     });
     const attached = server;
     const executor = mcpExecutor({ apiUrl: ctx.apiUrl, fetch: deps.fetch });
-    const history2 = new DestinationHistory({ path: join11(paths.dir, "destinations.json"), environment });
+    const history2 = new DestinationHistory({ path: join12(paths.dir, "destinations.json"), environment });
     await history2.rebuild(journal.rows());
     const chain2 = await transferChainFor(ctx, paths.dir, executor, history2, () => readKey2);
     const cards = new CardBook({
@@ -96598,7 +97742,7 @@ ${USAGE7}`, json);
       transfers: chain2
     });
     cardBook = cards;
-    const agentProfiles = await AgentProfiles.open(join11(paths.dir, "agents.json"));
+    const agentProfiles = await AgentProfiles.open(join12(paths.dir, "agents.json"));
     if (agentProfiles.refusedWith !== undefined)
       await journal.append({ type: "agents.refused", code: agentProfiles.refusedWith });
     registerCardHandlers(server, cards, trading, journal, agentProfiles);
@@ -96923,7 +98067,7 @@ async function transferChainFor(ctx, stateDir, executor, history2, readKey2) {
     },
     hood,
     executor,
-    pendingDir: join11(stateDir, "pending"),
+    pendingDir: join12(stateDir, "pending"),
     teeChecks: async (entry2) => {
       assertNoPendingSweep(entry2);
       if (entry2.chain === "evm") {
@@ -97165,8 +98309,8 @@ ${USAGE8}`, json);
 // src/commands/data.ts
 init_hacc();
 init_args();
-import { mkdir as mkdir11, open as open9, rename as rename14, rm as rm8 } from "node:fs/promises";
-import { dirname as dirname12, join as join14, resolve as resolve3 } from "node:path";
+import { mkdir as mkdir12, open as open10, rename as rename15, rm as rm8 } from "node:fs/promises";
+import { dirname as dirname12, join as join15, resolve as resolve3 } from "node:path";
 init_human_output();
 init_presentation();
 init_render();
@@ -97176,8 +98320,8 @@ init_hacc();
 init_render();
 import { createHash as createHash5 } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { mkdir as mkdir9, readFile as readFile18, writeFile as writeFile11 } from "node:fs/promises";
-import { dirname as dirname10, join as join12 } from "node:path";
+import { mkdir as mkdir10, readFile as readFile18, writeFile as writeFile11 } from "node:fs/promises";
+import { dirname as dirname10, join as join13 } from "node:path";
 function size(bytes) {
   if (bytes < 1024)
     return `${bytes} B`;
@@ -97226,12 +98370,12 @@ function filesFor(entry2, chain2, at2, from, to) {
 async function writeSchemas(root, entry2, note, versions) {
   for (const version of new Set(versions)) {
     const { files: _files, ...schema } = entry2;
-    const target = join12(root, entry2.dataset, version, "schema.json");
+    const target = join13(root, entry2.dataset, version, "schema.json");
     const text3 = `${JSON.stringify({ ...schema, schema_version: version, note }, null, 2)}
 `;
     if (await readFile18(target, "utf8").catch(() => null) === text3)
       continue;
-    await mkdir9(dirname10(target), { recursive: true });
+    await mkdir10(dirname10(target), { recursive: true });
     await writeFile11(target, text3);
   }
 }
@@ -97249,8 +98393,8 @@ function publishedEntry(ctx, datasets, dataset, chain2) {
 
 // src/commands/data-hours.ts
 init_hacc();
-import { mkdir as mkdir10, open as open8, rename as rename13, rm as rm7, stat as stat6 } from "node:fs/promises";
-import { dirname as dirname11, join as join13 } from "node:path";
+import { mkdir as mkdir11, open as open9, rename as rename14, rm as rm7, stat as stat6 } from "node:fs/promises";
+import { dirname as dirname11, join as join14 } from "node:path";
 init_human_output();
 init_presentation();
 
@@ -97525,9 +98669,9 @@ async function eachOf(items, width, work) {
   }));
 }
 async function fetchHour(hacc, dataset, file, path, on) {
-  await mkdir10(dirname11(path), { recursive: true });
+  await mkdir11(dirname11(path), { recursive: true });
   const partial = `${path}.partial`;
-  const fh = await open8(partial, "w");
+  const fh = await open9(partial, "w");
   try {
     try {
       if (!on.asking())
@@ -97561,7 +98705,7 @@ async function fetchHour(hacc, dataset, file, path, on) {
     if (sha2564 !== file.sha256) {
       throw new HaccApiError(`${dataset} ${file.hour} arrived with sha256 ${sha2564}, not the listed ${file.sha256}.`, 200, "DATASET_SHA256_MISMATCH", { expected: file.sha256, received: sha2564 });
     }
-    await rename13(partial, path);
+    await rename14(partial, path);
     return true;
   } finally {
     await rm7(partial, { force: true });
@@ -97628,8 +98772,8 @@ ${HOURS_USAGE}`, ctx.json);
       return 1;
     }
     const files = filesFor(entry2, chain2, (f) => f.hour, from, to);
-    const folder = (version) => join13(root, dataset, version, chain2);
-    const pathOf = (f) => join13(folder(f.schema_version), `${f.hour}.parquet`);
+    const folder = (version) => join14(root, dataset, version, chain2);
+    const pathOf = (f) => join14(folder(f.schema_version), `${f.hour}.parquet`);
     const local = new Map;
     const results = new Map;
     const record5 = (f, result2, requests2, error) => results.set(f.hour, {
@@ -97902,10 +99046,10 @@ ${DATA_USAGE.list}`);
   return 0;
 }
 async function writeVerified(path, data, sha2564) {
-  await mkdir11(dirname12(path), { recursive: true });
+  await mkdir12(dirname12(path), { recursive: true });
   const partial = `${path}.partial`;
   try {
-    const fh = await open9(partial, "w");
+    const fh = await open10(partial, "w");
     try {
       await fh.writeFile(data);
       await fh.sync();
@@ -97915,7 +99059,7 @@ async function writeVerified(path, data, sha2564) {
     if (await fileSha256(partial) !== sha2564) {
       throw new HaccApiError(`The copy written to ${partial} does not match its sha256.`, 0, "LOCAL_WRITE_MISMATCH");
     }
-    await rename14(partial, path);
+    await rename15(partial, path);
   } finally {
     await rm8(partial, { force: true });
   }
@@ -98016,13 +99160,13 @@ ${DATA_USAGE.pull}`);
   const from = addDays(to, -(days - 1));
   const windowStart = typeof manifest.oldest_day === "string" && manifest.oldest_day > from ? manifest.oldest_day : from;
   const files = filesFor(entry2, chain2, (f) => f.day, windowStart, to);
-  const folder = (version) => join14(root, dataset, version, chain2);
+  const folder = (version) => join15(root, dataset, version, chain2);
   const results = [];
   let stopped = false;
   for (const file of files) {
     if (stopped)
       break;
-    const { result: result2, stop } = await pullDay(hacc, dataset, file, join14(folder(file.schema_version), `${file.day}.parquet`));
+    const { result: result2, stop } = await pullDay(hacc, dataset, file, join15(folder(file.schema_version), `${file.day}.parquet`));
     results.push(result2);
     stopped = stop;
   }
@@ -98095,7 +99239,7 @@ ${count2(results.length - failed.length)} of ${count2(files.length)} files match
 }
 
 // src/commands/doctor.ts
-init_api_key_file();
+init_api_key_file2();
 init_agent_key_access();
 init_args();
 init_client();
@@ -100530,15 +101674,15 @@ init_solana_endpoint();
 // src/vault/domains.ts
 init_errors2();
 import { homedir as homedir4 } from "node:os";
-import { basename as basename2, dirname as dirname13, isAbsolute as isAbsolute2, join as join15, resolve as resolve4, sep as sep2 } from "node:path";
+import { basename as basename2, dirname as dirname13, isAbsolute as isAbsolute2, join as join16, resolve as resolve4, sep as sep2 } from "node:path";
 var ICLOUD_DRIVE_SEGMENTS = ["Library", "Mobile Documents", "com~apple~CloudDocs"];
 var ICLOUD_SHORTHAND = "icloud";
 var ICLOUD_BACKUP_FOLDER = "Candle";
 function icloudDriveDir(home) {
-  return join15(home, ...ICLOUD_DRIVE_SEGMENTS);
+  return join16(home, ...ICLOUD_DRIVE_SEGMENTS);
 }
 function icloudBackupPath(home, at2) {
-  return join15(icloudDriveDir(home), ICLOUD_BACKUP_FOLDER, `vault-${backupStamp(at2)}.enc`);
+  return join16(icloudDriveDir(home), ICLOUD_BACKUP_FOLDER, `vault-${backupStamp(at2)}.enc`);
 }
 function backupStamp(at2) {
   return new Date(at2).toISOString().replace(/[-:]/gu, "").replace(/\.\d+Z$/u, "Z");
@@ -100593,7 +101737,7 @@ async function classifyDestination(path, opts) {
   } catch {
     return "unknown";
   }
-  return placeResolvedPath(join15(parent, basename2(absolute)), home);
+  return placeResolvedPath(join16(parent, basename2(absolute)), home);
 }
 function sealsByDefault(destination) {
   return destination === "icloud-drive" || destination === "other-cloud" || destination === "unknown";
@@ -108373,11 +109517,11 @@ function poolRequestFields(flags) {
       out.poolFee = { startBps: Number(from), endBps: Number(fee), minutes: m };
     }
   }
-  const open10 = flags["--pool-open"];
-  if (open10 !== undefined) {
-    if (open10 !== "legacy" && open10 !== "curve_price")
+  const open11 = flags["--pool-open"];
+  if (open11 !== undefined) {
+    if (open11 !== "legacy" && open11 !== "curve_price")
       throw new Error("--pool-open takes legacy or curve_price");
-    out.poolOpen = open10;
+    out.poolOpen = open11;
   }
   const shape = flags["--exp-pool-shape"];
   if (shape !== undefined) {
@@ -112438,7 +113582,7 @@ async function hyperliquidWalletSnapshot2(fetcher, network2, address3, now = Dat
       throw new Error(`Hyperliquid has no builder dex ${dex}`);
     assetBase = perpsAssetId2(found.index, 0);
   }
-  const [metaAndCtxs, state, open10] = await Promise.all([
+  const [metaAndCtxs, state, open11] = await Promise.all([
     infoRead2(fetcher, network2, withDex({ type: "metaAndAssetCtxs" })),
     infoRead2(fetcher, network2, withDex({ type: "clearinghouseState", user })),
     infoRead2(fetcher, network2, withDex({ type: "frontendOpenOrders", user }))
@@ -112493,10 +113637,10 @@ async function hyperliquidWalletSnapshot2(fetcher, network2, address3, now = Dat
       continue;
     positions.push({ coin, asset, szi, leverage: { type: lev2.type, value: lev2.value } });
   }
-  if (!Array.isArray(open10))
+  if (!Array.isArray(open11))
     throw new Error("Hyperliquid returned an unreadable order list");
   const orders = [];
-  for (const raw2 of open10) {
+  for (const raw2 of open11) {
     const o = raw2;
     const coin = o?.coin;
     if (typeof coin !== "string") {
@@ -115533,12 +116677,12 @@ async function perpsPositions(args, ctx) {
       ["Mode", safeText(result2.mode)]
     ]);
     writePositionsText(ctx, additions);
-    const open10 = Array.isArray(result2.openWithdrawals) ? result2.openWithdrawals : null;
+    const open11 = Array.isArray(result2.openWithdrawals) ? result2.openWithdrawals : null;
     writeFields(ctx.deps, "stdout", [
       ["Withdrawable now", `${safeText(result2.withdrawable)} USDC`],
-      ["Withdrawal in flight", open10 === null ? undefined : open10.length === 0 ? "none" : open10.length]
+      ["Withdrawal in flight", open11 === null ? undefined : open11.length === 0 ? "none" : open11.length]
     ]);
-    for (const w of open10 ?? []) {
+    for (const w of open11 ?? []) {
       writeFields(ctx.deps, "stdout", [
         ["Withdrawal", safeText(w.id)],
         ["Status", safeText(w.status)],
@@ -115618,9 +116762,9 @@ async function perpsOrders(args, ctx) {
     const result2 = await perpsRequest(ctx, key, `/api/v1/agent/perps/orders?${query2}`);
     if (ctx.json)
       return printTradingResult(ctx, result2);
-    const open10 = result2.open ?? [];
-    writeFields(ctx.deps, "stdout", [["Orders", open10.length]], "Open on Hyperliquid");
-    for (const o of open10) {
+    const open11 = result2.open ?? [];
+    writeFields(ctx.deps, "stdout", [["Orders", open11.length]], "Open on Hyperliquid");
+    for (const o of open11) {
       writeFields(ctx.deps, "stdout", [
         ["Coin", safeText(o.coin)],
         ["Side", o.side === "B" ? "buy" : "sell"],
@@ -116849,7 +117993,7 @@ async function perpsReduceOnly(args, ctx) {
 }
 
 // src/commands/perps-markets.ts
-init_api_key_file();
+init_api_key_file2();
 init_args();
 init_client();
 init_deps();
@@ -118290,7 +119434,7 @@ function encodePaymentPayload(args) {
 
 // src/x402/plan-state.ts
 init_file_lock();
-import { chmod as chmod11, mkdir as mkdir12, readFile as readFile19, rename as rename15, writeFile as writeFile12 } from "node:fs/promises";
+import { chmod as chmod12, mkdir as mkdir13, readFile as readFile19, rename as rename16, writeFile as writeFile12 } from "node:fs/promises";
 function signupSignerRef(spkiSha256) {
   return `x402_signup_signer_${spkiSha256}`;
 }
@@ -118381,12 +119525,12 @@ async function writePlanState(paths, state) {
   const temp = `${path}.tmp`;
   await writeFile12(temp, `${JSON.stringify({ v: 1, ...state })}
 `, { encoding: "utf8", mode: 384 });
-  await rename15(temp, path);
-  await chmod11(path, 384).catch(() => {});
+  await rename16(temp, path);
+  await chmod12(path, 384).catch(() => {});
 }
 async function updatePlanState(paths, change) {
-  await mkdir12(paths.dir, { recursive: true, mode: 448 });
-  await chmod11(paths.dir, 448).catch(() => {});
+  await mkdir13(paths.dir, { recursive: true, mode: 448 });
+  await chmod12(paths.dir, 448).catch(() => {});
   const path = planStatePath(paths);
   return withFileLock(path, async () => {
     const { state, result: result2 } = change(parsePlanState(await readText(path)));
@@ -118551,20 +119695,20 @@ function serializePartiallySigned(transfer, payerSignature2) {
 // src/x402/spend-log.ts
 init_file_lock();
 init_store();
-import { appendFile as appendFile2, chmod as chmod12, mkdir as mkdir13, readFile as readFile20, rename as rename16, writeFile as writeFile13 } from "node:fs/promises";
-import { join as join16 } from "node:path";
+import { appendFile as appendFile2, chmod as chmod13, mkdir as mkdir14, readFile as readFile20, rename as rename17, writeFile as writeFile13 } from "node:fs/promises";
+import { join as join17 } from "node:path";
 var DEFAULT_DAILY_LIMIT_USD_MICROS = 5000000n;
 var DEFAULT_MAX_PER_CALL_USD_MICROS = 1000000n;
 var UNKNOWN_RECONCILE_AFTER_MS = 15 * 60000;
 var STATES = ["pending", "settled", "failed", "unknown", "credited"];
 function spendPaths(env, home, profile) {
-  const dir = join16(candleConfigDir(env, home), "spend");
+  const dir = join17(candleConfigDir(env, home), "spend");
   const name2 = profile ?? "default";
-  return { dir, log: join16(dir, `${name2}.jsonl`), limits: join16(dir, `${name2}.limits.json`) };
+  return { dir, log: join17(dir, `${name2}.jsonl`), limits: join17(dir, `${name2}.limits.json`) };
 }
 async function ensureDir(dir) {
-  await mkdir13(dir, { recursive: true, mode: 448 });
-  await chmod12(dir, 448).catch(() => {});
+  await mkdir14(dir, { recursive: true, mode: 448 });
+  await chmod13(dir, 448).catch(() => {});
 }
 async function readIfPresent2(path) {
   try {
@@ -118603,7 +119747,7 @@ async function writeLimits(paths, limits) {
 `;
   const temp = `${paths.limits}.tmp`;
   await writeFile13(temp, body, { encoding: "utf8", mode: 384 });
-  await rename16(temp, paths.limits);
+  await rename17(temp, paths.limits);
 }
 function parseLine(text4) {
   let parsed;
@@ -118635,7 +119779,7 @@ async function appendSpendLines(paths, lines) {
     encoding: "utf8",
     mode: 384
   });
-  await chmod12(paths.log, 384).catch(() => {});
+  await chmod13(paths.log, 384).catch(() => {});
 }
 function foldSpendLog(lines) {
   const entries3 = new Map;
@@ -120101,8 +121245,8 @@ init_human_output();
 
 // src/plugins.ts
 import { spawn as spawn2 } from "node:child_process";
-import { accessSync, constants as constants6, readdirSync, statSync } from "node:fs";
-import { delimiter, join as join17 } from "node:path";
+import { accessSync, constants as constants7, readdirSync, statSync } from "node:fs";
+import { delimiter, join as join18 } from "node:path";
 var PLUGIN_PREFIX = "candle-";
 var RESERVED_HELPER_NAMES = ["fido2", "enclave"];
 function isPluginName(name2) {
@@ -120112,7 +121256,7 @@ function executableAt(path) {
   try {
     if (!statSync(path).isFile())
       return false;
-    accessSync(path, constants6.X_OK);
+    accessSync(path, constants7.X_OK);
     return true;
   } catch {
     return false;
@@ -120124,7 +121268,7 @@ function findPlugin(name2, pathEnv) {
   for (const dir of (pathEnv ?? "").split(delimiter)) {
     if (dir === "")
       continue;
-    const candidate = join17(dir, `${PLUGIN_PREFIX}${name2}`);
+    const candidate = join18(dir, `${PLUGIN_PREFIX}${name2}`);
     if (executableAt(candidate))
       return candidate;
   }
@@ -120147,7 +121291,7 @@ function listPlugins(pathEnv) {
       const name2 = file.slice(PLUGIN_PREFIX.length);
       if (!isPluginName(name2) || found.has(name2))
         continue;
-      const path = join17(dir, file);
+      const path = join18(dir, file);
       if (executableAt(path))
         found.set(name2, path);
     }
@@ -121024,13 +122168,13 @@ function writeWalletEvents(ctx, books) {
 function writeAgents(ctx, agents, all) {
   if (!agents || agents.length === 0)
     return;
-  const open10 = (count4, unmarked) => `${count4}${unmarked > 0 ? ` (${unmarked} unpriced)` : ""}`;
+  const open11 = (count4, unmarked) => `${count4}${unmarked > 0 ? ` (${unmarked} unpriced)` : ""}`;
   const rows = agents.map((a) => [
     a.keyPrefix === null ? "Manual (web app)" : a.label && a.label !== a.keyPrefix ? `${a.label} (${a.keyPrefix})` : a.keyPrefix,
     formatUsd(a.realizedNetUsd, SIGNED),
     formatUsd(a.unrealizedUsd, SIGNED),
     formatUsd(totalOf(a), SIGNED),
-    open10(a.openPositions, a.unmarked),
+    open11(a.openPositions, a.unmarked),
     String(a.closedRounds)
   ]);
   rows.push([
@@ -121038,7 +122182,7 @@ function writeAgents(ctx, agents, all) {
     formatUsd(all.realizedNetUsd, SIGNED),
     formatUsd(all.unrealizedUsd, SIGNED),
     formatUsd(totalOf(all), SIGNED),
-    open10(all.openPositions, all.unmarked),
+    open11(all.openPositions, all.unmarked),
     all.closedRounds !== undefined ? String(all.closedRounds) : symbolsMissing(ctx)
   ]);
   writeTable2(ctx, "By agent (each key, then Manual; the rows sum to the account total)", ["AGENT", "REALIZED NET", "UNREALIZED", "TOTAL", "OPEN", "CLOSED"], rows, [{ id: true }, { signed: true }, { signed: true }, { signed: true }, {}, { priority: 1 }]);
@@ -121591,16 +122735,16 @@ async function markHolderExits(ctx, apiKey, groups) {
     }));
     unread += settled.filter((r) => r.status === "rejected").length;
   }
-  const open10 = [];
+  const open11 = [];
   for (const holding of holdings2) {
     const found = states.get(holding.mint.toLowerCase());
     if (!found)
       continue;
     holding.holderExit = found.state;
-    if (!open10.some((mark) => mark.mint.toLowerCase() === holding.mint.toLowerCase()))
-      open10.push({ mint: holding.mint, symbol: holding.symbol, ...found });
+    if (!open11.some((mark) => mark.mint.toLowerCase() === holding.mint.toLowerCase()))
+      open11.push({ mint: holding.mint, symbol: holding.symbol, ...found });
   }
-  return { open: open10, unread };
+  return { open: open11, unread };
 }
 var EXIT_STATE_WORDS = {
   recovery: "in Recovery",
@@ -123371,11 +124515,43 @@ init_profiles();
 init_render();
 var SKILLS_CLAUDE_COMMAND = "/plugin marketplace add candledottv/agentic";
 var CODING_AGENTS_DOCS = "https://docs.candle.tv/developers/coding-agents";
+var DEFAULT_ASSET_DECIMALS = {
+  SOL: 9,
+  USDC: 6,
+  CNDL: 6,
+  ETH: 18,
+  USDG: 6
+};
+function formatRawAmount(amountRaw, decimals) {
+  if (!/^\d+$/.test(amountRaw))
+    return amountRaw;
+  if (decimals <= 0)
+    return amountRaw;
+  const raw2 = BigInt(amountRaw);
+  const factor = 10n ** BigInt(decimals);
+  const whole = raw2 / factor;
+  const frac = raw2 % factor;
+  if (frac === 0n)
+    return whole.toString();
+  const fracStr = frac.toString().padStart(decimals, "0").replace(/0+$/, "");
+  return `${whole.toString()}.${fracStr}`;
+}
+function formatEmbeddedBalances(wallet3) {
+  if (!wallet3?.balances || wallet3.balances.length === 0)
+    return;
+  const parts = [];
+  for (const b of wallet3.balances) {
+    const label = b.asset?.toUpperCase() || b.mint;
+    const decimals = b.decimals ?? (b.asset ? DEFAULT_ASSET_DECIMALS[b.asset.toUpperCase()] : undefined) ?? 0;
+    parts.push(`${formatRawAmount(b.amountRaw, decimals)} ${label}`);
+  }
+  return parts.length > 0 ? parts.join(", ") : undefined;
+}
 function section2(deps, title2) {
   writeHeading(deps, "stdout", title2);
 }
 async function setup(args, ctx) {
-  const { deps, apiUrl, json } = ctx;
+  const { deps, json } = ctx;
   const parsed = parseArgs(args, { booleanFlags: ["--no-browser"] });
   if ("error" in parsed) {
     writeUsageFailure(deps, parsed.error, json);
@@ -123418,14 +124594,18 @@ async function setup(args, ctx) {
 `.trim());
       return 1;
     }
-    nextCtx = { ...ctx, profile: resolution.name };
+    const resolvedProfile = resolution.name;
+    const profileApiUrl = resolvedProfile ? loginConfig.profiles?.[resolvedProfile]?.apiUrl?.trim() || loginConfig.apiUrl : loginConfig.apiUrl;
+    const resolvedApiUrl = ctx.apiUrlFlag ?? resolveApiUrl(profileApiUrl, deps.env);
+    nextCtx = { ...ctx, profile: resolvedProfile, apiUrl: resolvedApiUrl };
   }
+  const activeApiUrl = nextCtx.apiUrl;
   section2(deps, "2/4 Fund your agent's wallets");
   const key = await resolveApiKey(deps, nextCtx.profile);
   const walletsResult = key ? await apiRequest("/api/v1/agent/wallets/embedded", {
     auth: "key",
     credentials: { apiKey: key },
-    apiUrl,
+    apiUrl: activeApiUrl,
     fetch: deps.fetch,
     env: deps.env
   }) : null;
@@ -123433,14 +124613,36 @@ async function setup(args, ctx) {
     const body = walletsResult.body;
     const solana = body.wallets?.solana ?? null;
     const evm = body.wallets?.evm ?? null;
+    let solanaBalances;
+    let evmBalances;
+    if (key) {
+      try {
+        const balancesResult = await apiRequest("/api/v1/agent/wallets/self/balances", {
+          auth: "key",
+          credentials: { apiKey: key },
+          apiUrl: activeApiUrl,
+          fetch: deps.fetch,
+          env: deps.env
+        });
+        if (balancesResult.ok) {
+          const page = (balancesResult.body?.page ?? []).filter((w) => w.kind === "embedded");
+          const solRow = page.find((w) => solana?.address && w.address === solana.address || w.chain === "solana");
+          const evmRow = page.find((w) => evm?.address && w.address.toLowerCase() === evm.address.toLowerCase() || isEvmChainSlug(w.chain) || w.chain === "evm");
+          solanaBalances = formatEmbeddedBalances(solRow);
+          evmBalances = formatEmbeddedBalances(evmRow);
+        }
+      } catch {}
+    }
     if (body.account) {
-      deps.stdout.write(`${identityLine(nextCtx.profile, body.account, apiUrl, undefined, body.username, identityStyle(deps, "stdout"))}
+      deps.stdout.write(`${identityLine(nextCtx.profile, body.account, activeApiUrl, undefined, body.username, identityStyle(deps, "stdout"))}
 
 `);
     }
     writeFields(deps, "stdout", [
       ["Solana (send SOL here)", solana?.address],
-      ["Hood (send ETH here)", evm?.address]
+      ...solanaBalances ? [["Solana balance", solanaBalances]] : [],
+      ["Hood (send ETH here)", evm?.address],
+      ...evmBalances ? [["Hood balance", evmBalances]] : []
     ]);
     notice(deps, "stdout", "note", `Launches and trades are paid from these wallets. There is no minimum, and read-only requests work unfunded.
 `.trim());
@@ -123448,7 +124650,7 @@ async function setup(args, ctx) {
     writeFields(deps, "stdout", [
       ["Install", "curl -fsSL https://candle.tv/install.sh | bash"],
       ["Role", "You operate a Candle agent account."],
-      ["API", apiUrl],
+      ["API", activeApiUrl],
       ["Authentication", "send your API key in the x-api-key header"],
       ["Solana wallet", solana?.address],
       ["Hood Chain (EVM) wallet", evm?.address]
@@ -123470,7 +124672,7 @@ async function setup(args, ctx) {
   const doctorExit = await doctor([], nextCtx);
   const config = await deps.readConfig();
   const { portalOrigin } = effectiveProfileFields(config, nextCtx.profile);
-  writeFields(deps, "stdout", [["Console", portalDeviceUrl(apiUrl, portalOrigin)]]);
+  writeFields(deps, "stdout", [["Console", portalDeviceUrl(activeApiUrl, portalOrigin)]]);
   if (doctorExit === 0)
     writeSuccess(deps, "stdout", "Setup complete.");
   notice(deps, "stdout", doctorExit === 0 ? "note" : "warning", doctorExit === 0 ? "Your agent can launch, trade, and transfer the moment the wallets are funded." : "Setup finished with failed checks above; fix them and re-run `candle doctor`.");
@@ -129675,7 +130877,7 @@ ${USAGE22}`, ctx.json);
 init_args();
 init_human_output();
 init_presentation();
-import { chmod as chmod13, copyFile, mkdir as mkdir14, stat as stat7 } from "node:fs/promises";
+import { chmod as chmod14, copyFile, mkdir as mkdir15, stat as stat7 } from "node:fs/promises";
 import nodePath, { dirname as dirname14, resolve as resolve6 } from "node:path";
 init_crypto();
 init_errors2();
@@ -129862,9 +131064,9 @@ async function vaultBackup(args, ctx) {
     if (target.requires !== undefined) {
       const folder = dirname14(destination);
       try {
-        const created = await mkdir14(folder, { recursive: true });
+        const created = await mkdir15(folder, { recursive: true });
         if (created !== undefined)
-          await chmod13(folder, 448).catch(() => {});
+          await chmod14(folder, 448).catch(() => {});
       } catch (error) {
         throw copyWriteFailed(destination, error, "copy");
       }
@@ -130789,7 +131991,7 @@ init_errors2();
 init_promote_support();
 init_store();
 init_vault_support();
-import { access as access4, chmod as chmod14, constants as constants7, lstat as lstat2, writeFile as writeFile14 } from "node:fs/promises";
+import { access as access4, chmod as chmod15, constants as constants8, lstat as lstat3, writeFile as writeFile14 } from "node:fs/promises";
 import { dirname as dirname15, resolve as resolve7 } from "node:path";
 async function vaultExportKey(args, ctx) {
   const parsed = parseArgs(args, {
@@ -130891,7 +132093,7 @@ async function markEverExported(vault, entry2, ctx) {
 }
 async function assertExportTargetWritable(destination) {
   try {
-    const info3 = await lstat2(destination);
+    const info3 = await lstat3(destination);
     if (info3.isSymbolicLink()) {
       throw new VaultError("EXPORT_TARGET_SYMLINK", `${destination} is a symlink; this CLI refuses to write a private key through one.`, { suggestion: "Nothing was written. Choose a path that does not exist yet." });
     }
@@ -130904,7 +132106,7 @@ async function assertExportTargetWritable(destination) {
   }
   const parent = dirname15(destination);
   try {
-    const parentInfo = await lstat2(parent);
+    const parentInfo = await lstat3(parent);
     if (parentInfo.isSymbolicLink()) {
       throw new VaultError("EXPORT_TARGET_SYMLINK", `${parent} is a symlink; this CLI refuses to write a private key into a symlinked directory.`, { suggestion: "Nothing was written. Choose a --to path whose parent directory is a real directory." });
     }
@@ -130924,7 +132126,7 @@ async function assertExportTargetWritable(destination) {
     throw error;
   }
   try {
-    await access4(parent, constants7.W_OK);
+    await access4(parent, constants8.W_OK);
   } catch {
     throw new VaultError("VAULT_WRITE_FAILED", `${parent} is not writable.`, {
       suggestion: "Choose a directory you can write to, or fix its permissions, then retry."
@@ -130934,7 +132136,7 @@ async function assertExportTargetWritable(destination) {
 async function writeExportFile(destination, body) {
   try {
     await writeFile14(destination, body, { encoding: "utf8", flag: "wx", mode: 384 });
-    await chmod14(destination, 384);
+    await chmod15(destination, 384);
   } catch (error) {
     const code = error.code;
     if (code === "EEXIST") {
@@ -136291,7 +137493,7 @@ init_presentation();
 init_render();
 init_errors2();
 init_sidecar();
-import { rename as rename17, stat as stat8 } from "node:fs/promises";
+import { rename as rename18, stat as stat8 } from "node:fs/promises";
 init_wallet_keystore();
 init_vault_support();
 async function vaultRetireLegacy(args, ctx) {
@@ -136369,7 +137571,7 @@ async function vaultRetireLegacy(args, ctx) {
     const date2 = new Date(deps.now()).toISOString().slice(0, 10);
     const retiredPath = `${fromPath}.migrated-${date2}`;
     try {
-      await rename17(fromPath, retiredPath);
+      await rename18(fromPath, retiredPath);
     } catch (error) {
       throw new VaultError("VAULT_WRITE_FAILED", `Could not rename ${fromPath} to ${retiredPath}: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -136877,7 +138079,7 @@ async function vaultTransfer(args, ctx) {
 init_args();
 init_human_output();
 init_release();
-import { dirname as dirname16, join as join18 } from "node:path";
+import { dirname as dirname16, join as join19 } from "node:path";
 init_key_output();
 var USAGE23 = "Usage: candle verify <file> --bundle <path> [--identity <uri>] [--issuer <url>]";
 async function resolveIdentity(deps, bundlePath, flag) {
@@ -136885,7 +138087,7 @@ async function resolveIdentity(deps, bundlePath, flag) {
     return { kind: "ok", uri: flag, provenance: "identity from --identity" };
   let version;
   try {
-    const manifest = JSON.parse(await deps.readFile(join18(dirname16(bundlePath), "latest.json")));
+    const manifest = JSON.parse(await deps.readFile(join19(dirname16(bundlePath), "latest.json")));
     if (typeof manifest.version !== "string" || manifest.version.length === 0)
       return { kind: "absent" };
     version = manifest.version;
@@ -137937,14 +139139,14 @@ function walletsUntrust(args, ctx) {
 }
 
 // src/config.ts
-import { chmod as chmod15, mkdir as mkdir15, readFile as readFile22, rm as rm10, writeFile as writeFile15 } from "node:fs/promises";
+import { chmod as chmod16, mkdir as mkdir16, readFile as readFile22, rm as rm10, writeFile as writeFile15 } from "node:fs/promises";
 import { homedir as homedir5 } from "node:os";
-import { join as join19 } from "node:path";
+import { join as join20 } from "node:path";
 function configDir2() {
-  return process.env.CANDLE_CONFIG_DIR?.trim() || join19(homedir5(), ".config", "candle");
+  return process.env.CANDLE_CONFIG_DIR?.trim() || join20(homedir5(), ".config", "candle");
 }
 function configFilePath() {
-  return join19(configDir2(), "config.json");
+  return join20(configDir2(), "config.json");
 }
 async function readConfig() {
   try {
@@ -137960,8 +139162,8 @@ async function writeConfig(patch) {
   const current = await readConfig();
   const next = { ...current, ...patch };
   const dir = configDir2();
-  await mkdir15(dir, { recursive: true });
-  await chmod15(dir, 448);
+  await mkdir16(dir, { recursive: true });
+  await chmod16(dir, 448);
   await writeFile15(configFilePath(), JSON.stringify(next, null, 2), "utf8");
 }
 async function updateProfile(name2, patch) {
@@ -137985,7 +139187,7 @@ init_deps();
 init_file_lock();
 
 // src/guard.ts
-init_api_key_file();
+init_api_key_file2();
 init_account();
 init_profiles();
 async function verifyProfileAccount(ctx, config) {
@@ -138030,10 +139232,10 @@ async function verifyProfileAccount(ctx, config) {
 init_presentation();
 
 // src/private-file.ts
-import { chmod as chmod16, writeFile as writeFile16 } from "node:fs/promises";
+import { chmod as chmod17, writeFile as writeFile16 } from "node:fs/promises";
 async function writeOwnerOnlyFile(path, content) {
   await writeFile16(path, content, { mode: 384 });
-  await chmod16(path, 384);
+  await chmod17(path, 384);
 }
 
 // src/index.ts
@@ -138824,10 +140026,10 @@ function extractOwnerConfirmFlags(argv) {
   const words = head.filter((arg) => !arg.startsWith("-"));
   const command = words[0] === "candle" ? words.slice(1) : words;
   const ownsNoWait = OWN_NO_WAIT_COMMANDS.some((prefix) => prefix.every((word3, i) => command[i] === word3));
-  const open10 = head.includes("--open");
+  const open11 = head.includes("--open");
   const noWait = !ownsNoWait && head.includes("--no-wait");
   const kept = head.filter((arg) => arg !== "--open" && (ownsNoWait || arg !== "--no-wait"));
-  return { argv: [...kept, ...tail], open: open10, noWait };
+  return { argv: [...kept, ...tail], open: open11, noWait };
 }
 async function run2(argv, deps) {
   deps = beginCredentialInvocation(deps);
@@ -139162,7 +140364,7 @@ async function buildRealDeps() {
     openBrowser: realOpenBrowser,
     env: process.env,
     nodeVersion: process.versions.node,
-    hostname: hostname(),
+    hostname: hostname2(),
     homedir: homedir6,
     inspectConfigDir,
     appendEvmRecord: appendEvmRecordForTrade,
@@ -139199,10 +140401,10 @@ async function buildRealDeps() {
     releasePolicy: RELEASE_POLICY,
     writeBytes: async (path, bytes) => {
       await writeFile17(path, bytes, { flag: "wx", mode: 493 });
-      await chmod17(path, 493);
+      await chmod18(path, 493);
     },
-    rename: (from, to) => rename18(from, to),
-    unlink: (path) => unlink(path),
+    rename: (from, to) => rename19(from, to),
+    unlink: (path) => unlink2(path),
     runHook: realRunHook,
     onTerminate: (handler) => {
       process.once("SIGINT", handler);

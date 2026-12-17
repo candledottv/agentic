@@ -33,14 +33,21 @@ import { join } from "node:path"
 import { fetchAccount } from "../account"
 import { parseArgs, parseScopesList } from "../args"
 import { type CheckRow, runLiveCheck } from "../checks"
-import { apiRequest, insecureApiUrlFault } from "../client"
-import { ProfileCoreOwnedError } from "../core/ownership"
+import { apiRequest, DEFAULT_API_URL, insecureApiUrlFault } from "../client"
+import {
+  CORE_OWNED_SUGGESTION,
+  coreOwnedMessage,
+  isCoreOwned,
+  PROFILE_CORE_OWNED,
+  ProfileCoreOwnedError,
+} from "../core/ownership"
 import type { CommandContext } from "../deps"
 import { resolveApiCredential, resolveDeviceToken } from "../deps"
 import { writeFields, writeSuccess } from "../human-output"
 import { fields, heading, notice, success, symbols, terminalStyle } from "../presentation"
 import {
   apiKeyPrefix,
+  assertOrdinaryProfile,
   credentialEnvOverrides,
   defaultProfileNameFor,
   effectiveProfileFields,
@@ -52,20 +59,44 @@ import {
   profileSecretRef,
 } from "../profiles"
 import { portalDevicesUrl, writeUsageFailure } from "../render"
-import { SECRET_REFS } from "../secret-store"
+import { EncryptedFileSecretStore, NO_STORE_PASSPHRASE, SECRET_REFS } from "../secret-store"
 import { CLI_VERSION } from "../version"
 import {
   embeddedWalletSummary,
   scopeSummary,
   writeScreenFailure,
+  writeScreenLocalFailure,
   writeScreenMessage,
   writeScreenUsageFailure,
 } from "./key-output"
 import { accessCell } from "./keys"
 import { confirmCreateAllow, EMBEDDED_WALLET_CHOICES, type EmbeddedWalletPermission } from "./keys-embedded-wallet"
+import {
+  deletePendingLogin,
+  listPendingLoginProfiles,
+  type PendingEmbeddedWallet,
+  type PendingLoginState,
+  readPendingLogin,
+  writePendingLogin,
+} from "./pending-login"
 
 const DEVICE_CODE_PATH = "/api/v1/agent/device/code"
 const DEVICE_TOKEN_PATH = "/api/v1/agent/device/token"
+
+/** Exit code returned by `candle auth login --complete` when browser approval is still pending. */
+export const EXIT_LOGIN_PENDING = 3
+
+const DEFAULT_COMPLETE_TIMEOUT_SECONDS = 15
+const MIN_COMPLETE_TIMEOUT_SECONDS = 1
+const MAX_COMPLETE_TIMEOUT_SECONDS = 600
+const READ_ONLY_SCOPES: readonly string[] = ["account:read", "launch:read"]
+const SINGLE_CONSENT_BASE_SCOPES: readonly string[] = [
+  "launch:write",
+  "launch:read",
+  "account:read",
+  "activity:write",
+  "swap:write",
+]
 
 /**
  * What the server's device route grants when `POST /device/code` omits `scopes`, mirrored from
@@ -128,9 +159,11 @@ function loginApiUrlFault(value: string, env: Record<string, string | undefined>
 }
 
 /**
- * A profile that does not exist yet must name its API host. `--api-url` and `CANDLE_API_URL`
- * count. A terminal is asked. Anything else, including a leftover top-level `config.apiUrl` and
- * the production default, is not used: that is how a new profile landed on staging.
+ * A profile that does not exist yet must name its API host on a configured/multi-profile machine.
+ * `--api-url` and `CANDLE_API_URL` count. A true fresh install (no profiles and no top-level
+ * `config.apiUrl`) defaults to `DEFAULT_API_URL` so first-time logins work in non-TTY shells.
+ * On any machine that already has profiles or a top-level `config.apiUrl`, a new profile still
+ * refuses without an explicit host or TTY prompt (BE-2155: never silently inherit staging/prod).
  * Re-authenticating a profile that already exists keeps that profile's stored host.
  */
 async function resolveLoginApiUrl(
@@ -149,6 +182,10 @@ async function resolveLoginApiUrl(
       return { ok: false, code: 2 }
     }
     return { ok: true, apiUrl: explicit }
+  }
+  const isFreshInstall = (!config.profiles || Object.keys(config.profiles).length === 0) && !config.apiUrl
+  if (isFreshInstall) {
+    return { ok: true, apiUrl: DEFAULT_API_URL }
   }
   const usage = "A new profile needs an API host. Pass --api-url <url> (or set CANDLE_API_URL)."
   if (!deps.isTTY.stdin) {
@@ -174,11 +211,368 @@ async function resolveLoginApiUrl(
   return { ok: true, apiUrl: answer }
 }
 
+function parseTimeoutSeconds(raw: string | undefined): { ok: true; seconds: number } | { ok: false; message: string } {
+  if (raw === undefined) return { ok: true, seconds: DEFAULT_COMPLETE_TIMEOUT_SECONDS }
+  const trimmed = raw.trim()
+  if (!/^\d+$/.test(trimmed)) {
+    return {
+      ok: false,
+      message: `--timeout must be a whole number of seconds between ${MIN_COMPLETE_TIMEOUT_SECONDS} and ${MAX_COMPLETE_TIMEOUT_SECONDS}.`,
+    }
+  }
+  const value = Number(trimmed)
+  if (value < MIN_COMPLETE_TIMEOUT_SECONDS || value > MAX_COMPLETE_TIMEOUT_SECONDS) {
+    return {
+      ok: false,
+      message: `--timeout must be a whole number of seconds between ${MIN_COMPLETE_TIMEOUT_SECONDS} and ${MAX_COMPLETE_TIMEOUT_SECONDS}.`,
+    }
+  }
+  return { ok: true, seconds: value }
+}
+
+function normalizeUrlForCompare(url: string): string {
+  return url.trim().replace(/\/+$/, "")
+}
+
+function writePendingStatus(
+  deps: CommandContext["deps"],
+  json: boolean,
+  pending: {
+    profile: string
+    apiUrl?: string
+    userCode: string
+    verificationUri: string
+    verificationUriComplete: string
+    expiresAt: number
+    expiresIn?: number
+  },
+  stage: "start" | "complete",
+): void {
+  if (json) {
+    deps.stdout.write(
+      `${JSON.stringify({
+        stage: "pending",
+        profile: pending.profile,
+        ...(pending.apiUrl !== undefined ? { apiUrl: pending.apiUrl } : {}),
+        userCode: pending.userCode,
+        verificationUri: pending.verificationUri,
+        verificationUriComplete: pending.verificationUriComplete,
+        expiresAt: pending.expiresAt,
+      })}\n`,
+    )
+    return
+  }
+  const style = terminalStyle(deps, "stdout")
+  const title = stage === "start" ? "Authorize this device" : "Authorization still pending"
+  const nextCmd = `candle auth login --complete --profile ${pending.profile}`
+  const rows: Array<[string, string]> = [
+    ...(pending.apiUrl !== undefined ? ([["API", pending.apiUrl]] as Array<[string, string]>) : []),
+    ["Profile", pending.profile],
+    ["Device code", pending.userCode],
+    ["Approve at", pending.verificationUriComplete],
+    ...(pending.expiresIn !== undefined
+      ? ([["Code expires in", expiresInWords(pending.expiresIn)]] as Array<[string, string]>)
+      : []),
+    ["Next step", nextCmd],
+  ]
+  deps.stdout.write(`${heading(title, style)}\n\n${fields(rows, style).join("\n")}\n`)
+}
+
+async function resolvePendingTarget(
+  ctx: CommandContext,
+): Promise<{ ok: true; state: PendingLoginState } | { ok: false; code: number }> {
+  const { deps, json } = ctx
+  const explicitProfile = ctx.profileFlag?.trim() || deps.env.CANDLE_PROFILE?.trim() || undefined
+
+  if (explicitProfile !== undefined) {
+    const read = await readPendingLogin(deps, explicitProfile)
+    if (read.status === "missing") {
+      writeScreenLocalFailure(
+        deps,
+        {
+          code: "PENDING_LOGIN_NOT_FOUND",
+          message: `No pending login for profile "${explicitProfile}".`,
+          suggestion: `Run: candle auth login --start --profile ${explicitProfile}`,
+        },
+        json,
+      )
+      return { ok: false, code: 1 }
+    }
+    if (read.status === "invalid") {
+      writeScreenLocalFailure(deps, { code: "PENDING_LOGIN_INVALID", message: read.reason }, json)
+      return { ok: false, code: 1 }
+    }
+    if (read.state.profile !== explicitProfile) {
+      writeScreenUsageFailure(
+        deps,
+        `Pending login file profile "${read.state.profile}" does not match requested profile "${explicitProfile}".`,
+        json,
+      )
+      return { ok: false, code: 2 }
+    }
+    return { ok: true, state: read.state }
+  }
+
+  if (ctx.profile !== undefined) {
+    const read = await readPendingLogin(deps, ctx.profile)
+    if (read.status === "ok") {
+      if (read.state.profile !== ctx.profile) {
+        writeScreenUsageFailure(
+          deps,
+          `Pending login file profile "${read.state.profile}" does not match profile "${ctx.profile}".`,
+          json,
+        )
+        return { ok: false, code: 2 }
+      }
+      return { ok: true, state: read.state }
+    }
+    if (read.status === "invalid") {
+      writeScreenLocalFailure(deps, { code: "PENDING_LOGIN_INVALID", message: read.reason }, json)
+      return { ok: false, code: 1 }
+    }
+  }
+
+  const profiles = await listPendingLoginProfiles(deps)
+  if (profiles.length === 0) {
+    writeScreenLocalFailure(
+      deps,
+      {
+        code: "PENDING_LOGIN_NOT_FOUND",
+        message: "No pending login found.",
+        suggestion: "Run: candle auth login --start",
+      },
+      json,
+    )
+    return { ok: false, code: 1 }
+  }
+  if (profiles.length > 1) {
+    writeScreenUsageFailure(
+      deps,
+      `Multiple pending logins exist (${profiles.join(", ")}). Pass --profile <name>.`,
+      json,
+    )
+    return { ok: false, code: 2 }
+  }
+  const sole = profiles[0] as string
+  const read = await readPendingLogin(deps, sole)
+  if (read.status === "missing") {
+    writeScreenLocalFailure(
+      deps,
+      {
+        code: "PENDING_LOGIN_NOT_FOUND",
+        message: "No pending login found.",
+        suggestion: "Run: candle auth login --start",
+      },
+      json,
+    )
+    return { ok: false, code: 1 }
+  }
+  if (read.status === "invalid") {
+    writeScreenLocalFailure(deps, { code: "PENDING_LOGIN_INVALID", message: read.reason }, json)
+    return { ok: false, code: 1 }
+  }
+  if (read.state.profile !== sole) {
+    writeScreenUsageFailure(
+      deps,
+      `Pending login file profile "${read.state.profile}" does not match filename "${sole}".`,
+      json,
+    )
+    return { ok: false, code: 2 }
+  }
+  return { ok: true, state: read.state }
+}
+
+async function completePendingLogin(ctx: CommandContext, timeoutSeconds: number): Promise<number> {
+  const { deps, json } = ctx
+  let resolved: Awaited<ReturnType<typeof resolvePendingTarget>>
+  try {
+    resolved = await resolvePendingTarget(ctx)
+  } catch (error) {
+    writeScreenLocalFailure(
+      deps,
+      { code: "PENDING_LOGIN_INVALID", message: error instanceof Error ? error.message : String(error) },
+      json,
+    )
+    return 1
+  }
+  if (!resolved.ok) return resolved.code
+  let pending = resolved.state
+
+  const urlFault = loginApiUrlFault(pending.apiUrl, deps.env)
+  if (urlFault !== undefined) {
+    writeScreenLocalFailure(
+      deps,
+      { code: "INSECURE_API_URL", message: `Invalid pending login API host: ${pending.apiUrl}. ${urlFault}` },
+      json,
+    )
+    return 1
+  }
+
+  const config = await deps.readConfig()
+  assertOrdinaryProfile(config, pending.profile)
+  if (await isCoreOwned(deps, config, pending.profile)) {
+    writeScreenLocalFailure(
+      deps,
+      {
+        code: PROFILE_CORE_OWNED,
+        message: coreOwnedMessage(pending.profile),
+        suggestion: CORE_OWNED_SUGGESTION,
+      },
+      json,
+    )
+    return 1
+  }
+
+  const currentlyExists = config.profiles?.[pending.profile] !== undefined
+  if (currentlyExists !== pending.profileExisted) {
+    writeScreenLocalFailure(
+      deps,
+      {
+        code: "PROFILE_CHANGED",
+        message: `Profile "${pending.profile}" changed since login started.`,
+        suggestion: "Run: candle auth login --start",
+      },
+      json,
+    )
+    return 1
+  }
+  if (currentlyExists) {
+    const storedUrl = config.profiles?.[pending.profile]?.apiUrl?.trim()
+    if (storedUrl && normalizeUrlForCompare(storedUrl) !== normalizeUrlForCompare(pending.apiUrl)) {
+      writeScreenLocalFailure(
+        deps,
+        {
+          code: "PROFILE_CHANGED",
+          message: `Profile "${pending.profile}" API host changed since login started.`,
+          suggestion: "Run: candle auth login --start",
+        },
+        json,
+      )
+      return 1
+    }
+  }
+
+  // Ensure the secret store is writable BEFORE the first poll so an approved code is never burned.
+  await deps.store.prepareWrite?.()
+
+  if (deps.now() >= pending.expiresAt) {
+    await deletePendingLogin(deps, pending.profile)
+    if (json) deps.stderr.write(`${JSON.stringify({ ok: false, reason: "expired_token" })}\n`)
+    else writeLoginFailure(deps, "expired_token")
+    return 1
+  }
+
+  const startMs = deps.now()
+  const deadline = Math.min(startMs + timeoutSeconds * 1000, pending.expiresAt)
+  let interval = pending.interval
+  let lastPolledAt = pending.lastPolledAt
+
+  for (;;) {
+    const nowMs = deps.now()
+    if (nowMs >= pending.expiresAt) {
+      await deletePendingLogin(deps, pending.profile)
+      if (json) deps.stderr.write(`${JSON.stringify({ ok: false, reason: "expired_token" })}\n`)
+      else writeLoginFailure(deps, "expired_token")
+      return 1
+    }
+
+    if (lastPolledAt !== undefined) {
+      const nextAllowedMs = lastPolledAt + interval * 1000
+      if (nowMs < nextAllowedMs) {
+        if (nextAllowedMs > deadline) break
+        await deps.sleep(nextAllowedMs - nowMs)
+        if (deps.now() >= pending.expiresAt) {
+          await deletePendingLogin(deps, pending.profile)
+          if (json) deps.stderr.write(`${JSON.stringify({ ok: false, reason: "expired_token" })}\n`)
+          else writeLoginFailure(deps, "expired_token")
+          return 1
+        }
+      }
+    }
+
+    const tokenResult = await apiRequest(DEVICE_TOKEN_PATH, {
+      method: "POST",
+      auth: "none",
+      credentials: {},
+      apiUrl: pending.apiUrl,
+      fetch: deps.fetch,
+      env: deps.env,
+      body: { deviceCode: pending.deviceCode },
+    })
+    lastPolledAt = deps.now()
+
+    if (tokenResult.ok) {
+      await deletePendingLogin(deps, pending.profile)
+      return finishLogin(tokenResult.body, ctx, {
+        profileName: pending.profile,
+        scopes: pending.scopes,
+        label: pending.label,
+        verificationUri: pending.verificationUri,
+        apiUrl: pending.apiUrl,
+        embeddedWallet: pending.embeddedWallet,
+        singleConsent: pending.singleConsent,
+      })
+    }
+
+    if (tokenResult.rfcError === "authorization_pending") {
+      pending = { ...pending, interval, lastPolledAt }
+      await writePendingLogin(deps, pending)
+      if (lastPolledAt + interval * 1000 > deadline) break
+      continue
+    }
+
+    if (tokenResult.rfcError === "slow_down") {
+      interval += 5
+      pending = { ...pending, interval, lastPolledAt }
+      await writePendingLogin(deps, pending)
+      if (lastPolledAt + interval * 1000 > deadline) break
+      continue
+    }
+
+    if (
+      tokenResult.rfcError === "access_denied" ||
+      tokenResult.rfcError === "expired_token" ||
+      tokenResult.rfcError === "invalid_grant"
+    ) {
+      await deletePendingLogin(deps, pending.profile)
+      if (json) deps.stderr.write(`${JSON.stringify(tokenResult)}\n`)
+      else writeLoginFailure(deps, tokenResult.rfcError)
+      return 1
+    }
+
+    pending = { ...pending, interval, lastPolledAt }
+    await writePendingLogin(deps, pending)
+    writeScreenFailure(deps, tokenResult, { apiUrl: pending.apiUrl, authType: "none" }, json)
+    return 1
+  }
+
+  if (deps.now() >= pending.expiresAt) {
+    await deletePendingLogin(deps, pending.profile)
+    if (json) deps.stderr.write(`${JSON.stringify({ ok: false, reason: "expired_token" })}\n`)
+    else writeLoginFailure(deps, "expired_token")
+    return 1
+  }
+
+  writePendingStatus(
+    deps,
+    json,
+    {
+      profile: pending.profile,
+      userCode: pending.userCode,
+      verificationUri: pending.verificationUri,
+      verificationUriComplete: pending.verificationUriComplete,
+      expiresAt: pending.expiresAt,
+    },
+    "complete",
+  )
+  return EXIT_LOGIN_PENDING
+}
+
 export async function authLogin(args: string[], ctx: CommandContext): Promise<number> {
   const { deps, json } = ctx
   const parsed = parseArgs(args, {
-    valueFlags: ["--scopes", "--label", "--embedded-wallet"],
-    booleanFlags: ["--no-browser"],
+    valueFlags: ["--scopes", "--label", "--embedded-wallet", "--timeout"],
+    booleanFlags: ["--no-browser", "--perps", "--read-only", "--start", "--complete"],
   })
   if ("error" in parsed) {
     writeScreenUsageFailure(deps, parsed.error, json)
@@ -202,7 +596,73 @@ export async function authLogin(args: string[], ctx: CommandContext): Promise<nu
     )
     return 2
   }
-  const scopes = parsed.values["--scopes"] ? parseScopesList(parsed.values["--scopes"]) : undefined
+
+  const isStart = parsed.booleans.has("--start")
+  const isComplete = parsed.booleans.has("--complete")
+  const perps = parsed.booleans.has("--perps")
+  const readOnly = parsed.booleans.has("--read-only")
+  const noBrowser = parsed.booleans.has("--no-browser")
+  const scopesRaw = parsed.values["--scopes"]
+  const labelRaw = parsed.values["--label"]
+  const embeddedFlagRaw = parsed.values["--embedded-wallet"]
+  const timeoutRaw = parsed.values["--timeout"]
+
+  if (isStart && isComplete) {
+    writeScreenUsageFailure(deps, "--start and --complete cannot be used together.", json)
+    return 2
+  }
+  if (timeoutRaw !== undefined && !isComplete) {
+    writeScreenUsageFailure(deps, "--timeout can only be used with --complete.", json)
+    return 2
+  }
+  if (
+    isComplete &&
+    (scopesRaw !== undefined ||
+      labelRaw !== undefined ||
+      perps ||
+      readOnly ||
+      embeddedFlagRaw !== undefined ||
+      noBrowser)
+  ) {
+    writeScreenUsageFailure(
+      deps,
+      "--complete cannot be combined with --scopes, --label, --perps, --read-only, --embedded-wallet, or --no-browser.",
+      json,
+    )
+    return 2
+  }
+  if (readOnly && (perps || scopesRaw !== undefined || embeddedFlagRaw === "allow")) {
+    writeScreenUsageFailure(
+      deps,
+      "--read-only cannot be combined with --perps, --scopes, or --embedded-wallet allow.",
+      json,
+    )
+    return 2
+  }
+  if (perps && scopesRaw !== undefined) {
+    writeScreenUsageFailure(
+      deps,
+      "--perps cannot be combined with --scopes; include perps:write in --scopes directly.",
+      json,
+    )
+    return 2
+  }
+
+  if (isComplete) {
+    const parsedTimeout = parseTimeoutSeconds(timeoutRaw)
+    if (!parsedTimeout.ok) {
+      writeScreenUsageFailure(deps, parsedTimeout.message, json)
+      return 2
+    }
+    return completePendingLogin(ctx, parsedTimeout.seconds)
+  }
+
+  if (embeddedFlagRaw !== undefined && EMBEDDED_WALLET_CHOICES[embeddedFlagRaw] === undefined) {
+    writeScreenUsageFailure(deps, "--embedded-wallet must be allow or deny.", json)
+    return 2
+  }
+
+  const scopes = scopesRaw ? parseScopesList(scopesRaw) : undefined
   // Read:Write:Transfer (2026-09-24 spec, D6): this CLI never puts `transfer:bound` on a device
   // login. The API refuses it on that path anyway (R22) until the approval page that labels it
   // has been in production long enough; refusing here says where the level is minted instead.
@@ -224,24 +684,21 @@ export async function authLogin(args: string[], ctx: CommandContext): Promise<nu
   // Trimmed, and 1..64 after trimming: the same rule and message as `keys create --label`, because
   // this label now names a key too. Checked before `/code`, so a blank one never starts a flow
   // (it used to reach the server and come back as the device name "Unknown client").
-  const label = parsed.values["--label"]?.trim()
-  const noBrowser = parsed.booleans.has("--no-browser")
-  // Same default as `keys create`: deny, and an allow is confirmed at a terminal before the
-  // device flow starts. The approval page's switch is not this default.
-  const embeddedFlag = parsed.values["--embedded-wallet"] ?? "deny"
-  const embeddedWallet = EMBEDDED_WALLET_CHOICES[embeddedFlag]
-  if (embeddedWallet === undefined) {
-    writeScreenUsageFailure(deps, "--embedded-wallet must be allow or deny.", json)
-    return 2
-  }
-
-  if (
-    parsed.values["--label"] !== undefined &&
-    (label === undefined || label.length < 1 || label.length > MAX_CLIENT_NAME_LENGTH)
-  ) {
+  const label = labelRaw?.trim()
+  if (labelRaw !== undefined && (label === undefined || label.length < 1 || label.length > MAX_CLIENT_NAME_LENGTH)) {
     writeScreenUsageFailure(deps, `--label must be 1 to ${MAX_CLIENT_NAME_LENGTH} characters.`, json)
     return 2
   }
+
+  // Single-consent is the default unless the caller explicitly narrowed via --scopes, --read-only,
+  // or --embedded-wallet deny.
+  const singleConsent = scopes === undefined && !readOnly && embeddedFlagRaw !== "deny"
+  const effectiveScopes = readOnly ? [...READ_ONLY_SCOPES] : scopes
+  const embeddedWallet: PendingEmbeddedWallet = singleConsent
+    ? "page-decides"
+    : readOnly
+      ? "denied"
+      : (EMBEDDED_WALLET_CHOICES[embeddedFlagRaw ?? "deny"] as EmbeddedWalletPermission)
 
   // See MAX_CLIENT_NAME_LENGTH: the default embeds an unbounded hostname, so it is truncated
   // rather than allowed to fail the request. `--label` is already known to fit by this point.
@@ -249,6 +706,120 @@ export async function authLogin(args: string[], ctx: CommandContext): Promise<nu
   const host = await resolveLoginApiUrl(ctx)
   if (!host.ok) return host.code
   const apiUrl = host.apiUrl
+
+  if (isStart) {
+    const config = await deps.readConfig()
+    const profileName = ctx.profileFlag ?? ctx.profile ?? defaultProfileNameFor(apiUrl, config.profiles)
+    if (!isValidProfileName(profileName)) {
+      writeScreenUsageFailure(deps, `Invalid profile name: ${profileName}.`, json)
+      return 2
+    }
+    assertOrdinaryProfile(config, profileName)
+    if (await isCoreOwned(deps, config, profileName)) {
+      writeScreenLocalFailure(
+        deps,
+        {
+          code: PROFILE_CORE_OWNED,
+          message: coreOwnedMessage(profileName),
+          suggestion: CORE_OWNED_SUGGESTION,
+        },
+        json,
+      )
+      return 1
+    }
+    // Two-phase --start requires a non-interactive writable store upfront so a subsequent --complete
+    // in a non-TTY subshell can never burn an already-approved device code.
+    const needsEnvPassphrase =
+      (deps.store instanceof EncryptedFileSecretStore ||
+        (deps.backend === "encrypted-file" && typeof deps.store.prepareWrite === "function")) &&
+      !deps.env.CANDLE_KEYRING_PASSPHRASE?.trim()
+    if (needsEnvPassphrase) {
+      writeScreenLocalFailure(deps, { code: "SECRET_STORE_UNAVAILABLE", message: NO_STORE_PASSPHRASE }, json)
+      return 1
+    }
+    const unavailable = deps.store.unavailableReason?.()
+    if (unavailable) {
+      writeScreenLocalFailure(deps, { code: "SECRET_STORE_UNAVAILABLE", message: unavailable }, json)
+      return 1
+    }
+    await deps.store.prepareWrite?.()
+    if (embeddedWallet === "allowed") {
+      const stop = await confirmCreateAllow(ctx)
+      if (stop !== null) return stop
+    }
+
+    const codeResult = await apiRequest(DEVICE_CODE_PATH, {
+      method: "POST",
+      auth: "none",
+      credentials: {},
+      apiUrl,
+      fetch: deps.fetch,
+      env: deps.env,
+      body: {
+        clientName,
+        ...(singleConsent ? { singleConsent: true } : {}),
+        ...(perps ? { tradePerps: true } : {}),
+        ...(effectiveScopes ? { scopes: effectiveScopes } : {}),
+      },
+    })
+    if (!codeResult.ok) {
+      writeScreenFailure(deps, codeResult, { apiUrl, authType: "none" }, json)
+      return 1
+    }
+    const code = codeResult.body as DeviceCodeResponse
+    const nowMs = deps.now()
+    const expiresAt = nowMs + code.expiresIn * 1000
+    const pendingState: PendingLoginState = {
+      version: 1,
+      profile: profileName,
+      profileExisted: config.profiles?.[profileName] !== undefined,
+      apiUrl,
+      deviceCode: code.deviceCode,
+      userCode: code.userCode,
+      verificationUri: code.verificationUri,
+      verificationUriComplete: code.verificationUriComplete,
+      expiresAt,
+      interval: Math.max(1, code.interval),
+      singleConsent,
+      embeddedWallet,
+      ...(effectiveScopes ? { scopes: effectiveScopes } : {}),
+      ...(label ? { label } : {}),
+      createdAt: nowMs,
+    }
+    try {
+      await writePendingLogin(deps, pendingState)
+    } catch (error) {
+      writeScreenLocalFailure(
+        deps,
+        { code: "PENDING_LOGIN_WRITE_FAILED", message: error instanceof Error ? error.message : String(error) },
+        json,
+      )
+      return 1
+    }
+    if (!noBrowser) {
+      try {
+        deps.openBrowser(code.verificationUriComplete)
+      } catch {
+        // Best-effort only.
+      }
+    }
+    writePendingStatus(
+      deps,
+      json,
+      {
+        profile: profileName,
+        apiUrl,
+        userCode: code.userCode,
+        verificationUri: code.verificationUri,
+        verificationUriComplete: code.verificationUriComplete,
+        expiresAt,
+        expiresIn: code.expiresIn,
+      },
+      "start",
+    )
+    return 0
+  }
+
   // Before anything is put up for approval: a store that cannot take the token fails the login
   // here, as its write would have after the browser step, and one that needs a passphrase from a
   // terminal asks for it now, once.
@@ -264,7 +835,12 @@ export async function authLogin(args: string[], ctx: CommandContext): Promise<nu
     apiUrl,
     fetch: deps.fetch,
     env: deps.env,
-    body: { clientName, ...(scopes ? { scopes } : {}) },
+    body: {
+      clientName,
+      ...(singleConsent ? { singleConsent: true } : {}),
+      ...(perps ? { tradePerps: true } : {}),
+      ...(effectiveScopes ? { scopes: effectiveScopes } : {}),
+    },
   })
 
   if (!codeResult.ok) {
@@ -333,11 +909,13 @@ export async function authLogin(args: string[], ctx: CommandContext): Promise<nu
 
     if (tokenResult.ok) {
       return finishLogin(tokenResult.body, ctx, {
-        scopes,
+        scopes: effectiveScopes,
         label,
         verificationUri: code.verificationUri,
         apiUrl,
         embeddedWallet,
+        singleConsent,
+        perps,
       })
     }
 
@@ -456,36 +1034,34 @@ async function finishLogin(
   rawBody: unknown,
   ctx: CommandContext,
   requested: {
+    profileName?: string
     scopes?: string[]
     label?: string
     verificationUri?: string
     apiUrl: string
-    embeddedWallet: EmbeddedWalletPermission
+    embeddedWallet: PendingEmbeddedWallet
+    singleConsent?: boolean
+    perps?: boolean
   },
 ): Promise<number> {
   const { deps, json } = ctx
   const body = rawBody as DeviceTokenSuccessResponse
   const apiUrl = requested.apiUrl
 
-  // Every login names a profile: `--profile` when given, else the one this invocation already
-  // resolved to (dispatch resolves leniently for login -- see index.ts), else one derived from
-  // the host (`defaultProfileNameFor`). Only that last case is a NEW profile; the middle case is
-  // a re-authentication, and it updates the existing entry in place, secrets overwritten under
-  // the same refs. There is no flat, profile-less write anymore -- the legacy
-  // SECRET_REFS/top-level-config shape is read-only from here on, kept only for migration and
-  // rollback.
+  // Every login names a profile: an explicit pending-login profile, else `--profile`, else the one
+  // this invocation already resolved to (dispatch resolves leniently for login -- see index.ts),
+  // else one derived from the host (`defaultProfileNameFor`).
   const config = await deps.readConfig()
-  const profileName = ctx.profileFlag ?? ctx.profile ?? defaultProfileNameFor(apiUrl, config.profiles)
+  const profileName =
+    requested.profileName ?? ctx.profileFlag ?? ctx.profile ?? defaultProfileNameFor(apiUrl, config.profiles)
 
-  // Settle the embedded wallet before anything is stored. The approval page starts its switch on,
-  // so a key may be minted allowed. Deny is a security condition, not a preference: when it is
-  // requested and the key is not confirmed denied (the report omitted it and the correction
-  // failed, or the correction failed outright), the key is revoked and the login fails with
-  // nothing stored. Only a requested allow that could not be applied is kept (it is the narrower
-  // key) and reported.
+  // Under single-consent ("page-decides"), the browser approval page is authoritative and we honor
+  // `body.apiKey.embeddedWallet` without calling `alignEmbeddedWallet` (including when an older API
+  // omits it). Under explicit `--embedded-wallet deny` or `--read-only`, deny remains a fail-closed
+  // security condition: if the key cannot be confirmed denied, revoke it and store nothing.
   let reportedEmbedded = body.apiKey?.embeddedWallet
   let embeddedCorrectError: string | undefined
-  if (body.apiKey && reportedEmbedded !== requested.embeddedWallet) {
+  if (body.apiKey && requested.embeddedWallet !== "page-decides" && reportedEmbedded !== requested.embeddedWallet) {
     const aligned = await alignEmbeddedWallet(
       deps,
       apiUrl,
@@ -647,7 +1223,11 @@ async function finishLogin(
       )
     }
   } else if (body.apiKeyError) {
-    const authorizedScopes = requested.scopes ?? DEVICE_LOGIN_DEFAULT_SCOPES
+    const authorizedScopes =
+      requested.scopes ??
+      (requested.singleConsent
+        ? [...SINGLE_CONSENT_BASE_SCOPES, ...(requested.perps ? ["perps:write"] : [])]
+        : DEVICE_LOGIN_DEFAULT_SCOPES)
     deps.stdout.write(scopeSummary(authorizedScopes, style, "Authorized scopes (no key issued yet)"))
     notice(deps, "stdout", "warning", `${body.apiKeyError}\nRun: candle keys create`)
   }

@@ -57,6 +57,8 @@ test("hacc client is exported from the SDK root", () => {
 test("candle-data, signal-records, wallet-monitor, and token-inspect are exported from the SDK root", () => {
   const index = readFileSync(join(import.meta.dir, "index.ts"), "utf8")
   for (const file of [
+    "api-key-file.ts",
+    "auth.ts",
     "candle-data.ts",
     "firehose-stream.ts",
     "signal-records.ts",

@@ -20,7 +20,8 @@ import { notice } from "../presentation"
  */
 
 import { parseArgs } from "../args"
-import { apiRequest } from "../client"
+import { isEvmChainSlug } from "../chain-registry"
+import { apiRequest, resolveApiUrl } from "../client"
 import type { CommandContext } from "../deps"
 import { resolveApiKey, resolveDeviceToken } from "../deps"
 import { brandHeader, terminalStyle } from "../presentation"
@@ -45,12 +46,61 @@ interface EmbeddedWalletsResponse {
   }
 }
 
+interface SelfWalletBalance {
+  asset?: string
+  mint: string
+  amountRaw: string
+  decimals?: number
+}
+
+interface SelfWalletRow {
+  kind: "embedded" | "tee" | "linked"
+  chain: string
+  address: string
+  balances?: SelfWalletBalance[]
+}
+
+interface SelfBalancesResponse {
+  page?: SelfWalletRow[]
+}
+
+const DEFAULT_ASSET_DECIMALS: Record<string, number> = {
+  SOL: 9,
+  USDC: 6,
+  CNDL: 6,
+  ETH: 18,
+  USDG: 6,
+}
+
+function formatRawAmount(amountRaw: string, decimals: number): string {
+  if (!/^\d+$/.test(amountRaw)) return amountRaw
+  if (decimals <= 0) return amountRaw
+  const raw = BigInt(amountRaw)
+  const factor = 10n ** BigInt(decimals)
+  const whole = raw / factor
+  const frac = raw % factor
+  if (frac === 0n) return whole.toString()
+  const fracStr = frac.toString().padStart(decimals, "0").replace(/0+$/, "")
+  return `${whole.toString()}.${fracStr}`
+}
+
+function formatEmbeddedBalances(wallet: SelfWalletRow | undefined): string | undefined {
+  if (!wallet?.balances || wallet.balances.length === 0) return undefined
+  const parts: string[] = []
+  for (const b of wallet.balances) {
+    const label = b.asset?.toUpperCase() || b.mint
+    const decimals = b.decimals ?? (b.asset ? DEFAULT_ASSET_DECIMALS[b.asset.toUpperCase()] : undefined) ?? 0
+    parts.push(`${formatRawAmount(b.amountRaw, decimals)} ${label}`)
+  }
+  return parts.length > 0 ? parts.join(", ") : undefined
+}
+
 function section(deps: CommandContext["deps"], title: string): void {
   writeHeading(deps, "stdout", title)
 }
 
 export async function setup(args: string[], ctx: CommandContext): Promise<number> {
-  const { deps, apiUrl, json } = ctx
+  const { deps, json } = ctx
   const parsed = parseArgs(args, { booleanFlags: ["--no-browser"] })
   if ("error" in parsed) {
     writeUsageFailure(deps, parsed.error, json)
@@ -114,18 +164,24 @@ export async function setup(args: string[], ctx: CommandContext): Promise<number
       notice(deps, "stderr", "warning", `${resolution.message}\n`.trim())
       return 1
     }
-    nextCtx = { ...ctx, profile: resolution.name }
+    const resolvedProfile = resolution.name
+    const profileApiUrl = resolvedProfile
+      ? loginConfig.profiles?.[resolvedProfile]?.apiUrl?.trim() || loginConfig.apiUrl
+      : loginConfig.apiUrl
+    const resolvedApiUrl = ctx.apiUrlFlag ?? resolveApiUrl(profileApiUrl, deps.env)
+    nextCtx = { ...ctx, profile: resolvedProfile, apiUrl: resolvedApiUrl }
   }
 
-  // 2. Funding -- the agent wallets as deposit addresses, plus the brief the operator pastes
-  // into their agent (mirrors the console funding panel's own copy).
+  // 2. Funding -- the agent wallets as deposit addresses, plus best-effort balances and the brief
+  // the operator pastes into their agent (mirrors the console funding panel's own copy).
+  const activeApiUrl = nextCtx.apiUrl
   section(deps, "2/4 Fund your agent's wallets")
   const key = await resolveApiKey(deps, nextCtx.profile)
   const walletsResult = key
     ? await apiRequest("/api/v1/agent/wallets/embedded", {
         auth: "key",
         credentials: { apiKey: key },
-        apiUrl,
+        apiUrl: activeApiUrl,
         fetch: deps.fetch,
         env: deps.env,
       })
@@ -134,16 +190,45 @@ export async function setup(args: string[], ctx: CommandContext): Promise<number
     const body = walletsResult.body as EmbeddedWalletsResponse
     const solana = body.wallets?.solana ?? null
     const evm = body.wallets?.evm ?? null
+    let solanaBalances: string | undefined
+    let evmBalances: string | undefined
+    if (key) {
+      try {
+        const balancesResult = await apiRequest("/api/v1/agent/wallets/self/balances", {
+          auth: "key",
+          credentials: { apiKey: key },
+          apiUrl: activeApiUrl,
+          fetch: deps.fetch,
+          env: deps.env,
+        })
+        if (balancesResult.ok) {
+          const page = ((balancesResult.body as SelfBalancesResponse)?.page ?? []).filter((w) => w.kind === "embedded")
+          const solRow = page.find((w) => (solana?.address && w.address === solana.address) || w.chain === "solana")
+          const evmRow = page.find(
+            (w) =>
+              (evm?.address && w.address.toLowerCase() === evm.address.toLowerCase()) ||
+              isEvmChainSlug(w.chain) ||
+              w.chain === "evm",
+          )
+          solanaBalances = formatEmbeddedBalances(solRow)
+          evmBalances = formatEmbeddedBalances(evmRow)
+        }
+      } catch {
+        // Best-effort only: fall back cleanly to displaying funding addresses alone.
+      }
+    }
     if (body.account) {
       // The live account, then a blank line, before the funding addresses (audit 4.2).
       // The cached line at the top of the wizard already goes through printIdentity.
       deps.stdout.write(
-        `${identityLine(nextCtx.profile, body.account, apiUrl, undefined, body.username, identityStyle(deps, "stdout"))}\n\n`,
+        `${identityLine(nextCtx.profile, body.account, activeApiUrl, undefined, body.username, identityStyle(deps, "stdout"))}\n\n`,
       )
     }
     writeFields(deps, "stdout", [
       ["Solana (send SOL here)", solana?.address],
+      ...(solanaBalances ? ([["Solana balance", solanaBalances]] as const) : []),
       ["Hood (send ETH here)", evm?.address],
+      ...(evmBalances ? ([["Hood balance", evmBalances]] as const) : []),
     ])
     notice(
       deps,
@@ -155,7 +240,7 @@ export async function setup(args: string[], ctx: CommandContext): Promise<number
     writeFields(deps, "stdout", [
       ["Install", "curl -fsSL https://candle.tv/install.sh | bash"],
       ["Role", "You operate a Candle agent account."],
-      ["API", apiUrl],
+      ["API", activeApiUrl],
       ["Authentication", "send your API key in the x-api-key header"],
       ["Solana wallet", solana?.address],
       ["Hood Chain (EVM) wallet", evm?.address],
@@ -201,7 +286,7 @@ export async function setup(args: string[], ctx: CommandContext): Promise<number
   // recorded is what points this at the right console on a non-default backend.
   const config = await deps.readConfig()
   const { portalOrigin } = effectiveProfileFields(config, nextCtx.profile)
-  writeFields(deps, "stdout", [["Console", portalDeviceUrl(apiUrl, portalOrigin)]])
+  writeFields(deps, "stdout", [["Console", portalDeviceUrl(activeApiUrl, portalOrigin)]])
   if (doctorExit === 0) writeSuccess(deps, "stdout", "Setup complete.")
   notice(
     deps,

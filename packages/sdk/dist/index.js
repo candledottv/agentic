@@ -1,6 +1,702 @@
 import { createRequire } from "node:module";
+var __defProp = Object.defineProperty;
+var __returnValue = (v) => v;
+function __exportSetter(name, newValue) {
+  this[name] = __returnValue.bind(null, newValue);
+}
+var __export = (target, all) => {
+  for (var name in all)
+    __defProp(target, name, {
+      get: all[name],
+      enumerable: true,
+      configurable: true,
+      set: __exportSetter.bind(all, name)
+    });
+};
+var __esm = (fn, res) => () => (fn && (res = fn(fn = 0)), res);
 var __require = /* @__PURE__ */ createRequire(import.meta.url);
 
+// src/api-key-file.ts
+var exports_api_key_file = {};
+__export(exports_api_key_file, {
+  ApiKeyFileError: () => ApiKeyFileError,
+  apiKeyFileIo: () => apiKeyFileIo,
+  apiKeyFileSnapshot: () => apiKeyFileSnapshot,
+  assertApiKeySources: () => assertApiKeySources,
+  hasApiKeyFile: () => hasApiKeyFile,
+  readApiKeyFile: () => readApiKeyFile
+});
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
+import { resolve } from "node:path";
+function hasApiKeyFile(env) {
+  return Boolean(env.CANDLE_API_KEY_FILE?.trim());
+}
+function assertApiKeySources(env) {
+  if (hasApiKeyFile(env) && (env.CANDLE_API_KEY?.trim() || env.CANDLE_AGENT_API_KEY?.trim())) {
+    throw new ApiKeyFileError("API_KEY_SOURCE_CONFLICT", "CANDLE_API_KEY_FILE conflicts with CANDLE_API_KEY or CANDLE_AGENT_API_KEY. Unset the raw sources or unset CANDLE_API_KEY_FILE.");
+  }
+}
+function requireDescriptorMetadata(stat) {
+  if ([stat.uid, stat.mode, stat.size, stat.mtimeNs, stat.ctimeNs].some((value) => typeof value !== "bigint")) {
+    throw new ApiKeyFileError("API_KEY_FILE_UNSUPPORTED", "CANDLE_API_KEY_FILE requires POSIX descriptor metadata. Use an existing credential source or a supported host.");
+  }
+}
+function invalid(rule) {
+  throw new ApiKeyFileError("API_KEY_FILE_INVALID", `CANDLE_API_KEY_FILE ${rule}. Fix the file locally.`);
+}
+function readApiKeyFile(path, io = apiKeyFileIo) {
+  let fd;
+  let key = "";
+  let failure;
+  try {
+    const uid = io.effectiveUid();
+    if (!["linux", "darwin"].includes(io.platform) || uid === undefined || !io.constants.O_NOFOLLOW || !io.constants.O_NONBLOCK || !io.open || !io.stat || !io.read || !io.close) {
+      throw new ApiKeyFileError("API_KEY_FILE_UNSUPPORTED", "CANDLE_API_KEY_FILE requires Linux or macOS with POSIX descriptor checks. Use an existing credential source or a supported host.");
+    }
+    fd = io.open(path, io.constants.O_RDONLY | io.constants.O_NOFOLLOW | io.constants.O_NONBLOCK);
+    const before = io.stat(fd);
+    requireDescriptorMetadata(before);
+    const mode = Number(before.mode & 0o7777n);
+    if (!before.isFile() || before.uid !== BigInt(uid) || mode !== 256 && mode !== 384) {
+      invalid("must be a regular file owned by the effective user with mode 0400 or 0600");
+    }
+    if (before.size > 4096n)
+      invalid("must be at most 4096 bytes");
+    const bytes = Buffer.alloc(4097);
+    let count = 0;
+    while (count < bytes.length) {
+      const read = io.read(fd, bytes, count, bytes.length - count);
+      if (read === 0)
+        break;
+      count += read;
+    }
+    const after = io.stat(fd);
+    requireDescriptorMetadata(after);
+    if (!after.isFile() || count > 4096 || BigInt(count) !== before.size || before.uid !== after.uid || before.mode !== after.mode || before.size !== after.size || before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs)
+      invalid("must remain unchanged while being read");
+    let end = count;
+    if (bytes[end - 1] === 10) {
+      end--;
+      if (bytes[end - 1] === 13)
+        end--;
+    }
+    if (end === 0)
+      invalid("must contain one nonempty printable ASCII token, optionally followed by LF or CRLF");
+    for (let i = 0;i < end; i++) {
+      const byte = bytes[i] ?? 0;
+      if (byte < 33 || byte > 126)
+        invalid("must contain one nonempty printable ASCII token, optionally followed by LF or CRLF");
+    }
+    key = bytes.subarray(0, end).toString("ascii");
+  } catch (error) {
+    const code = error?.code;
+    failure = error instanceof ApiKeyFileError ? error : code === "ELOOP" ? new ApiKeyFileError("API_KEY_FILE_INVALID", "CANDLE_API_KEY_FILE must not be a final-component symlink. Fix the file locally.") : ["ENOSYS", "ENOTSUP"].includes(String(code)) ? new ApiKeyFileError("API_KEY_FILE_UNSUPPORTED", "CANDLE_API_KEY_FILE requires POSIX descriptor checks. Use an existing credential source or a supported host.") : new ApiKeyFileError("API_KEY_FILE_UNREADABLE", "Cannot read CANDLE_API_KEY_FILE. Check the configured path and access.");
+  } finally {
+    if (fd !== undefined) {
+      try {
+        io.close(fd);
+      } catch {
+        failure ??= new ApiKeyFileError("API_KEY_FILE_UNREADABLE", "Cannot close CANDLE_API_KEY_FILE. Check local file access.");
+      }
+    }
+  }
+  if (failure)
+    throw failure;
+  return key;
+}
+function apiKeyFileSnapshot(env, load = readApiKeyFile, cwd = process.cwd()) {
+  env = { ...env };
+  const selected = hasApiKeyFile(env);
+  const path = selected ? resolve(cwd, env.CANDLE_API_KEY_FILE ?? "") : undefined;
+  let result;
+  return () => {
+    result ??= Promise.resolve().then(async () => {
+      assertApiKeySources(env);
+      if (path === undefined)
+        return;
+      try {
+        return await load(path);
+      } catch (error) {
+        if (error instanceof ApiKeyFileError)
+          throw error;
+        throw new ApiKeyFileError("API_KEY_FILE_UNREADABLE", "Cannot read CANDLE_API_KEY_FILE. Check the configured path and access.");
+      }
+    });
+    return result;
+  };
+}
+var ApiKeyFileError, apiKeyFileIo;
+var init_api_key_file = __esm(() => {
+  ApiKeyFileError = class ApiKeyFileError extends Error {
+    code;
+    constructor(code, message) {
+      super(message);
+      this.code = code;
+      this.name = "ApiKeyFileError";
+    }
+  };
+  apiKeyFileIo = {
+    platform: process.platform,
+    effectiveUid: () => process.geteuid?.(),
+    constants,
+    open: openSync,
+    stat: (fd) => fstatSync(fd, { bigint: true }),
+    read: (fd, buffer, offset, length) => readSync(fd, buffer, offset, length, null),
+    close: closeSync
+  };
+});
+
+// src/index.ts
+init_api_key_file();
+
+// src/version.ts
+var SDK_VERSION = "0.6.67";
+
+// src/auth.ts
+var AUTH_DEFAULT_API_URL = "https://api.alpha.candle.tv";
+var CLI_KEYCHAIN_SERVICE = "tv.candle.cli";
+var KEYCHAIN_READ_TIMEOUT_MS = 2000;
+var MAX_DEVICE_CLIENT_NAME_LENGTH = 64;
+var DEVICE_CODE_PATH = "/api/v1/agent/device/code";
+var DEVICE_TOKEN_PATH = "/api/v1/agent/device/token";
+var VALID_PROFILE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/;
+var UNSAFE_KEYCHAIN_REF_RE = /["\\\n\r]/;
+var DEVICE_BRAND_WORDS = ["candle", "security", "support", "official"];
+
+class CandleAuthError extends Error {
+  code;
+  constructor(code, message, options) {
+    super(message, options);
+    this.code = code;
+    this.name = "CandleAuthError";
+  }
+}
+
+class ProfileFleetOnlyError extends Error {
+  profile;
+  code = "ACCOUNTS_FLEET_RUNNER_REQUIRED";
+  constructor(profile) {
+    super(`Profile ${profile} is a public fleet record. Its credentials may be read only by the reviewed fleet runner under the runner lock and custody guards.`);
+    this.profile = profile;
+    this.name = "ProfileFleetOnlyError";
+  }
+}
+function isLoopbackHost(hostname) {
+  const host = hostname.toLowerCase();
+  if (host === "localhost" || host.endsWith(".localhost"))
+    return true;
+  if (host === "::1" || host === "[::1]")
+    return true;
+  return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
+}
+function isPrivateHost(hostname) {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host.includes(".") && !host.includes(":"))
+    return true;
+  if (/\.(local|internal|home\.arpa)$/.test(host))
+    return true;
+  if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host))
+    return true;
+  if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(host))
+    return true;
+  if (/^172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}$/.test(host))
+    return true;
+  if (/^169\.254\.\d{1,3}\.\d{1,3}$/.test(host))
+    return true;
+  if (/^f[cd][0-9a-f]{2}:/.test(host))
+    return true;
+  return /^fe[89ab][0-9a-f]:/.test(host);
+}
+function assertAuthTransportSecurity(apiUrl, allowInsecureHttp = false) {
+  let parsed;
+  try {
+    parsed = new URL(apiUrl);
+  } catch {
+    throw new CandleAuthError("INSECURE_API_URL", `apiUrl is not a valid URL: ${JSON.stringify(apiUrl)}`);
+  }
+  if (parsed.protocol === "https:")
+    return apiUrl.trim().replace(/\/+$/, "");
+  if (parsed.protocol !== "http:") {
+    throw new CandleAuthError("INSECURE_API_URL", `apiUrl must use http or https, got ${parsed.protocol.replace(":", "")}`);
+  }
+  if (isLoopbackHost(parsed.hostname))
+    return apiUrl.trim().replace(/\/+$/, "");
+  if (allowInsecureHttp && isPrivateHost(parsed.hostname))
+    return apiUrl.trim().replace(/\/+$/, "");
+  throw new CandleAuthError("INSECURE_API_URL", `Refusing to send credentials in the clear to ${parsed.origin}. Use https://.` + (isPrivateHost(parsed.hostname) ? " Pass allowInsecureHttp: true if this really is a trusted local endpoint." : " allowInsecureHttp covers private networks only, and this is a public address."));
+}
+function foldForBrandCheck(raw) {
+  const map = {
+    "0": "o",
+    "1": "l",
+    "3": "e",
+    "4": "a",
+    "5": "s",
+    "7": "t",
+    "@": "a",
+    $: "s",
+    "!": "i"
+  };
+  return Array.from(raw.normalize("NFKC").toLowerCase(), (ch) => map[ch] ?? ch).join("").replace(/[^a-z]/g, "");
+}
+function containsBrandWord(raw) {
+  const folded = foldForBrandCheck(raw);
+  return DEVICE_BRAND_WORDS.some((word) => folded.includes(word));
+}
+function buildDefaultDeviceClientName(prefix, version, host) {
+  const base = `${prefix}/${version}`.slice(0, MAX_DEVICE_CLIENT_NAME_LENGTH);
+  const trimmedHost = host?.trim();
+  if (!trimmedHost)
+    return base;
+  const candidate = `${base}@${trimmedHost}`.slice(0, MAX_DEVICE_CLIENT_NAME_LENGTH);
+  return containsBrandWord(candidate) ? base : candidate;
+}
+function assertSafeKeychainRef(label, value) {
+  if (value.length === 0 || UNSAFE_KEYCHAIN_REF_RE.test(value)) {
+    throw new Error(`Refusing to use an unsafe keychain ${label}: must be non-empty and contain no quotes, backslashes, or newlines.`);
+  }
+}
+async function defaultRawKeychainExec(binary, args, timeoutMs, env) {
+  const { spawn } = await import("node:child_process");
+  return new Promise((resolve2) => {
+    let child;
+    try {
+      child = spawn(binary, args, { stdio: ["ignore", "pipe", "pipe"], env });
+    } catch (error) {
+      resolve2({ status: -1, stdout: "", stderr: error instanceof Error ? error.message : String(error) });
+      return;
+    }
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      if (settled)
+        return;
+      settled = true;
+      timedOut = true;
+      try {
+        child.kill("SIGKILL");
+      } catch {}
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      resolve2({ status: -1, stdout, stderr, timedOut: true });
+    }, timeoutMs);
+    child.stdout?.on("data", (chunk) => {
+      stdout += chunk.toString("utf8");
+    });
+    child.stderr?.on("data", (chunk) => {
+      stderr += chunk.toString("utf8");
+    });
+    child.on("error", (err) => {
+      if (settled)
+        return;
+      settled = true;
+      clearTimeout(timer);
+      resolve2({ status: -1, stdout, stderr: err.message, timedOut });
+    });
+    child.on("close", (code) => {
+      if (settled)
+        return;
+      settled = true;
+      clearTimeout(timer);
+      resolve2({ status: code ?? -1, stdout, stderr, timedOut });
+    });
+  });
+}
+async function defaultHasLinuxSessionBus(env) {
+  if (env.DBUS_SESSION_BUS_ADDRESS?.trim())
+    return true;
+  const { access } = await import("node:fs/promises");
+  const { join } = await import("node:path");
+  const candidates = [];
+  const xdgRuntime = env.XDG_RUNTIME_DIR?.trim();
+  if (xdgRuntime)
+    candidates.push(join(xdgRuntime, "bus"));
+  const uid = process.geteuid?.();
+  if (uid !== undefined)
+    candidates.push(`/run/user/${uid}/bus`);
+  for (const socketPath of candidates) {
+    try {
+      await access(socketPath);
+      return true;
+    } catch {}
+  }
+  return false;
+}
+async function readRawKeychainSecret(service, account, options = {}) {
+  assertSafeKeychainRef("service", service);
+  assertSafeKeychainRef("account", account);
+  const platform = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
+  const timeoutMs = options.timeoutMs ?? KEYCHAIN_READ_TIMEOUT_MS;
+  const exec = options.exec ?? defaultRawKeychainExec;
+  if (platform === "darwin") {
+    const result = await exec("security", ["find-generic-password", "-s", service, "-a", account, "-w"], timeoutMs, env);
+    if (result.timedOut || result.status !== 0)
+      return null;
+    const value = result.stdout.replace(/\r?\n$/, "");
+    return value.length > 0 ? value : null;
+  }
+  if (platform === "linux") {
+    if (!options.exec) {
+      const hasBus = options.hasLinuxSessionBus ? await options.hasLinuxSessionBus() : await defaultHasLinuxSessionBus(env);
+      if (!hasBus)
+        return null;
+    }
+    const result = await exec("secret-tool", ["lookup", "service", service, "account", account], timeoutMs, env);
+    if (result.timedOut || result.status !== 0)
+      return null;
+    const value = result.stdout.replace(/\r?\n$/, "");
+    return value.length > 0 ? value : null;
+  }
+  return null;
+}
+function decodeBase64(value) {
+  return new Uint8Array(Buffer.from(value, "base64"));
+}
+async function readEncryptedCliSecret(credentialsPath, ref, passphrase) {
+  const { readFile } = await import("node:fs/promises");
+  let raw;
+  try {
+    raw = await readFile(credentialsPath, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT")
+      return null;
+    throw error;
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new CandleAuthError("DECRYPT_FAILED", `The CLI credentials file at ${credentialsPath} is not valid JSON and cannot be read.`);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || !Object.hasOwn(parsed, ref)) {
+    return null;
+  }
+  const entry = parsed[ref];
+  if (!entry || typeof entry !== "object" || typeof entry.salt !== "string" || typeof entry.iv !== "string" || typeof entry.ciphertext !== "string" || typeof entry.iterations !== "number" || !Number.isInteger(entry.iterations) || entry.iterations <= 0) {
+    throw new CandleAuthError("DECRYPT_FAILED", `The CLI credential entry for "${ref}" in ${credentialsPath} has an invalid encrypted format.`);
+  }
+  const salt = decodeBase64(entry.salt);
+  const iv = decodeBase64(entry.iv);
+  const ciphertext = decodeBase64(entry.ciphertext);
+  const keyMaterial = await crypto.subtle.importKey("raw", new TextEncoder().encode(passphrase), "PBKDF2", false, [
+    "deriveKey"
+  ]);
+  const key = await crypto.subtle.deriveKey({ name: "PBKDF2", salt, iterations: entry.iterations, hash: "SHA-256" }, keyMaterial, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+  try {
+    const plaintext = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, ciphertext);
+    const value = new TextDecoder().decode(plaintext);
+    return value.length > 0 ? value : null;
+  } catch (cause) {
+    throw new CandleAuthError("DECRYPT_FAILED", `Could not decrypt the CLI credential for "${ref}" in ${credentialsPath}. CANDLE_KEYRING_PASSPHRASE is likely wrong for this file.`, { cause });
+  }
+}
+function resolveCliProfileName(config, requested) {
+  const profiles = config.profiles ?? {};
+  const names = Object.keys(profiles);
+  if (requested !== undefined) {
+    if (!VALID_PROFILE_NAME_RE.test(requested)) {
+      throw new CandleAuthError("PROFILE_UNRESOLVED", `Invalid Candle CLI profile name: ${requested}`);
+    }
+    if (!Object.hasOwn(profiles, requested)) {
+      throw new CandleAuthError("PROFILE_UNRESOLVED", `No Candle CLI profile named "${requested}".`);
+    }
+    return requested;
+  }
+  if (config.activeProfile && Object.hasOwn(profiles, config.activeProfile)) {
+    return config.activeProfile;
+  }
+  if (names.length === 0)
+    return;
+  if (names.length === 1)
+    return names[0];
+  throw new CandleAuthError("PROFILE_UNRESOLVED", `Several Candle CLI profiles exist (${names.join(", ")}) and none is selected. Pass profile or set CANDLE_PROFILE.`);
+}
+async function resolveCliCredential(options = {}) {
+  const env = options.env ?? process.env;
+  const { readFile } = await import("node:fs/promises");
+  const { homedir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = env.CANDLE_CONFIG_DIR?.trim() || join(options.homedir ?? homedir(), ".config", "candle");
+  const configPath = join(dir, "config.json");
+  let config = {};
+  try {
+    const raw = await readFile(configPath, "utf8");
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      config = parsed;
+    }
+  } catch (error) {
+    if (error.code !== "ENOENT") {
+      throw new CandleAuthError("PROFILE_UNRESOLVED", `Could not read Candle CLI config at ${configPath}.`, {
+        cause: error
+      });
+    }
+  }
+  const requestedProfile = options.profile?.trim() || env.CANDLE_PROFILE?.trim() || undefined;
+  const profile = resolveCliProfileName(config, requestedProfile);
+  if (profile !== undefined && config.profiles?.[profile]?.apiKeyItem !== undefined) {
+    throw new ProfileFleetOnlyError(profile);
+  }
+  const ref = profile !== undefined ? `profile:${profile}:api_key` : "api_key";
+  const readKeychain = options.readKeychain ?? ((service, account) => readRawKeychainSecret(service, account, {
+    timeoutMs: options.keychainTimeoutMs,
+    env,
+    platform: options.platform
+  }));
+  let apiKey = await readKeychain(CLI_KEYCHAIN_SERVICE, ref);
+  let source = "keychain";
+  if (!apiKey && env.CANDLE_KEYRING_PASSPHRASE) {
+    apiKey = await readEncryptedCliSecret(join(dir, "credentials.enc"), ref, env.CANDLE_KEYRING_PASSPHRASE);
+    if (apiKey)
+      source = "encrypted-file";
+  }
+  if (!apiKey)
+    return null;
+  const profileApiUrl = profile !== undefined ? config.profiles?.[profile]?.apiUrl?.trim() : undefined;
+  const rawApiUrl = env.CANDLE_API_URL?.trim() || profileApiUrl || config.apiUrl?.trim() || AUTH_DEFAULT_API_URL;
+  const apiUrl = assertAuthTransportSecurity(rawApiUrl, options.allowInsecureHttp === true);
+  return {
+    apiKey,
+    apiUrl,
+    ...profile !== undefined ? { profile } : {},
+    source
+  };
+}
+async function resolveDefaultHostname(override) {
+  if (override !== undefined)
+    return override;
+  try {
+    const { hostname } = await import("node:os");
+    return hostname();
+  } catch {
+    return;
+  }
+}
+function parseJsonSafe(text) {
+  if (!text)
+    return;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
+  }
+}
+function extractApiErrorMessage(raw, status) {
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    const obj = raw;
+    if (typeof obj.error === "string") {
+      return typeof obj.error_description === "string" ? obj.error_description : obj.error;
+    }
+    if (obj.error && typeof obj.error === "object") {
+      const errObj = obj.error;
+      if (typeof errObj.message === "string" && errObj.message.length > 0)
+        return errObj.message;
+    }
+  }
+  return `Request failed with status ${status}`;
+}
+async function startDeviceAuth(options = {}) {
+  const apiUrl = assertAuthTransportSecurity(options.apiUrl ?? AUTH_DEFAULT_API_URL, options.allowInsecureHttp === true);
+  const singleConsent = options.singleConsent !== false;
+  const host = options.clientName ? undefined : await resolveDefaultHostname(options.hostname);
+  const clientName = (options.clientName?.trim() || buildDefaultDeviceClientName("agent-sdk", SDK_VERSION, host)).slice(0, MAX_DEVICE_CLIENT_NAME_LENGTH);
+  const doFetch = options.fetch ?? fetch;
+  const now = options.now ?? (() => Date.now());
+  const body = { clientName };
+  if (singleConsent)
+    body.singleConsent = true;
+  if (options.tradePerps === true)
+    body.tradePerps = true;
+  if (options.scopes && options.scopes.length > 0)
+    body.scopes = options.scopes;
+  let res;
+  try {
+    res = await doFetch(`${apiUrl}${DEVICE_CODE_PATH}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json"
+      },
+      body: JSON.stringify(body)
+    });
+  } catch (cause) {
+    throw new CandleAuthError("DEVICE_AUTH_FAILED", `Could not reach ${apiUrl}${DEVICE_CODE_PATH}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+  }
+  const raw = parseJsonSafe(await res.text());
+  if (!res.ok) {
+    throw new CandleAuthError("DEVICE_AUTH_FAILED", extractApiErrorMessage(raw, res.status));
+  }
+  const obj = raw;
+  if (!obj || typeof obj !== "object" || typeof obj.deviceCode !== "string" || typeof obj.userCode !== "string" || typeof obj.verificationUri !== "string" || typeof obj.verificationUriComplete !== "string" || typeof obj.expiresIn !== "number" || typeof obj.interval !== "number") {
+    throw new CandleAuthError("DEVICE_AUTH_FAILED", "Malformed device authorization response from server.");
+  }
+  const expiresIn = obj.expiresIn;
+  const interval = Math.max(1, obj.interval);
+  return {
+    deviceCode: obj.deviceCode,
+    userCode: obj.userCode,
+    verificationUri: obj.verificationUri,
+    verificationUriComplete: obj.verificationUriComplete,
+    expiresIn,
+    interval,
+    expiresAt: now() + expiresIn * 1000,
+    apiUrl
+  };
+}
+function defaultSleep(ms, signal) {
+  if (ms <= 0)
+    return Promise.resolve();
+  if (signal?.aborted) {
+    return Promise.reject(new CandleAuthError("DEVICE_AUTH_ABORTED", "Device authorization was aborted."));
+  }
+  return new Promise((resolve2, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new CandleAuthError("DEVICE_AUTH_ABORTED", "Device authorization was aborted."));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve2();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+async function pollDeviceAuth(options) {
+  const apiUrl = assertAuthTransportSecurity(options.apiUrl ?? AUTH_DEFAULT_API_URL, options.allowInsecureHttp === true);
+  const doFetch = options.fetch ?? fetch;
+  const now = options.now ?? (() => Date.now());
+  const sleep = options.sleep ?? ((ms) => defaultSleep(ms, options.signal));
+  const timeoutMs = Math.max(0, options.timeoutMs ?? 0);
+  const startMs = now();
+  let interval = Math.max(1, options.interval ?? 5);
+  let lastPolledAt = options.lastPolledAt;
+  const expiresAt = options.expiresAt;
+  const timeoutDeadline = startMs + timeoutMs;
+  const deadline = expiresAt !== undefined ? Math.min(timeoutDeadline, expiresAt) : timeoutDeadline;
+  for (;; ) {
+    if (options.signal?.aborted) {
+      throw new CandleAuthError("DEVICE_AUTH_ABORTED", "Device authorization was aborted.");
+    }
+    const currentMs = now();
+    if (expiresAt !== undefined && currentMs >= expiresAt) {
+      return { status: "expired" };
+    }
+    if (lastPolledAt !== undefined) {
+      const nextAllowedMs = lastPolledAt + interval * 1000;
+      if (currentMs < nextAllowedMs) {
+        if (timeoutMs === 0 || nextAllowedMs > deadline) {
+          return { status: "pending", interval, lastPolledAt };
+        }
+        await sleep(nextAllowedMs - currentMs);
+        if (options.signal?.aborted) {
+          throw new CandleAuthError("DEVICE_AUTH_ABORTED", "Device authorization was aborted.");
+        }
+        if (expiresAt !== undefined && now() >= expiresAt) {
+          return { status: "expired" };
+        }
+      }
+    }
+    let res;
+    try {
+      res = await doFetch(`${apiUrl}${DEVICE_TOKEN_PATH}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json"
+        },
+        body: JSON.stringify({ deviceCode: options.deviceCode }),
+        ...options.signal ? { signal: options.signal } : {}
+      });
+    } catch (cause) {
+      if (options.signal?.aborted) {
+        throw new CandleAuthError("DEVICE_AUTH_ABORTED", "Device authorization was aborted.", { cause });
+      }
+      throw new CandleAuthError("DEVICE_AUTH_FAILED", `Could not reach ${apiUrl}${DEVICE_TOKEN_PATH}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+    }
+    lastPolledAt = now();
+    const raw = parseJsonSafe(await res.text());
+    if (res.ok) {
+      const obj = raw;
+      if (!obj || typeof obj !== "object" || typeof obj.deviceToken !== "string" || typeof obj.tokenPrefix !== "string") {
+        throw new CandleAuthError("DEVICE_AUTH_FAILED", "Malformed device token response from server.");
+      }
+      const rawKey = obj.apiKey;
+      const apiKey = rawKey && typeof rawKey === "object" && typeof rawKey.key === "string" && typeof rawKey.keyPrefix === "string" && Array.isArray(rawKey.scopes) ? {
+        key: rawKey.key,
+        keyPrefix: rawKey.keyPrefix,
+        scopes: rawKey.scopes.filter((s) => typeof s === "string"),
+        ...rawKey.embeddedWallet === "allowed" || rawKey.embeddedWallet === "denied" ? { embeddedWallet: rawKey.embeddedWallet } : {}
+      } : null;
+      return {
+        status: "approved",
+        deviceToken: obj.deviceToken,
+        tokenPrefix: obj.tokenPrefix,
+        apiKey,
+        ...typeof obj.apiKeyError === "string" ? { apiKeyError: obj.apiKeyError } : {}
+      };
+    }
+    const rfcError = raw && typeof raw === "object" && !Array.isArray(raw) && typeof raw.error === "string" ? raw.error : undefined;
+    if (rfcError === "authorization_pending") {
+      if (timeoutMs === 0 || lastPolledAt + interval * 1000 > deadline) {
+        return { status: "pending", interval, lastPolledAt };
+      }
+      continue;
+    }
+    if (rfcError === "slow_down") {
+      interval += 5;
+      if (timeoutMs === 0 || lastPolledAt + interval * 1000 > deadline) {
+        return { status: "pending", interval, lastPolledAt };
+      }
+      continue;
+    }
+    if (rfcError === "access_denied")
+      return { status: "denied" };
+    if (rfcError === "expired_token")
+      return { status: "expired" };
+    if (rfcError === "invalid_grant")
+      return { status: "invalid_grant" };
+    throw new CandleAuthError("DEVICE_AUTH_FAILED", extractApiErrorMessage(raw, res.status));
+  }
+}
+async function authenticateDevice(options = {}) {
+  const started = await startDeviceAuth(options);
+  if (options.onCode) {
+    await options.onCode(started);
+  } else if (typeof process !== "undefined" && process.stderr?.write) {
+    process.stderr.write(`Approve this device at ${started.verificationUriComplete} (code: ${started.userCode})
+`);
+  }
+  const now = options.now ?? (() => Date.now());
+  const sleep = options.sleep ?? ((ms) => defaultSleep(ms, options.signal));
+  const remainingMs = Math.max(0, started.expiresAt - now());
+  const firstWait = Math.min(started.interval * 1000, remainingMs);
+  if (firstWait > 0)
+    await sleep(firstWait);
+  const polled = await pollDeviceAuth({
+    apiUrl: started.apiUrl,
+    allowInsecureHttp: options.allowInsecureHttp,
+    deviceCode: started.deviceCode,
+    interval: started.interval,
+    expiresAt: started.expiresAt,
+    timeoutMs: Math.max(1, started.expiresAt - now()),
+    signal: options.signal,
+    fetch: options.fetch,
+    now,
+    sleep
+  });
+  if (polled.status === "approved")
+    return polled;
+  if (polled.status === "denied") {
+    throw new CandleAuthError("DEVICE_AUTH_DENIED", "Device authorization was denied in the browser.");
+  }
+  if (polled.status === "expired" || polled.status === "pending") {
+    throw new CandleAuthError("DEVICE_AUTH_EXPIRED", "Device authorization code expired before it was approved.");
+  }
+  throw new CandleAuthError("DEVICE_AUTH_INVALID_GRANT", "Device authorization code is invalid or was already used.");
+}
 // src/hacc.ts
 var CANDLE_DATA_DEFAULT_URL = "https://data.candle.tv";
 var HACC_DEFAULT_URL = CANDLE_DATA_DEFAULT_URL;
@@ -1272,8 +1968,8 @@ function createHaccClient(options) {
     try {
       while (true) {
         if (queue.length === 0) {
-          await new Promise((resolve) => {
-            wake = resolve;
+          await new Promise((resolve2) => {
+            wake = resolve2;
           });
         }
         const next = queue.shift();
@@ -1376,12 +2072,12 @@ function createHaccClient(options) {
   async function sleep(ms, signal) {
     if (options.sleep)
       return options.sleep(ms);
-    await new Promise((resolve) => {
+    await new Promise((resolve2) => {
       const timer = setTimeout(done, ms);
       function done() {
         clearTimeout(timer);
         signal?.removeEventListener("abort", done);
-        resolve();
+        resolve2();
       }
       signal?.addEventListener("abort", done, { once: true });
     });
@@ -2483,21 +3179,21 @@ function buildAuthHeaders(apiKey, authHeader) {
   }
   return { "x-api-key": apiKey };
 }
-function defaultSleep(ms, signal) {
+function defaultSleep2(ms, signal) {
   if (ms <= 0)
     return Promise.resolve();
-  return new Promise((resolve) => {
+  return new Promise((resolve2) => {
     if (signal?.aborted) {
-      resolve();
+      resolve2();
       return;
     }
     const onAbort = () => {
       clearTimeout(timer);
-      resolve();
+      resolve2();
     };
     const timer = setTimeout(() => {
       signal?.removeEventListener("abort", onAbort);
-      resolve();
+      resolve2();
     }, ms);
     signal?.addEventListener("abort", onAbort, { once: true });
   });
@@ -2899,8 +3595,8 @@ async function* readWebSocketMessages(params) {
   try {
     while (true) {
       if (queue.length === 0) {
-        await new Promise((resolve) => {
-          wake = resolve;
+        await new Promise((resolve2) => {
+          wake = resolve2;
         });
       }
       const next = queue.shift();
@@ -3194,7 +3890,7 @@ function createCandleDataFirehoseClient(options) {
     const maxReconnects = opts.reconnect ? opts.maxReconnects ?? HACC_STREAM_MAX_RECONNECTS : 0;
     const maxEvents = opts.maxEvents;
     const now = opts.now ?? defaultClock;
-    const sleep = opts.sleep ?? options.sleep ?? ((ms) => defaultSleep(ms, opts.signal));
+    const sleep = opts.sleep ?? options.sleep ?? ((ms) => defaultSleep2(ms, opts.signal));
     const random = opts.random ?? defaultRandom;
     const seen = opts.reconnect ? new BoundedSeenSet(SEEN_CURSOR_CAP) : undefined;
     let cursorSince = opts.since;
@@ -3337,7 +4033,7 @@ function createCandleDataFirehoseClient(options) {
     const maxReconnects = opts.reconnect ? opts.maxReconnects ?? HACC_STREAM_MAX_RECONNECTS : 0;
     const maxEvents = opts.maxEvents;
     const now = opts.now ?? defaultClock;
-    const sleep = opts.sleep ?? options.sleep ?? ((ms) => defaultSleep(ms, opts.signal));
+    const sleep = opts.sleep ?? options.sleep ?? ((ms) => defaultSleep2(ms, opts.signal));
     const random = opts.random ?? defaultRandom;
     const wsFactory = opts.webSocket ?? defaultWs;
     const heartbeatTimeoutMs = opts.heartbeatTimeoutMs ?? FIREHOSE_DEFAULT_HEARTBEAT_TIMEOUT_MS;
@@ -3404,7 +4100,7 @@ function createCandleDataFirehoseClient(options) {
     const maxReconnects = opts.reconnect ? opts.maxReconnects ?? HACC_STREAM_MAX_RECONNECTS : 0;
     const maxEvents = opts.maxEvents;
     const now = opts.now ?? defaultClock;
-    const sleep = opts.sleep ?? options.sleep ?? ((ms) => defaultSleep(ms, opts.signal));
+    const sleep = opts.sleep ?? options.sleep ?? ((ms) => defaultSleep2(ms, opts.signal));
     const random = opts.random ?? defaultRandom;
     const wsFactory = opts.webSocket ?? defaultWs;
     const heartbeatTimeoutMs = opts.heartbeatTimeoutMs ?? FIREHOSE_DEFAULT_HEARTBEAT_TIMEOUT_MS;
@@ -3486,7 +4182,7 @@ async function* streamFeedSwaps(mints, opts = {}) {
   const dedupe = opts.dedupe !== false;
   const seen = dedupe ? new BoundedSeenSet(FEED_SEEN_TX_CAP) : undefined;
   const now = opts.now ?? Date.now;
-  const sleep = opts.sleep ?? ((ms) => defaultSleep(ms, opts.signal));
+  const sleep = opts.sleep ?? ((ms) => defaultSleep2(ms, opts.signal));
   const wsFactory = opts.webSocket ?? defaultWebSocketFactory;
   const heartbeatTimeoutMs = opts.heartbeatTimeoutMs ?? FIREHOSE_DEFAULT_HEARTBEAT_TIMEOUT_MS;
   let attempt = 0;
@@ -3635,7 +4331,7 @@ function createLabClient(options) {
   const authMode = options.authHeader ?? "bearer";
   const authHeaders = authMode === "x-api-key" ? { "x-api-key": options.apiKey } : { authorization: `Bearer ${options.apiKey}` };
   const now = options.now ?? Date.now;
-  const sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  const sleep = options.sleep ?? ((ms) => new Promise((resolve2) => setTimeout(resolve2, ms)));
   async function call(method, path, valid = () => true, body, timeoutMs = callMs) {
     const route = `${method} ${LAB_PATH}${path.split("?")[0]}`;
     const timedOutMessage = `hacc ${route} timed out after ${Number((timeoutMs / 1000).toFixed(3))} s.`;
@@ -4599,7 +5295,7 @@ var GAS_BUFFER_DENOMINATOR = 10n;
 var DEFAULT_RECEIPT_TIMEOUT_MS = 120000;
 var DEFAULT_RECEIPT_POLL_MS = 2000;
 function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+  return new Promise((resolve2) => setTimeout(resolve2, ms));
 }
 function hexToBigInt(hex) {
   return BigInt(hex);
@@ -5087,7 +5783,7 @@ function perpsMarketGate(meta, ctx, minOpenInterestUsd, dex = {
     return { tradeable: false, reason: "minOpenInterest" };
   return { tradeable: true, reason: null };
 }
-function resolve(snapshot, coin) {
+function resolve2(snapshot, coin) {
   const exact = snapshot.universe.findIndex((row) => row.name === coin);
   if (exact !== -1)
     return exact;
@@ -5287,11 +5983,11 @@ class PerpsMarketReader {
       return notFound(coin);
     if (parsed.dex === "") {
       const snapshot2 = await this.core();
-      return { snapshot: snapshot2, index: resolve(snapshot2, parsed.coin), dex: null };
+      return { snapshot: snapshot2, index: resolve2(snapshot2, parsed.coin), dex: null };
     }
     const dex = await this.dex(parsed.dex);
     const snapshot = await this.dexCore(dex.name);
-    return { snapshot, index: resolve(snapshot, parsed.coin), dex };
+    return { snapshot, index: resolve2(snapshot, parsed.coin), dex };
   }
   extras() {
     const ttl = this.opts.cacheMs ?? 5000;
@@ -7380,7 +8076,7 @@ class HyperliquidReadError extends Error {
 var INFO_TIMEOUT_MS = 5000;
 var RATE_LIMIT_RETRY_MS = 1000;
 async function hyperliquidInfo(fetcher, network, body, opts = {}) {
-  const sleep2 = opts.sleep ?? ((ms) => new Promise((resolve2) => setTimeout(resolve2, ms)));
+  const sleep2 = opts.sleep ?? ((ms) => new Promise((resolve3) => setTimeout(resolve3, ms)));
   for (let attempt = 0;; attempt++) {
     const controller = new AbortController;
     const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? INFO_TIMEOUT_MS);
@@ -7416,7 +8112,7 @@ async function hyperliquidInfo(fetcher, network, body, opts = {}) {
   }
 }
 async function readHyperliquidMarketSnapshot(fetcher, network, opts = {}) {
-  const sleep2 = opts.sleep ?? ((ms) => new Promise((resolve2) => setTimeout(resolve2, ms)));
+  const sleep2 = opts.sleep ?? ((ms) => new Promise((resolve3) => setTimeout(resolve3, ms)));
   let limited = false;
   const watched = async (url, init) => {
     const res = await fetcher(url, init);
@@ -8225,10 +8921,10 @@ function abortableSleep(sleep2, ms, signal) {
     return sleep2(ms);
   if (signal.aborted)
     return Promise.resolve();
-  return new Promise((resolve2) => {
+  return new Promise((resolve3) => {
     const done = () => {
       signal.removeEventListener("abort", done);
-      resolve2();
+      resolve3();
     };
     signal.addEventListener("abort", done);
     sleep2(ms).then(done, done);
@@ -9982,7 +10678,7 @@ var EVM_ADDRESS_RE3 = /^0x[0-9a-f]{40}$/;
 function isTime(value) {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
-function invalid(field, message) {
+function invalid2(field, message) {
   return new PerpsHistoryError("VALIDATION_FAILED", message, { field });
 }
 function unavailable2(message, retryAfterMs) {
@@ -10013,16 +10709,16 @@ function encodeCursor(state) {
 }
 function decodeCursor(cursor) {
   if (cursor.length > PERPS_HISTORY_MAX_CURSOR_LENGTH || !cursor.startsWith("ph1."))
-    throw invalid("cursor", "cursor is not one this client issued");
+    throw invalid2("cursor", "cursor is not one this client issued");
   let state;
   try {
     state = JSON.parse(base64UrlDecode(cursor.slice(4)));
   } catch {
-    throw invalid("cursor", "cursor is not one this client issued");
+    throw invalid2("cursor", "cursor is not one this client issued");
   }
   const ok = state !== null && typeof state === "object" && state.v === 1 && (state.k === "fills" || state.k === "funding") && (state.n === "mainnet" || state.n === "testnet") && typeof state.w === "string" && EVM_ADDRESS_RE3.test(state.w) && isTime(state.s) && isTime(state.e) && state.s <= state.e && Number.isSafeInteger(state.l) && state.l >= 1 && state.l <= PERPS_HISTORY_MAX_LIMIT[state.k] && isTime(state.t) && state.t >= state.s && state.t <= state.e && Array.isArray(state.b) && state.b.every((id) => typeof id === "string" && id.length <= 512) && Number.isSafeInteger(state.c) && state.c >= 0;
   if (!ok)
-    throw invalid("cursor", "cursor is not one this client issued");
+    throw invalid2("cursor", "cursor is not one this client issued");
   return state;
 }
 function canonical2(value) {
@@ -10108,35 +10804,35 @@ function resolveWindow(req) {
   const kind = req.kind;
   const address2 = req.address.toLowerCase();
   if (!EVM_ADDRESS_RE3.test(address2))
-    throw invalid("wallet", "The wallet's Hyperliquid account is not an EVM address");
+    throw invalid2("wallet", "The wallet's Hyperliquid account is not an EVM address");
   for (const field of ["startTime", "endTime"]) {
     const value = options[field];
     if (value !== undefined && !isTime(value))
-      throw invalid(field, `${field} must be a whole, non-negative number of epoch milliseconds`);
+      throw invalid2(field, `${field} must be a whole, non-negative number of epoch milliseconds`);
   }
   const max = PERPS_HISTORY_MAX_LIMIT[kind];
   if (options.limit !== undefined && (!Number.isSafeInteger(options.limit) || options.limit < 1 || options.limit > max))
-    throw invalid("limit", `limit must be a whole number from 1 to ${max} for ${kind}`);
+    throw invalid2("limit", `limit must be a whole number from 1 to ${max} for ${kind}`);
   if (options.cursor !== undefined) {
     if (typeof options.cursor !== "string" || options.cursor.length === 0)
-      throw invalid("cursor", "cursor is not one this client issued");
+      throw invalid2("cursor", "cursor is not one this client issued");
     const state = decodeCursor(options.cursor);
     if (state.k !== kind)
-      throw invalid("cursor", `This cursor pages ${state.k}, not ${kind}`);
+      throw invalid2("cursor", `This cursor pages ${state.k}, not ${kind}`);
     if (state.n !== req.network)
-      throw invalid("cursor", `This cursor pages ${state.n}, not ${req.network}`);
+      throw invalid2("cursor", `This cursor pages ${state.n}, not ${req.network}`);
     if (state.w !== address2)
-      throw invalid("cursor", "This cursor pages another wallet");
+      throw invalid2("cursor", "This cursor pages another wallet");
     if (options.startTime !== undefined && options.startTime !== state.s || options.endTime !== undefined && options.endTime !== state.e || options.limit !== undefined && options.limit !== state.l)
-      throw invalid("cursor", "The window or page size changed; start again without a cursor");
+      throw invalid2("cursor", "The window or page size changed; start again without a cursor");
     return { state };
   }
   const endTime = options.endTime ?? req.now();
   const startTime = options.startTime ?? Math.max(0, endTime - PERPS_HISTORY_DEFAULT_WINDOW_MS);
   if (!isTime(endTime))
-    throw invalid("endTime", "endTime must be epoch milliseconds");
+    throw invalid2("endTime", "endTime must be epoch milliseconds");
   if (startTime > endTime)
-    throw invalid("startTime", "startTime must not be after endTime");
+    throw invalid2("startTime", "startTime must not be after endTime");
   return {
     state: {
       v: 1,
@@ -11331,7 +12027,7 @@ function isRetryableLaunchFailure(error) {
   return error.status >= 500 || error.status === 409;
 }
 function sleep2(ms) {
-  return new Promise((resolve2) => setTimeout(resolve2, ms));
+  return new Promise((resolve3) => setTimeout(resolve3, ms));
 }
 var MAX_BLOCKHASH_REBUILDS = 2;
 function isBlockhashExpiry(error) {
@@ -11386,7 +12082,7 @@ var DEFAULT_MAX_RETRIES = 3;
 var CLUSTER_READ_TIMEOUT_MS = 12000;
 var DEFAULT_POLL_MS = 2000;
 var DEFAULT_WAIT_TIMEOUT_MS = 180000;
-function isLoopbackHost(hostname) {
+function isLoopbackHost2(hostname) {
   const host = hostname.toLowerCase();
   if (host === "localhost" || host.endsWith(".localhost"))
     return true;
@@ -11394,7 +12090,7 @@ function isLoopbackHost(hostname) {
     return true;
   return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
 }
-function isPrivateHost(hostname) {
+function isPrivateHost2(hostname) {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
   if (!host.includes(".") && !host.includes(":"))
     return true;
@@ -11424,11 +12120,11 @@ function assertTransportSecurity(apiUrl, allowInsecureHttp) {
   if (parsed.protocol !== "http:") {
     throw new Error(`CandleClient: apiUrl must be http or https, got ${parsed.protocol.replace(":", "")}`);
   }
-  if (isLoopbackHost(parsed.hostname))
+  if (isLoopbackHost2(parsed.hostname))
     return;
-  if (allowInsecureHttp && isPrivateHost(parsed.hostname))
+  if (allowInsecureHttp && isPrivateHost2(parsed.hostname))
     return;
-  throw new Error(`CandleClient: refusing to send credentials in the clear to ${parsed.origin}. Use https://.` + (isPrivateHost(parsed.hostname) ? " Pass allowInsecureHttp: true if this really is a trusted local endpoint." : " allowInsecureHttp does not apply here: it covers private networks only, and this is a public address."));
+  throw new Error(`CandleClient: refusing to send credentials in the clear to ${parsed.origin}. Use https://.` + (isPrivateHost2(parsed.hostname) ? " Pass allowInsecureHttp: true if this really is a trusted local endpoint." : " allowInsecureHttp does not apply here: it covers private networks only, and this is a public address."));
 }
 class CandleClient {
   data;
@@ -11594,6 +12290,83 @@ class CandleClient {
       this.perpsStreamWebSocket = opts.perpsStreamWebSocket;
     if (opts.hyperliquidBuilder !== undefined)
       this.hyperliquidBuilder = opts.hyperliquidBuilder;
+  }
+  static async fromAuth(options = {}) {
+    const {
+      profile,
+      useCliProfile,
+      interactive,
+      allowKeyless,
+      clientName,
+      tradePerps,
+      onDeviceCode,
+      env: envOpt,
+      homedir,
+      keychainTimeoutMs,
+      platform,
+      readKeychain,
+      loadApiKeyFile,
+      hostname,
+      now,
+      sleep: sleep3,
+      signal,
+      ...clientOpts
+    } = options;
+    const env = envOpt ?? (typeof process !== "undefined" && process.env ? process.env : {});
+    const explicitApiUrl = clientOpts.apiUrl?.trim() || env.CANDLE_API_URL?.trim() || CANDLE_DEFAULT_API_URL;
+    const explicitKey = clientOpts.apiKey?.trim();
+    if (explicitKey) {
+      return new CandleClient({ ...clientOpts, apiUrl: explicitApiUrl, apiKey: explicitKey });
+    }
+    const { assertApiKeySources: assertApiKeySources2, hasApiKeyFile: hasApiKeyFile2, readApiKeyFile: readApiKeyFile2 } = await Promise.resolve().then(() => (init_api_key_file(), exports_api_key_file));
+    assertApiKeySources2(env);
+    if (hasApiKeyFile2(env)) {
+      const filePath = env.CANDLE_API_KEY_FILE?.trim() ?? "";
+      const fileKey = loadApiKeyFile ? await loadApiKeyFile(filePath) : readApiKeyFile2(filePath);
+      return new CandleClient({ ...clientOpts, apiUrl: explicitApiUrl, apiKey: fileKey });
+    }
+    const envKey = env.CANDLE_AGENT_API_KEY?.trim() || env.CANDLE_API_KEY?.trim();
+    if (envKey) {
+      return new CandleClient({ ...clientOpts, apiUrl: explicitApiUrl, apiKey: envKey });
+    }
+    if (useCliProfile !== false && !env.CANDLE_NO_KEYCHAIN?.trim()) {
+      const cli = await resolveCliCredential({
+        profile,
+        env,
+        homedir,
+        allowInsecureHttp: clientOpts.allowInsecureHttp,
+        keychainTimeoutMs,
+        platform,
+        readKeychain
+      });
+      if (cli) {
+        const resolvedUrl = clientOpts.apiUrl?.trim() || env.CANDLE_API_URL?.trim() || cli.apiUrl;
+        return new CandleClient({ ...clientOpts, apiUrl: resolvedUrl, apiKey: cli.apiKey });
+      }
+    }
+    if (interactive === true) {
+      const approved = await authenticateDevice({
+        apiUrl: explicitApiUrl,
+        allowInsecureHttp: clientOpts.allowInsecureHttp,
+        clientName,
+        singleConsent: true,
+        tradePerps,
+        onCode: onDeviceCode,
+        fetch: clientOpts.fetch,
+        hostname,
+        now,
+        sleep: sleep3,
+        signal
+      });
+      if (!approved.apiKey?.key) {
+        throw new CandleAuthError("DEVICE_AUTH_FAILED", approved.apiKeyError ?? "Device authorization succeeded but no API key was issued.");
+      }
+      return new CandleClient({ ...clientOpts, apiUrl: explicitApiUrl, apiKey: approved.apiKey.key });
+    }
+    if (allowKeyless === true) {
+      return new CandleClient({ ...clientOpts, apiUrl: explicitApiUrl, apiKey: undefined });
+    }
+    throw new CandleAuthError("NO_CREDENTIALS", "No Candle API credentials found. Run `candle auth login`, set CANDLE_API_KEY or CANDLE_API_KEY_FILE, pass { interactive: true }, or pass { allowKeyless: true } for public reads.");
   }
   async getQuotePairs(chain) {
     const query2 = chain ? `?chain=${chain}` : "";
@@ -13139,7 +13912,7 @@ class CandleClient {
       ...params.signal ? { signal: params.signal } : {},
       ...params.onceLevelChange ? { onceLevelChange: true } : {},
       now: Date.now,
-      sleep: (ms) => new Promise((resolve2) => setTimeout(resolve2, ms)),
+      sleep: (ms) => new Promise((resolve3) => setTimeout(resolve3, ms)),
       onEvent: params.onEvent
     });
   }
@@ -13816,7 +14589,6 @@ function generateClientLaunchId() {
 function generateClientTradeId() {
   return generateSdkId();
 }
-var SDK_VERSION = "0.6.67";
 var sdkUpdateWarned = false;
 function noteLatestSdkVersion(value) {
   if (sdkUpdateWarned || !value || !/^\d+\.\d+\.\d+$/.test(value))
@@ -14228,7 +15000,7 @@ async function withFileLock(target, fn) {
       if (Date.now() > deadline) {
         throw new Error(`Timed out waiting for ${lockPath}. Another candle process is writing; if none is running, delete that file.`);
       }
-      await new Promise((resolve2) => setTimeout(resolve2, RETRY_MS));
+      await new Promise((resolve3) => setTimeout(resolve3, RETRY_MS));
     }
   }
   try {
@@ -14501,17 +15273,21 @@ function verifyWebhookSignature(secret, header, body, nowSec, toleranceSec = 300
   return timingSafeEqual(provided, expected);
 }
 export {
+  AUTH_DEFAULT_API_URL,
+  ApiKeyFileError,
   BRIDGE_ERROR_CODES,
   CANDLE_ACTIVITY_DELIVERY_MODES,
   CANDLE_DATA_DEFAULT_URL,
   CANDLE_DEFAULT_API_URL,
   CANDLE_HYPERLIQUID_BUILDER_ADDRESS,
   CANDLE_PERPS_WITHDRAW_PINS,
+  CLI_KEYCHAIN_SERVICE,
   CLUSTER_CAVEAT,
   CLUSTER_LABEL,
   CLUSTER_MESSAGE,
   CLUSTER_REASONS,
   CandleApiError,
+  CandleAuthError,
   CandleClient,
   CandleOperationError,
   CrossOriginRedirectError,
@@ -14647,6 +15423,7 @@ export {
   HyperliquidReadError,
   InMemorySecretStore,
   JsonRpcError,
+  KEYCHAIN_READ_TIMEOUT_MS,
   KeychainSecretStore,
   LAB_CALL_TIMEOUT_MS,
   LAB_DEFAULT_URL,
@@ -14654,6 +15431,7 @@ export {
   LAB_PATH,
   LAB_REPLAY_INTERVAL_MS,
   LAB_REPLAY_TIMEOUT_MS,
+  MAX_DEVICE_CLIENT_NAME_LENGTH,
   MEASURE,
   MONITORED_CHAINS,
   OWNER_CONFIRM_ERROR_CODES,
@@ -14674,6 +15452,7 @@ export {
   PerpsMarketReader,
   PerpsMaybeLanded,
   PerpsWorkflowError,
+  ProfileFleetOnlyError,
   QUANT_AGENT_PATH,
   QUANT_CALL_TIMEOUT_MS,
   QUANT_DEFAULT_MAX_TEXT_CHARS,
@@ -14693,6 +15472,12 @@ export {
   WATCHLIST_DEFAULT_MAX,
   WatchlistApiError,
   aggregateWalletMonitoring,
+  apiKeyFileIo,
+  apiKeyFileSnapshot,
+  assertApiKeySources,
+  assertAuthTransportSecurity,
+  authenticateDevice,
+  buildDefaultDeviceClientName,
   buildFirehoseQuery,
   computeJitteredBackoffMs,
   createCandleDataClient,
@@ -14715,6 +15500,7 @@ export {
   haccScorecardUntestedLabel,
   haccScorecardUntestedMeasures,
   haccSignalFlagNotClear,
+  hasApiKeyFile,
   holderExitErrorFromResponse,
   hyperliquidAccountMode,
   hyperliquidActionHash,
@@ -14802,16 +15588,21 @@ export {
   planPromotionLine,
   planTableMarkdown,
   planTableRows,
+  pollDeviceAuth,
   quantCodePoints,
   quantRefusalCode,
+  readApiKeyFile,
   readHyperliquidMarkets,
   readHyperliquidPerpDexs,
   readPerpsHistoryPage,
   readPerpsRisk,
+  readRawKeychainSecret,
   requestIdOf,
   resolveCandleDataUrl,
+  resolveCliCredential,
   resolveHaccApiUrl,
   resolvePreflightFreshOption,
+  startDeviceAuth,
   streamFeedSwaps,
   summarizeEvaluationAccess,
   transferAmountMicros,

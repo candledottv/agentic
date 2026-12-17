@@ -298,12 +298,12 @@ export const HELP: Record<string, Topic> = {
     group: "Start here",
     summary: "Authorize this device, or show and clear its credentials",
     description:
-      "Device authorization: the API host is printed, a code is printed, an approval URL is opened or printed, and the device token and API key it returns are stored in this machine's keychain. Nothing here is ever written to a plaintext dotfile. A new profile needs --api-url or a prompt; it does not inherit another profile's host or the production default. --embedded-wallet defaults to deny, the same as keys create; allow is confirmed at a terminal. transfer:bound is refused on a device login and is granted afterwards with keys access <prefix> --access withdraw.",
+      "Device authorization: defaults to single-consent embedded-wallet trading (zero withdrawal scopes) in one browser approval, storing the device token and API key in this machine's keychain. Nothing here is ever written to a plaintext dotfile. On a fresh install with no profiles, defaults to https://api.alpha.candle.tv; adding a new profile on a configured machine requires --api-url or a prompt. Pass --perps to include perps:write, --read-only for read-only access with embedded wallet denied, or --scopes / --embedded-wallet deny to opt out of single-consent. Coding agents can run non-blocking two-phase login with --start and --complete [--timeout <seconds>] (exit 3 while still pending). transfer:bound is refused on a device login and is granted afterwards with keys access <prefix> --access withdraw.",
     usage: ["candle auth <subcommand> [flags]"],
     rows: [
       {
         invocation:
-          "login [--api-url <url>] [--scopes <a,b,c>] [--label <name>] [--embedded-wallet deny|allow] [--no-browser] [--profile <name>]",
+          "login [--api-url <url>] [--perps] [--read-only] [--scopes <a,b,c>] [--label <name>] [--embedded-wallet allow|deny] [--start | --complete [--timeout <seconds>]] [--no-browser] [--profile <name>]",
         description: "Authorize this device and mint its API key; --label names both",
       },
       { invocation: "status", description: "Show credential status" },
@@ -311,7 +311,9 @@ export const HELP: Record<string, Topic> = {
     ],
     examples: [
       "candle auth login",
-      "candle auth login --no-browser --profile staging",
+      "candle auth login --start --json",
+      "candle auth login --complete --json",
+      "candle auth login --no-browser --profile staging --api-url https://staging.api.candle.tv",
       "candle auth status",
       "candle auth logout --keep-key",
     ],

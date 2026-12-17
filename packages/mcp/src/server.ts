@@ -19,6 +19,11 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js"
+import {
+  type RegisterStandaloneAuthToolsOptions,
+  registerStandaloneAuthTools,
+  shouldRegisterStandaloneAuthTools,
+} from "./auth-tools"
 import { type RequestConfig, resolveConfig } from "./client"
 import { EXTERNAL_MARKET_DISCLOSURE, HOLDER_EXIT_DISCLOSURE } from "./market-disclosure"
 import { registerEligibleProfileTool, registerTools } from "./tools"
@@ -123,15 +128,38 @@ Writes are idempotent by client token and may be asynchronous: poll candle_execu
 
 Full reference, error catalogue and end-to-end recipes: https://docs.candle.tv — and AGENTS.md in github.com/candledottv/agentic.`
 
+const STANDALONE_AUTH_INSTRUCTIONS = `
+
+SIGNING IN (standalone keyless session): This standalone MCP session currently has no API key loaded. To enable trading, launches, or account reads in this session, call candle_auth_start (zero arguments), ask the user to approve the short code at the URL it returns, and then call candle_auth_complete. Both sign-in tools disappear automatically once connected. For persistent keychain auth across restarts, tell the user to run \`candle auth login\` + \`candle mcp\` or connect hosted MCP at https://mcp.candle.tv/mcp/account.`
+
+export interface CreateCandleMcpServerOptions {
+  /**
+   * True ONLY when started directly as standalone `npx @candledottv/mcp` (`packages/mcp/src/index.ts`).
+   * Never set by `candle mcp` (including `candle mcp --read-only`).
+   */
+  standalone?: boolean
+  /** Test seams for standalone session auth tools. */
+  authTools?: RegisterStandaloneAuthToolsOptions
+}
+
 /** The MCP server with the agent-rail tools registered, not yet connected to a transport. */
 export function createCandleMcpServer(
   env: Record<string, string | undefined> = process.env,
   resolved?: RequestConfig,
+  options?: CreateCandleMcpServerOptions,
 ): McpServer {
-  const server = new McpServer({ name: "candle-mcp", version: SERVER_VERSION }, { instructions: INSTRUCTIONS })
-  registerTools(server, env, resolved ?? resolveConfig(env))
+  const cfg = resolved ?? resolveConfig(env)
+  const standaloneAuth = shouldRegisterStandaloneAuthTools(cfg, env, options?.standalone === true)
+  const instructions = standaloneAuth ? `${INSTRUCTIONS}${STANDALONE_AUTH_INSTRUCTIONS}` : INSTRUCTIONS
+  const server = new McpServer({ name: "candle-mcp", version: SERVER_VERSION }, { instructions })
+  registerTools(server, env, cfg)
+  if (standaloneAuth) {
+    registerStandaloneAuthTools(server, cfg, env, options?.authTools)
+  }
   return server
 }
+
+export interface RunStdioServerOptions extends CreateCandleMcpServerOptions {}
 
 /**
  * Start the server on the stdio transport and resolve only once that transport CLOSES, which is
@@ -152,10 +180,11 @@ export async function runStdioServer(
   // Injectable only so a test can assert the resolve-on-close property above without owning this
   // process's real stdin. Every caller uses the default.
   transport: Transport = new StdioServerTransport(),
+  options?: RunStdioServerOptions,
 ): Promise<void> {
   env = { ...env }
   const cfg = resolveConfig(env)
-  const server = createCandleMcpServer(env, cfg)
+  const server = createCandleMcpServer(env, cfg, options)
   await registerEligibleProfileTool(server, env, undefined, cfg)
   await server.connect(transport)
   const dispatch = transport.onmessage

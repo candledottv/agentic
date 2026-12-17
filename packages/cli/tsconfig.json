@@ -6,6 +6,8 @@
   "include": [
     "src",
     "../mcp/src",
+    "../sdk/src/api-key-file.ts",
+    "../sdk/src/auth.ts",
     "../sdk/src/firehose-stream.ts",
     "../sdk/src/hacc.ts",
     "../sdk/src/lab.ts",
@@ -15,6 +17,7 @@
     "../sdk/src/signal-records.ts",
     "../sdk/src/token-clusters.ts",
     "../sdk/src/token-inspect.ts",
+    "../sdk/src/version.ts",
     "../sdk/src/wallet-monitor.ts"
   ]
 }

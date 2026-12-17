@@ -6,13 +6,21 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { stat } from "node:fs/promises"
+import { chmod, lstat, mkdir, stat, symlink, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { stripVTControlCharacters } from "node:util"
+import { resolveCliCredential } from "../../../sdk/src/auth"
 import { resolveApiKey, resolveDeviceToken } from "../deps"
 import { humanText } from "../human-output.test-support"
 import { run } from "../index"
-import { CREDENTIAL_SERVICE, resolveSecretStore, type SecretToolIo, secretStoreFor } from "../keychain"
+import {
+  CREDENTIAL_SERVICE,
+  KeychainSecretStore,
+  resolveSecretStore,
+  type SecretToolIo,
+  SecretToolSecretStore,
+  secretStoreFor,
+} from "../keychain"
 import { displayWidth } from "../presentation"
 import { EncryptedFileSecretStore, NO_STORE_PASSPHRASE, SECRET_REFS, type SecretStore } from "../secret-store"
 import { tempDirs } from "../temp-dirs.test-support"
@@ -325,30 +333,30 @@ describe("auth login: --label names the key as well as the device", () => {
         scopes: ["swap:write"],
         embeddedWallet,
       }
-      // A key ends allowed only when the operator asked for it and confirmed at a terminal.
-      const flags = embeddedWallet === "allowed" ? ["--embedded-wallet", "allow"] : []
+      const flags = embeddedWallet === "denied" ? ["--embedded-wallet", "deny"] : []
       const text = createCapture()
       const { fetch } = createRoutedFetch(labelRoutes(undefined, apiKey))
       const textDeps = createTestDeps({ fetch, stdout: text })
-      textDeps.promptLine = async () => "y"
       expect(await run(["auth", "login", "--api-url", "https://api.alpha.candle.tv", ...flags], textDeps)).toBe(0)
       expect(text.text).toContain(`Embedded wallet      ${embeddedWallet}`)
       const json = createCapture()
       const again = createRoutedFetch(labelRoutes(undefined, apiKey))
       const jsonDeps = createTestDeps({ fetch: again.fetch, stdout: json })
-      jsonDeps.promptLine = async () => "y"
       expect(
         await run(["--json", "auth", "login", "--api-url", "https://api.alpha.candle.tv", ...flags], jsonDeps),
       ).toBe(0)
       expect((JSON.parse(json.text) as Record<string, unknown>).embeddedWallet).toBe(embeddedWallet)
     }
-    // An API that reports nothing and cannot be corrected leaves the deny unconfirmed: fail closed.
+    // Under explicit `--embedded-wallet deny`, an API that reports nothing and cannot be corrected leaves the deny unconfirmed: fail closed.
     const old = createCapture()
     const { fetch } = createRoutedFetch(
       labelRoutes(undefined, { key: "ck_live_x", keyPrefix: "ck_livepr", scopes: ["swap:write"] }),
     )
     expect(
-      await run(["auth", "login", "--api-url", "https://api.alpha.candle.tv"], createTestDeps({ fetch, stdout: old })),
+      await run(
+        ["auth", "login", "--api-url", "https://api.alpha.candle.tv", "--embedded-wallet", "deny"],
+        createTestDeps({ fetch, stdout: old }),
+      ),
     ).toBe(1)
     expect(old.text).not.toContain("Device authorized")
   })
@@ -418,15 +426,12 @@ describe("auth login: --label names the key as well as the device", () => {
     expect(patchCalls(calls)).toHaveLength(0)
   })
 
-  // Key default without transfer (2026-10-08 spec, section 6), and without trade since BE-3323
-  // (audit F3 item 3): a scope-less login whose key was not issued yet reports what the device
-  // route will grant -- the four non-fund scopes, swap:write no longer included by omission.
-  test("no key and no --scopes: the authorized scopes are the non-fund default, without swap:write", async () => {
+  test("no key and --embedded-wallet deny: the authorized scopes are the non-fund default, without swap:write", async () => {
     const { fetch } = createRoutedFetch(labelRoutes(undefined, null))
     const stdout = createCapture()
 
     const code = await run(
-      ["auth", "login", "--api-url", "https://api.alpha.candle.tv"],
+      ["auth", "login", "--api-url", "https://api.alpha.candle.tv", "--embedded-wallet", "deny"],
       createTestDeps({ fetch, stdout }),
     )
 
@@ -1664,11 +1669,74 @@ describe("auth login: a new profile names its API host", () => {
   })
 })
 
-describe("auth login: the embedded wallet defaults to deny", () => {
-  test("an approval that allowed the wallet is put back to denied", async () => {
+describe("auth login: single-consent default vs explicit --embedded-wallet deny", () => {
+  test("default single-consent sends singleConsent: true and honors browser embedded-wallet approval without PUT", async () => {
+    const { fetch, calls, puts } = loginReturning("allowed")
+    const stdout = createCapture()
+    const code = await run(
+      ["auth", "login", "--no-browser", "--api-url", PROD],
+      createTestDeps({ fetch, stdout, isTTY: { stdin: false, stdout: false, stderr: false } }),
+    )
+    expect(code).toBe(0)
+    const codeBody = JSON.parse(String(calls[0]?.init.body)) as Record<string, unknown>
+    expect(codeBody.singleConsent).toBe(true)
+    expect(codeBody.scopes).toBeUndefined()
+    expect(puts).toEqual([])
+    expect(stdout.text).toContain("Embedded wallet      allowed")
+  })
+
+  test("default single-consent stores key without PUT when older API omits embeddedWallet", async () => {
+    const { fetch, puts } = loginReturning(undefined)
+    const store = createFakeStore()
+    const code = await run(["auth", "login", "--no-browser", "--api-url", PROD], createTestDeps({ fetch, store }))
+    expect(code).toBe(0)
+    expect(puts).toEqual([])
+    expect(await store.get("profile:production:api_key")).toBe(API_KEY)
+  })
+
+  test("--perps adds tradePerps: true under single-consent; --read-only opts out and enforces deny", async () => {
+    const { fetch: f1, calls: c1 } = loginReturning("allowed")
+    expect(
+      await run(["auth", "login", "--no-browser", "--api-url", PROD, "--perps"], createTestDeps({ fetch: f1 })),
+    ).toBe(0)
+    const perpsBody = JSON.parse(String(c1[0]?.init.body)) as Record<string, unknown>
+    expect(perpsBody.singleConsent).toBe(true)
+    expect(perpsBody.tradePerps).toBe(true)
+
+    const { fetch: f2, calls: c2, puts: p2 } = loginReturning("allowed")
+    expect(
+      await run(["auth", "login", "--no-browser", "--api-url", PROD, "--read-only"], createTestDeps({ fetch: f2 })),
+    ).toBe(0)
+    const roBody = JSON.parse(String(c2[0]?.init.body)) as Record<string, unknown>
+    expect(roBody.singleConsent).toBeUndefined()
+    expect(roBody.scopes).toEqual(["account:read", "launch:read"])
+    expect(p2).toEqual([
+      { permission: "denied", dryRun: true },
+      { permission: "denied", expect: "allowed" },
+    ])
+  })
+
+  test("fresh install defaults to DEFAULT_API_URL in non-TTY shells", async () => {
+    const { fetch, calls } = loginReturning("allowed")
+    const code = await run(
+      ["auth", "login", "--no-browser"],
+      createTestDeps({
+        fetch,
+        ...createFakeConfigStore({}),
+        isTTY: { stdin: false, stdout: false, stderr: false },
+      }),
+    )
+    expect(code).toBe(0)
+    expect(calls[0]?.url.startsWith(`${PROD}/`)).toBe(true)
+  })
+
+  test("explicit --embedded-wallet deny puts an allowed wallet back to denied", async () => {
     const { fetch, puts } = loginReturning("allowed")
     const stdout = createCapture()
-    const code = await run(["auth", "login", "--no-browser", "--api-url", PROD], createTestDeps({ fetch, stdout }))
+    const code = await run(
+      ["auth", "login", "--no-browser", "--api-url", PROD, "--embedded-wallet", "deny"],
+      createTestDeps({ fetch, stdout }),
+    )
     expect(code).toBe(0)
     expect(puts).toEqual([
       { permission: "denied", dryRun: true },
@@ -1678,7 +1746,7 @@ describe("auth login: the embedded wallet defaults to deny", () => {
     expect(stdout.text).not.toContain("Embedded wallet      allowed")
   })
 
-  test("--embedded-wallet allow is confirmed before the flow and is not corrected when the page agrees", async () => {
+  test("with --scopes, --embedded-wallet allow is confirmed before the flow and is not corrected when the page agrees", async () => {
     const { fetch, calls, puts } = loginReturning("allowed")
     const prompts: string[] = []
     const deps = createTestDeps({ fetch })
@@ -1686,7 +1754,10 @@ describe("auth login: the embedded wallet defaults to deny", () => {
       prompts.push(text)
       return "y"
     }
-    const code = await run(["auth", "login", "--no-browser", "--api-url", PROD, "--embedded-wallet", "allow"], deps)
+    const code = await run(
+      ["auth", "login", "--no-browser", "--api-url", PROD, "--scopes", "swap:write", "--embedded-wallet", "allow"],
+      deps,
+    )
     expect(code).toBe(0)
     expect(prompts[0]).toContain("allowed")
     expect(puts).toEqual([])
@@ -1736,13 +1807,13 @@ describe("auth login: the embedded wallet defaults to deny", () => {
       { reported: undefined, preview: 503, commit: 200, revoke: 200 },
     ],
   ] as const) {
-    test(`${name}: the key is revoked, nothing is stored, and login fails`, async () => {
+    test(`explicit --embedded-wallet deny when ${name}: the key is revoked, nothing is stored, and login fails`, async () => {
       const { fetch, deleted } = failClosedLogin(opts)
       const store = createFakeStore()
       const stderr = createCapture()
       const stdout = createCapture()
       const code = await run(
-        ["auth", "login", "--no-browser", "--api-url", PROD, "--json"],
+        ["auth", "login", "--no-browser", "--api-url", PROD, "--embedded-wallet", "deny", "--json"],
         createTestDeps({ fetch, store, stderr, stdout }),
       )
       expect(code).toBe(1)
@@ -1754,9 +1825,12 @@ describe("auth login: the embedded wallet defaults to deny", () => {
     })
   }
 
-  test("an omitted permission is established as denied by the correction", async () => {
+  test("explicit --embedded-wallet deny: an omitted permission is established as denied by the correction", async () => {
     const { fetch, puts } = loginReturning(undefined)
-    const code = await run(["auth", "login", "--no-browser", "--api-url", PROD], createTestDeps({ fetch }))
+    const code = await run(
+      ["auth", "login", "--no-browser", "--api-url", PROD, "--embedded-wallet", "deny"],
+      createTestDeps({ fetch }),
+    )
     expect(code).toBe(0)
     expect(puts).toEqual([
       { permission: "denied", dryRun: true },
@@ -1764,31 +1838,421 @@ describe("auth login: the embedded wallet defaults to deny", () => {
     ])
   })
 
-  test("a failed correction whose key cannot be revoked says so and still fails", async () => {
+  test("explicit --embedded-wallet deny: a failed correction whose key cannot be revoked says so and still fails", async () => {
     const { fetch } = failClosedLogin({ reported: "allowed", preview: 503, commit: 503, revoke: 503 })
     const stderr = createCapture()
-    const code = await run(["auth", "login", "--no-browser", "--api-url", PROD], createTestDeps({ fetch, stderr }))
+    const code = await run(
+      ["auth", "login", "--no-browser", "--api-url", PROD, "--embedded-wallet", "deny"],
+      createTestDeps({ fetch, stderr }),
+    )
     expect(code).toBe(1)
     expect(stderr.text).toContain("could NOT be revoked")
     expect(stderr.text.replace(/\s+/g, " ")).toContain("--embedded-wallet deny")
   })
 
-  test("a requested allow that cannot be applied leaves the narrower key, unrevoked", async () => {
+  test("with --scopes, a requested allow that cannot be applied leaves the narrower key, unrevoked", async () => {
     const { fetch, deleted } = failClosedLogin({ reported: "denied", preview: 503, commit: 503, revoke: 200 })
     const deps = createTestDeps({ fetch })
     deps.promptLine = async () => "y"
-    const code = await run(["auth", "login", "--no-browser", "--api-url", PROD, "--embedded-wallet", "allow"], deps)
+    const code = await run(
+      ["auth", "login", "--no-browser", "--api-url", PROD, "--scopes", "swap:write", "--embedded-wallet", "allow"],
+      deps,
+    )
     expect(code).toBe(0)
     expect(deleted).toEqual([])
   })
 
-  test("a declined allow starts no device flow", async () => {
+  test("with --scopes, a declined allow starts no device flow", async () => {
     const { fetch, calls } = loginReturning("allowed")
     const deps = createTestDeps({ fetch })
     deps.promptLine = async () => "n"
-    const code = await run(["auth", "login", "--no-browser", "--api-url", PROD, "--embedded-wallet", "allow"], deps)
+    const code = await run(
+      ["auth", "login", "--no-browser", "--api-url", PROD, "--scopes", "swap:write", "--embedded-wallet", "allow"],
+      deps,
+    )
     expect(code).toBe(1)
     expect(calls).toHaveLength(0)
+  })
+})
+
+describe("auth login: flag conflicts and --start / --complete two-phase flow", () => {
+  const tempDir = tempDirs()
+
+  test("flag conflicts exit 2 before any request", async () => {
+    const invalidCombos: string[][] = [
+      ["auth", "login", "--start", "--complete"],
+      ["auth", "login", "--timeout", "10"],
+      ["auth", "login", "--start", "--timeout", "10"],
+      ["auth", "login", "--complete", "--timeout", "0"],
+      ["auth", "login", "--complete", "--timeout", "601"],
+      ["auth", "login", "--complete", "--timeout", "abc"],
+      ["auth", "login", "--read-only", "--perps"],
+      ["auth", "login", "--read-only", "--scopes", "swap:write"],
+      ["auth", "login", "--read-only", "--embedded-wallet", "allow"],
+      ["auth", "login", "--perps", "--scopes", "swap:write"],
+      ["auth", "login", "--complete", "--scopes", "swap:write"],
+      ["auth", "login", "--complete", "--label", "bot"],
+      ["auth", "login", "--complete", "--perps"],
+      ["auth", "login", "--complete", "--read-only"],
+      ["auth", "login", "--complete", "--embedded-wallet", "deny"],
+      ["auth", "login", "--complete", "--no-browser"],
+    ]
+    for (const argv of invalidCombos) {
+      const { fetch, calls } = createRoutedFetch(deviceFlowRoutes())
+      const code = await run(argv, createTestDeps({ fetch }))
+      expect([argv.join(" "), code]).toEqual([argv.join(" "), 2])
+      expect(calls).toHaveLength(0)
+    }
+  })
+
+  test("--start writes atomic 0600 pending file without leaking deviceCode; --complete exits 3 while pending, preserves slow_down across calls, and finishes on approval", async () => {
+    const dir = tempDir("candle-two-phase-")
+    const clock = createFakeClock(10_000)
+    const store = createFakeStore()
+    const configStore = createFakeConfigStore({})
+    let pollAttempt = 0
+    const { fetch } = createRoutedFetch({
+      "/api/v1/agent/device/code": () => jsonResponse(200, CODE_RESPONSE),
+      "/api/v1/agent/device/token": () => {
+        pollAttempt++
+        if (pollAttempt === 1) return jsonResponse(400, { error: "slow_down" })
+        if (pollAttempt === 2) return jsonResponse(400, { error: "authorization_pending" })
+        return jsonResponse(200, {
+          deviceToken: DEVICE_TOKEN,
+          tokenPrefix: "dvcprofl",
+          apiKey: { key: API_KEY, keyPrefix: "ck_livepr", embeddedWallet: "allowed", scopes: ["swap:write"] },
+        })
+      },
+      "/api/v1/agent/wallets/embedded": () => jsonResponse(200, { success: true, account: "AccTwoPhase" }),
+    })
+
+    const baseDeps = () =>
+      createTestDeps({
+        fetch,
+        store,
+        backend: "keychain",
+        ...configStore,
+        now: clock.now,
+        sleep: clock.sleep,
+        env: { CANDLE_CONFIG_DIR: dir },
+        isTTY: { stdin: false, stdout: false, stderr: false },
+      })
+
+    // Phase 1: --start --json
+    const startOut = createCapture()
+    const startErr = createCapture()
+    const startCode = await run(["auth", "login", "--start", "--json"], {
+      ...baseDeps(),
+      stdout: startOut,
+      stderr: startErr,
+    })
+    expect(startCode).toBe(0)
+    expect(startOut.text).not.toContain(CODE_RESPONSE.deviceCode)
+    expect(startErr.text).not.toContain(CODE_RESPONSE.deviceCode)
+    const startJson = JSON.parse(startOut.text) as Record<string, unknown>
+    expect(startJson).toMatchObject({
+      stage: "pending",
+      profile: "production",
+      apiUrl: PROD,
+      userCode: CODE_RESPONSE.userCode,
+      verificationUri: CODE_RESPONSE.verificationUri,
+    })
+
+    // Verify 0600 file on disk
+    const pendingFile = join(dir, "pending-login", "production.json")
+    const info = await lstat(pendingFile)
+    expect(info.isFile()).toBe(true)
+    expect(info.mode & 0o777).toBe(0o600)
+
+    // Phase 2a: --complete --timeout 5 --json -> gets slow_down (interval becomes 10s), exits 3
+    const c1Out = createCapture()
+    const c1Code = await run(["auth", "login", "--complete", "--timeout", "5", "--json"], {
+      ...baseDeps(),
+      stdout: c1Out,
+    })
+    expect(c1Code).toBe(3)
+    expect(c1Out.text).not.toContain(CODE_RESPONSE.deviceCode)
+    expect(JSON.parse(c1Out.text)).toMatchObject({
+      stage: "pending",
+      profile: "production",
+      userCode: CODE_RESPONSE.userCode,
+    })
+
+    // Phase 2b: immediate retry --complete --timeout 5 (human mode) respects persisted 10s slow_down without hammering API
+    const beforeCalls = pollAttempt
+    const c2Out = createCapture()
+    const c2Code = await run(["auth", "login", "--complete", "--timeout", "5"], {
+      ...baseDeps(),
+      stdout: c2Out,
+    })
+    expect(c2Code).toBe(3)
+    expect(pollAttempt).toBe(beforeCalls)
+    expect(c2Out.text).not.toContain(CODE_RESPONSE.deviceCode)
+
+    // Phase 2c: --complete --timeout 25 --json -> waits 10s, hits authorization_pending, waits 10s, succeeds!
+    const c3Out = createCapture()
+    const c3Code = await run(["auth", "login", "--complete", "--timeout", "25", "--json"], {
+      ...baseDeps(),
+      stdout: c3Out,
+    })
+    expect(c3Code).toBe(0)
+    expect(c3Out.text).not.toContain(API_KEY)
+    expect(c3Out.text).not.toContain(DEVICE_TOKEN)
+    expect(c3Out.text).not.toContain(CODE_RESPONSE.deviceCode)
+    expect(JSON.parse(c3Out.text)).toMatchObject({
+      profile: "production",
+      apiKeyPrefix: "ck_livepr",
+      embeddedWallet: "allowed",
+    })
+    expect(await store.get("profile:production:api_key")).toBe(API_KEY)
+    // Pending file is deleted on terminal outcome
+    await expect(stat(pendingFile)).rejects.toThrow()
+  })
+
+  test("--start refuses EncryptedFileSecretStore without CANDLE_KEYRING_PASSPHRASE even on a TTY before /device/code", async () => {
+    const dir = tempDir("candle-start-enc-")
+    const { fetch, calls } = createRoutedFetch(deviceFlowRoutes())
+    const store = new EncryptedFileSecretStore({ path: join(dir, "credentials.enc") })
+    const stdout = createCapture()
+    const code = await run(
+      ["auth", "login", "--start", "--json"],
+      createTestDeps({
+        fetch,
+        store,
+        backend: "encrypted-file",
+        stdout,
+        env: { CANDLE_CONFIG_DIR: dir },
+        isTTY: { stdin: true, stdout: true, stderr: true },
+      }),
+    )
+    expect(code).toBe(1)
+    expect(calls).toHaveLength(0)
+    expect(JSON.parse(stdout.text)).toMatchObject({ ok: false, code: "SECRET_STORE_UNAVAILABLE" })
+  })
+
+  test("--complete calls prepareWrite() before first /device/token poll and refuses profile drift, fleet-only, core-owned, and symlinks", async () => {
+    const dir = tempDir("candle-complete-guards-")
+    const clock = createFakeClock(10_000)
+    const { fetch, calls } = createRoutedFetch(deviceFlowRoutes())
+    const configStore = createFakeConfigStore({})
+    const depsBase = () =>
+      createTestDeps({
+        fetch,
+        store: createFakeStore(),
+        backend: "keychain",
+        ...configStore,
+        now: clock.now,
+        sleep: clock.sleep,
+        env: { CANDLE_CONFIG_DIR: dir },
+      })
+
+    // Start pending login for "production"
+    expect(await run(["auth", "login", "--start", "--json"], depsBase())).toBe(0)
+    const startCalls = calls.length
+
+    // 1. prepareWrite throws -> zero /device/token calls
+    const failingStore: SecretStore = {
+      ...createFakeStore(),
+      async prepareWrite() {
+        throw new Error(NO_STORE_PASSPHRASE)
+      },
+    }
+    await expect(
+      run(["auth", "login", "--complete", "--json"], { ...depsBase(), store: failingStore }),
+    ).rejects.toThrow(NO_STORE_PASSPHRASE)
+    expect(calls.length).toBe(startCalls)
+
+    // 2. Profile existence drift -> refused before /device/token
+    await configStore.updateProfile("production", { apiUrl: PROD })
+    const driftOut = createCapture()
+    expect(await run(["auth", "login", "--complete", "--json"], { ...depsBase(), stdout: driftOut })).toBe(1)
+    expect(JSON.parse(driftOut.text)).toMatchObject({ ok: false, code: "PROFILE_CHANGED" })
+    expect(calls.length).toBe(startCalls)
+
+    // 3. Fleet-only profile -> refused at --complete
+    await configStore.updateProfile("production", { apiUrl: PROD, apiKeyItem: "candle-fleet-prod-x-apikey" })
+    const fleetOut = createCapture()
+    expect(await run(["auth", "login", "--complete", "--json"], { ...depsBase(), stdout: fleetOut })).toBe(1)
+    expect(JSON.parse(fleetOut.text)).toMatchObject({ ok: false, code: "ACCOUNTS_FLEET_RUNNER_REQUIRED" })
+    expect(calls.length).toBe(startCalls)
+
+    // 4. Core-owned profile -> refused at --start
+    const coreConfig = createFakeConfigStore({
+      profiles: { locked: { apiUrl: PROD, coreOwned: true } },
+      activeProfile: "locked",
+    })
+    const coreOut = createCapture()
+    expect(
+      await run(["auth", "login", "--start", "--profile", "locked", "--json"], {
+        ...depsBase(),
+        ...coreConfig,
+        stdout: coreOut,
+      }),
+    ).toBe(1)
+    expect(JSON.parse(coreOut.text)).toMatchObject({ ok: false, code: "PROFILE_CORE_OWNED" })
+
+    // 5. Symlinked pending-login file -> refused
+    const symDir = tempDir("candle-sym-")
+    await mkdir(join(symDir, "pending-login"), { recursive: true })
+    await writeFile(join(symDir, "real.json"), "{}")
+    await symlink(join(symDir, "real.json"), join(symDir, "pending-login", "production.json"))
+    const symOut = createCapture()
+    expect(
+      await run(["auth", "login", "--complete", "--profile", "production", "--json"], {
+        ...depsBase(),
+        ...createFakeConfigStore({}),
+        env: { CANDLE_CONFIG_DIR: symDir },
+        stdout: symOut,
+      }),
+    ).toBe(1)
+    expect(JSON.parse(symOut.text)).toMatchObject({ ok: false, code: "PENDING_LOGIN_INVALID" })
+  })
+
+  test("multiple pending logins require --profile on --complete (exit 2)", async () => {
+    const dir = tempDir("candle-multi-pending-")
+    const { fetch } = createRoutedFetch(deviceFlowRoutes())
+    const configStore = createFakeConfigStore({})
+    const deps = () =>
+      createTestDeps({
+        fetch,
+        store: createFakeStore(),
+        backend: "keychain",
+        ...configStore,
+        env: { CANDLE_CONFIG_DIR: dir },
+      })
+    expect(await run(["auth", "login", "--start", "--profile", "a", "--api-url", PROD, "--json"], deps())).toBe(0)
+    expect(
+      await run(
+        ["auth", "login", "--start", "--profile", "b", "--api-url", "https://staging.api.candle.tv", "--json"],
+        deps(),
+      ),
+    ).toBe(0)
+    expect(await run(["auth", "login", "--complete", "--json"], deps())).toBe(2)
+  })
+})
+
+describe("CLI-vs-SDK credential parity", () => {
+  const tempDir = tempDirs()
+
+  test("SDK resolveCliCredential reads both credentials.enc and OS keychain entries written by CLI", async () => {
+    // 1. EncryptedFileSecretStore parity
+    const encDir = tempDir("candle-parity-enc-")
+    const prevPass = process.env.CANDLE_KEYRING_PASSPHRASE
+    process.env.CANDLE_KEYRING_PASSPHRASE = "parity-test-passphrase"
+    try {
+      const cliEncStore = new EncryptedFileSecretStore({ path: join(encDir, "credentials.enc"), iterations: 10_000 })
+      await cliEncStore.set("profile:production:api_key", "cndl_live_cli_enc_parity_key")
+      await writeFile(
+        join(encDir, "config.json"),
+        JSON.stringify({
+          activeProfile: "production",
+          profiles: { production: { apiUrl: PROD } },
+        }),
+      )
+      const resolvedEnc = await resolveCliCredential({
+        env: { CANDLE_CONFIG_DIR: encDir, CANDLE_KEYRING_PASSPHRASE: "parity-test-passphrase" },
+        readKeychain: async () => null,
+      })
+      expect(resolvedEnc).toEqual({
+        apiKey: "cndl_live_cli_enc_parity_key",
+        apiUrl: PROD,
+        profile: "production",
+        source: "encrypted-file",
+      })
+    } finally {
+      if (prevPass === undefined) delete process.env.CANDLE_KEYRING_PASSPHRASE
+      else process.env.CANDLE_KEYRING_PASSPHRASE = prevPass
+    }
+
+    // 2. OS keychain CLI-writes / SDK-reads parity via stubbed binary on PATH
+    const kcDir = tempDir("candle-parity-kc-")
+    const stubDir = join(kcDir, "bin")
+    const stateDir = join(kcDir, "state")
+    await mkdir(stubDir, { recursive: true })
+    await mkdir(stateDir, { recursive: true })
+
+    if (process.platform === "darwin") {
+      const bin = join(stubDir, "security")
+      await writeFile(
+        bin,
+        `#!/bin/bash
+set -u
+if [ "\${1:-}" = "-i" ]; then
+  line="$(cat)"
+  account=$(printf '%s' "$line" | sed -n 's/.*-a "\\([^"]*\\)".*/\\1/p')
+  secret=$(printf '%s' "$line" | sed -n 's/.*-w "\\([^"]*\\)".*/\\1/p')
+  printf '%s' "$secret" > "${stateDir}/$account"
+  exit 0
+fi
+if [ "\${1:-}" = "find-generic-password" ]; then
+  shift
+  prev=""
+  account=""
+  for arg in "$@"; do
+    if [ "$prev" = "-a" ]; then account="$arg"; fi
+    prev="$arg"
+  done
+  if [ -f "${stateDir}/$account" ]; then cat "${stateDir}/$account"; exit 0; fi
+  exit 44
+fi
+exit 1
+`,
+        { mode: 0o755 },
+      )
+      await chmod(bin, 0o755)
+      const cliKc = new KeychainSecretStore(bin, CREDENTIAL_SERVICE)
+      await cliKc.set("profile:prod:api_key", "cndl_live_cli_kc_parity_key")
+    } else {
+      const bin = join(stubDir, "secret-tool")
+      await writeFile(
+        bin,
+        `#!/bin/bash
+set -u
+cmd="\${1:-}"; shift || true
+prev=""; account=""
+for arg in "$@"; do
+  if [ "$prev" = "account" ]; then account="$arg"; fi
+  prev="$arg"
+done
+if [ "$cmd" = "store" ]; then
+  cat > "${stateDir}/$account"
+  exit 0
+fi
+if [ "$cmd" = "lookup" ]; then
+  if [ -f "${stateDir}/$account" ]; then cat "${stateDir}/$account"; exit 0; fi
+  exit 1
+fi
+exit 1
+`,
+        { mode: 0o755 },
+      )
+      await chmod(bin, 0o755)
+      const cliKc = new SecretToolSecretStore(bin, CREDENTIAL_SERVICE)
+      await cliKc.set("profile:prod:api_key", "cndl_live_cli_kc_parity_key")
+    }
+
+    await writeFile(
+      join(kcDir, "config.json"),
+      JSON.stringify({
+        activeProfile: "prod",
+        profiles: { prod: { apiUrl: PROD } },
+      }),
+    )
+
+    const resolvedKc = await resolveCliCredential({
+      env: {
+        CANDLE_CONFIG_DIR: kcDir,
+        PATH: `${stubDir}:${process.env.PATH ?? ""}`,
+        DBUS_SESSION_BUS_ADDRESS: "unix:path=/tmp/parity-test-bus",
+      },
+      platform: process.platform === "darwin" ? "darwin" : "linux",
+    })
+    expect(resolvedKc).toEqual({
+      apiKey: "cndl_live_cli_kc_parity_key",
+      apiUrl: PROD,
+      profile: "prod",
+      source: "keychain",
+    })
   })
 })
 

@@ -160,4 +160,24 @@ describe("server instructions", () => {
     expect(instructions).toContain("Indexed external Hood tokens also answer")
     expect(instructions).toContain("unknown hacc flags")
   })
+
+  test("standalone keyless sessions document candle_auth_start / candle_auth_complete while candle mcp keeps candle auth login", () => {
+    expect(instructions).toContain("candle auth login")
+    expect(instructions).not.toContain("candle_auth_start")
+
+    const standaloneKeyless = (
+      createCandleMcpServer({ CANDLE_API_URL: "https://api.test" }, undefined, { standalone: true }) as unknown as {
+        server: { _instructions?: string }
+      }
+    ).server._instructions
+    expect(standaloneKeyless).toContain("candle_auth_start")
+    expect(standaloneKeyless).toContain("candle_auth_complete")
+
+    const standaloneKeyed = (
+      createCandleMcpServer({ CANDLE_API_URL: "https://api.test", CANDLE_AGENT_API_KEY: "cndl_live_x" }, undefined, {
+        standalone: true,
+      }) as unknown as { server: { _instructions?: string } }
+    ).server._instructions
+    expect(standaloneKeyed).not.toContain("candle_auth_start")
+  })
 })

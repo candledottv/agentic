@@ -15,7 +15,7 @@ import { ApiKeyFileError } from "./api-key-file"
 import { runStdioServer } from "./server"
 
 try {
-  await runStdioServer()
+  await runStdioServer(process.env, undefined, { standalone: true })
 } catch (error) {
   if (!(error instanceof ApiKeyFileError)) throw error
   process.stderr.write(`${error.code}: ${error.message}\n`)
