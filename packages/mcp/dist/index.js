@@ -106,7 +106,7 @@ import { hostname } from "node:os";
 import { z } from "zod";
 
 // ../sdk/src/version.ts
-var SDK_VERSION = "0.6.67";
+var SDK_VERSION = "0.6.68";
 
 // ../sdk/src/auth.ts
 var AUTH_DEFAULT_API_URL = "https://api.alpha.candle.tv";
@@ -495,7 +495,7 @@ function keyedRedirectGuard(doFetch) {
 }
 
 // src/version.ts
-var SERVER_VERSION = "0.10.74";
+var SERVER_VERSION = "0.10.75";
 
 // src/client.ts
 var DEFAULT_API_URL = "https://api.alpha.candle.tv";

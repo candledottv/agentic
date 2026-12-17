@@ -150,7 +150,7 @@ var init_api_key_file = __esm(() => {
 init_api_key_file();
 
 // src/version.ts
-var SDK_VERSION = "0.6.67";
+var SDK_VERSION = "0.6.68";
 
 // src/auth.ts
 var AUTH_DEFAULT_API_URL = "https://api.alpha.candle.tv";

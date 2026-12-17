@@ -213,7 +213,7 @@ var init_api_key_file2 = __esm(() => {
 });
 
 // src/version.ts
-var CLI_VERSION = "0.13.91";
+var CLI_VERSION = "0.13.92";
 
 // src/client.ts
 function withCliClientSurface(doFetch) {
@@ -11230,7 +11230,7 @@ var init_redirect_guard = __esm(() => {
 });
 
 // ../mcp/src/version.ts
-var SERVER_VERSION = "0.10.74";
+var SERVER_VERSION = "0.10.75";
 
 // ../mcp/src/client.ts
 function isLoopbackHost2(hostname) {
@@ -84363,7 +84363,7 @@ var init_stdio4 = __esm(() => {
 });
 
 // ../sdk/src/version.ts
-var SDK_VERSION = "0.6.67";
+var SDK_VERSION = "0.6.68";
 
 // ../sdk/src/auth.ts
 function isLoopbackHost3(hostname) {
