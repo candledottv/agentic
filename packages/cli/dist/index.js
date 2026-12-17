@@ -213,7 +213,7 @@ var init_api_key_file2 = __esm(() => {
 });
 
 // src/version.ts
-var CLI_VERSION = "0.13.93";
+var CLI_VERSION = "0.13.94";
 
 // src/client.ts
 function withCliClientSurface(doFetch) {
@@ -9882,13 +9882,34 @@ function builderPin(env) {
     throw new Refusal(fail("PERPS_BUILD_REFUSED", error.message));
   }
 }
-async function executePerps(tool, args, cfg, env, fetch2) {
+function embeddedPerpsShape(shape) {
+  const { wallet: _w, perpsWallet: _p, ...rest } = shape;
+  return rest;
+}
+function embeddedPerpsWalletRefusal(args) {
+  for (const field of EMBEDDED_PERPS_WALLET_FIELDS) {
+    const value = args[field];
+    if (value !== undefined && value !== "embedded") {
+      return fail("VALIDATION_FAILED", `Only the embedded wallet is supported here; omit ${field} or pass "embedded".`);
+    }
+  }
+  return null;
+}
+async function executePerps(tool, args, cfg, env, fetch2, options = {}) {
   if (!cfg.apiKey)
     return fail("MCP_VALIDATION", "CANDLE_AGENT_API_KEY is required for this tool.");
-  if (isRiskTool(tool))
-    return executePerpsRisk(tool, args, cfg, env, fetch2);
+  const embeddedOnly = options.embeddedPerpsOnly === true;
+  if (embeddedOnly) {
+    const refused = embeddedPerpsWalletRefusal(args);
+    if (refused)
+      return refused;
+  }
+  if (isRiskTool(tool)) {
+    const riskArgs = embeddedOnly ? { ...args, wallet: "embedded" } : args;
+    return executePerpsRisk(tool, riskArgs, cfg, env, fetch2);
+  }
   const network2 = env.CANDLE_HYPERLIQUID_NETWORK === "testnet" ? "testnet" : "mainnet";
-  const name = typeof args.wallet === "string" ? args.wallet : undefined;
+  const name = embeddedOnly ? "embedded" : typeof args.wallet === "string" ? args.wallet : undefined;
   try {
     if (tool === "candle_perps_orders" || tool === "candle_perps_positions") {
       const { row: row2 } = await walletFor(cfg, fetch2, name);
@@ -9951,7 +9972,18 @@ async function executePerps(tool, args, cfg, env, fetch2) {
         text: JSON.stringify(await call(cfg, fetch2, "GET", `${PATHS[tool]}?${new URLSearchParams({ walletId: row2.id })}`))
       };
     }
-    const { wallet: _w, submit: _s, hide: hideArg, ...rest } = args;
+    const {
+      wallet: _w,
+      walletId: _wid,
+      payerWalletId: _pid,
+      destinationWalletId: _did,
+      perpsWallet: _pw,
+      perpsWalletId: _pwid,
+      linkedWalletId: _lwid,
+      submit: _s,
+      hide: hideArg,
+      ...rest
+    } = args;
     const hide = isHideFlag(hideArg) && [
       "candle_perps_open",
       "candle_perps_close",
@@ -10293,9 +10325,15 @@ function depositProblem(build, expect) {
     return "the build is not one Solana deposit";
   return null;
 }
-async function executePerpsDeposit(args, cfg, env, fetch2) {
+async function executePerpsDeposit(args, cfg, env, fetch2, options = {}) {
   if (!cfg.apiKey)
     return fail("MCP_VALIDATION", "CANDLE_AGENT_API_KEY is required for this tool.");
+  const embeddedOnly = options.embeddedPerpsOnly === true;
+  if (embeddedOnly) {
+    const refused = embeddedPerpsWalletRefusal(args);
+    if (refused)
+      return refused;
+  }
   const asset = args.asset;
   const spec = DEPOSIT_ASSETS[asset];
   if (!spec)
@@ -10306,7 +10344,7 @@ async function executePerpsDeposit(args, cfg, env, fetch2) {
   const hood = spec.chain === "evm";
   const clientDepositId = typeof args.clientDepositId === "string" ? args.clientDepositId : `deposit-${crypto.randomUUID()}`;
   const willSubmit = args.submit !== false;
-  if (args.wallet === "embedded") {
+  if (embeddedOnly || args.wallet === "embedded") {
     if (args.perpsWallet !== undefined && args.perpsWallet !== "embedded")
       return fail("MCP_VALIDATION", "Embedded deposits land only on their own Hyperliquid account");
     try {
@@ -10322,7 +10360,9 @@ async function executePerpsDeposit(args, cfg, env, fetch2) {
     } catch (error) {
       if (error instanceof Refusal)
         return error.tool;
-      throw error;
+      return fail("MCP_TRANSPORT", error instanceof Error ? error.message : "The deposit call failed.", {
+        clientDepositId
+      });
     }
   }
   let signerPem = null;
@@ -10442,7 +10482,7 @@ var PERPS_RISK_TOOL_NAMES, PERPS_SPOT_TOOL_NAMES, PERPS_TOOL_NAMES, isRiskTool =
   endTime: epochMs.optional().describe("Inclusive epoch milliseconds. Default: now, fixed into the cursor."),
   limit: exports_external.number().int().min(1).max(max).optional().describe(`Rows per page (default 100, at most ${max}).`),
   cursor: exports_external.string().min(1).max(200000).optional().describe("nextCursor from the previous page. The window and limit must not change.")
-}), perpsShapes, PATHS, isSpotTool = (tool) => PERPS_SPOT_TOOL_NAMES.includes(tool), SPOT_TEE_ONLY = "Hyperliquid spot signs only from the key's EVM TEE wallet; the embedded wallet is not offered for spot. Nothing was requested.", Refusal, HYPERLIQUID_RELAY_CHAIN_ID = 1337, HYPERLIQUID_RELAY_USDC = "0x00000000000000000000000000000000", DEPOSIT_ASSETS, perpsDepositShape;
+}), perpsShapes, PATHS, isSpotTool = (tool) => PERPS_SPOT_TOOL_NAMES.includes(tool), SPOT_TEE_ONLY = "Hyperliquid spot signs only from the key's EVM TEE wallet; the embedded wallet is not offered for spot. Nothing was requested.", Refusal, EMBEDDED_PERPS_WALLET_FIELDS, HYPERLIQUID_RELAY_CHAIN_ID = 1337, HYPERLIQUID_RELAY_USDC = "0x00000000000000000000000000000000", DEPOSIT_ASSETS, perpsDepositShape;
 var init_perps = __esm(() => {
   init_zod();
   init_hide();
@@ -10621,6 +10661,15 @@ var init_perps = __esm(() => {
       this.tool = tool;
     }
   };
+  EMBEDDED_PERPS_WALLET_FIELDS = [
+    "wallet",
+    "walletId",
+    "payerWalletId",
+    "destinationWalletId",
+    "perpsWallet",
+    "perpsWalletId",
+    "linkedWalletId"
+  ];
   DEPOSIT_ASSETS = {
     SOL: { chain: "solana", decimals: 9 },
     USDC: { chain: "solana", decimals: 6 },
@@ -11230,7 +11279,7 @@ var init_redirect_guard = __esm(() => {
 });
 
 // ../mcp/src/version.ts
-var SERVER_VERSION = "0.10.76";
+var SERVER_VERSION = "0.10.77";
 
 // ../mcp/src/client.ts
 function isLoopbackHost2(hostname) {
@@ -17861,13 +17910,6 @@ var init_launch_schema = __esm(() => {
   })();
 });
 
-// ../mcp/src/market-disclosure.ts
-var EXTERNAL_MARKET_DISCLOSURE, HOLDER_EXIT_DISCLOSURE;
-var init_market_disclosure = __esm(() => {
-  EXTERNAL_MARKET_DISCLOSURE = "For external tokens (external: true), buysOpen, sellsOpen, quoteMint, feeBps, venue, " + "graduationVenue and poolAddress are compatibility placeholders, not measured facts about " + "trading availability, pool pairing, fees or pool venue; trade.routable is stored eligibility " + "and does not verify those fields.";
-  HOLDER_EXIT_DISCLOSURE = "On a Hood market, holderExit says where a holder stands if the launch does not migrate: state " + "(none, awaiting_migration, recovery_open, recovery, rescue_pending, rescued), the Recovery window " + "and rate, any rescue request, the team vesting escrow, and the actions that would succeed now. " + "holderExit.disclosure is one sentence for that state: quote it to the user verbatim before any " + "exit or trade on that token. Recovery pays by tokens held, not by what was paid. rescue_pending " + "closes buying; rescued has no on-chain claim.";
-});
-
 // ../mcp/src/request-chain.ts
 function requestAddressChain(address2, chain) {
   if (chain !== undefined) {
@@ -18565,6 +18607,270 @@ var init_orchestrate = __esm(() => {
   TEE_SPEND_SCOPES = ["swap:write", "transfer:write", "launch:write"];
 });
 
+// ../mcp/src/lp-tools.ts
+import { randomUUID as randomUUID2 } from "node:crypto";
+function lpValidationError(message) {
+  return {
+    text: JSON.stringify({ success: false, error: { code: "VALIDATION_FAILED", message } }),
+    isError: true
+  };
+}
+function buildLpRequest(name, args, cfg, options = {}) {
+  if (!cfg.apiKey) {
+    throw new Error("CANDLE_AGENT_API_KEY is required for this tool. Set it in the environment or MCP client config.");
+  }
+  const base2 = cfg.apiUrl.replace(/\/$/, "");
+  const headers2 = {
+    "Content-Type": "application/json",
+    "x-api-key": cfg.apiKey
+  };
+  switch (name) {
+    case "candle_lp_pools": {
+      const token = String(args.token ?? "");
+      const page = args.page;
+      const query2 = page !== undefined ? `?${new URLSearchParams({ page: String(page) })}` : "";
+      return {
+        url: `${base2}/api/v1/agent/lp/pools/${encodeURIComponent(token)}${query2}`,
+        init: { method: "GET", headers: headers2 }
+      };
+    }
+    case "candle_lp_positions": {
+      const wallet3 = args.wallet;
+      const linkedWalletId = args.linkedWalletId;
+      if (options.embeddedLpOnly) {
+        if (linkedWalletId !== undefined) {
+          throw new LpValidationError("Only the embedded wallet is supported here; omit linkedWalletId.");
+        }
+        if (wallet3 !== undefined && wallet3 !== "embedded") {
+          throw new LpValidationError('Only the embedded wallet is supported here; wallet must be "embedded".');
+        }
+        return {
+          url: `${base2}/api/v1/agent/lp/positions?wallet=embedded`,
+          init: { method: "GET", headers: headers2 }
+        };
+      }
+      if (wallet3 !== undefined && linkedWalletId !== undefined) {
+        throw new LpValidationError("Pass exactly one of linkedWalletId and wallet.");
+      }
+      if (linkedWalletId !== undefined) {
+        return {
+          url: `${base2}/api/v1/agent/lp/positions?${new URLSearchParams({ linkedWalletId: String(linkedWalletId) })}`,
+          init: { method: "GET", headers: headers2 }
+        };
+      }
+      if (wallet3 !== undefined && wallet3 !== "embedded") {
+        throw new LpValidationError('wallet must be "embedded".');
+      }
+      return {
+        url: `${base2}/api/v1/agent/lp/positions?wallet=embedded`,
+        init: { method: "GET", headers: headers2 }
+      };
+    }
+    case "candle_lp_add": {
+      if (args.linkedWalletId !== undefined) {
+        throw new LpValidationError("candle_lp_add uses the embedded wallet only; omit linkedWalletId.");
+      }
+      if (args.wallet !== undefined && args.wallet !== "embedded") {
+        throw new LpValidationError('candle_lp_add uses the embedded wallet only; omit wallet or pass "embedded".');
+      }
+      const clientTradeId = typeof args.clientTradeId === "string" && args.clientTradeId.length > 0 ? args.clientTradeId : randomUUID2();
+      const { pool, token, amountRaw, position, slippageBps: slippage } = args;
+      const body = {
+        clientTradeId,
+        pool,
+        token,
+        amountRaw,
+        ...position !== undefined ? { position } : {},
+        ...slippage !== undefined ? { slippageBps: slippage } : {}
+      };
+      return {
+        url: `${base2}/api/v1/agent/lp/add`,
+        init: { method: "POST", headers: headers2, body: JSON.stringify(body) },
+        clientTradeId
+      };
+    }
+    case "candle_lp_remove": {
+      if (args.linkedWalletId !== undefined) {
+        throw new LpValidationError("candle_lp_remove uses the embedded wallet only; omit linkedWalletId.");
+      }
+      if (args.wallet !== undefined && args.wallet !== "embedded") {
+        throw new LpValidationError('candle_lp_remove uses the embedded wallet only; omit wallet or pass "embedded".');
+      }
+      const clientTradeId = typeof args.clientTradeId === "string" && args.clientTradeId.length > 0 ? args.clientTradeId : randomUUID2();
+      const { position, percent, slippageBps: slippage } = args;
+      const body = {
+        clientTradeId,
+        position,
+        ...percent !== undefined ? { percent } : {},
+        ...slippage !== undefined ? { slippageBps: slippage } : {}
+      };
+      return {
+        url: `${base2}/api/v1/agent/lp/remove`,
+        init: { method: "POST", headers: headers2, body: JSON.stringify(body) },
+        clientTradeId
+      };
+    }
+    case "candle_lp_claim": {
+      if (args.linkedWalletId !== undefined) {
+        throw new LpValidationError("candle_lp_claim uses the embedded wallet only; omit linkedWalletId.");
+      }
+      if (args.wallet !== undefined && args.wallet !== "embedded") {
+        throw new LpValidationError('candle_lp_claim uses the embedded wallet only; omit wallet or pass "embedded".');
+      }
+      const clientTradeId = typeof args.clientTradeId === "string" && args.clientTradeId.length > 0 ? args.clientTradeId : randomUUID2();
+      const { position, slippageBps: slippage } = args;
+      const body = {
+        clientTradeId,
+        position,
+        ...slippage !== undefined ? { slippageBps: slippage } : {}
+      };
+      return {
+        url: `${base2}/api/v1/agent/lp/claim`,
+        init: { method: "POST", headers: headers2, body: JSON.stringify(body) },
+        clientTradeId
+      };
+    }
+    case "candle_lp_operation": {
+      const clientTradeId = String(args.clientTradeId ?? "");
+      return {
+        url: `${base2}/api/v1/agent/lp/operations/${encodeURIComponent(clientTradeId)}`,
+        init: { method: "GET", headers: headers2 }
+      };
+    }
+  }
+}
+async function executeLpTool(name, args, cfg, doFetch, options = {}) {
+  if (!cfg.apiKey) {
+    return {
+      text: JSON.stringify({
+        success: false,
+        error: {
+          code: "MCP_VALIDATION",
+          message: "CANDLE_AGENT_API_KEY is required for this tool. Set it in the environment or MCP client config."
+        }
+      }),
+      isError: true
+    };
+  }
+  let built;
+  try {
+    built = buildLpRequest(name, args, cfg, options);
+  } catch (error) {
+    if (error instanceof LpValidationError)
+      return lpValidationError(error.message);
+    return lpValidationError(error instanceof Error ? error.message : String(error));
+  }
+  let res;
+  try {
+    res = await doFetch(built.url, built.init);
+  } catch (thrown) {
+    if (built.clientTradeId)
+      return transportError("clientTradeId", built.clientTradeId, thrown);
+    return {
+      text: JSON.stringify({
+        success: false,
+        error: {
+          code: "MCP_TRANSPORT",
+          message: thrown instanceof Error ? thrown.message : String(thrown)
+        }
+      }),
+      isError: true
+    };
+  }
+  noteVersionHeaders(res);
+  let text = await res.text();
+  if (built.clientTradeId) {
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && !("clientTradeId" in parsed)) {
+        text = JSON.stringify({ clientTradeId: built.clientTradeId, ...parsed });
+      }
+    } catch {}
+  }
+  return { text, ...res.ok ? {} : { isError: true } };
+}
+var LP_TOOL_NAMES, isLpTool = (name) => LP_TOOL_NAMES.includes(name), solanaAddress, slippageBps, clientTradeIdOptional, lpPositionsLocalShape, lpPositionsEmbeddedShape, lpShapes, embeddedLpShapes, LP_TOOL_TITLES, LP_TOOL_DESCRIPTIONS, EMBEDDED_LP_POSITIONS_DESCRIPTION, LpValidationError;
+var init_lp_tools = __esm(() => {
+  init_zod();
+  init_orchestrate();
+  init_update_notice();
+  LP_TOOL_NAMES = [
+    "candle_lp_pools",
+    "candle_lp_positions",
+    "candle_lp_add",
+    "candle_lp_remove",
+    "candle_lp_claim",
+    "candle_lp_operation"
+  ];
+  solanaAddress = exports_external.string().min(1).describe("Solana base58 address");
+  slippageBps = exports_external.number().int().min(0).max(1000).optional().describe("Slippage tolerance in bps (integer 0 to 1000, default 100)");
+  clientTradeIdOptional = exports_external.string().min(1).max(128).optional().describe("Stable idempotency id (1 to 128 chars). Reuse the exact same id and body on retry, or pass it to candle_lp_operation after an uncertain result. Generated automatically when omitted.");
+  lpPositionsLocalShape = {
+    wallet: exports_external.literal("embedded").optional().describe('Pass "embedded" to read the embedded Solana wallet (default when linkedWalletId is omitted)'),
+    linkedWalletId: exports_external.string().min(1).max(128).optional().describe("Solana TEE wallet id to read positions for (mutually exclusive with wallet)")
+  };
+  lpPositionsEmbeddedShape = {};
+  lpShapes = {
+    candle_lp_pools: {
+      token: solanaAddress.describe("Solana token mint address (base58) to list Meteora DAMM v2 pools for"),
+      page: exports_external.number().int().min(1).optional().describe("Page number (positive integer, default 1)")
+    },
+    candle_lp_positions: lpPositionsLocalShape,
+    candle_lp_add: {
+      pool: solanaAddress.describe("Meteora DAMM v2 pool address (base58, from candle_lp_pools)"),
+      token: solanaAddress.describe("Solana token mint address (base58) whose deposit amount is given in amountRaw"),
+      amountRaw: exports_external.string().regex(/^[1-9]\d{0,19}$/, "a positive u64 integer string").describe("Deposit amount of token in raw base units (positive u64 integer string)"),
+      position: solanaAddress.optional().describe("Existing position NFT mint (base58) to add liquidity to; omit to open a new position"),
+      slippageBps,
+      clientTradeId: clientTradeIdOptional
+    },
+    candle_lp_remove: {
+      position: solanaAddress.describe("Position NFT mint address (base58, from candle_lp_positions)"),
+      percent: exports_external.number().gt(0).max(100).optional().describe("Percentage of liquidity to remove (0.01 to 100, at most 2 decimals; default 100)"),
+      slippageBps,
+      clientTradeId: clientTradeIdOptional
+    },
+    candle_lp_claim: {
+      position: solanaAddress.describe("Position NFT mint address (base58, from candle_lp_positions)"),
+      slippageBps,
+      clientTradeId: clientTradeIdOptional
+    },
+    candle_lp_operation: {
+      clientTradeId: exports_external.string().min(1).max(128).describe("The clientTradeId returned by candle_lp_add, candle_lp_remove, or candle_lp_claim")
+    }
+  };
+  embeddedLpShapes = {
+    ...lpShapes,
+    candle_lp_positions: lpPositionsEmbeddedShape
+  };
+  LP_TOOL_TITLES = {
+    candle_lp_pools: "List Solana LP pools",
+    candle_lp_positions: "List Solana LP positions",
+    candle_lp_add: "Add Solana LP liquidity",
+    candle_lp_remove: "Remove Solana LP liquidity",
+    candle_lp_claim: "Claim Solana LP fees",
+    candle_lp_operation: "Read LP operation status"
+  };
+  LP_TOOL_DESCRIPTIONS = {
+    candle_lp_pools: "List Meteora DAMM v2 liquidity pools for a Solana token mint (GET /api/v1/agent/lp/pools/:token). " + "Returns pool addresses, token pairs, liquidity, fee tier, 24h volume, and indexed APR estimates. " + "Needs an agent API key of any scope. Reads only; moves nothing.",
+    candle_lp_positions: "List Meteora DAMM v2 LP positions and unclaimed fees (GET /api/v1/agent/lp/positions). " + "Reads the account's embedded Solana wallet by default (wallet=embedded), or a bound Solana TEE wallet via linkedWalletId. " + "Needs an agent API key of any scope. Reads only; moves nothing.",
+    candle_lp_add: "MOVES REAL FUNDS: add liquidity to a Meteora DAMM v2 pool on Solana from the account's embedded Solana wallet " + "(POST /api/v1/agent/lp/add). Candle builds, signs with the delegated embedded wallet, broadcasts, and confirms in one call. " + "Needs lp:write and a delegated embedded Solana wallet. Supply or keep the returned clientTradeId: if the outcome is " + "uncertain (LP_UNCONFIRMED or timeout), check candle_lp_operation or retry with the exact same clientTradeId and body; " + "never invent a new clientTradeId before verifying the first.",
+    candle_lp_remove: "MOVES REAL FUNDS: remove liquidity from a Meteora DAMM v2 position owned by the account's embedded Solana wallet " + "(POST /api/v1/agent/lp/remove). Removes percent (0.01 to 100, default 100) back into the embedded Solana wallet. " + "Needs lp:write and a delegated embedded Solana wallet. Keep the returned clientTradeId; check candle_lp_operation or " + "retry with the exact same clientTradeId on an uncertain result.",
+    candle_lp_claim: "MOVES REAL FUNDS: claim accrued trading fees from a Meteora DAMM v2 position owned by the account's embedded Solana wallet " + "(POST /api/v1/agent/lp/claim) back into that wallet. Needs lp:write and a delegated embedded Solana wallet. " + "Keep the returned clientTradeId; check candle_lp_operation or retry with the exact same clientTradeId on an uncertain result.",
+    candle_lp_operation: "Read the status of an LP operation by clientTradeId (GET /api/v1/agent/lp/operations/:clientTradeId), settling an " + "unconfirmed embedded operation from chain without sending a second transaction. Needs lp:write. Reads only; moves nothing."
+  };
+  EMBEDDED_LP_POSITIONS_DESCRIPTION = "List Meteora DAMM v2 LP positions and unclaimed fees for the account's embedded Solana wallet " + "(GET /api/v1/agent/lp/positions?wallet=embedded). Reads only; moves nothing.";
+  LpValidationError = class LpValidationError extends Error {
+  };
+});
+
+// ../mcp/src/market-disclosure.ts
+var EXTERNAL_MARKET_DISCLOSURE, HOLDER_EXIT_DISCLOSURE;
+var init_market_disclosure = __esm(() => {
+  EXTERNAL_MARKET_DISCLOSURE = "For external tokens (external: true), buysOpen, sellsOpen, quoteMint, feeBps, venue, " + "graduationVenue and poolAddress are compatibility placeholders, not measured facts about " + "trading availability, pool pairing, fees or pool venue; trade.routable is stored eligibility " + "and does not verify those fields.";
+  HOLDER_EXIT_DISCLOSURE = "On a Hood market, holderExit says where a holder stands if the launch does not migrate: state " + "(none, awaiting_migration, recovery_open, recovery, rescue_pending, rescued), the Recovery window " + "and rate, any rescue request, the team vesting escrow, and the actions that would succeed now. " + "holderExit.disclosure is one sentence for that state: quote it to the user verbatim before any " + "exit or trade on that token. Recovery pays by tokens held, not by what was paid. rescue_pending " + "closes buying; rescued has no on-chain claim.";
+});
+
 // ../mcp/src/perps-markets.ts
 function createPerpsMarketExecutor(getConfig, env, fetcher, now = Date.now) {
   let previous;
@@ -18856,7 +19162,7 @@ var init_signal_record_tools = __esm(() => {
 });
 
 // ../mcp/src/token-metadata.ts
-import { randomUUID as randomUUID2 } from "node:crypto";
+import { randomUUID as randomUUID3 } from "node:crypto";
 function editSocialsSchema() {
   const shape = {};
   for (const key of SOCIAL_KEYS) {
@@ -18907,7 +19213,7 @@ function tokenEditBody(args) {
   return { body };
 }
 function tokenEditRequest(base2, apiKey, args, body) {
-  const key = typeof args.idempotencyKey === "string" && args.idempotencyKey ? args.idempotencyKey : randomUUID2();
+  const key = typeof args.idempotencyKey === "string" && args.idempotencyKey ? args.idempotencyKey : randomUUID3();
   return {
     url: `${base2}/api/v1/tokens/${encodeURIComponent(String(args.chain))}/${encodeURIComponent(String(args.mint))}/metadata`,
     init: {
@@ -20236,6 +20542,7 @@ __export(exports_tools, {
   FIREHOSE_TOOL_NAMES: () => FIREHOSE_TOOL_NAMES,
   HACC_TOOL_NAMES: () => HACC_TOOL_NAMES,
   LAB_TOOL_NAMES: () => LAB_TOOL_NAMES,
+  LP_TOOL_NAMES: () => LP_TOOL_NAMES,
   OPERATION_NOT_FOUND_RULE: () => OPERATION_NOT_FOUND_RULE,
   PROFILE_EDIT_TOOL_NAMES: () => PROFILE_EDIT_TOOL_NAMES,
   PROFILE_PNL_HYPERLIQUID: () => PROFILE_PNL_HYPERLIQUID,
@@ -20256,7 +20563,7 @@ __export(exports_tools, {
   resolveToolAllowlist: () => resolveToolAllowlist,
   swapBody: () => swapBody
 });
-import { randomUUID as randomUUID3 } from "node:crypto";
+import { randomUUID as randomUUID4 } from "node:crypto";
 function resolveToolAllowlist(env) {
   const raw2 = env.CANDLE_MCP_TOOLS?.trim();
   if (!raw2)
@@ -20945,7 +21252,7 @@ function recoveryNext(body, clientId2, kind) {
   return "A transaction for this operation may have been broadcast and its receipt is not confirmed or not yet " + `recorded. Do not call this tool again and do not use a new id. Read candle_get_operation with clientId ` + `"${clientId2}" and kind "${kind}" instead.${poll}`;
 }
 async function swap(args, cfg, doFetch) {
-  const clientSwapId = typeof args.clientSwapId === "string" && args.clientSwapId.length > 0 ? args.clientSwapId : randomUUID3();
+  const clientSwapId = typeof args.clientSwapId === "string" && args.clientSwapId.length > 0 ? args.clientSwapId : randomUUID4();
   const { url, init } = buildRequest("candle_swap", { ...args, clientSwapId }, cfg);
   let ok;
   let body;
@@ -21003,7 +21310,8 @@ function registerToolSubset(server, options) {
   const register = (name, definition, handler) => {
     if (!allowed.has(name))
       return;
-    const inputSchema = isSignalRecordTool(name) ? exports_external.object(definition.inputSchema, { errorMap: signalRecordValidationErrorMap }).strict() : isProfileEditTool(name) || isTokenPageTool(name) ? exports_external.object(definition.inputSchema).strict() : isLaunchTool(name) ? exports_external.object(definition.inputSchema).passthrough() : definition.inputSchema;
+    const isEmbeddedStrict = options.embeddedLpOnly === true && isLpTool(name) || options.embeddedPerpsOnly === true && (PERPS_TOOL_NAMES.includes(name) || name === "candle_perps_deposit");
+    const inputSchema = isSignalRecordTool(name) ? exports_external.object(definition.inputSchema, { errorMap: signalRecordValidationErrorMap }).strict() : isProfileEditTool(name) || isTokenPageTool(name) || isEmbeddedStrict ? exports_external.object(definition.inputSchema).strict() : isLaunchTool(name) ? exports_external.object(definition.inputSchema).passthrough() : definition.inputSchema;
     const wrappedHandler = isLaunchTool(name) && !imageDir ? (args, extra) => {
       if (extra !== undefined && args && typeof args === "object") {
         const { imagePath: _ip, bannerPath: _bp, ...rest } = args;
@@ -21425,6 +21733,59 @@ function registerToolSubset(server, options) {
     description: "MOVES REAL FUNDS into the wallet recorded as the reward's owner, only if this key may use it. No destination argument. Retry the same rewardId to resolve a pending claim without paying twice. " + STAKING_DISCLOSURE,
     inputSchema: { rewardId: exports_external.string().min(1) }
   }, async (args) => callAndRelay("candle_claim_staking_reward", args, getConfig(), doFetch));
+  const lpOptions = { embeddedLpOnly: options.embeddedLpOnly === true };
+  const lpTool = (tool) => async (args) => {
+    const result2 = await executeLpTool(tool, args, getConfig(), doFetch, lpOptions);
+    return { content: [{ type: "text", text: result2.text }], ...result2.isError ? { isError: true } : {} };
+  };
+  const lpReadAnnotations = {
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: true
+  };
+  const lpWriteAnnotations = {
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: false,
+    openWorldHint: true
+  };
+  register("candle_lp_pools", {
+    title: LP_TOOL_TITLES.candle_lp_pools,
+    description: LP_TOOL_DESCRIPTIONS.candle_lp_pools,
+    inputSchema: lpShapes.candle_lp_pools,
+    annotations: lpReadAnnotations
+  }, lpTool("candle_lp_pools"));
+  register("candle_lp_positions", {
+    title: LP_TOOL_TITLES.candle_lp_positions,
+    description: options.embeddedLpOnly ? EMBEDDED_LP_POSITIONS_DESCRIPTION : LP_TOOL_DESCRIPTIONS.candle_lp_positions,
+    inputSchema: options.embeddedLpOnly ? embeddedLpShapes.candle_lp_positions : lpShapes.candle_lp_positions,
+    annotations: lpReadAnnotations
+  }, lpTool("candle_lp_positions"));
+  register("candle_lp_add", {
+    title: LP_TOOL_TITLES.candle_lp_add,
+    description: LP_TOOL_DESCRIPTIONS.candle_lp_add,
+    inputSchema: lpShapes.candle_lp_add,
+    annotations: lpWriteAnnotations
+  }, lpTool("candle_lp_add"));
+  register("candle_lp_remove", {
+    title: LP_TOOL_TITLES.candle_lp_remove,
+    description: LP_TOOL_DESCRIPTIONS.candle_lp_remove,
+    inputSchema: lpShapes.candle_lp_remove,
+    annotations: lpWriteAnnotations
+  }, lpTool("candle_lp_remove"));
+  register("candle_lp_claim", {
+    title: LP_TOOL_TITLES.candle_lp_claim,
+    description: LP_TOOL_DESCRIPTIONS.candle_lp_claim,
+    inputSchema: lpShapes.candle_lp_claim,
+    annotations: lpWriteAnnotations
+  }, lpTool("candle_lp_claim"));
+  register("candle_lp_operation", {
+    title: LP_TOOL_TITLES.candle_lp_operation,
+    description: LP_TOOL_DESCRIPTIONS.candle_lp_operation,
+    inputSchema: lpShapes.candle_lp_operation,
+    annotations: lpReadAnnotations
+  }, lpTool("candle_lp_operation"));
   register("candle_get_fees", {
     title: "Read the creator fees this account's tokens can pay",
     description: "The tokens launched by the account's own wallets, with what each could pay now in creator fees " + "(raw units from direct chain reads) and a `reason` saying who can claim: `claimable_by_key` on a " + "claimable Solana row, and otherwise why this key cannot (including `claimable_via_web_session` " + "and `fee_wallet_designated`, which name whose authority collects). Reads only; " + "moves nothing. It returns no earned or paid-out totals. An unreadable token is marked, never " + "shown as zero. Paged: pass `continueCursor` back as `cursor`.",
@@ -21633,56 +21994,58 @@ function registerToolSubset(server, options) {
       return { content: [{ type: "text", text: result2.text }], ...result2.isError ? { isError: true } : {} };
     });
   }
+  const perpsOptions = { embeddedPerpsOnly: options.embeddedPerpsOnly === true };
+  const perpsShapeFor = (shape) => options.embeddedPerpsOnly ? embeddedPerpsShape(shape) : shape;
   const perpsTool = (tool) => async (args) => {
-    const result2 = await executePerps(tool, args, getConfig(), env, doFetch);
+    const result2 = await executePerps(tool, args, getConfig(), env, doFetch, perpsOptions);
     return { content: [{ type: "text", text: result2.text }], ...result2.isError ? { isError: true } : {} };
   };
-  const perpsWrite = " MOVES REAL FUNDS on Hyperliquid unless submit is false. Candle builds the action within this key's limits " + "(USD window, maximum leverage, maximum position, slippage and price bands, including builder-dex perps); this " + "server recomputes its hash and checks the action type and Candle's builder before signing, then submits it to " + "Hyperliquid itself. Needs perps:write on the key and CANDLE_KEY_SIGNER_PEM_FILE for TEE signing. wallet=embedded uses the recorded server signature and requires no PEM; the embedded switch ships off. Embedded open/close generate client ids; repeat only the same id after an uncertain result. A refusal names the limit " + "that refused it (error.limit).";
+  const perpsWrite = options.embeddedPerpsOnly ? " MOVES REAL FUNDS on Hyperliquid unless submit is false. Acts only from the account's delegated embedded EVM wallet " + "(no PEM signer required). Candle builds and signs the action within this key's limits (USD window, maximum leverage, " + "maximum position, slippage and price bands, including builder-dex perps), verifies the hash and Candle's builder, " + "and submits it to Hyperliquid. Needs perps:write. Embedded open/close generate client ids; repeat only the same id " + "after an uncertain result. A refusal names the limit that refused it (error.limit)." : " MOVES REAL FUNDS on Hyperliquid unless submit is false. Candle builds the action within this key's limits " + "(USD window, maximum leverage, maximum position, slippage and price bands, including builder-dex perps); this " + "server recomputes its hash and checks the action type and Candle's builder before signing, then submits it to " + "Hyperliquid itself. Needs perps:write on the key and CANDLE_KEY_SIGNER_PEM_FILE for TEE signing. wallet=embedded uses the recorded server signature and requires no PEM; the embedded switch ships off. Embedded open/close generate client ids; repeat only the same id after an uncertain result. A refusal names the limit " + "that refused it (error.limit).";
   register("candle_perps_setup", {
     title: "Set up Hyperliquid perps",
     description: "Approve Candle's Hyperliquid builder fee (0.1%) once for the key's EVM TEE or embedded wallet, and report the " + "account's mode and balance. Idempotent: nothing is signed when the approval is already on Hyperliquid. " + "Refused (PERPS_ACCOUNT_MODE) unless Hyperliquid itself shows the account in standard mode." + perpsWrite,
-    inputSchema: perpsShapes.candle_perps_setup
+    inputSchema: perpsShapeFor(perpsShapes.candle_perps_setup)
   }, perpsTool("candle_perps_setup"));
   register("candle_perps_open", {
     title: "Open a perps position",
     description: "Open or add to a perpetual position on Hyperliquid's main perp exchange: a market order (IOC within " + "slippageBps of the mid) without `price`, a limit order with it, and optional reduce-only takeProfit and " + "stopLoss triggers. Every plan except Max pays Candle a builder fee on each order (0.1% today; perpFeeBps in " + "candle_get_plans); Max pays none. Pass clientId to make a retry return the original order instead of placing another." + perpsWrite,
-    inputSchema: perpsShapes.candle_perps_open
+    inputSchema: perpsShapeFor(perpsShapes.candle_perps_open)
   }, perpsTool("candle_perps_open"));
   register("candle_perps_close", {
     title: "Close a perps position",
     description: "Close all or part of a position with a reduce-only IOC order. It reserves nothing, so a key at its USD " + "cap can still close. With clientId, a retry after the close filled returns that close, not a new one." + perpsWrite,
-    inputSchema: perpsShapes.candle_perps_close
+    inputSchema: perpsShapeFor(perpsShapes.candle_perps_close)
   }, perpsTool("candle_perps_close"));
   register("candle_perps_cancel", {
     title: "Cancel a perps order",
     description: "Cancel an order Candle built, by its cloid (from candle_perps_open or candle_perps_orders)." + perpsWrite,
-    inputSchema: perpsShapes.candle_perps_cancel
+    inputSchema: perpsShapeFor(perpsShapes.candle_perps_cancel)
   }, perpsTool("candle_perps_cancel"));
   register("candle_perps_orders", {
     title: "Perps orders",
     description: "Open orders on Hyperliquid for the key's EVM TEE or embedded wallet, and every action Candle built for it with what " + "the venue shows. Reads only; moves nothing.",
-    inputSchema: perpsShapes.candle_perps_orders
+    inputSchema: perpsShapeFor(perpsShapes.candle_perps_orders)
   }, perpsTool("candle_perps_orders"));
   register("candle_perps_positions", {
     title: "Perps positions",
     description: "Positions, account value and withdrawable balance on Hyperliquid for the key's EVM TEE or embedded wallet, read " + "live by its address. Also `rows` (per position: side, size, entry, mark, unrealized P&L, ROE, leverage, " + "liquidation price, liquidation distance, funding since open with Hyperliquid's sign where positive is paid, " + "margin, value, level), `accountLine` and `risk` (the candle_perps_risk report without positions), read by " + "this server from Hyperliquid directly. Reads only; moves nothing.",
-    inputSchema: perpsShapes.candle_perps_positions
+    inputSchema: perpsShapeFor(perpsShapes.candle_perps_positions)
   }, perpsTool("candle_perps_positions"));
   register("candle_perps_activity", {
     title: "Perps wallet activity",
     description: "BE-3758: one of the account's EVM TEE wallets and its Hyperliquid activity: resting open orders across " + "the default perp dex and every builder-deployed dex (each row's dex names it; a builder coin keeps its " + "dex:COIN form) and the bound key's withdrawals still in flight. Either list is null when its read failed, " + "never an empty list. Needs account:read. Reads only; moves nothing.",
-    inputSchema: perpsShapes.candle_perps_activity
+    inputSchema: perpsShapeFor(perpsShapes.candle_perps_activity)
   }, perpsTool("candle_perps_activity"));
   const riskRead = " Read by this server from Hyperliquid's public API; Candle is asked only for the wallet and the key's " + "thresholds. Reads only; moves nothing. Phase 1 has no server-side monitor: nothing warns you unless you " + "poll candle_perps_risk.";
   register("candle_perps_account", {
     title: "Perps account line",
     description: "The Hyperliquid account line for the key's EVM TEE or embedded wallet: account value and margin used (totals, " + "isolated included), cross account value, free margin (an estimate), withdrawable (what can leave), " + "cross maintenance margin and the cross margin ratio (liquidation at 1), unrealized P&L, and over a recent " + "window (`since`, default 24h) realized P&L, fees and funding (positive received), with the risk level." + riskRead,
-    inputSchema: perpsRiskShapes.candle_perps_account
+    inputSchema: perpsShapeFor(perpsRiskShapes.candle_perps_account)
   }, perpsTool("candle_perps_account"));
   register("candle_perps_risk", {
     title: "Perps liquidation risk",
     description: "The risk level now for the key's EVM TEE or embedded wallet: `level` ok, warn or critical, the `drivers` that put it " + "there (a position closer to liquidation than the warn or critical distance, default 15% and 7%; the cross " + "margin ratio above 0.6 or 0.8; a position with no mark is at least warn), `closest` at ok, the thresholds " + "applied, the account line and every position. warn and critical are results, not errors. An account mode " + "this cannot read, or a stale read, is an error with code PERPS_ACCOUNT_MODE or PERPS_READ_STALE: never " + "treat it as ok. One stateless read; poll it to watch (no hysteresis here)." + riskRead,
-    inputSchema: perpsRiskShapes.candle_perps_risk
+    inputSchema: perpsShapeFor(perpsRiskShapes.candle_perps_risk)
   }, perpsTool("candle_perps_risk"));
   register("candle_perps_thresholds", {
     title: "Perps risk thresholds",
@@ -21698,42 +22061,42 @@ function registerToolSubset(server, options) {
   register("candle_perps_fills", {
     title: "Perps fills",
     description: "One page of the wallet's Hyperliquid perp fills: time, coin, side, size, price, closedPnl (gross), fee " + "(already includes builderFee; never subtract it again). Hyperliquid serves only the 10,000 most recent " + "fills." + historyNote,
-    inputSchema: perpsShapes.candle_perps_fills
+    inputSchema: perpsShapeFor(perpsShapes.candle_perps_fills)
   }, perpsTool("candle_perps_fills"));
   register("candle_perps_funding", {
     title: "Perps funding",
     description: "One page of the wallet's Hyperliquid funding payments: time, coin, signed USDC (negative was paid, " + "positive received), funding rate and position size. At most 500 rows a page." + historyNote,
-    inputSchema: perpsShapes.candle_perps_funding
+    inputSchema: perpsShapeFor(perpsShapes.candle_perps_funding)
   }, perpsTool("candle_perps_funding"));
   register("candle_perps_leverage", {
     title: "Set perps leverage",
     description: "Set a market's leverage and margin mode (cross or isolated) on the account, within the key's maximum leverage." + perpsWrite,
-    inputSchema: perpsShapes.candle_perps_leverage
+    inputSchema: perpsShapeFor(perpsShapes.candle_perps_leverage)
   }, perpsTool("candle_perps_leverage"));
   register("candle_perps_modify", {
     title: "Modify a perps order",
     description: "Change a resting order Candle built (by cloid): its price, size or both. Side, time in force and reduce-only " + "are kept from Hyperliquid's own record and checked here; the replacement gets a new cloid. A take-profit or " + "stop-loss leg cannot be modified (use candle_perps_tpsl)." + perpsWrite,
-    inputSchema: perpsShapes.candle_perps_modify
+    inputSchema: perpsShapeFor(perpsShapes.candle_perps_modify)
   }, perpsTool("candle_perps_modify"));
   register("candle_perps_margin", {
     title: "Perps margin",
     description: "Exactly one of: amount, to add isolated margin to an isolated position (positive only; this tool never removes " + "margin); or mode (cross or isolated), to set the coin's margin mode keeping its current leverage unless " + "leverage is given. A mode change needs no position and no resting order in the coin. The answer reports the " + "mode asked for and the one Hyperliquid shows after, separately." + perpsWrite,
-    inputSchema: perpsShapes.candle_perps_margin
+    inputSchema: perpsShapeFor(perpsShapes.candle_perps_margin)
   }, perpsTool("candle_perps_margin"));
   register("candle_perps_tpsl", {
     title: "Perps take-profit / stop-loss",
     description: "Attach, move or remove the position's take-profit and stop-loss, each a reduce-only market trigger sized to " + "the position now (it does not grow with later additions). Moving a leg cancels the old one first, so that side " + "is briefly unprotected. A leg not named is left alone. Legs Candle did not build are listed in unowned and never " + "touched; several matching legs need targetTp / targetSl. complete is false on any partial result. " + "Each built step retains preview.terms (dex, oracle, deployer, margin, collateral and venue fee); fee warnings " + "also appear in warnings. Use submit:false to inspect the first build before submission (the cancel when replacing)." + perpsWrite,
-    inputSchema: perpsShapes.candle_perps_tpsl
+    inputSchema: perpsShapeFor(perpsShapes.candle_perps_tpsl)
   }, perpsTool("candle_perps_tpsl"));
   register("candle_perps_schedule_cancel", {
     title: "Perps scheduled cancel",
     description: "Set Hyperliquid's cancel-all timer seconds from now (at least 5), or clear it. Wallet-wide: when it fires it " + "cancels every open order on the account, protection included, and no positions; orders placed later by any " + "client are canceled too. Hyperliquid allows 10 triggers per UTC day, which Candle does not count. An " + "acknowledged set is recorded, not proof the timer will fire." + perpsWrite,
-    inputSchema: perpsShapes.candle_perps_schedule_cancel
+    inputSchema: perpsShapeFor(perpsShapes.candle_perps_schedule_cancel)
   }, perpsTool("candle_perps_schedule_cancel"));
   register("candle_perps_flatten", {
     title: "Flatten perps",
     description: "Cancel every open main-perp order on the wallet (protection included), then close every main-perp position " + "with a reduce-only IOC, then read again. complete is true only when that read shows nothing left. At most 100 " + "signed steps a call; call again for the rest. Spot, HIP-3 and vault exposure is not reached." + perpsWrite,
-    inputSchema: perpsShapes.candle_perps_flatten
+    inputSchema: perpsShapeFor(perpsShapes.candle_perps_flatten)
   }, perpsTool("candle_perps_flatten"));
   register("candle_perps_reduce_only", {
     title: "Perps reduce-only",
@@ -21774,10 +22137,10 @@ function registerToolSubset(server, options) {
   });
   register("candle_perps_deposit", {
     title: "Deposit to Hyperliquid",
-    description: "MOVES REAL FUNDS unless submit is false. Deposit onto the key's Hyperliquid account through Relay: SOL or " + "USDC from its Solana wallet, or ETH or USDG from its Hood wallet (TEE or wallet=embedded), credited as Hyperliquid perps " + "USDC at the key's EVM TEE wallet's own address (Candle resolves it; no recipient is taken). Refused below a " + "floor that covers Hyperliquid's 1 USDC first-deposit charge. No Candle fee. Needs swap:write (any cap on " + "the asset still applies), and CANDLE_KEY_SIGNER_PEM_FILE to sign. There is no withdrawal from Hyperliquid yet.",
-    inputSchema: perpsDepositShape
+    description: options.embeddedPerpsOnly ? "MOVES REAL FUNDS unless submit is false. Deposit onto the account's embedded Hyperliquid perps balance through Relay: " + "SOL or USDC from the embedded Solana wallet, or ETH or USDG from the embedded Hood wallet, executed by Candle in one shot " + "(no PEM signer required, no recipient argument). Refused below a floor that covers Hyperliquid's 1 USDC first-deposit charge. " + "No Candle fee. Withdrawals from Hyperliquid are not supported." : "MOVES REAL FUNDS unless submit is false. Deposit onto the key's Hyperliquid account through Relay: SOL or " + "USDC from its Solana wallet, or ETH or USDG from its Hood wallet (TEE or wallet=embedded), credited as Hyperliquid perps " + "USDC at the key's EVM TEE wallet's own address (Candle resolves it; no recipient is taken). Refused below a " + "floor that covers Hyperliquid's 1 USDC first-deposit charge. No Candle fee. Needs swap:write (any cap on " + "the asset still applies), and CANDLE_KEY_SIGNER_PEM_FILE to sign. There is no withdrawal from Hyperliquid yet.",
+    inputSchema: perpsShapeFor(perpsDepositShape)
   }, async (args) => {
-    const result2 = await executePerpsDeposit(args, getConfig(), env, doFetch);
+    const result2 = await executePerpsDeposit(args, getConfig(), env, doFetch, perpsOptions);
     return { content: [{ type: "text", text: result2.text }], ...result2.isError ? { isError: true } : {} };
   });
   const labTool = (tool) => async (args) => {
@@ -21951,6 +22314,7 @@ var init_tools = __esm(() => {
   init_launch_check();
   init_launch_preflight();
   init_launch_schema();
+  init_lp_tools();
   init_market_disclosure();
   init_orchestrate();
   init_perps();
@@ -22049,6 +22413,12 @@ var init_tools = __esm(() => {
     "candle_unstake",
     "candle_finish_unstake",
     "candle_claim_staking_reward",
+    "candle_lp_pools",
+    "candle_lp_positions",
+    "candle_lp_add",
+    "candle_lp_remove",
+    "candle_lp_claim",
+    "candle_lp_operation",
     ...PERPS_MARKET_TOOL_NAMES,
     "candle_perps_setup",
     "candle_perps_open",
@@ -34165,7 +34535,7 @@ var init_solana_verify = __esm(() => {
 });
 
 // src/trading-checks.ts
-import { randomUUID as randomUUID4 } from "node:crypto";
+import { randomUUID as randomUUID5 } from "node:crypto";
 function failure2(id, error) {
   if (error instanceof TradingUsage)
     throw error;
@@ -34330,7 +34700,7 @@ async function buildCheck(ctx, key, wallet3, report, from, to, amount, slippage,
     if (BigInt(amountRaw) > BigInt(Number.MAX_SAFE_INTEGER))
       throw new TradingError("INVALID_AMOUNT", "Amount exceeds the venue's exact integer range.");
     const payer = { type: "linked", linkedWalletId: wallet3.id };
-    const clientTradeId = `swap-${randomUUID4()}`;
+    const clientTradeId = `swap-${randomUUID5()}`;
     const built = kind === "swap" ? await request(ctx, key, "/api/v1/agent/swap/build", {
       clientTradeId,
       from,
@@ -34720,7 +35090,7 @@ var init_trading_checks = __esm(() => {
 });
 
 // src/commands/swap.ts
-import { randomUUID as randomUUID5 } from "node:crypto";
+import { randomUUID as randomUUID6 } from "node:crypto";
 function tradingFailure(ctx, error, id) {
   if (error instanceof ApiKeyFileError) {
     writeLocalFailure(ctx.deps, { code: error.code, message: error.message }, ctx.json);
@@ -35064,7 +35434,7 @@ async function swap2(args, ctx) {
   const flags = parsed.values;
   const hide = parsed.booleans.has("--hide");
   const waitSent = parsed.booleans.has("--wait-sent");
-  const id = flags["--client-trade-id"] ?? `swap-${randomUUID5()}`;
+  const id = flags["--client-trade-id"] ?? `swap-${randomUUID6()}`;
   const slippage = Number(flags["--slippage-bps"] ?? "50");
   if (!Number.isInteger(slippage) || slippage < 0 || slippage > AGENT_MAX_SLIPPAGE_BPS) {
     writeUsageFailure(ctx.deps, SLIPPAGE_RANGE_MESSAGE, ctx.json);
@@ -84401,502 +84771,23 @@ var init_stdio4 = __esm(() => {
   init_stdio3();
 });
 
-// ../sdk/src/version.ts
-var SDK_VERSION = "0.6.69";
-
-// ../sdk/src/auth.ts
-function isLoopbackHost3(hostname) {
-  const host = hostname.toLowerCase();
-  if (host === "localhost" || host.endsWith(".localhost"))
-    return true;
-  if (host === "::1" || host === "[::1]")
-    return true;
-  return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
-}
-function isPrivateHost3(hostname) {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  if (!host.includes(".") && !host.includes(":"))
-    return true;
-  if (/\.(local|internal|home\.arpa)$/.test(host))
-    return true;
-  if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host))
-    return true;
-  if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(host))
-    return true;
-  if (/^172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}$/.test(host))
-    return true;
-  if (/^169\.254\.\d{1,3}\.\d{1,3}$/.test(host))
-    return true;
-  if (/^f[cd][0-9a-f]{2}:/.test(host))
-    return true;
-  return /^fe[89ab][0-9a-f]:/.test(host);
-}
-function assertAuthTransportSecurity(apiUrl, allowInsecureHttp = false) {
-  let parsed;
-  try {
-    parsed = new URL(apiUrl);
-  } catch {
-    throw new CandleAuthError("INSECURE_API_URL", `apiUrl is not a valid URL: ${JSON.stringify(apiUrl)}`);
-  }
-  if (parsed.protocol === "https:")
-    return apiUrl.trim().replace(/\/+$/, "");
-  if (parsed.protocol !== "http:") {
-    throw new CandleAuthError("INSECURE_API_URL", `apiUrl must use http or https, got ${parsed.protocol.replace(":", "")}`);
-  }
-  if (isLoopbackHost3(parsed.hostname))
-    return apiUrl.trim().replace(/\/+$/, "");
-  if (allowInsecureHttp && isPrivateHost3(parsed.hostname))
-    return apiUrl.trim().replace(/\/+$/, "");
-  throw new CandleAuthError("INSECURE_API_URL", `Refusing to send credentials in the clear to ${parsed.origin}. Use https://.` + (isPrivateHost3(parsed.hostname) ? " Pass allowInsecureHttp: true if this really is a trusted local endpoint." : " allowInsecureHttp covers private networks only, and this is a public address."));
-}
-function foldForBrandCheck(raw2) {
-  const map2 = {
-    "0": "o",
-    "1": "l",
-    "3": "e",
-    "4": "a",
-    "5": "s",
-    "7": "t",
-    "@": "a",
-    $: "s",
-    "!": "i"
-  };
-  return Array.from(raw2.normalize("NFKC").toLowerCase(), (ch) => map2[ch] ?? ch).join("").replace(/[^a-z]/g, "");
-}
-function containsBrandWord(raw2) {
-  const folded = foldForBrandCheck(raw2);
-  return DEVICE_BRAND_WORDS.some((word3) => folded.includes(word3));
-}
-function buildDefaultDeviceClientName(prefix, version2, host) {
-  const base2 = `${prefix}/${version2}`.slice(0, MAX_DEVICE_CLIENT_NAME_LENGTH);
-  const trimmedHost = host?.trim();
-  if (!trimmedHost)
-    return base2;
-  const candidate = `${base2}@${trimmedHost}`.slice(0, MAX_DEVICE_CLIENT_NAME_LENGTH);
-  return containsBrandWord(candidate) ? base2 : candidate;
-}
-async function resolveDefaultHostname(override) {
-  if (override !== undefined)
-    return override;
-  try {
-    const { hostname } = await import("node:os");
-    return hostname();
-  } catch {
-    return;
-  }
-}
-function parseJsonSafe(text5) {
-  if (!text5)
-    return;
-  try {
-    return JSON.parse(text5);
-  } catch {
-    return text5;
-  }
-}
-function extractApiErrorMessage(raw2, status) {
-  if (raw2 && typeof raw2 === "object" && !Array.isArray(raw2)) {
-    const obj = raw2;
-    if (typeof obj.error === "string") {
-      return typeof obj.error_description === "string" ? obj.error_description : obj.error;
-    }
-    if (obj.error && typeof obj.error === "object") {
-      const errObj = obj.error;
-      if (typeof errObj.message === "string" && errObj.message.length > 0)
-        return errObj.message;
-    }
-  }
-  return `Request failed with status ${status}`;
-}
-async function startDeviceAuth(options = {}) {
-  const apiUrl = assertAuthTransportSecurity(options.apiUrl ?? AUTH_DEFAULT_API_URL, options.allowInsecureHttp === true);
-  const singleConsent = options.singleConsent !== false;
-  const host = options.clientName ? undefined : await resolveDefaultHostname(options.hostname);
-  const clientName = (options.clientName?.trim() || buildDefaultDeviceClientName("agent-sdk", SDK_VERSION, host)).slice(0, MAX_DEVICE_CLIENT_NAME_LENGTH);
-  const doFetch = options.fetch ?? fetch;
-  const now = options.now ?? (() => Date.now());
-  const body = { clientName };
-  if (singleConsent)
-    body.singleConsent = true;
-  if (options.tradePerps === true)
-    body.tradePerps = true;
-  if (options.scopes && options.scopes.length > 0)
-    body.scopes = options.scopes;
-  let res;
-  try {
-    res = await doFetch(`${apiUrl}${DEVICE_CODE_PATH2}`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        accept: "application/json"
-      },
-      body: JSON.stringify(body)
-    });
-  } catch (cause) {
-    throw new CandleAuthError("DEVICE_AUTH_FAILED", `Could not reach ${apiUrl}${DEVICE_CODE_PATH2}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
-  }
-  const raw2 = parseJsonSafe(await res.text());
-  if (!res.ok) {
-    throw new CandleAuthError("DEVICE_AUTH_FAILED", extractApiErrorMessage(raw2, res.status));
-  }
-  const obj = raw2;
-  if (!obj || typeof obj !== "object" || typeof obj.deviceCode !== "string" || typeof obj.userCode !== "string" || typeof obj.verificationUri !== "string" || typeof obj.verificationUriComplete !== "string" || typeof obj.expiresIn !== "number" || typeof obj.interval !== "number") {
-    throw new CandleAuthError("DEVICE_AUTH_FAILED", "Malformed device authorization response from server.");
-  }
-  const expiresIn = obj.expiresIn;
-  const interval = Math.max(1, obj.interval);
-  return {
-    deviceCode: obj.deviceCode,
-    userCode: obj.userCode,
-    verificationUri: obj.verificationUri,
-    verificationUriComplete: obj.verificationUriComplete,
-    expiresIn,
-    interval,
-    expiresAt: now() + expiresIn * 1000,
-    apiUrl
-  };
-}
-function defaultSleep3(ms, signal) {
-  if (ms <= 0)
-    return Promise.resolve();
-  if (signal?.aborted) {
-    return Promise.reject(new CandleAuthError("DEVICE_AUTH_ABORTED", "Device authorization was aborted."));
-  }
-  return new Promise((resolve8, reject) => {
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(new CandleAuthError("DEVICE_AUTH_ABORTED", "Device authorization was aborted."));
-    };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort);
-      resolve8();
-    }, ms);
-    signal?.addEventListener("abort", onAbort, { once: true });
-  });
-}
-async function pollDeviceAuth(options) {
-  const apiUrl = assertAuthTransportSecurity(options.apiUrl ?? AUTH_DEFAULT_API_URL, options.allowInsecureHttp === true);
-  const doFetch = options.fetch ?? fetch;
-  const now = options.now ?? (() => Date.now());
-  const sleep = options.sleep ?? ((ms) => defaultSleep3(ms, options.signal));
-  const timeoutMs = Math.max(0, options.timeoutMs ?? 0);
-  const startMs = now();
-  let interval = Math.max(1, options.interval ?? 5);
-  let lastPolledAt = options.lastPolledAt;
-  const expiresAt = options.expiresAt;
-  const timeoutDeadline = startMs + timeoutMs;
-  const deadline = expiresAt !== undefined ? Math.min(timeoutDeadline, expiresAt) : timeoutDeadline;
-  for (;; ) {
-    if (options.signal?.aborted) {
-      throw new CandleAuthError("DEVICE_AUTH_ABORTED", "Device authorization was aborted.");
-    }
-    const currentMs = now();
-    if (expiresAt !== undefined && currentMs >= expiresAt) {
-      return { status: "expired" };
-    }
-    if (lastPolledAt !== undefined) {
-      const nextAllowedMs = lastPolledAt + interval * 1000;
-      if (currentMs < nextAllowedMs) {
-        if (timeoutMs === 0 || nextAllowedMs > deadline) {
-          return { status: "pending", interval, lastPolledAt };
-        }
-        await sleep(nextAllowedMs - currentMs);
-        if (options.signal?.aborted) {
-          throw new CandleAuthError("DEVICE_AUTH_ABORTED", "Device authorization was aborted.");
-        }
-        if (expiresAt !== undefined && now() >= expiresAt) {
-          return { status: "expired" };
-        }
-      }
-    }
-    let res;
-    try {
-      res = await doFetch(`${apiUrl}${DEVICE_TOKEN_PATH2}`, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          accept: "application/json"
-        },
-        body: JSON.stringify({ deviceCode: options.deviceCode }),
-        ...options.signal ? { signal: options.signal } : {}
-      });
-    } catch (cause) {
-      if (options.signal?.aborted) {
-        throw new CandleAuthError("DEVICE_AUTH_ABORTED", "Device authorization was aborted.", { cause });
-      }
-      throw new CandleAuthError("DEVICE_AUTH_FAILED", `Could not reach ${apiUrl}${DEVICE_TOKEN_PATH2}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
-    }
-    lastPolledAt = now();
-    const raw2 = parseJsonSafe(await res.text());
-    if (res.ok) {
-      const obj = raw2;
-      if (!obj || typeof obj !== "object" || typeof obj.deviceToken !== "string" || typeof obj.tokenPrefix !== "string") {
-        throw new CandleAuthError("DEVICE_AUTH_FAILED", "Malformed device token response from server.");
-      }
-      const rawKey = obj.apiKey;
-      const apiKey = rawKey && typeof rawKey === "object" && typeof rawKey.key === "string" && typeof rawKey.keyPrefix === "string" && Array.isArray(rawKey.scopes) ? {
-        key: rawKey.key,
-        keyPrefix: rawKey.keyPrefix,
-        scopes: rawKey.scopes.filter((s) => typeof s === "string"),
-        ...rawKey.embeddedWallet === "allowed" || rawKey.embeddedWallet === "denied" ? { embeddedWallet: rawKey.embeddedWallet } : {}
-      } : null;
-      return {
-        status: "approved",
-        deviceToken: obj.deviceToken,
-        tokenPrefix: obj.tokenPrefix,
-        apiKey,
-        ...typeof obj.apiKeyError === "string" ? { apiKeyError: obj.apiKeyError } : {}
-      };
-    }
-    const rfcError = raw2 && typeof raw2 === "object" && !Array.isArray(raw2) && typeof raw2.error === "string" ? raw2.error : undefined;
-    if (rfcError === "authorization_pending") {
-      if (timeoutMs === 0 || lastPolledAt + interval * 1000 > deadline) {
-        return { status: "pending", interval, lastPolledAt };
-      }
-      continue;
-    }
-    if (rfcError === "slow_down") {
-      interval += 5;
-      if (timeoutMs === 0 || lastPolledAt + interval * 1000 > deadline) {
-        return { status: "pending", interval, lastPolledAt };
-      }
-      continue;
-    }
-    if (rfcError === "access_denied")
-      return { status: "denied" };
-    if (rfcError === "expired_token")
-      return { status: "expired" };
-    if (rfcError === "invalid_grant")
-      return { status: "invalid_grant" };
-    throw new CandleAuthError("DEVICE_AUTH_FAILED", extractApiErrorMessage(raw2, res.status));
-  }
-}
-var AUTH_DEFAULT_API_URL = "https://api.alpha.candle.tv", MAX_DEVICE_CLIENT_NAME_LENGTH = 64, DEVICE_CODE_PATH2 = "/api/v1/agent/device/code", DEVICE_TOKEN_PATH2 = "/api/v1/agent/device/token", DEVICE_BRAND_WORDS, CandleAuthError;
-var init_auth = __esm(() => {
-  DEVICE_BRAND_WORDS = ["candle", "security", "support", "official"];
-  CandleAuthError = class CandleAuthError extends Error {
-    code;
-    constructor(code, message, options) {
-      super(message, options);
-      this.code = code;
-      this.name = "CandleAuthError";
-    }
-  };
-});
-
-// ../mcp/src/auth-tools.ts
-import { hostname } from "node:os";
-function jsonText(payload, isError = false) {
-  return {
-    content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
-    ...isError ? { isError: true } : {}
-  };
-}
-function shouldRegisterStandaloneAuthTools(cfg, env, standalone) {
-  if (!standalone)
-    return false;
-  if (cfg.apiKey)
-    return false;
-  if (env.CANDLE_MCP_TOOLS?.trim())
-    return false;
-  return true;
-}
-function registerStandaloneAuthTools(server, cfg, env, options = {}) {
-  if (!shouldRegisterStandaloneAuthTools(cfg, env, true))
-    return false;
-  const baseFetch = options.fetch ?? ((input, init) => fetch(input, init));
-  const doFetch = withClientSurface((url, init) => baseFetch(url, init), () => cfg.apiUrl);
-  const now = options.now ?? (() => Date.now());
-  const sleep = options.sleep;
-  const allowInsecureHttp = Boolean(env.CANDLE_ALLOW_INSECURE_HTTP?.trim());
-  let pending = null;
-  let startTool;
-  let completeTool;
-  const removeAuthTools = () => {
-    startTool?.remove();
-    completeTool?.remove();
-    startTool = undefined;
-    completeTool = undefined;
-  };
-  const registerTool = server.registerTool.bind(server);
-  startTool = registerTool("candle_auth_start", {
-    title: "Start Candle Sign-In",
-    description: "Starts a single-consent browser sign-in flow for this MCP session (zero parameters). Returns a short user code and approval URL to show the user. After the user approves in the browser, call candle_auth_complete.",
-    inputSchema: exports_external.object({}).strict(),
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: false,
-      idempotentHint: true,
-      openWorldHint: true
-    }
-  }, async () => {
-    if (cfg.apiKey) {
-      removeAuthTools();
-      return jsonText({ status: "already_connected", message: "This MCP session is already authenticated." });
-    }
-    const currentMs = now();
-    if (pending !== null && currentMs < pending.expiresAt) {
-      const remainingSeconds = Math.max(1, Math.ceil((pending.expiresAt - currentMs) / 1000));
-      return jsonText({
-        status: "pending",
-        userCode: pending.userCode,
-        verificationUri: pending.verificationUri,
-        verificationUriComplete: pending.verificationUriComplete,
-        expiresIn: remainingSeconds,
-        expiresAt: pending.expiresAt,
-        instructions: `Ask the user to open ${pending.verificationUriComplete} and approve code ${pending.userCode} once, then call candle_auth_complete.`
-      });
-    }
-    const host = options.hostname ?? hostname();
-    const clientName = buildDefaultDeviceClientName("agent-mcp", SERVER_VERSION, host);
-    try {
-      const started = await startDeviceAuth({
-        apiUrl: cfg.apiUrl,
-        allowInsecureHttp,
-        clientName,
-        singleConsent: true,
-        fetch: doFetch,
-        now
-      });
-      pending = {
-        deviceCode: started.deviceCode,
-        userCode: started.userCode,
-        verificationUri: started.verificationUri,
-        verificationUriComplete: started.verificationUriComplete,
-        expiresAt: started.expiresAt,
-        interval: started.interval
-      };
-      return jsonText({
-        status: "pending",
-        userCode: started.userCode,
-        verificationUri: started.verificationUri,
-        verificationUriComplete: started.verificationUriComplete,
-        expiresIn: started.expiresIn,
-        expiresAt: started.expiresAt,
-        instructions: `Ask the user to open ${started.verificationUriComplete} and approve code ${started.userCode} once, then call candle_auth_complete.`
-      });
-    } catch (error2) {
-      return jsonText({
-        status: "error",
-        message: error2 instanceof Error ? error2.message : String(error2)
-      }, true);
-    }
-  });
-  completeTool = registerTool("candle_auth_complete", {
-    title: "Complete Candle Sign-In",
-    description: "Checks or waits (1 to 30 seconds, default 10) for the user to finish approving the active candle_auth_start code in their browser. Once approved, activates the key in memory for this MCP session and removes both auth tools.",
-    inputSchema: exports_external.object({
-      timeoutSeconds: exports_external.number().finite().optional().describe("Seconds to wait for approval (clamped to 1..30, default 10).")
-    }).strict(),
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: false,
-      idempotentHint: false,
-      openWorldHint: true
-    }
-  }, async (args) => {
-    if (cfg.apiKey) {
-      pending = null;
-      removeAuthTools();
-      return jsonText({ status: "already_connected", message: "This MCP session is already authenticated." });
-    }
-    if (pending === null) {
-      return jsonText({ status: "no_pending_auth", message: "No active sign-in flow. Call candle_auth_start first." }, true);
-    }
-    const rawTimeout = typeof args.timeoutSeconds === "number" ? args.timeoutSeconds : DEFAULT_COMPLETE_TIMEOUT_SECONDS2;
-    const timeoutSeconds = Math.min(MAX_COMPLETE_TIMEOUT_SECONDS2, Math.max(MIN_COMPLETE_TIMEOUT_SECONDS2, Math.floor(rawTimeout)));
-    try {
-      const result2 = await pollDeviceAuth({
-        apiUrl: cfg.apiUrl,
-        allowInsecureHttp,
-        deviceCode: pending.deviceCode,
-        interval: pending.interval,
-        lastPolledAt: pending.lastPolledAt,
-        expiresAt: pending.expiresAt,
-        timeoutMs: timeoutSeconds * 1000,
-        fetch: doFetch,
-        now,
-        ...sleep ? { sleep } : {}
-      });
-      if (result2.status === "pending") {
-        pending = {
-          ...pending,
-          interval: result2.interval,
-          lastPolledAt: result2.lastPolledAt
-        };
-        return jsonText({
-          status: "pending",
-          userCode: pending.userCode,
-          verificationUri: pending.verificationUri,
-          verificationUriComplete: pending.verificationUriComplete,
-          expiresAt: pending.expiresAt
-        });
-      }
-      if (result2.status === "denied") {
-        pending = null;
-        return jsonText({ status: "denied", message: "Authorization was denied in the browser." }, true);
-      }
-      if (result2.status === "expired") {
-        pending = null;
-        return jsonText({ status: "expired", message: "The device code expired before approval. Call candle_auth_start again." }, true);
-      }
-      if (result2.status === "invalid_grant") {
-        pending = null;
-        return jsonText({ status: "invalid_grant", message: "This device code is invalid or was already used." }, true);
-      }
-      pending = null;
-      if (!result2.apiKey?.key) {
-        return jsonText({
-          status: "error",
-          message: result2.apiKeyError ?? "Device authorization succeeded but no API key was issued."
-        }, true);
-      }
-      cfg.apiKey = result2.apiKey.key;
-      removeAuthTools();
-      return jsonText({
-        status: "connected",
-        keyPrefix: result2.apiKey.keyPrefix,
-        scopes: result2.apiKey.scopes,
-        ...result2.apiKey.embeddedWallet !== undefined ? { embeddedWallet: result2.apiKey.embeddedWallet } : {},
-        persistenceNote: PERSISTENCE_NOTE
-      });
-    } catch (error2) {
-      return jsonText({
-        status: "error",
-        message: error2 instanceof Error ? error2.message : String(error2)
-      }, true);
-    }
-  });
-  return true;
-}
-var DEFAULT_COMPLETE_TIMEOUT_SECONDS2 = 10, MIN_COMPLETE_TIMEOUT_SECONDS2 = 1, MAX_COMPLETE_TIMEOUT_SECONDS2 = 30, PERSISTENCE_NOTE = "Active for this MCP session. For persistent keychain auth across restarts, use `candle auth login` + `candle mcp` or hosted MCP at https://mcp.candle.tv/mcp/account.";
-var init_auth_tools = __esm(() => {
-  init_zod();
-  init_auth();
-  init_client2();
-});
-
 // ../mcp/src/server.ts
 var exports_server = {};
 __export(exports_server, {
   createCandleMcpServer: () => createCandleMcpServer,
   runStdioServer: () => runStdioServer
 });
-function createCandleMcpServer(env = process.env, resolved, options) {
+function createCandleMcpServer(env = process.env, resolved) {
   const cfg = resolved ?? resolveConfig(env);
-  const standaloneAuth = shouldRegisterStandaloneAuthTools(cfg, env, options?.standalone === true);
-  const instructions = standaloneAuth ? `${INSTRUCTIONS}${STANDALONE_AUTH_INSTRUCTIONS}` : INSTRUCTIONS;
+  const instructions = cfg.apiKey ? INSTRUCTIONS : `${INSTRUCTIONS}${KEYLESS_INSTRUCTIONS}`;
   const server = new McpServer2({ name: "candle-mcp", version: SERVER_VERSION }, { instructions });
   registerTools(server, env, cfg);
-  if (standaloneAuth) {
-    registerStandaloneAuthTools(server, cfg, env, options?.authTools);
-  }
   return server;
 }
-async function runStdioServer(env = process.env, transport = new StdioServerTransport2, options) {
+async function runStdioServer(env = process.env, transport = new StdioServerTransport2) {
   env = { ...env };
   const cfg = resolveConfig(env);
-  const server = createCandleMcpServer(env, cfg, options);
+  const server = createCandleMcpServer(env, cfg);
   await registerEligibleProfileTool(server, env, undefined, cfg);
   await server.connect(transport);
   const dispatch = transport.onmessage;
@@ -84914,13 +84805,12 @@ async function runStdioServer(env = process.env, transport = new StdioServerTran
     };
   });
 }
-var INSTRUCTIONS, STANDALONE_AUTH_INSTRUCTIONS = `
+var INSTRUCTIONS, KEYLESS_INSTRUCTIONS = `
 
-SIGNING IN (standalone keyless session): This standalone MCP session currently has no API key loaded. To enable trading, launches, or account reads in this session, call candle_auth_start (zero arguments), ask the user to approve the short code at the URL it returns, and then call candle_auth_complete. Both sign-in tools disappear automatically once connected. For persistent keychain auth across restarts, tell the user to run \`candle auth login\` + \`candle mcp\` or connect hosted MCP at https://mcp.candle.tv/mcp/account.`;
+SIGNING IN (keyless session): This MCP session currently has no API key loaded, so only public keyless read tools can succeed. For trading, launches, LP, perps, or account reads, connect the zero-install hosted MCP at https://mcp.candle.tv/mcp/account, or run \`candle auth login\` + \`candle mcp\` (CLI keychain, full local toolset).`;
 var init_server3 = __esm(() => {
   init_mcp2();
   init_stdio4();
-  init_auth_tools();
   init_client2();
   init_market_disclosure();
   init_tools();
@@ -84998,7 +84888,7 @@ SIGNAL RECORDS (a production key, cndl_live_; read-only): candle_signal_scorecar
 
 CANDLE DATA SIGNALS, PREFLIGHT, INTEL & EXPORT (a production key, cndl_live_; read-only): candle_signals lists filtered tracked-wallet signals (mode health reads each pattern's health, mode scorecard the scorecard cube with its trial counts), candle_signal_catalog explains each pattern's measured status, definition and coverage, candle_preflight runs single-call or batch (<= 50) execution and safety preflight, candle_market_intel queries batch prices/tokens, dev trades, risk reports, trade fees, funding clusters, leaderboard PnL, per-token wallet PnL, regime history, wallet groups (my_groups: your own user groups) point-in-time wallet data (pit_attributes, pit_wallet as of a moment, first_buyers: the first-buyer tape by launch or trader), runner scores and the SOL census (flow_census, flow_token, flow_recall: broad SOL by token, taken in and kept less the top wallet's part, and the share of it that came after Candle Data's first signal), candle_lab_export pulls filtered ledger (by wallet, group, slice or min_max_x; each row names its wallet_address), 90-day alpha-mining or launch-marks dataset rows, or the datasets manifest of settled Parquet day files or the flow tape's hour files (download them with \`candle data pull\`; split train and test by time, never at random), and candle_slices builds custom wallet slices (a list or a typed predicate), counts one as a dry run, and reads their coverage, scorecard, sized backtest (a replay job for candle_lab_replay_result) and live group with its refusals. Past a daily lab allowance Candle Data answers 429 lab_quota with resets_at; nothing here ever pays.
 
-WRITING (trade, launch, transfer, sweep, swap) needs a key. If a call returns an auth error, the fix is on the human's side: they run \`candle auth login\`, which authorizes a device in the browser and stores the credentials. Do not ask them to paste a key into a config file, and do not retry the call until they confirm.
+WRITING (trade, launch, lp, perps, transfer, sweep, swap) needs a key. If a call returns an auth error, the fix is on the human's side: connect the zero-install hosted MCP at https://mcp.candle.tv/mcp/account, or run \`candle auth login\` and use \`candle mcp\` (CLI keychain, full local toolset). Do not ask them to paste a key into a config file, and do not retry the call until they confirm.
 
 Two chains: solana and hood. Most tools take an explicit chain — resolve it with candle_resolve_token rather than guessing.
 
@@ -85013,7 +84903,7 @@ init_client();
 import { spawn as spawn3 } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { chmod as chmod18, readFile as readFile23, realpath as realpath2, rename as rename19, unlink as unlink2, writeFile as writeFile17 } from "node:fs/promises";
-import { homedir as homedir6, hostname as hostname2 } from "node:os";
+import { homedir as homedir6, hostname } from "node:os";
 import { pathToFileURL } from "node:url";
 
 // src/commands/agent-perps.ts
@@ -92029,7 +91919,7 @@ class AgentProfiles {
 // src/core/cards.ts
 init_render();
 init_canonical_json();
-import { createHash as createHash3, randomBytes as randomBytes6, randomUUID as randomUUID6 } from "node:crypto";
+import { createHash as createHash3, randomBytes as randomBytes6, randomUUID as randomUUID7 } from "node:crypto";
 
 // src/core/classify.ts
 var READ = { class: "read" };
@@ -92096,6 +91986,9 @@ var TOOL_CLASSES = {
   candle_get_fees: READ,
   candle_atomic_launch_dry_run: READ,
   candle_get_staking: READ,
+  candle_lp_pools: READ,
+  candle_lp_positions: READ,
+  candle_lp_operation: READ,
   candle_perps_markets: READ,
   candle_perps_market: READ,
   candle_perps_book: READ,
@@ -92119,6 +92012,9 @@ var TOOL_CLASSES = {
   candle_stake: card("stake", "clientStakeId"),
   candle_unstake: card("stake", "clientStakeId"),
   candle_finish_unstake: card("stake", "clientStakeId"),
+  candle_lp_add: card("trade", "clientTradeId"),
+  candle_lp_remove: card("trade", "clientTradeId"),
+  candle_lp_claim: card("claim", "clientTradeId"),
   candle_claim_fees: card("claim"),
   candle_claim_holder_exit: card("claim"),
   candle_claim_staking_reward: card("claim", "rewardId"),
@@ -93926,8 +93822,8 @@ class CardBook {
     if (idKey === "clientId")
       return `0x${randomBytes6(16).toString("hex")}`;
     if (idKey === "clientDepositId")
-      return `deposit-${randomUUID6()}`;
-    return randomUUID6();
+      return `deposit-${randomUUID7()}`;
+    return randomUUID7();
   }
   view(card2) {
     return JSON.parse(JSON.stringify(card2));
@@ -106881,12 +106777,12 @@ init_secret_store();
 init_key_output();
 init_keys();
 init_tee_rebind();
-import { randomUUID as randomUUID8 } from "node:crypto";
+import { randomUUID as randomUUID9 } from "node:crypto";
 
 // src/commands/token-pages.ts
 init_esm();
 init_args();
-import { createHash as createHash6, randomUUID as randomUUID7 } from "node:crypto";
+import { createHash as createHash6, randomUUID as randomUUID8 } from "node:crypto";
 init_client();
 init_deps();
 init_human_output();
@@ -107038,7 +106934,7 @@ function writeUnknown(ctx, idempotencyKey) {
 function idempotencyKeyOf(values, usage7) {
   const given2 = values["--idempotency-key"];
   if (given2 === undefined)
-    return randomUUID7();
+    return randomUUID8();
   if (given2.length < 1 || given2.length > 128)
     return usage7("--idempotency-key must be 1 to 128 characters.");
   return given2;
@@ -107750,7 +107646,7 @@ async function keysRotate(args, ctx) {
     writeScreenUsageFailure(deps, "--idempotency-key must be 1 to 128 characters.", json);
     return 2;
   }
-  const idempotencyKey = keyFlag ?? randomUUID8();
+  const idempotencyKey = keyFlag ?? randomUUID9();
   let graceSeconds = now ? 0 : DEFAULT_GRACE_SECONDS;
   if (graceFlag !== undefined) {
     const grace = parseGrace(graceFlag);
@@ -108878,7 +108774,7 @@ init_zod();
 init_args();
 init_client();
 init_evm_lite();
-import { randomUUID as randomUUID9 } from "node:crypto";
+import { randomUUID as randomUUID10 } from "node:crypto";
 
 // src/fee-wallet.ts
 init_solana_lite();
@@ -109703,7 +109599,7 @@ async function launch(args, ctx) {
   }
   if (flags["--quote-asset"])
     flags["--quote-asset"] = flags["--quote-asset"].toLowerCase();
-  const id = flags["--client-trade-id"] ?? `launch-${randomUUID9()}`;
+  const id = flags["--client-trade-id"] ?? `launch-${randomUUID10()}`;
   const embedded = EMBEDDED_WALLET_NAMES.has(flags["--wallet"] ?? "");
   const dryRun = parsed.booleans.has("--dry-run");
   if (parsed.booleans.has("--hide"))
@@ -110843,7 +110739,7 @@ init_solana_lite();
 init_trading();
 init_usd();
 init_swap();
-import { randomUUID as randomUUID10 } from "node:crypto";
+import { randomUUID as randomUUID11 } from "node:crypto";
 var LP_SCOPE = "lp:write";
 var CONFIRM_POLL_MS3 = 2000;
 var CONFIRM_MAX_POLLS3 = 45;
@@ -110866,7 +110762,7 @@ async function lpRequest(ctx, key, path, body) {
     throw new TradingError("INVALID_RESPONSE", "Candle returned an invalid response.");
   return result2.body;
 }
-function solanaAddress(value, what) {
+function solanaAddress2(value, what) {
   if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(value))
     throw new TradingError("INVALID_ADDRESS", `${what} must be a Solana address (base58).`);
   return value;
@@ -110875,7 +110771,7 @@ function poolToken(value) {
   const base2 = baseAsset(value);
   if (base2)
     return BASES[base2]?.mint;
-  return solanaAddress(value, "The token");
+  return solanaAddress2(value, "The token");
 }
 function matchesWallet(row2, name2) {
   return row2.id === name2 || row2.address === name2 || row2.label === name2;
@@ -111259,16 +111155,16 @@ async function lpAdd(args, ctx) {
   if ("error" in parsed)
     return usage8(ctx, parsed.error);
   const flags = parsed.values;
-  const id = flags["--client-trade-id"] ?? `lp-${randomUUID10()}`;
+  const id = flags["--client-trade-id"] ?? `lp-${randomUUID11()}`;
   const addUsage = "Usage: candle lp add <pool> --amount <decimal> <token> --wallet <tee>|embedded [--position <nft-mint>] [--slippage-bps 100] [--client-trade-id <id>] [--rpc-url <url>] [--yes]";
   if (parsed.positionals.length !== 2 || !flags["--amount"] || !flags["--wallet"] || !validClientId(id))
     return usage8(ctx, addUsage);
   try {
-    const pool = solanaAddress(parsed.positionals[0], "The pool");
+    const pool = solanaAddress2(parsed.positionals[0], "The pool");
     const token2 = poolToken(parsed.positionals[1]);
-    const position = flags["--position"] ? solanaAddress(flags["--position"], "--position") : undefined;
+    const position = flags["--position"] ? solanaAddress2(flags["--position"], "--position") : undefined;
     rawAmount(flags["--amount"], 18);
-    const slippageBps = slippageOf(flags["--slippage-bps"]);
+    const slippageBps2 = slippageOf(flags["--slippage-bps"]);
     const key = await tradingKey(ctx);
     const embedded = flags["--wallet"] === EMBEDDED;
     const solana = await tradingSolanaClient(ctx, flags["--rpc-url"]);
@@ -111276,7 +111172,7 @@ async function lpAdd(args, ctx) {
     const decimals = await decimalsFor(ctx, baseAsset(token2) ?? token2, () => Promise.resolve(solana));
     const amountRaw = rawAmount(flags["--amount"], decimals);
     const intent = `Add ${decimalAmount(amountRaw, decimals)} ${baseAsset(token2) ?? token2} of liquidity to DAMM v2 pool ${pool}${position ? ` (position ${position})` : " (new position)"}`;
-    const body = { pool, token: token2, amountRaw, slippageBps, ...position ? { position } : {} };
+    const body = { pool, token: token2, amountRaw, slippageBps: slippageBps2, ...position ? { position } : {} };
     if (!wallet3)
       return await runEmbeddedLp(ctx, {
         action: "add",
@@ -111309,16 +111205,16 @@ async function lpRemove(args, ctx) {
   if ("error" in parsed)
     return usage8(ctx, parsed.error);
   const flags = parsed.values;
-  const id = flags["--client-trade-id"] ?? `lp-${randomUUID10()}`;
+  const id = flags["--client-trade-id"] ?? `lp-${randomUUID11()}`;
   const percent2 = Number(flags["--percent"]);
   if (parsed.positionals.length !== 1 || !flags["--percent"] || !/^\d+(\.\d{1,2})?$/.test(flags["--percent"]) || !(percent2 > 0 && percent2 <= 100) || !validClientId(id))
     return usage8(ctx, "Usage: candle lp remove <position> --percent <0.01-100> [--wallet <tee>|embedded] [--slippage-bps 100] [--client-trade-id <id>] [--rpc-url <url>] [--yes]");
   try {
-    const position = solanaAddress(parsed.positionals[0], "The position");
-    const slippageBps = slippageOf(flags["--slippage-bps"]);
+    const position = solanaAddress2(parsed.positionals[0], "The position");
+    const slippageBps2 = slippageOf(flags["--slippage-bps"]);
     const key = await tradingKey(ctx);
     const intent = percent2 === 100 ? `Remove all liquidity from position ${position}, claim its fees and close it (rent returns to the wallet)` : `Remove ${percent2}% of the liquidity in position ${position}`;
-    const body = { position, percent: percent2, slippageBps };
+    const body = { position, percent: percent2, slippageBps: slippageBps2 };
     const wallet3 = await walletHolding(ctx, key, position, flags["--wallet"]);
     if (!wallet3)
       return await runEmbeddedLp(ctx, {
@@ -111353,11 +111249,11 @@ async function lpClaim(args, ctx) {
   if ("error" in parsed)
     return usage8(ctx, parsed.error);
   const flags = parsed.values;
-  const id = flags["--client-trade-id"] ?? `lp-${randomUUID10()}`;
+  const id = flags["--client-trade-id"] ?? `lp-${randomUUID11()}`;
   if (parsed.positionals.length !== 1 || !validClientId(id))
     return usage8(ctx, "Usage: candle lp claim <position> [--wallet <tee>|embedded] [--client-trade-id <id>] [--rpc-url <url>] [--yes]");
   try {
-    const position = solanaAddress(parsed.positionals[0], "The position");
+    const position = solanaAddress2(parsed.positionals[0], "The position");
     const key = await tradingKey(ctx);
     const intent = `Claim the fees and any rewards of position ${position}`;
     const wallet3 = await walletHolding(ctx, key, position, flags["--wallet"]);
@@ -111472,6 +111368,12 @@ var MCP_TOOL_NAMES = [
   "candle_unstake",
   "candle_finish_unstake",
   "candle_claim_staking_reward",
+  "candle_lp_pools",
+  "candle_lp_positions",
+  "candle_lp_add",
+  "candle_lp_remove",
+  "candle_lp_claim",
+  "candle_lp_operation",
   "candle_perps_setup",
   "candle_perps_open",
   "candle_perps_close",
@@ -112076,7 +111978,7 @@ init_bridge();
 init_client();
 init_evm_lite();
 init_human_output();
-import { randomUUID as randomUUID11, sign as sign5 } from "node:crypto";
+import { randomUUID as randomUUID12, sign as sign5 } from "node:crypto";
 
 // src/hyperliquid.ts
 init_sha3();
@@ -116351,7 +116253,7 @@ async function runPerpsWrite(ctx, opts) {
       throw new TradingError("PERPS_ACCOUNT_MODE", `This Hyperliquid account is in ${safeText(mode)} mode. Candle trades a unified account and does not change from this mode; switch it back to standard mode on Hyperliquid, then run setup again and it switches the account to unified. This is not a missing fee approval. Nothing was requested or signed.`);
   }
   if (wallet3.id === "embedded" && ["open", "close"].includes(method) && opts.body.clientId == null) {
-    opts.body = { ...opts.body, clientId: `0x${randomUUID11().replaceAll("-", "")}` };
+    opts.body = { ...opts.body, clientId: `0x${randomUUID12().replaceAll("-", "")}` };
     writeFields(ctx.deps, "stderr", [["Client id", String(opts.body.clientId)]]);
   }
   const clientId2 = typeof opts.body.clientId === "string" ? opts.body.clientId : undefined;
@@ -116611,8 +116513,8 @@ async function perpsOpen(args, ctx) {
     return usage12(ctx, "--tif must be Gtc, Alo or Ioc.");
   if (tif !== undefined && tif !== "Ioc" && values["--price"] === undefined)
     return usage12(ctx, "--tif Gtc or Alo needs --price.");
-  const slippageBps = slippage(values["--slippage-bps"]);
-  if (slippageBps === null)
+  const slippageBps2 = slippage(values["--slippage-bps"]);
+  if (slippageBps2 === null)
     return usage12(ctx, "--slippage-bps must be a whole number of at least 1.");
   const clientId2 = clientIdFlag(values["--client-id"]);
   if (clientId2 === null)
@@ -116626,7 +116528,7 @@ async function perpsOpen(args, ctx) {
     type: values["--price"] === undefined ? "market" : "limit",
     ...values["--price"] !== undefined ? { price: values["--price"] } : {},
     ...tif !== undefined && values["--price"] !== undefined ? { tif } : {},
-    ...slippageBps !== undefined ? { slippageBps } : {},
+    ...slippageBps2 !== undefined ? { slippageBps: slippageBps2 } : {},
     ...values["--tp"] !== undefined ? { takeProfit: values["--tp"] } : {},
     ...values["--sl"] !== undefined ? { stopLoss: values["--sl"] } : {}
   };
@@ -116654,8 +116556,8 @@ async function perpsClose(args, ctx) {
     return usage12(ctx, "--pct must be above 0 and at most 100, with at most 4 decimals.");
   if (pct4 !== undefined && size2 !== undefined)
     return usage12(ctx, "Give --size or --pct, not both.");
-  const slippageBps = slippage(parsed.values["--slippage-bps"]);
-  if (slippageBps === null)
+  const slippageBps2 = slippage(parsed.values["--slippage-bps"]);
+  if (slippageBps2 === null)
     return usage12(ctx, "--slippage-bps must be a whole number of at least 1.");
   const clientId2 = clientIdFlag(parsed.values["--client-id"]);
   if (clientId2 === null)
@@ -116666,7 +116568,7 @@ async function perpsClose(args, ctx) {
     ...parsed.booleans.has("--hide") ? { hide: true } : {},
     ...size2 !== undefined ? { size: size2 } : {},
     ...pct4 !== undefined ? { pct: pct4 } : {},
-    ...slippageBps !== undefined ? { slippageBps } : {}
+    ...slippageBps2 !== undefined ? { slippageBps: slippageBps2 } : {}
   };
   try {
     return await runPerpsWrite(ctx, {
@@ -116996,11 +116898,11 @@ async function perpsDeposit(args, ctx) {
   if (parsed.positionals.length !== 2 || !amount || !DEC_RE3.test(amount) || !isDepositAsset(asset))
     return usage12(ctx, DEPOSIT_USAGE);
   const { values } = parsed;
-  const id = values["--id"] ?? `deposit-${randomUUID11()}`;
+  const id = values["--id"] ?? `deposit-${randomUUID12()}`;
   if (!DEPOSIT_ID_RE.test(id))
     return usage12(ctx, "--id must be 1 to 128 letters, digits, '.', '_', ':' or '-'.");
-  const slippageBps = Number(values["--slippage-bps"] ?? "100");
-  if (!Number.isInteger(slippageBps) || slippageBps < 1 || slippageBps > 1000)
+  const slippageBps2 = Number(values["--slippage-bps"] ?? "100");
+  if (!Number.isInteger(slippageBps2) || slippageBps2 < 1 || slippageBps2 > 1000)
     return usage12(ctx, "--slippage-bps must be a whole number from 1 to 1000.");
   const origin = BRIDGE_ASSETS[asset].chain;
   try {
@@ -117014,7 +116916,7 @@ async function perpsDeposit(args, ctx) {
         walletId: "embedded",
         asset,
         amountRaw: rawAmount(amount, BRIDGE_ASSETS[asset].decimals),
-        maxSlippageBps: slippageBps
+        maxSlippageBps: slippageBps2
       };
       const preview2 = await perpsRequest(ctx, key, "/api/v1/agent/perps/deposit", { ...body, preview: true });
       if (parsed.booleans.has("--no-submit"))
@@ -117048,7 +116950,7 @@ async function perpsDeposit(args, ctx) {
       walletId: wallet3.id,
       asset,
       amountRaw,
-      maxSlippageBps: slippageBps,
+      maxSlippageBps: slippageBps2,
       ...origin === "solana" ? { perpsWalletId: destination.id } : {},
       ...noSubmit ? { preview: true } : {}
     });
@@ -117702,14 +117604,14 @@ async function perpsModify(args, ctx) {
   for (const flag of ["--price", "--size"])
     if (values[flag] !== undefined && !DEC_RE4.test(values[flag]))
       return usage13(ctx, `${flag} must be a plain decimal.`);
-  const slippageBps = slippage(values["--slippage-bps"]);
-  if (slippageBps === null)
+  const slippageBps2 = slippage(values["--slippage-bps"]);
+  if (slippageBps2 === null)
     return usage13(ctx, "--slippage-bps must be a whole number of at least 1.");
   const body = {
     cloid,
     ...values["--price"] !== undefined ? { price: values["--price"] } : {},
     ...values["--size"] !== undefined ? { size: values["--size"] } : {},
-    ...slippageBps !== undefined ? { slippageBps } : {},
+    ...slippageBps2 !== undefined ? { slippageBps: slippageBps2 } : {},
     ...parsed.booleans.has("--hide") ? { hide: true } : {}
   };
   try {
@@ -118435,8 +118337,8 @@ async function spotOrder(side, args, ctx) {
     return usage14(ctx, "--tif must be Gtc, Alo or Ioc.");
   if (tif !== undefined && tif !== "Ioc" && price === undefined)
     return usage14(ctx, "--tif Gtc or Alo needs --price.");
-  const slippageBps = slippage(values["--slippage-bps"]);
-  if (slippageBps === null)
+  const slippageBps2 = slippage(values["--slippage-bps"]);
+  if (slippageBps2 === null)
     return usage14(ctx, "--slippage-bps must be a whole number of at least 1.");
   const clientId2 = values["--client-id"];
   if (clientId2 !== undefined && !CLOID_RE4.test(clientId2))
@@ -118448,7 +118350,7 @@ async function spotOrder(side, args, ctx) {
     type: price === undefined ? "market" : "limit",
     ...price !== undefined ? { price } : {},
     ...tif !== undefined && price !== undefined ? { tif } : {},
-    ...slippageBps !== undefined ? { slippageBps } : {},
+    ...slippageBps2 !== undefined ? { slippageBps: slippageBps2 } : {},
     ...clientId2 !== undefined ? { clientId: clientId2.toLowerCase() } : {},
     ...parsed.booleans.has("--hide") ? { hide: true } : {}
   };
@@ -118487,7 +118389,7 @@ async function spotCancel(args, ctx) {
 // src/commands/perps-transfer.ts
 init_args();
 init_human_output();
-import { randomUUID as randomUUID12 } from "node:crypto";
+import { randomUUID as randomUUID13 } from "node:crypto";
 
 // src/hyperliquid-transfer.ts
 function transferAmountMicros2(value) {
@@ -118647,7 +118549,7 @@ async function perpsTransfer(args, ctx) {
   const rawId = idFlag >= 0 ? args[idFlag + 1] : undefined;
   if (rawId !== undefined && !ID_RE.test(rawId))
     return usage15(ctx, "--id must be 1 to 128 letters, digits, '.', '_', ':' or '-'.");
-  const id = rawId ?? `transfer-${randomUUID12()}`;
+  const id = rawId ?? `transfer-${randomUUID13()}`;
   const parsed = parseTransferArgs(args);
   if ("error" in parsed)
     return usage15(ctx, parsed.error);
@@ -118730,7 +118632,7 @@ function findFlag(args, flag) {
 
 // src/commands/perps-withdraw.ts
 init_args();
-import { randomUUID as randomUUID13 } from "node:crypto";
+import { randomUUID as randomUUID14 } from "node:crypto";
 init_human_output();
 
 // src/hyperliquid-withdraw.ts
@@ -118984,7 +118886,7 @@ async function perpsWithdraw(args, ctx) {
   const amountMicros = parseWithdrawAmount(amount);
   if (amountMicros === null)
     return usage16(ctx, "The amount must be a positive USDC decimal with at most 6 decimals.");
-  const id = parsed.values["--id"] ?? `withdraw-${randomUUID13()}`;
+  const id = parsed.values["--id"] ?? `withdraw-${randomUUID14()}`;
   if (!ID_RE2.test(id))
     return usage16(ctx, "--id must be 1 to 128 letters, digits, '.', '_', ':' or '-'.");
   if (!refuseEnvPassphrase(ctx))
@@ -119385,7 +119287,7 @@ init_render();
 init_secret_store();
 init_solana_lite();
 init_errors2();
-import { generateKeyPairSync as generateKeyPairSync3, randomUUID as randomUUID15 } from "node:crypto";
+import { generateKeyPairSync as generateKeyPairSync3, randomUUID as randomUUID16 } from "node:crypto";
 
 // src/x402/codec.ts
 var PAYMENT_REQUIRED_HEADER = "PAYMENT-REQUIRED";
@@ -119991,7 +119893,7 @@ async function openVaultSigner(ctx, options) {
 
 // src/commands/token-paid.ts
 init_args();
-import { randomUUID as randomUUID14 } from "node:crypto";
+import { randomUUID as randomUUID15 } from "node:crypto";
 init_deps();
 init_render();
 init_solana_endpoint();
@@ -120343,7 +120245,7 @@ async function runPaidRead(ctx, input) {
       blockhash: blockhashFor(ctx),
       env: ctx.deps.env,
       now: ctx.deps.now,
-      newId: randomUUID14
+      newId: randomUUID15
     });
     const line = paymentLine(paid);
     if (line && !ctx.json)
@@ -120955,7 +120857,7 @@ async function runPlanPayment(ctx, run2) {
     const transaction = serializePartiallySigned(transfer, signer.sign(transfer.message));
     const at3 = new Date(deps.now()).toISOString();
     const pending = {
-      id: randomUUID15(),
+      id: randomUUID16(),
       plan: run2.plan,
       renew,
       path,
@@ -127548,7 +127450,7 @@ init_presentation();
 init_render();
 init_trading();
 init_swap();
-import { randomUUID as randomUUID16 } from "node:crypto";
+import { randomUUID as randomUUID17 } from "node:crypto";
 var withdrawal = exports_external.object({ withdrawal: exports_external.string(), amountRaw: exports_external.string(), endTime: exports_external.string(), claimable: exports_external.boolean() }).passthrough();
 var positionsSchema = exports_external.object({
   success: exports_external.literal(true),
@@ -127603,7 +127505,7 @@ async function runStake(action, args, ctx) {
     return 2;
   }
   const { values, positionals, booleans } = parsed;
-  const id = values["--client-stake-id"] ?? `stake-${randomUUID16()}`;
+  const id = values["--client-stake-id"] ?? `stake-${randomUUID17()}`;
   const all = booleans.has("--all");
   if (!validClientId(id) || id.length > 128 || (action === "positions" ? positionals.length !== 0 : action === "finish" ? positionals.length > 1 : action === "claim" ? all ? positionals.length !== 0 : positionals.length !== 1 : positionals.length !== 1)) {
     writeUsageFailure(ctx.deps, usage23, ctx.json);
@@ -129221,7 +129123,7 @@ function printAgentResult(ctx, action2, result2, baseDecimals) {
 
 // src/commands/token-metadata.ts
 init_args();
-import { randomUUID as randomUUID17 } from "node:crypto";
+import { randomUUID as randomUUID18 } from "node:crypto";
 init_client();
 init_deps();
 init_human_output();
@@ -129350,7 +129252,7 @@ async function tokenEdit(args, ctx) {
   if (given2 !== undefined && (given2.length < 1 || given2.length > 128)) {
     return usage23("--idempotency-key must be 1 to 128 characters.");
   }
-  const idempotencyKey = given2 ?? randomUUID17();
+  const idempotencyKey = given2 ?? randomUUID18();
   const apiKey = await resolveApiKey(ctx.deps, ctx.profile);
   if (!apiKey) {
     writeLocalFailure(ctx.deps, {
@@ -129487,7 +129389,7 @@ init_render();
 init_solana_verify();
 init_trading();
 init_swap();
-import { randomUUID as randomUUID18 } from "node:crypto";
+import { randomUUID as randomUUID19 } from "node:crypto";
 var USAGE21 = `Usage: candle transfer --to <address|wallet name|allowlist label|vault> --asset <SOL|USDC|CNDL|ETH|USDG>|--mint <mint>|--token <0x...> --amount <decimal|max> [--wallet <tee>|embedded] [--client-id <id>] [--rpc-url <url>] [--yes] [--json]
        candle transfer status <transfer id|client id> [--json]`;
 var CLIENT_ID = /^[A-Za-z0-9._:-]{1,128}$/;
@@ -129619,7 +129521,7 @@ async function embeddedTransfer(ctx, credential, t) {
   const amountRaw = t.isMax ? "max" : rawAmount(t.amount, await t.decimals());
   const label = t.asset ?? t.token;
   const amountText2 = t.isMax ? `the full spendable balance of ${label}` : `${t.amount} ${label}`;
-  const clientTransferId = t.clientId ?? `transfer-${randomUUID18()}`;
+  const clientTransferId = t.clientId ?? `transfer-${randomUUID19()}`;
   if (credential.via === "owner") {
     writeTransferLines(ctx, [
       `Transfer ${amountText2} from your embedded wallet (${t.chain}) to ${t.to}`,
@@ -138701,7 +138603,7 @@ init_solana_alt();
 init_solana_lite();
 init_trading();
 init_swap();
-import { randomUUID as randomUUID19 } from "node:crypto";
+import { randomUUID as randomUUID20 } from "node:crypto";
 var USAGE25 = "Usage: candle wallet close-empty [--wallet embedded|<tee address|label>] [--keep <mint>]... [--client-trade-id <id>] [--preview] [--yes] [--json]";
 var BASE58_ADDRESS3 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 var LISTED_ROWS = 50;
@@ -138989,7 +138891,7 @@ async function walletsCloseEmpty(args, ctx) {
     return 2;
   }
   const named = parsed.values["--client-trade-id"];
-  const id = named ?? `close-${randomUUID19()}`;
+  const id = named ?? `close-${randomUUID20()}`;
   if (parsed.positionals.length !== 0 || !validClientId(id) || !lifted.keep.every((m) => BASE58_ADDRESS3.test(m))) {
     writeUsageFailure(ctx.deps, USAGE25, ctx.json);
     return 2;
@@ -140429,7 +140331,7 @@ async function buildRealDeps() {
     openBrowser: realOpenBrowser,
     env: process.env,
     nodeVersion: process.versions.node,
-    hostname: hostname2(),
+    hostname: hostname(),
     homedir: homedir6,
     inspectConfigDir,
     appendEvmRecord: appendEvmRecordForTrade,

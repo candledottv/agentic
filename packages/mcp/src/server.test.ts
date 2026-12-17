@@ -161,23 +161,38 @@ describe("server instructions", () => {
     expect(instructions).toContain("unknown hacc flags")
   })
 
-  test("standalone keyless sessions document candle_auth_start / candle_auth_complete while candle mcp keeps candle auth login", () => {
+  test("keyless sessions omit standalone auth tools and point to hosted MCP or CLI keychain", async () => {
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js")
+    const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js")
+
+    expect(instructions).toContain("https://mcp.candle.tv/mcp/account")
     expect(instructions).toContain("candle auth login")
+    expect(instructions).toContain("candle mcp")
     expect(instructions).not.toContain("candle_auth_start")
+    expect(instructions).not.toContain("candle_auth_complete")
 
-    const standaloneKeyless = (
-      createCandleMcpServer({ CANDLE_API_URL: "https://api.test" }, undefined, { standalone: true }) as unknown as {
-        server: { _instructions?: string }
-      }
-    ).server._instructions
-    expect(standaloneKeyless).toContain("candle_auth_start")
-    expect(standaloneKeyless).toContain("candle_auth_complete")
-
-    const standaloneKeyed = (
-      createCandleMcpServer({ CANDLE_API_URL: "https://api.test", CANDLE_AGENT_API_KEY: "cndl_live_x" }, undefined, {
-        standalone: true,
+    const keyedInstructions = (
+      createCandleMcpServer({
+        CANDLE_API_URL: "https://api.test",
+        CANDLE_AGENT_API_KEY: "cndl_live_x",
       }) as unknown as { server: { _instructions?: string } }
     ).server._instructions
-    expect(standaloneKeyed).not.toContain("candle_auth_start")
+    expect(keyedInstructions).not.toContain("candle_auth_start")
+    expect(keyedInstructions).not.toContain("candle_auth_complete")
+    expect(keyedInstructions).not.toContain("SIGNING IN (keyless session)")
+
+    const server = createCandleMcpServer({ CANDLE_API_URL: "https://api.test" })
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+    const client = new Client({ name: "test-client", version: "1.0.0" })
+    await server.connect(serverTransport)
+    await client.connect(clientTransport)
+    try {
+      const names = (await client.listTools()).tools.map((t) => t.name)
+      expect(names).not.toContain("candle_auth_start")
+      expect(names).not.toContain("candle_auth_complete")
+    } finally {
+      await client.close()
+      await server.close()
+    }
   })
 })

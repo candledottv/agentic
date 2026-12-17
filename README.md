@@ -165,6 +165,12 @@ signs up.
 | **Staking** | `candle_unstake` | yes | start withdrawing raw sCNDL; no instant unstake, wait for the pool timelock |
 | **Staking** | `candle_finish_unstake` | yes | finish a selected wallet's matured withdrawal; stable clientStakeId, dryRun first |
 | **Staking** | `candle_claim_staking_reward` | yes | pay one Solana reward to its recorded owner; retry the same rewardId to resolve a pending claim |
+| **LP (Solana)** | `candle_lp_pools` | yes | list Meteora DAMM v2 pools for a Solana token mint |
+| | `candle_lp_positions` | yes | list Meteora DAMM v2 LP positions and unclaimed fees (embedded wallet by default, or `linkedWalletId`) |
+| | `candle_lp_add` | yes | add liquidity to a Meteora DAMM v2 pool from the embedded Solana wallet (`lp:write`, idempotent `clientTradeId`) |
+| | `candle_lp_remove` | yes | remove liquidity from an embedded-wallet Meteora DAMM v2 position (`lp:write`, `percent` 0.01-100) |
+| | `candle_lp_claim` | yes | claim accrued trading fees from an embedded-wallet Meteora DAMM v2 position (`lp:write`) |
+| | `candle_lp_operation` | yes | read and settle an LP operation by `clientTradeId` (`lp:write`, reads only) |
 | **Perps (Hyperliquid)** | `candle_perps_setup` | yes | approve Candle's builder fee once (needs `perps:write`) |
 | | `candle_perps_open` | yes | open or add to a position, with optional take-profit and stop-loss |
 | | `candle_perps_close` | yes | close all or part of a position, reduce-only |

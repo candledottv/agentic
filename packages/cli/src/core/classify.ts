@@ -108,6 +108,9 @@ export const TOOL_CLASSES: Readonly<Record<string, ToolClass>> = {
   candle_get_fees: READ,
   candle_atomic_launch_dry_run: READ,
   candle_get_staking: READ,
+  candle_lp_pools: READ,
+  candle_lp_positions: READ,
+  candle_lp_operation: READ,
   candle_perps_markets: READ,
   candle_perps_market: READ,
   candle_perps_book: READ,
@@ -136,6 +139,9 @@ export const TOOL_CLASSES: Readonly<Record<string, ToolClass>> = {
   candle_stake: card("stake", "clientStakeId"),
   candle_unstake: card("stake", "clientStakeId"),
   candle_finish_unstake: card("stake", "clientStakeId"),
+  candle_lp_add: card("trade", "clientTradeId"),
+  candle_lp_remove: card("trade", "clientTradeId"),
+  candle_lp_claim: card("claim", "clientTradeId"),
   candle_claim_fees: card("claim"),
   // BE-3794: a Hood holder exit (Recovery or team vesting). No id and no record to read back, so an
   // interrupted one stays unknown until the user resolves it, as the staking-reward claim does.

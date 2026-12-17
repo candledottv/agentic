@@ -19,11 +19,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js"
-import {
-  type RegisterStandaloneAuthToolsOptions,
-  registerStandaloneAuthTools,
-  shouldRegisterStandaloneAuthTools,
-} from "./auth-tools"
 import { type RequestConfig, resolveConfig } from "./client"
 import { EXTERNAL_MARKET_DISCLOSURE, HOLDER_EXIT_DISCLOSURE } from "./market-disclosure"
 import { registerEligibleProfileTool, registerTools } from "./tools"
@@ -120,7 +115,7 @@ SIGNAL RECORDS (a production key, cndl_live_; read-only): candle_signal_scorecar
 
 CANDLE DATA SIGNALS, PREFLIGHT, INTEL & EXPORT (a production key, cndl_live_; read-only): candle_signals lists filtered tracked-wallet signals (mode health reads each pattern's health, mode scorecard the scorecard cube with its trial counts), candle_signal_catalog explains each pattern's measured status, definition and coverage, candle_preflight runs single-call or batch (<= 50) execution and safety preflight, candle_market_intel queries batch prices/tokens, dev trades, risk reports, trade fees, funding clusters, leaderboard PnL, per-token wallet PnL, regime history, wallet groups (my_groups: your own user groups) point-in-time wallet data (pit_attributes, pit_wallet as of a moment, first_buyers: the first-buyer tape by launch or trader), runner scores and the SOL census (flow_census, flow_token, flow_recall: broad SOL by token, taken in and kept less the top wallet's part, and the share of it that came after Candle Data's first signal), candle_lab_export pulls filtered ledger (by wallet, group, slice or min_max_x; each row names its wallet_address), 90-day alpha-mining or launch-marks dataset rows, or the datasets manifest of settled Parquet day files or the flow tape's hour files (download them with \`candle data pull\`; split train and test by time, never at random), and candle_slices builds custom wallet slices (a list or a typed predicate), counts one as a dry run, and reads their coverage, scorecard, sized backtest (a replay job for candle_lab_replay_result) and live group with its refusals. Past a daily lab allowance Candle Data answers 429 lab_quota with resets_at; nothing here ever pays.
 
-WRITING (trade, launch, transfer, sweep, swap) needs a key. If a call returns an auth error, the fix is on the human's side: they run \`candle auth login\`, which authorizes a device in the browser and stores the credentials. Do not ask them to paste a key into a config file, and do not retry the call until they confirm.
+WRITING (trade, launch, lp, perps, transfer, sweep, swap) needs a key. If a call returns an auth error, the fix is on the human's side: connect the zero-install hosted MCP at https://mcp.candle.tv/mcp/account, or run \`candle auth login\` and use \`candle mcp\` (CLI keychain, full local toolset). Do not ask them to paste a key into a config file, and do not retry the call until they confirm.
 
 Two chains: solana and hood. Most tools take an explicit chain — resolve it with candle_resolve_token rather than guessing.
 
@@ -128,38 +123,21 @@ Writes are idempotent by client token and may be asynchronous: poll candle_execu
 
 Full reference, error catalogue and end-to-end recipes: https://docs.candle.tv — and AGENTS.md in github.com/candledottv/agentic.`
 
-const STANDALONE_AUTH_INSTRUCTIONS = `
+const KEYLESS_INSTRUCTIONS = `
 
-SIGNING IN (standalone keyless session): This standalone MCP session currently has no API key loaded. To enable trading, launches, or account reads in this session, call candle_auth_start (zero arguments), ask the user to approve the short code at the URL it returns, and then call candle_auth_complete. Both sign-in tools disappear automatically once connected. For persistent keychain auth across restarts, tell the user to run \`candle auth login\` + \`candle mcp\` or connect hosted MCP at https://mcp.candle.tv/mcp/account.`
-
-export interface CreateCandleMcpServerOptions {
-  /**
-   * True ONLY when started directly as standalone `npx @candledottv/mcp` (`packages/mcp/src/index.ts`).
-   * Never set by `candle mcp` (including `candle mcp --read-only`).
-   */
-  standalone?: boolean
-  /** Test seams for standalone session auth tools. */
-  authTools?: RegisterStandaloneAuthToolsOptions
-}
+SIGNING IN (keyless session): This MCP session currently has no API key loaded, so only public keyless read tools can succeed. For trading, launches, LP, perps, or account reads, connect the zero-install hosted MCP at https://mcp.candle.tv/mcp/account, or run \`candle auth login\` + \`candle mcp\` (CLI keychain, full local toolset).`
 
 /** The MCP server with the agent-rail tools registered, not yet connected to a transport. */
 export function createCandleMcpServer(
   env: Record<string, string | undefined> = process.env,
   resolved?: RequestConfig,
-  options?: CreateCandleMcpServerOptions,
 ): McpServer {
   const cfg = resolved ?? resolveConfig(env)
-  const standaloneAuth = shouldRegisterStandaloneAuthTools(cfg, env, options?.standalone === true)
-  const instructions = standaloneAuth ? `${INSTRUCTIONS}${STANDALONE_AUTH_INSTRUCTIONS}` : INSTRUCTIONS
+  const instructions = cfg.apiKey ? INSTRUCTIONS : `${INSTRUCTIONS}${KEYLESS_INSTRUCTIONS}`
   const server = new McpServer({ name: "candle-mcp", version: SERVER_VERSION }, { instructions })
   registerTools(server, env, cfg)
-  if (standaloneAuth) {
-    registerStandaloneAuthTools(server, cfg, env, options?.authTools)
-  }
   return server
 }
-
-export interface RunStdioServerOptions extends CreateCandleMcpServerOptions {}
 
 /**
  * Start the server on the stdio transport and resolve only once that transport CLOSES, which is
@@ -180,11 +158,10 @@ export async function runStdioServer(
   // Injectable only so a test can assert the resolve-on-close property above without owning this
   // process's real stdin. Every caller uses the default.
   transport: Transport = new StdioServerTransport(),
-  options?: RunStdioServerOptions,
 ): Promise<void> {
   env = { ...env }
   const cfg = resolveConfig(env)
-  const server = createCandleMcpServer(env, cfg, options)
+  const server = createCandleMcpServer(env, cfg)
   await registerEligibleProfileTool(server, env, undefined, cfg)
   await server.connect(transport)
   const dispatch = transport.onmessage

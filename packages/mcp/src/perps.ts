@@ -445,6 +445,41 @@ function builderPin(env: Record<string, string | undefined>) {
   }
 }
 
+export interface ExecutePerpsOptions {
+  /**
+   * Hosted MCP mode: force walletId="embedded", omit/reject non-embedded wallet selection fields,
+   * and skip local PEM signer checks (the server signs embedded perps orders and executes embedded
+   * deposits in one shot).
+   */
+  embeddedPerpsOnly?: boolean
+}
+
+const EMBEDDED_PERPS_WALLET_FIELDS = [
+  "wallet",
+  "walletId",
+  "payerWalletId",
+  "destinationWalletId",
+  "perpsWallet",
+  "perpsWalletId",
+  "linkedWalletId",
+] as const
+
+/** Strip wallet-selection keys from a perps tool schema when registered in embedded-only mode. */
+export function embeddedPerpsShape<T extends Record<string, unknown>>(shape: T): Omit<T, "wallet" | "perpsWallet"> {
+  const { wallet: _w, perpsWallet: _p, ...rest } = shape
+  return rest
+}
+
+function embeddedPerpsWalletRefusal(args: Record<string, unknown>): ToolText | null {
+  for (const field of EMBEDDED_PERPS_WALLET_FIELDS) {
+    const value = args[field]
+    if (value !== undefined && value !== "embedded") {
+      return fail("VALIDATION_FAILED", `Only the embedded wallet is supported here; omit ${field} or pass "embedded".`)
+    }
+  }
+  return null
+}
+
 /** Run one `candle_perps_*` tool. */
 export async function executePerps(
   tool: PerpsToolName,
@@ -452,11 +487,20 @@ export async function executePerps(
   cfg: RequestConfig,
   env: Record<string, string | undefined>,
   fetch: FetchLike,
+  options: ExecutePerpsOptions = {},
 ): Promise<ToolText> {
   if (!cfg.apiKey) return fail("MCP_VALIDATION", "CANDLE_AGENT_API_KEY is required for this tool.")
-  if (isRiskTool(tool)) return executePerpsRisk(tool, args, cfg, env, fetch)
+  const embeddedOnly = options.embeddedPerpsOnly === true
+  if (embeddedOnly) {
+    const refused = embeddedPerpsWalletRefusal(args)
+    if (refused) return refused
+  }
+  if (isRiskTool(tool)) {
+    const riskArgs = embeddedOnly ? { ...args, wallet: "embedded" } : args
+    return executePerpsRisk(tool, riskArgs, cfg, env, fetch)
+  }
   const network: HyperliquidNetwork = env.CANDLE_HYPERLIQUID_NETWORK === "testnet" ? "testnet" : "mainnet"
-  const name = typeof args.wallet === "string" ? args.wallet : undefined
+  const name = embeddedOnly ? "embedded" : typeof args.wallet === "string" ? args.wallet : undefined
   try {
     if (tool === "candle_perps_orders" || tool === "candle_perps_positions") {
       const { row } = await walletFor(cfg, fetch, name)
@@ -533,7 +577,18 @@ export async function executePerps(
 
     // A write. Inputs are checked first, then the signer, both before any build, so a request that
     // cannot be signed stamps nothing.
-    const { wallet: _w, submit: _s, hide: hideArg, ...rest } = args
+    const {
+      wallet: _w,
+      walletId: _wid,
+      payerWalletId: _pid,
+      destinationWalletId: _did,
+      perpsWallet: _pw,
+      perpsWalletId: _pwid,
+      linkedWalletId: _lwid,
+      submit: _s,
+      hide: hideArg,
+      ...rest
+    } = args
     // BE-3996: sent as `hide: true` only when asked, so no other body carries the word.
     const hide =
       isHideFlag(hideArg) &&
@@ -1002,8 +1057,14 @@ export async function executePerpsDeposit(
   cfg: RequestConfig,
   env: Record<string, string | undefined>,
   fetch: FetchLike,
+  options: ExecutePerpsOptions = {},
 ): Promise<ToolText> {
   if (!cfg.apiKey) return fail("MCP_VALIDATION", "CANDLE_AGENT_API_KEY is required for this tool.")
+  const embeddedOnly = options.embeddedPerpsOnly === true
+  if (embeddedOnly) {
+    const refused = embeddedPerpsWalletRefusal(args)
+    if (refused) return refused
+  }
   const asset = args.asset as DepositAsset
   const spec = DEPOSIT_ASSETS[asset]
   if (!spec) return fail("MCP_VALIDATION", "asset must be SOL, USDC, ETH or USDG.")
@@ -1014,7 +1075,7 @@ export async function executePerpsDeposit(
   const clientDepositId =
     typeof args.clientDepositId === "string" ? args.clientDepositId : `deposit-${crypto.randomUUID()}`
   const willSubmit = args.submit !== false
-  if (args.wallet === "embedded") {
+  if (embeddedOnly || args.wallet === "embedded") {
     if (args.perpsWallet !== undefined && args.perpsWallet !== "embedded")
       return fail("MCP_VALIDATION", "Embedded deposits land only on their own Hyperliquid account")
     try {
@@ -1029,7 +1090,9 @@ export async function executePerpsDeposit(
       return { text: JSON.stringify(result) }
     } catch (error) {
       if (error instanceof Refusal) return error.tool
-      throw error
+      return fail("MCP_TRANSPORT", error instanceof Error ? error.message : "The deposit call failed.", {
+        clientDepositId,
+      })
     }
   }
   let signerPem: string | null = null

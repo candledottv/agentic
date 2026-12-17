@@ -94,6 +94,17 @@ import {
   launchTokenShape,
   socialsRefusal,
 } from "./launch-schema"
+import {
+  EMBEDDED_LP_POSITIONS_DESCRIPTION,
+  embeddedLpShapes,
+  executeLpTool,
+  isLpTool,
+  LP_TOOL_DESCRIPTIONS,
+  LP_TOOL_NAMES,
+  LP_TOOL_TITLES,
+  type LpToolName,
+  lpShapes,
+} from "./lp-tools"
 import { EXTERNAL_MARKET_DISCLOSURE, HOLDER_EXIT_DISCLOSURE } from "./market-disclosure"
 import {
   executeLaunchAndSeed,
@@ -104,7 +115,15 @@ import {
   resolveToken,
   transportError,
 } from "./orchestrate"
-import { executePerps, executePerpsDeposit, type PerpsToolName, perpsDepositShape, perpsShapes } from "./perps"
+import {
+  embeddedPerpsShape,
+  executePerps,
+  executePerpsDeposit,
+  PERPS_TOOL_NAMES,
+  type PerpsToolName,
+  perpsDepositShape,
+  perpsShapes,
+} from "./perps"
 import {
   createPerpsMarketExecutor,
   PERPS_MARKET_TOOL_NAMES,
@@ -283,6 +302,12 @@ export const TOOL_NAMES = [
   "candle_unstake",
   "candle_finish_unstake",
   "candle_claim_staking_reward",
+  "candle_lp_pools",
+  "candle_lp_positions",
+  "candle_lp_add",
+  "candle_lp_remove",
+  "candle_lp_claim",
+  "candle_lp_operation",
 
   // Hyperliquid perps B (BE-646): the `candle perps` mirror (perps.ts).
   ...PERPS_MARKET_TOOL_NAMES,
@@ -347,6 +372,8 @@ export const TOOL_NAMES = [
 ] as const
 
 export type ToolName = (typeof TOOL_NAMES)[number]
+
+export { LP_TOOL_NAMES, type LpToolName }
 
 /** The strategy lab tools (BE-2039). Local only: the hosted test asserts none of them is offered. */
 export const LAB_TOOL_NAMES = [
@@ -443,6 +470,7 @@ type RestToolName = Exclude<
   | PerpsMarketToolName
   | "candle_perps_deposit"
   | "candle_perps_transfer"
+  | LpToolName
   | LabToolName
   | SignalRecordToolName
   | HaccToolName
@@ -2073,6 +2101,13 @@ export interface ToolRegistrationMetadata {
 export interface ToolSubsetOptions {
   tools: readonly ToolName[]
   embeddedStakingOnly?: boolean
+  /** Hosted MCP mode: omit/reject linkedWalletId on LP tools and always hit embedded routes. */
+  embeddedLpOnly?: boolean
+  /**
+   * Hosted MCP mode: force walletId="embedded" on perps tools and deposits, omit/reject
+   * non-embedded wallet selection fields, and skip local PEM signer checks.
+   */
+  embeddedPerpsOnly?: boolean
   /** Resolved at invocation, so request credentials/config never become process-wide state. */
   getConfig: () => RequestConfig
   fetch?: FetchLike
@@ -2121,12 +2156,16 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
     handler: (args: z.infer<z.ZodObject<Shape>>) => Promise<CallToolResult>,
   ): void => {
     if (!allowed.has(name)) return
+    const isEmbeddedStrict =
+      (options.embeddedLpOnly === true && isLpTool(name)) ||
+      (options.embeddedPerpsOnly === true &&
+        ((PERPS_TOOL_NAMES as readonly string[]).includes(name) || name === "candle_perps_deposit"))
     // Owner-only or unknown fields must be refused rather than stripped from a mixed patch or post.
     const inputSchema =
       // BE-3411: preserve the strict catalog schema, including measured errors before the handler.
       isSignalRecordTool(name)
         ? z.object(definition.inputSchema, { errorMap: signalRecordValidationErrorMap }).strict()
-        : isProfileEditTool(name) || isTokenPageTool(name)
+        : isProfileEditTool(name) || isTokenPageTool(name) || isEmbeddedStrict
           ? z.object(definition.inputSchema).strict()
           : isLaunchTool(name)
             ? // BE-4350: prevent McpServer from stripping unknown top-level keys (such as a misplaced
@@ -3041,6 +3080,88 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
     async (args) => callAndRelay("candle_claim_staking_reward", args, getConfig(), doFetch),
   )
 
+  const lpOptions = { embeddedLpOnly: options.embeddedLpOnly === true }
+  const lpTool = (tool: LpToolName) => async (args: Record<string, unknown>) => {
+    const result = await executeLpTool(tool, args, getConfig(), doFetch, lpOptions)
+    return { content: [{ type: "text" as const, text: result.text }], ...(result.isError ? { isError: true } : {}) }
+  }
+  const lpReadAnnotations: ToolAnnotations = {
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: true,
+  }
+  const lpWriteAnnotations: ToolAnnotations = {
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: false,
+    openWorldHint: true,
+  }
+  register(
+    "candle_lp_pools",
+    {
+      title: LP_TOOL_TITLES.candle_lp_pools,
+      description: LP_TOOL_DESCRIPTIONS.candle_lp_pools,
+      inputSchema: lpShapes.candle_lp_pools,
+      annotations: lpReadAnnotations,
+    },
+    lpTool("candle_lp_pools"),
+  )
+  register(
+    "candle_lp_positions",
+    {
+      title: LP_TOOL_TITLES.candle_lp_positions,
+      description: options.embeddedLpOnly
+        ? EMBEDDED_LP_POSITIONS_DESCRIPTION
+        : LP_TOOL_DESCRIPTIONS.candle_lp_positions,
+      inputSchema: (options.embeddedLpOnly
+        ? embeddedLpShapes.candle_lp_positions
+        : lpShapes.candle_lp_positions) as typeof lpShapes.candle_lp_positions,
+      annotations: lpReadAnnotations,
+    },
+    lpTool("candle_lp_positions"),
+  )
+  register(
+    "candle_lp_add",
+    {
+      title: LP_TOOL_TITLES.candle_lp_add,
+      description: LP_TOOL_DESCRIPTIONS.candle_lp_add,
+      inputSchema: lpShapes.candle_lp_add,
+      annotations: lpWriteAnnotations,
+    },
+    lpTool("candle_lp_add"),
+  )
+  register(
+    "candle_lp_remove",
+    {
+      title: LP_TOOL_TITLES.candle_lp_remove,
+      description: LP_TOOL_DESCRIPTIONS.candle_lp_remove,
+      inputSchema: lpShapes.candle_lp_remove,
+      annotations: lpWriteAnnotations,
+    },
+    lpTool("candle_lp_remove"),
+  )
+  register(
+    "candle_lp_claim",
+    {
+      title: LP_TOOL_TITLES.candle_lp_claim,
+      description: LP_TOOL_DESCRIPTIONS.candle_lp_claim,
+      inputSchema: lpShapes.candle_lp_claim,
+      annotations: lpWriteAnnotations,
+    },
+    lpTool("candle_lp_claim"),
+  )
+  register(
+    "candle_lp_operation",
+    {
+      title: LP_TOOL_TITLES.candle_lp_operation,
+      description: LP_TOOL_DESCRIPTIONS.candle_lp_operation,
+      inputSchema: lpShapes.candle_lp_operation,
+      annotations: lpReadAnnotations,
+    },
+    lpTool("candle_lp_operation"),
+  )
+
   register(
     "candle_get_fees",
     {
@@ -3624,17 +3745,26 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
 
   // Hyperliquid perps B (BE-646): perpetuals from the key's EVM TEE or embedded wallet. Every write is built by
   // Candle, checked here before signing (hash, action type, builder), relay-signed, and submitted
-  // to Hyperliquid by this server. Writes need CANDLE_KEY_SIGNER_PEM_FILE.
+  // to Hyperliquid by this server. Writes need CANDLE_KEY_SIGNER_PEM_FILE for TEE wallets; embedded
+  // wallets use the server-recorded signature and require no PEM.
+  const perpsOptions = { embeddedPerpsOnly: options.embeddedPerpsOnly === true }
+  const perpsShapeFor = <Shape extends z.ZodRawShape>(shape: Shape): Shape =>
+    (options.embeddedPerpsOnly ? embeddedPerpsShape(shape) : shape) as Shape
   const perpsTool = (tool: PerpsToolName) => async (args: Record<string, unknown>) => {
-    const result = await executePerps(tool, args, getConfig(), env, doFetch)
+    const result = await executePerps(tool, args, getConfig(), env, doFetch, perpsOptions)
     return { content: [{ type: "text" as const, text: result.text }], ...(result.isError ? { isError: true } : {}) }
   }
-  const perpsWrite =
-    " MOVES REAL FUNDS on Hyperliquid unless submit is false. Candle builds the action within this key's limits " +
-    "(USD window, maximum leverage, maximum position, slippage and price bands, including builder-dex perps); this " +
-    "server recomputes its hash and checks the action type and Candle's builder before signing, then submits it to " +
-    "Hyperliquid itself. Needs perps:write on the key and CANDLE_KEY_SIGNER_PEM_FILE for TEE signing. wallet=embedded uses the recorded server signature and requires no PEM; the embedded switch ships off. Embedded open/close generate client ids; repeat only the same id after an uncertain result. A refusal names the limit " +
-    "that refused it (error.limit)."
+  const perpsWrite = options.embeddedPerpsOnly
+    ? " MOVES REAL FUNDS on Hyperliquid unless submit is false. Acts only from the account's delegated embedded EVM wallet " +
+      "(no PEM signer required). Candle builds and signs the action within this key's limits (USD window, maximum leverage, " +
+      "maximum position, slippage and price bands, including builder-dex perps), verifies the hash and Candle's builder, " +
+      "and submits it to Hyperliquid. Needs perps:write. Embedded open/close generate client ids; repeat only the same id " +
+      "after an uncertain result. A refusal names the limit that refused it (error.limit)."
+    : " MOVES REAL FUNDS on Hyperliquid unless submit is false. Candle builds the action within this key's limits " +
+      "(USD window, maximum leverage, maximum position, slippage and price bands, including builder-dex perps); this " +
+      "server recomputes its hash and checks the action type and Candle's builder before signing, then submits it to " +
+      "Hyperliquid itself. Needs perps:write on the key and CANDLE_KEY_SIGNER_PEM_FILE for TEE signing. wallet=embedded uses the recorded server signature and requires no PEM; the embedded switch ships off. Embedded open/close generate client ids; repeat only the same id after an uncertain result. A refusal names the limit " +
+      "that refused it (error.limit)."
 
   register(
     "candle_perps_setup",
@@ -3645,7 +3775,7 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
         "account's mode and balance. Idempotent: nothing is signed when the approval is already on Hyperliquid. " +
         "Refused (PERPS_ACCOUNT_MODE) unless Hyperliquid itself shows the account in standard mode." +
         perpsWrite,
-      inputSchema: perpsShapes.candle_perps_setup,
+      inputSchema: perpsShapeFor(perpsShapes.candle_perps_setup),
     },
     perpsTool("candle_perps_setup"),
   )
@@ -3660,7 +3790,7 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
         "stopLoss triggers. Every plan except Max pays Candle a builder fee on each order (0.1% today; perpFeeBps in " +
         "candle_get_plans); Max pays none. Pass clientId to make a retry return the original order instead of placing another." +
         perpsWrite,
-      inputSchema: perpsShapes.candle_perps_open,
+      inputSchema: perpsShapeFor(perpsShapes.candle_perps_open),
     },
     perpsTool("candle_perps_open"),
   )
@@ -3673,7 +3803,7 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
         "Close all or part of a position with a reduce-only IOC order. It reserves nothing, so a key at its USD " +
         "cap can still close. With clientId, a retry after the close filled returns that close, not a new one." +
         perpsWrite,
-      inputSchema: perpsShapes.candle_perps_close,
+      inputSchema: perpsShapeFor(perpsShapes.candle_perps_close),
     },
     perpsTool("candle_perps_close"),
   )
@@ -3684,7 +3814,7 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
       title: "Cancel a perps order",
       description:
         "Cancel an order Candle built, by its cloid (from candle_perps_open or candle_perps_orders)." + perpsWrite,
-      inputSchema: perpsShapes.candle_perps_cancel,
+      inputSchema: perpsShapeFor(perpsShapes.candle_perps_cancel),
     },
     perpsTool("candle_perps_cancel"),
   )
@@ -3696,7 +3826,7 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
       description:
         "Open orders on Hyperliquid for the key's EVM TEE or embedded wallet, and every action Candle built for it with what " +
         "the venue shows. Reads only; moves nothing.",
-      inputSchema: perpsShapes.candle_perps_orders,
+      inputSchema: perpsShapeFor(perpsShapes.candle_perps_orders),
     },
     perpsTool("candle_perps_orders"),
   )
@@ -3711,7 +3841,7 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
         "liquidation price, liquidation distance, funding since open with Hyperliquid's sign where positive is paid, " +
         "margin, value, level), `accountLine` and `risk` (the candle_perps_risk report without positions), read by " +
         "this server from Hyperliquid directly. Reads only; moves nothing.",
-      inputSchema: perpsShapes.candle_perps_positions,
+      inputSchema: perpsShapeFor(perpsShapes.candle_perps_positions),
     },
     perpsTool("candle_perps_positions"),
   )
@@ -3725,7 +3855,7 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
         "the default perp dex and every builder-deployed dex (each row's dex names it; a builder coin keeps its " +
         "dex:COIN form) and the bound key's withdrawals still in flight. Either list is null when its read failed, " +
         "never an empty list. Needs account:read. Reads only; moves nothing.",
-      inputSchema: perpsShapes.candle_perps_activity,
+      inputSchema: perpsShapeFor(perpsShapes.candle_perps_activity),
     },
     perpsTool("candle_perps_activity"),
   )
@@ -3745,7 +3875,7 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
         "cross maintenance margin and the cross margin ratio (liquidation at 1), unrealized P&L, and over a recent " +
         "window (`since`, default 24h) realized P&L, fees and funding (positive received), with the risk level." +
         riskRead,
-      inputSchema: perpsRiskShapes.candle_perps_account,
+      inputSchema: perpsShapeFor(perpsRiskShapes.candle_perps_account),
     },
     perpsTool("candle_perps_account"),
   )
@@ -3761,7 +3891,7 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
         "this cannot read, or a stale read, is an error with code PERPS_ACCOUNT_MODE or PERPS_READ_STALE: never " +
         "treat it as ok. One stateless read; poll it to watch (no hysteresis here)." +
         riskRead,
-      inputSchema: perpsRiskShapes.candle_perps_risk,
+      inputSchema: perpsShapeFor(perpsRiskShapes.candle_perps_risk),
     },
     perpsTool("candle_perps_risk"),
   )
@@ -3808,7 +3938,7 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
         "(already includes builderFee; never subtract it again). Hyperliquid serves only the 10,000 most recent " +
         "fills." +
         historyNote,
-      inputSchema: perpsShapes.candle_perps_fills,
+      inputSchema: perpsShapeFor(perpsShapes.candle_perps_fills),
     },
     perpsTool("candle_perps_fills"),
   )
@@ -3821,7 +3951,7 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
         "One page of the wallet's Hyperliquid funding payments: time, coin, signed USDC (negative was paid, " +
         "positive received), funding rate and position size. At most 500 rows a page." +
         historyNote,
-      inputSchema: perpsShapes.candle_perps_funding,
+      inputSchema: perpsShapeFor(perpsShapes.candle_perps_funding),
     },
     perpsTool("candle_perps_funding"),
   )
@@ -3833,7 +3963,7 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
       description:
         "Set a market's leverage and margin mode (cross or isolated) on the account, within the key's maximum leverage." +
         perpsWrite,
-      inputSchema: perpsShapes.candle_perps_leverage,
+      inputSchema: perpsShapeFor(perpsShapes.candle_perps_leverage),
     },
     perpsTool("candle_perps_leverage"),
   )
@@ -3850,7 +3980,7 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
         "are kept from Hyperliquid's own record and checked here; the replacement gets a new cloid. A take-profit or " +
         "stop-loss leg cannot be modified (use candle_perps_tpsl)." +
         perpsWrite,
-      inputSchema: perpsShapes.candle_perps_modify,
+      inputSchema: perpsShapeFor(perpsShapes.candle_perps_modify),
     },
     perpsTool("candle_perps_modify"),
   )
@@ -3865,7 +3995,7 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
         "leverage is given. A mode change needs no position and no resting order in the coin. The answer reports the " +
         "mode asked for and the one Hyperliquid shows after, separately." +
         perpsWrite,
-      inputSchema: perpsShapes.candle_perps_margin,
+      inputSchema: perpsShapeFor(perpsShapes.candle_perps_margin),
     },
     perpsTool("candle_perps_margin"),
   )
@@ -3882,7 +4012,7 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
         "Each built step retains preview.terms (dex, oracle, deployer, margin, collateral and venue fee); fee warnings " +
         "also appear in warnings. Use submit:false to inspect the first build before submission (the cancel when replacing)." +
         perpsWrite,
-      inputSchema: perpsShapes.candle_perps_tpsl,
+      inputSchema: perpsShapeFor(perpsShapes.candle_perps_tpsl),
     },
     perpsTool("candle_perps_tpsl"),
   )
@@ -3897,7 +4027,7 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
         "client are canceled too. Hyperliquid allows 10 triggers per UTC day, which Candle does not count. An " +
         "acknowledged set is recorded, not proof the timer will fire." +
         perpsWrite,
-      inputSchema: perpsShapes.candle_perps_schedule_cancel,
+      inputSchema: perpsShapeFor(perpsShapes.candle_perps_schedule_cancel),
     },
     perpsTool("candle_perps_schedule_cancel"),
   )
@@ -3911,7 +4041,7 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
         "with a reduce-only IOC, then read again. complete is true only when that read shows nothing left. At most 100 " +
         "signed steps a call; call again for the rest. Spot, HIP-3 and vault exposure is not reached." +
         perpsWrite,
-      inputSchema: perpsShapes.candle_perps_flatten,
+      inputSchema: perpsShapeFor(perpsShapes.candle_perps_flatten),
     },
     perpsTool("candle_perps_flatten"),
   )
@@ -4024,16 +4154,20 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
     "candle_perps_deposit",
     {
       title: "Deposit to Hyperliquid",
-      description:
-        "MOVES REAL FUNDS unless submit is false. Deposit onto the key's Hyperliquid account through Relay: SOL or " +
-        "USDC from its Solana wallet, or ETH or USDG from its Hood wallet (TEE or wallet=embedded), credited as Hyperliquid perps " +
-        "USDC at the key's EVM TEE wallet's own address (Candle resolves it; no recipient is taken). Refused below a " +
-        "floor that covers Hyperliquid's 1 USDC first-deposit charge. No Candle fee. Needs swap:write (any cap on " +
-        "the asset still applies), and CANDLE_KEY_SIGNER_PEM_FILE to sign. There is no withdrawal from Hyperliquid yet.",
-      inputSchema: perpsDepositShape,
+      description: options.embeddedPerpsOnly
+        ? "MOVES REAL FUNDS unless submit is false. Deposit onto the account's embedded Hyperliquid perps balance through Relay: " +
+          "SOL or USDC from the embedded Solana wallet, or ETH or USDG from the embedded Hood wallet, executed by Candle in one shot " +
+          "(no PEM signer required, no recipient argument). Refused below a floor that covers Hyperliquid's 1 USDC first-deposit charge. " +
+          "No Candle fee. Withdrawals from Hyperliquid are not supported."
+        : "MOVES REAL FUNDS unless submit is false. Deposit onto the key's Hyperliquid account through Relay: SOL or " +
+          "USDC from its Solana wallet, or ETH or USDG from its Hood wallet (TEE or wallet=embedded), credited as Hyperliquid perps " +
+          "USDC at the key's EVM TEE wallet's own address (Candle resolves it; no recipient is taken). Refused below a " +
+          "floor that covers Hyperliquid's 1 USDC first-deposit charge. No Candle fee. Needs swap:write (any cap on " +
+          "the asset still applies), and CANDLE_KEY_SIGNER_PEM_FILE to sign. There is no withdrawal from Hyperliquid yet.",
+      inputSchema: perpsShapeFor(perpsDepositShape),
     },
     async (args) => {
-      const result = await executePerpsDeposit(args as Record<string, unknown>, getConfig(), env, doFetch)
+      const result = await executePerpsDeposit(args as Record<string, unknown>, getConfig(), env, doFetch, perpsOptions)
       return { content: [{ type: "text" as const, text: result.text }], ...(result.isError ? { isError: true } : {}) }
     },
   )

@@ -171,6 +171,12 @@ anyone signs up for anything.
 | `candle_unstake` | yes | start withdrawing raw sCNDL; no instant unstake, wait for the pool timelock |
 | `candle_finish_unstake` | yes | finish a selected wallet's matured withdrawal; stable clientStakeId, dryRun first |
 | `candle_claim_staking_reward` | yes | pay one Solana reward to its recorded owner; retry the same rewardId to resolve a pending claim |
+| `candle_lp_pools` | yes | list Meteora DAMM v2 pools for a Solana token mint |
+| `candle_lp_positions` | yes | list Meteora DAMM v2 LP positions and unclaimed fees (embedded wallet by default, or `linkedWalletId`) |
+| `candle_lp_add` | yes | add liquidity to a Meteora DAMM v2 pool from the embedded Solana wallet (`lp:write`, idempotent `clientTradeId`) |
+| `candle_lp_remove` | yes | remove liquidity from an embedded-wallet Meteora DAMM v2 position (`lp:write`, `percent` 0.01-100) |
+| `candle_lp_claim` | yes | claim accrued trading fees from an embedded-wallet Meteora DAMM v2 position (`lp:write`) |
+| `candle_lp_operation` | yes | read and settle an LP operation by `clientTradeId` (`lp:write`, reads only) |
 
 **Perps on Hyperliquid** (the writes need `perps:write` on the key and `CANDLE_KEY_SIGNER_PEM_FILE`; the reads need no signer; each write is checked before it is signed and submitted to Hyperliquid by the server)
 
