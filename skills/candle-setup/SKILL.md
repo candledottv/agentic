@@ -13,7 +13,7 @@ agent runs:
 | --- | --- |
 | Coding agents on your computer (Claude Code, Cursor, Codex, OpenCode, Windsurf) and chat apps | **Hosted MCP first** (`https://mcp.candle.tv/mcp/account`). One browser approval on `/agents/connect`, nothing to install. Trade delegates the embedded wallet in-page and covers swaps, launches, LP, and Hyperliquid perps (embedded deposits included, withdrawals excluded). |
 | Servers and SSH (no browser on the same machine) | **CLI sign-in, then `candle mcp`**. Run `candle auth login --start --no-browser --json`, have the user approve on their laptop or phone, run `candle auth login --complete --json`, and trade through `candle mcp`. |
-| Agent wallets (TEE), transfers, or the full local toolset (lab replays, Candle Data signals/preflight, wallet tracking) | **Install the CLI** for setup, sign-in, and custody, and **trade through `candle mcp`** (never CLI trading commands). |
+| Agent wallets (TEE), transfers, or the full local toolset (lab replays, Candle Data beyond signals and preflight, wallet tracking) | **Install the CLI** for setup, sign-in, and custody, and **trade through `candle mcp`** (never CLI trading commands). |
 
 Every other skill that writes (`candle-launch`, `candle-trade`, `candle-webhooks`) works once
 connected. Embedded-wallet trading, launching, LP, and Hyperliquid perps all work with zero vault
@@ -45,8 +45,8 @@ transfers, lab replays, or wallet tracking, start with Hosted MCP:
 ## CLI + Local MCP Path (Servers/SSH, Agent Wallets, Transfers, or Full Local Toolset)
 
 Use this path on servers and SSH (hosted OAuth needs a local browser) or when the user needs TEE
-wallets, transfers, or the full local toolset (lab replays, Candle Data signals/preflight, wallet
-tracking). Install the CLI for setup, sign-in, and custody, and trade through `candle mcp`.
+wallets, transfers, or the full local toolset (lab replays, Candle Data beyond signals and preflight,
+wallet tracking). Install the CLI for setup, sign-in, and custody, and trade through `candle mcp`.
 
 1. **Install the Candle CLI** (macOS 13 or later, or Linux):
    `curl -fsSL https://candle.tv/install.sh | bash`, or with Homebrew:
