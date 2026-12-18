@@ -65,6 +65,16 @@ import {
   transferStatusRequest,
 } from "../../sdk/src/agent-requests"
 import { PLAN_CAPABILITY_NOTE, type PlanTable, planPromotionLine, planTableMarkdown } from "../../sdk/src/plans"
+import {
+  AGENT_WALLET_TOOL_NOTE,
+  type AgentWalletOptions,
+  type AgentWalletTool,
+  agentWalletSchema,
+  bridgeDestinationSchema,
+  namesAgentWallet,
+  runAgentWallet,
+  withoutEmbeddedWallet,
+} from "./agent-wallets"
 import { chainSchema } from "./chain-registry"
 import { keyedRedirectGuard, type RequestConfig, resolveConfig, withClientSurface } from "./client"
 import { CLOSE_EMPTY_DESCRIPTION, closeEmptyShape, executeCloseEmpty } from "./close-empty-tool"
@@ -2111,6 +2121,7 @@ export function registerTools(
   server: McpServer,
   env: Record<string, string | undefined> = process.env,
   resolved?: RequestConfig,
+  agentWallets: AgentWalletOptions = {},
 ): void {
   // `env`, not the ambient environment: an in-process host (`candle mcp`) passes a deliberately
   // reduced environment, and reading process.env here would restore what that strip removed.
@@ -2123,6 +2134,7 @@ export function registerTools(
     getConfig: () => cfg,
     env,
     localHyperliquid: true,
+    agentWallets,
   })
 }
 
@@ -2166,6 +2178,12 @@ export interface ToolSubsetOptions {
    * admit `/wallets/trading`.
    */
   embeddedExecutionStatus?: boolean
+  /**
+   * Surface roles 2.3: the local server's agent wallets. Set, the trade, swap, launch and LP write
+   * tools take `wallet` naming an agent (TEE) wallet, and such a call goes to `agentWallets.runner`,
+   * which only `candle mcp` supplies. The hosted server never sets it, so it offers no `wallet`.
+   */
+  agentWallets?: AgentWalletOptions
 }
 
 /** Reusable registration only; the caller owns transport, request context and result policy. */
@@ -2233,6 +2251,13 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
   // that set CANDLE_IMAGE_DIR offers imagePath beside imageUrl, and one that passes no `env` (the
   // hosted server) gets the URL-only schema with no code of its own.
   const imageDir = configuredImageDir(env)
+  const agentWallets = options.agentWallets
+  const withAgentWallet = <Shape extends z.ZodRawShape>(shape: Shape): Shape =>
+    agentWallets ? ({ ...shape, wallet: agentWalletSchema } as Shape) : shape
+  const agentWalletNote = agentWallets ? AGENT_WALLET_TOOL_NOTE : ""
+  /** The agent-wallet result when the call names one, else undefined for the embedded path. */
+  const viaAgentWallet = (tool: AgentWalletTool, args: Record<string, unknown>) =>
+    agentWallets && namesAgentWallet(args.wallet) ? runAgentWallet(agentWallets, { tool, args }) : undefined
   register(
     "candle_token_page_about",
     {
@@ -2425,12 +2450,19 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
       description:
         "Launch a new token via the Candle headless launch API, from the account's embedded wallet. Works on every plan, Free included. Set dryRun: true to validate without spending anything. " +
         LAUNCH_SHARED_SENTENCES +
-        (imageDir ? IMAGE_PATH_DISCLOSURE : ""),
-      inputSchema: checkableLaunchShape(
-        imageDir ? localLaunchTokenShape : launchTokenShape,
-      ) as typeof localLaunchTokenShape,
+        (imageDir ? IMAGE_PATH_DISCLOSURE : "") +
+        agentWalletNote,
+      inputSchema: withAgentWallet(
+        checkableLaunchShape(imageDir ? localLaunchTokenShape : launchTokenShape) as typeof localLaunchTokenShape,
+      ),
     },
     async (args) => {
+      const { wallet: named, ...unnamed } = args as Record<string, unknown>
+      const agentWallet = agentWallets && namesAgentWallet(named) ? named : undefined
+      args = unnamed as typeof args
+      // A check reads the embedded wallet, so one that names an agent wallet goes to the runner to be refused.
+      if (agentWallets && agentWallet !== undefined && "check" in args && args.check === true)
+        return runAgentWallet(agentWallets, { tool: "candle_launch_token", args: { ...args, wallet: agentWallet } })
       if ("check" in args && args.check === true) {
         if ("hoodGen2Options" in args && args.hoodGen2Options !== undefined)
           return launchCheck(args, getConfig(), doFetch)
@@ -2470,6 +2502,11 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
         return { content: [{ type: "text", text: imageRefusalBody(image.refused) }], isError: true }
       }
       if ("uploadFailed" in image) return { content: [{ type: "text", text: image.uploadFailed }], isError: true }
+      if (agentWallets && agentWallet !== undefined)
+        return runAgentWallet(agentWallets, {
+          tool: "candle_launch_token",
+          args: { ...image.args, wallet: agentWallet },
+        })
       // A hidden launch is gated on a dry run's echo first (design 5.6): an API that predates
       // hide would publish the launch before the live response could be checked. The dry run
       // publishes nothing, so a refusal here means nothing was launched.
@@ -3116,7 +3153,12 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
 
   const lpOptions = { embeddedLpOnly: options.embeddedLpOnly === true }
   const lpTool = (tool: LpToolName) => async (args: Record<string, unknown>) => {
-    const result = await executeLpTool(tool, args, getConfig(), doFetch, lpOptions)
+    const viaAgent =
+      tool === "candle_lp_add" || tool === "candle_lp_remove" || tool === "candle_lp_claim"
+        ? viaAgentWallet(tool, args)
+        : undefined
+    if (viaAgent) return viaAgent
+    const result = await executeLpTool(tool, withoutEmbeddedWallet(args), getConfig(), doFetch, lpOptions)
     return { content: [{ type: "text" as const, text: result.text }], ...(result.isError ? { isError: true } : {}) }
   }
   const lpReadAnnotations: ToolAnnotations = {
@@ -3159,8 +3201,8 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
     "candle_lp_add",
     {
       title: LP_TOOL_TITLES.candle_lp_add,
-      description: LP_TOOL_DESCRIPTIONS.candle_lp_add,
-      inputSchema: lpShapes.candle_lp_add,
+      description: LP_TOOL_DESCRIPTIONS.candle_lp_add + agentWalletNote,
+      inputSchema: withAgentWallet(lpShapes.candle_lp_add),
       annotations: lpWriteAnnotations,
     },
     lpTool("candle_lp_add"),
@@ -3169,8 +3211,8 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
     "candle_lp_remove",
     {
       title: LP_TOOL_TITLES.candle_lp_remove,
-      description: LP_TOOL_DESCRIPTIONS.candle_lp_remove,
-      inputSchema: lpShapes.candle_lp_remove,
+      description: LP_TOOL_DESCRIPTIONS.candle_lp_remove + agentWalletNote,
+      inputSchema: withAgentWallet(lpShapes.candle_lp_remove),
       annotations: lpWriteAnnotations,
     },
     lpTool("candle_lp_remove"),
@@ -3179,8 +3221,8 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
     "candle_lp_claim",
     {
       title: LP_TOOL_TITLES.candle_lp_claim,
-      description: LP_TOOL_DESCRIPTIONS.candle_lp_claim,
-      inputSchema: lpShapes.candle_lp_claim,
+      description: LP_TOOL_DESCRIPTIONS.candle_lp_claim + agentWalletNote,
+      inputSchema: withAgentWallet(lpShapes.candle_lp_claim),
       annotations: lpWriteAnnotations,
     },
     lpTool("candle_lp_claim"),
@@ -3560,13 +3602,40 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
         'Amounts are decimal (`amount`, e.g. "0.5"); `amountRaw` still accepts raw base units for ' +
         "callers that already compute them. Test-environment keys are refused: every leg settles " +
         "on a live venue.\n\n" +
-        "This tool spends the embedded wallets. A TEE wallet also bridges, from SOL or USDC to ETH " +
-        "or USDG or back, but only into the same key's TEE wallet on the other chain, with no Candle " +
-        "fee: that runs through `candle swap` with the wallet's bound key, not this tool.\n\n" +
-        SWAP_SETTLEMENT_REREAD,
-      inputSchema: swapShape,
+        (agentWallets
+          ? "This tool spends the embedded wallets unless `wallet` names an agent wallet. An agent wallet " +
+            "also bridges, from SOL or USDC to ETH or USDG or back, but only into the same key's agent " +
+            "wallet on the other chain (`toWallet`), with no Candle fee.\n\n"
+          : "This tool spends the embedded wallets. A TEE wallet also bridges, from SOL or USDC to ETH " +
+            "or USDG or back, but only into the same key's TEE wallet on the other chain, with no Candle " +
+            "fee: that runs through `candle swap` with the wallet's bound key, not this tool.\n\n") +
+        SWAP_SETTLEMENT_REREAD +
+        agentWalletNote,
+      inputSchema: agentWallets
+        ? { ...swapShape, wallet: agentWalletSchema, toWallet: bridgeDestinationSchema }
+        : swapShape,
     },
-    async (args) => swap(args, getConfig(), doFetch),
+    async (args) => {
+      const viaAgent = viaAgentWallet("candle_swap", args)
+      if (viaAgent) return viaAgent
+      const { toWallet, ...embedded } = withoutEmbeddedWallet(args as Record<string, unknown>)
+      if (toWallet !== undefined)
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text: JSON.stringify({
+                ok: false,
+                code: "VALIDATION_FAILED",
+                message:
+                  "toWallet is the receiving agent wallet of an agent-wallet bridge; name the paying one in wallet.",
+              }),
+            },
+          ],
+          isError: true,
+        }
+      return swap(embedded as typeof args, getConfig(), doFetch)
+    },
   )
 
   register(
@@ -3649,11 +3718,14 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
         "coalesces the duplicate. A NEW id is a SECOND trade, and that is how you double-spend.\n" +
         "- If you no longer hold the result, do not re-send to find out what happened. Ask " +
         "candle_get_operation with the clientTradeId. A 404 there is unknown, not an outcome. " +
-        OPERATION_NOT_FOUND_RULE,
-      inputSchema: tradeShape,
+        OPERATION_NOT_FOUND_RULE +
+        agentWalletNote,
+      inputSchema: withAgentWallet(tradeShape),
     },
     async (args) => {
-      const result = await executeTrade(args as never, getConfig(), doFetch)
+      const viaAgent = viaAgentWallet("candle_trade", args)
+      if (viaAgent) return viaAgent
+      const result = await executeTrade(withoutEmbeddedWallet(args) as never, getConfig(), doFetch)
       return { content: [{ type: "text", text: result.text }], ...(result.isError ? { isError: true } : {}) }
     },
   )

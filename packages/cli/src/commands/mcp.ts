@@ -41,6 +41,7 @@ import {
   writeScreenLocalFailure as writeLocalFailure,
   writeScreenUsageFailure as writeUsageFailure,
 } from "./key-output"
+import { agentWalletRunner } from "./mcp-agent-wallets"
 
 /** Mirrors `TOOL_NAMES` in packages/mcp/src/tools.ts -- duplicated here since the CLI has zero
  * runtime dependencies and no cross-package import (same convention as ALL_AGENT_SCOPES).
@@ -409,7 +410,9 @@ export async function mcp(args: string[], ctx: CommandContext): Promise<number> 
   // keeps the process alive. Exit code 0 because there is nothing left to fail: a server that
   // failed to start threw instead, and is reported below.
   try {
-    await deps.runMcpServer(serverEnv)
+    // 2.3: a keyed launch spends agent wallets through this CLI's own commands, in this process.
+    // --read-only has no key, so it gets no runner and answers an agent-wallet call with how to start one.
+    await deps.runMcpServer(serverEnv, apiKey ? { runner: agentWalletRunner(ctx) } : {})
     return 0
   } catch (error) {
     writeLocalFailure(

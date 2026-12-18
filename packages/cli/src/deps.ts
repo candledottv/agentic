@@ -15,6 +15,7 @@
  * to no flag at all).
  */
 
+import type { AgentWalletOptions } from "../../mcp/src/agent-wallets"
 import { apiKeyFileSnapshot, hasApiKeyFile } from "../../mcp/src/api-key-file"
 import type { FirehoseWebSocketFactory } from "../../sdk/src/firehose-stream"
 
@@ -212,8 +213,11 @@ export interface Deps {
    *
    * Still a dep seam for the reason the old one was: a test asserts the environment the server
    * would receive without starting a real server on this process's stdio.
+   *
+   * `agentWallets` (surface roles 2.3) is how the server spends an agent wallet: a runner over this
+   * CLI's own trading commands, never the key signer itself.
    */
-  runMcpServer: (env: Record<string, string | undefined>) => Promise<void>
+  runMcpServer: (env: Record<string, string | undefined>, agentWallets?: AgentWalletOptions) => Promise<void>
   /**
    * Phase 4b (spec 2026-09-24-ember-phase-4b-hood-tee-wallets-design.md, D1): append one entry to
    * the sealed EVM record beside this machine's vault, without unlocking it. The trading leg loop

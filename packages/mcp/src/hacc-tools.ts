@@ -14,8 +14,9 @@
  *   routes, never a file's bytes)
  * - `candle_slices` (`/v1/slices`: create, list, get, coverage, scorecard, backtest, live, delete)
  *
- * Stdio only, like the strategy lab and signal record tools: the hosted server never registers
- * these because Candle's API does not proxy Candle Data for the member (`apps/api/src/mcp/hosted.ts`).
+ * Local only, like the strategy lab and signal record tools: the hosted server never registers
+ * these handlers, which send the member's own key. A hosted Candle Data read goes through Candle's
+ * own delegate key instead (`apps/api/src/mcp/candle-data.ts`), never through a member's key.
  * Uses `../../sdk/src/hacc`, the shared dependency-free Candle Data leaf module.
  */
 import { z } from "zod"
@@ -106,7 +107,7 @@ export interface HaccToolResult {
 export const HACC_PRODUCTION_KEY_MESSAGE =
   "Candle Data tools need a production agent key. Create one with `candle keys create`."
 
-const KEY_NOTE = ` Needs a production agent key (cndl_live_), sent to Candle Data as a Bearer; read-only and stdio only. Optional CANDLE_DATA_URL / CANDLE_HACC_URL overrides ${CANDLE_DATA_DEFAULT_URL} (https only).`
+const KEY_NOTE = ` Needs a production agent key (cndl_live_), sent to Candle Data as a Bearer; read-only. Optional CANDLE_DATA_URL / CANDLE_HACC_URL overrides ${CANDLE_DATA_DEFAULT_URL} (https only).`
 
 const chainEnum = z.enum(HACC_CHAINS as unknown as [HaccChain, ...HaccChain[]])
 const signalPatternEnum = z.enum(HACC_SIGNAL_PATTERNS as unknown as [HaccSignalPattern, ...HaccSignalPattern[]])

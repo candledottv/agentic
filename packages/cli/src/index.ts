@@ -1472,9 +1472,9 @@ export async function buildRealDeps(): Promise<Deps> {
     // `candle --version`.
     // BE-391 (Phase 4b, D1): the sealed EVM record's writer, for BE-392's leg loop.
     appendEvmRecord: appendEvmRecordForTrade,
-    runMcpServer: async (env) => {
+    runMcpServer: async (env, agentWallets) => {
       const { runStdioServer } = await import("../../mcp/src/server")
-      await runStdioServer(env)
+      await runStdioServer(env, undefined, agentWallets)
     },
     readFile: (path: string) => readFile(path, "utf8"),
     readBytes: (path: string) => readFile(path),

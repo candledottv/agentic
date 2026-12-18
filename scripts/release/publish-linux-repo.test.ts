@@ -12,6 +12,7 @@ import { spawn, spawnSync } from "node:child_process"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { gzipSync } from "node:zlib"
 
 const SCRIPT = join(import.meta.dir, "publish-linux-repo.sh")
 const VERSION = "0.13.88"
@@ -52,6 +53,7 @@ function makeFixture() {
 
   // Mock `aws` backed by local filesystem with atomic O_CREAT|O_EXCL for `--if-none-match "*"`.
   const awsScript = `#!/usr/bin/env python3
+import fnmatch
 import json
 import os
 import shutil
@@ -112,6 +114,9 @@ if len(args) >= 2 and args[0] == "s3api":
 
     if op == "get-object":
         out_path = positional[0]
+        if os.environ.get("MOCK_FAIL_GET_KEY") == key:
+            sys.stderr.write("An error occurred (AccessDenied) when calling the GetObject operation: Access Denied\\n")
+            sys.exit(254)
         if not os.path.isfile(obj_path):
             sys.stderr.write("An error occurred (NoSuchKey) when calling the GetObject operation\\n")
             sys.exit(254)
@@ -127,6 +132,19 @@ if len(args) >= 2 and args[0] == "s3api":
 
 if len(args) >= 4 and args[0] == "s3" and args[1] == "sync":
     src, dst = args[2], args[3]
+    if src.startswith("s3://"):
+        if os.environ.get("MOCK_FAIL_DOWNLOAD") == "1":
+            sys.stderr.write(f"download failed: {src} to {dst} [Errno 28] No space left on device\\n")
+            sys.exit(1)
+        prefix = os.path.join(bucket_dir, src.split("/", 3)[3] if src.count("/") >= 3 else "")
+        excludes = [args[i + 1] for i, a in enumerate(args) if a == "--exclude"]
+        for here, _, names in os.walk(prefix):
+            for name in names:
+                rel = os.path.relpath(os.path.join(here, name), prefix)
+                if any(fnmatch.fnmatch(rel, pattern) for pattern in excludes):
+                    continue
+                os.makedirs(os.path.dirname(os.path.join(dst, rel)), exist_ok=True)
+                shutil.copyfile(os.path.join(here, name), os.path.join(dst, rel))
     if dst.startswith("s3://"):
         if swap_lock_owner:
             lock_path = os.path.join(bucket_dir, "${LOCK_KEY}")
@@ -146,20 +164,15 @@ sys.exit(0)
   }
 
   writeStub("aws", awsScript)
+  // Each stub indexes every package in the pool, as the real tools do.
   writeStub(
     "dpkg-scanpackages",
     `#!/usr/bin/env bash
-cat <<'EOF'
-Package: candle
-Version: ${VERSION}
-Architecture: amd64
-Filename: pool/main/c/candle/candle-${VERSION}-amd64.deb
-
-Package: candle
-Version: ${VERSION}
-Architecture: arm64
-Filename: pool/main/c/candle/candle-${VERSION}-arm64.deb
-EOF
+find "\${!#}" -name '*.deb' | LC_ALL=C sort | while read -r f; do
+  case "$f" in *"\${MOCK_SCAN_SKIPS:-//}"*) continue ;; esac
+  case "$f" in *amd64.deb) arch=amd64 ;; *arm64.deb) arch=arm64 ;; *) arch=all ;; esac
+  printf 'Package: candle\\nVersion: ${VERSION}\\nArchitecture: %s\\nFilename: %s\\n\\n' "$arch" "$f"
+done
 `,
   )
   writeStub("apt-ftparchive", "#!/usr/bin/env bash\necho 'Origin: Candle'\n")
@@ -168,7 +181,12 @@ EOF
     `#!/usr/bin/env bash
 dir="\${!#}"
 mkdir -p "\${dir}/repodata"
-echo '<repomd/>' > "\${dir}/repodata/repomd.xml"
+{
+  printf '<metadata xmlns="http://linux.duke.edu/metadata/common">\\n'
+  for f in "\${dir}"/*.rpm; do [ -f "$f" ] && printf '<package type="rpm"><location href="%s"/></package>\\n' "$(basename "$f")"; done
+  printf '</metadata>\\n'
+} | gzip -n > "\${dir}/repodata/primary.xml.gz"
+printf '<repomd xmlns="http://linux.duke.edu/metadata/repo">\\n  <data type="primary">\\n    <location href="repodata/primary.xml.gz"/>\\n  </data>\\n</repomd>\\n' > "\${dir}/repodata/repomd.xml"
 `,
   )
   writeStub("rpmsign", "#!/usr/bin/env bash\nexit 0\n")
@@ -335,6 +353,153 @@ describe("publish-linux-repo.sh (#4572)", () => {
       expect(existsSync(fx.lockPath)).toBe(true)
       const remaining = JSON.parse(readFileSync(fx.lockPath, "utf8")) as { owner: string }
       expect(remaining.owner).toBe("candle-desktop-0.1.15-other")
+    } finally {
+      fx.cleanup()
+    }
+  })
+})
+
+describe("publish-linux-repo.sh fails closed against the live indexes", () => {
+  const DEB = "pool/main/c/candle-harness/candle-harness_0.7.11_amd64.deb"
+  const RPM = "candle-harness-0.7.11-1.x86_64.rpm"
+  const PKG = "candle-harness-0.7.11-1-x86_64.pkg.tar.zst"
+  const SIBLING = ["candle", "harness"].join("-")
+
+  /** What the bucket holds of a sibling product: candle-harness 0.7.11's .deb, .rpm and pacman package, and live indexes listing each. */
+  function seedLiveRepo(bucketDir: string, root: string): void {
+    mkdirSync(join(bucketDir, "apt", "pool", "main", "c", "candle-harness"), { recursive: true })
+    writeFileSync(join(bucketDir, "apt", DEB), "harness-deb")
+    mkdirSync(join(bucketDir, "apt", "dists", "stable", "main", "binary-amd64"), { recursive: true })
+    writeFileSync(
+      join(bucketDir, "apt", "dists", "stable", "main", "binary-amd64", "Packages"),
+      `Package: ${SIBLING}\nVersion: 0.7.11\nArchitecture: amd64\nFilename: ${DEB}\n\n`,
+    )
+    mkdirSync(join(bucketDir, "rpm", "x86_64", "repodata"), { recursive: true })
+    writeFileSync(join(bucketDir, "rpm", "x86_64", RPM), "harness-rpm")
+    writeFileSync(
+      join(bucketDir, "rpm", "x86_64", "repodata", "abc-primary.xml.gz"),
+      gzipSync(
+        `<metadata xmlns="http://linux.duke.edu/metadata/common"><package type="rpm"><location href="${RPM}"/></package></metadata>\n`,
+      ),
+    )
+    writeFileSync(
+      join(bucketDir, "rpm", "x86_64", "repodata", "repomd.xml"),
+      '<repomd xmlns="http://linux.duke.edu/metadata/repo">\n  <data type="primary">\n    <location href="repodata/abc-primary.xml.gz"/>\n  </data>\n</repomd>\n',
+    )
+    const src = join(root, "sibling-pkg")
+    mkdirSync(src, { recursive: true })
+    writeFileSync(
+      join(src, ".PKGINFO"),
+      "pkgname = candle-harness\npkgver = 0.7.11-1\npkgdesc = Candle Harness\nsize = 1024\narch = x86_64\n",
+    )
+    mkdirSync(join(bucketDir, "arch", "x86_64"), { recursive: true })
+    const pkg = spawnSync(
+      "bash",
+      ["-c", `tar -C "${src}" -cf - .PKGINFO | zstd -q -o "${join(bucketDir, "arch", "x86_64", PKG)}"`],
+      { encoding: "utf8" },
+    )
+    expect(pkg.status).toBe(0)
+    const db = join(root, "sibling-db")
+    mkdirSync(join(db, "candle-harness-0.7.11-1"), { recursive: true })
+    writeFileSync(
+      join(db, "candle-harness-0.7.11-1", "desc"),
+      `%FILENAME%\n${PKG}\n\n%NAME%\n${SIBLING}\n\n%VERSION%\n0.7.11-1\n\n`,
+    )
+    const tar = spawnSync(
+      "tar",
+      ["-czf", join(bucketDir, "arch", "x86_64", "candle.db"), "-C", db, "candle-harness-0.7.11-1"],
+      { encoding: "utf8" },
+    )
+    expect(tar.status).toBe(0)
+  }
+
+  const uploads = (calls: { args: string[] }[]) =>
+    calls.filter((c) => c.args[0] === "s3" && c.args[1] === "sync" && String(c.args[3]).startsWith("s3://"))
+
+  test("over live indexes, every package they list is here and listed again, and the publish goes ahead", () => {
+    const fx = makeFixture()
+    try {
+      seedLiveRepo(fx.bucketDir, fx.root)
+      const res = spawnSync("bash", [SCRIPT, VERSION, fx.dist], { env: fx.env(), encoding: "utf8" })
+      expect(res.stderr).not.toContain("nothing was uploaded")
+      expect(res.status).toBe(0)
+      expect(res.stdout).toContain(
+        "every package the live indexes list is here and listed again: 1 apt, 1 rpm, 1 pacman",
+      )
+      expect(uploads(fx.readAwsLog()).length).toBeGreaterThan(0)
+      expect(existsSync(fx.lockPath)).toBe(false)
+    } finally {
+      fx.cleanup()
+    }
+  })
+
+  test("a download that fails stops the publish before anything is uploaded", () => {
+    const fx = makeFixture()
+    try {
+      seedLiveRepo(fx.bucketDir, fx.root)
+      const res = spawnSync("bash", [SCRIPT, VERSION, fx.dist], {
+        env: fx.env({ MOCK_FAIL_DOWNLOAD: "1" }),
+        encoding: "utf8",
+      })
+      expect(res.status).not.toBe(0)
+      expect(res.stderr).toContain("No space left on device")
+      expect(uploads(fx.readAwsLog())).toEqual([])
+      expect(existsSync(fx.lockPath)).toBe(false)
+    } finally {
+      fx.cleanup()
+    }
+  })
+
+  test("a package the live indexes list that never arrived stops the publish before anything is uploaded", () => {
+    for (const [gone, said] of [
+      [["apt", DEB], `not here: apt/${DEB}`],
+      [["rpm", "x86_64", RPM], `not here: rpm/x86_64/${RPM}`],
+      [["arch", "x86_64", PKG], `not here: arch/x86_64/${PKG}`],
+    ] as const) {
+      const fx = makeFixture()
+      try {
+        seedLiveRepo(fx.bucketDir, fx.root)
+        rmSync(join(fx.bucketDir, ...gone))
+        const res = spawnSync("bash", [SCRIPT, VERSION, fx.dist], { env: fx.env(), encoding: "utf8" })
+        expect(res.status).toBe(1)
+        expect(res.stderr).toContain(said)
+        expect(res.stderr).toContain("nothing was uploaded")
+        expect(uploads(fx.readAwsLog())).toEqual([])
+        expect(existsSync(fx.lockPath)).toBe(false)
+      } finally {
+        fx.cleanup()
+      }
+    }
+  })
+
+  test("a rebuilt index that leaves out a package the live one lists stops the publish before anything is uploaded", () => {
+    const fx = makeFixture()
+    try {
+      seedLiveRepo(fx.bucketDir, fx.root)
+      const res = spawnSync("bash", [SCRIPT, VERSION, fx.dist], {
+        env: fx.env({ MOCK_SCAN_SKIPS: "candle-harness_0.7.11" }),
+        encoding: "utf8",
+      })
+      expect(res.status).toBe(1)
+      expect(res.stderr).toContain(`not listed again: apt amd64: ${DEB}`)
+      expect(uploads(fx.readAwsLog())).toEqual([])
+    } finally {
+      fx.cleanup()
+    }
+  })
+
+  test("a live index that can't be read stops the publish before anything is uploaded", () => {
+    const fx = makeFixture()
+    try {
+      seedLiveRepo(fx.bucketDir, fx.root)
+      const res = spawnSync("bash", [SCRIPT, VERSION, fx.dist], {
+        env: fx.env({ MOCK_FAIL_GET_KEY: "rpm/x86_64/repodata/repomd.xml" }),
+        encoding: "utf8",
+      })
+      expect(res.status).toBe(1)
+      expect(res.stderr).toContain("couldn't read the live rpm/x86_64/repodata/repomd.xml; nothing was uploaded")
+      expect(uploads(fx.readAwsLog())).toEqual([])
+      expect(existsSync(fx.lockPath)).toBe(false)
     } finally {
       fx.cleanup()
     }

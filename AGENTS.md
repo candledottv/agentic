@@ -59,7 +59,7 @@ anyone signs up for anything.
 | --- | --- | --- |
 | `candle_execution_status` | yes | can this key trade right now: embedded wallets, the TEE wallets bound to it (`tee`, with `chain` and `spendable`, which is true only when the row is active, the key is not paused and the key holds a spend scope), tier, and this key's own spend limits, in one call |
 | `candle_get_wallets` | yes | the embedded wallets this key spends from, one per chain |
-| `candle_get_trading_wallets` | yes | the TEE wallets bound to this key, on Solana and Hood (`chain: evm`): `active` false cannot pay; `paused` true means the key spends nothing. Signed locally (perps tools, `candle swap --wallet`); `candle_trade` and `candle_swap` spend the embedded wallet |
+| `candle_get_trading_wallets` | yes | the TEE wallets bound to this key, on Solana and Hood (`chain: evm`): `active` false cannot pay; `paused` true means the key spends nothing. Signed locally: under `candle mcp`, name one in `wallet` on `candle_trade`, `candle_swap`, `candle_launch_token` and the LP writes (perps tools sign with `CANDLE_KEY_SIGNER_PEM_FILE`); without `wallet` they spend the embedded wallet |
 | `candle_get_spendable_balances` | yes | every wallet this key may spend from and no other (embedded when allowed, its active TEE wallets, linked wallets in scope), with raw base-asset balances plus up to 10 `mints`. A failed read is in `unavailable`, never zero; no spend scope is an empty page |
 | `candle_get_profile_wallets` | yes | which linked wallets this profile may spend from. Read `walletScope` first: an empty list means every wallet under `all`, none under `selected` |
 | `candle_set_profile_wallets` | yes | replace that set. Omitting a wallet revokes its access; an empty list assigns none |
@@ -121,14 +121,14 @@ anyone signs up for anything.
 | Tool | Key | What it does |
 | --- | --- | --- |
 | `candle_quote` | yes (`swap:write`) | price a buy or sell before making it; moves nothing; `amountRaw` is raw base units; `route` appears only on some answers; 600/min per key (unreleased source, not in 0.10.29; the hosted server offers it to the Trade level only) |
-| `candle_trade` | yes | buy or sell a token; `deferExecution: true` builds and quotes without spending |
+| `candle_trade` | yes | buy or sell a token; `deferExecution: true` builds and quotes without spending; under `candle mcp`, `wallet` spends an agent (TEE) wallet |
 | `candle_trade_execute` | yes | execute a trade built with `deferExecution: true`, by its `clientTradeId` (within 30 minutes) |
-| `candle_swap` | yes | convert between base assets; a pair spanning both chains is a bridge |
+| `candle_swap` | yes | convert between base assets; a pair spanning both chains is a bridge; under `candle mcp`, `wallet` spends an agent wallet and `toWallet` names a bridge's receiving agent wallet |
 | `candle_transfer` | yes | move an asset to an own wallet or an owner-approved withdrawal address; after a lost answer send the same `clientTransferId` again, never a new one |
 | `candle_get_transfer` | yes | where a transfer stands, by its `clientTransferId` (24 hours) |
 | `candle_close_empty_accounts` | yes | close the embedded Solana wallet's empty token accounts and return their rent to it; `preview: true` first (local server only) |
 | `candle_sweep` | yes | sweep a wallet's base assets to one destination |
-| `candle_launch_token` | yes | launch a token on Solana or Hood. On Solana with a `sol` or `cndl` pair, `mode` `exp-a`, `exp-b` or `exp-c` picks an experimental preset curve, and `mode: "exp-custom"` with `curve` picks your own (V and G, within limits the description states), permanently available; `dryRun: true` first returns its terms (see the candle-launch skill) |
+| `candle_launch_token` | yes | launch a token on Solana or Hood. On Solana with a `sol` or `cndl` pair, `mode` `exp-a`, `exp-b` or `exp-c` picks an experimental preset curve, and `mode: "exp-custom"` with `curve` picks your own (V and G, within limits the description states), permanently available; `dryRun: true` first returns its terms (see the candle-launch skill); under `candle mcp`, `wallet` launches from an agent wallet |
 | `candle_launch_and_seed` | yes | launch with a dev buy: on Solana an atomic launch (launch and dev buy as one Jito bundle, Pro or Max), a best-effort follow-up on Hood |
 | `candle_atomic_launch_dry_run` | yes | dry-run an atomic Solana launch with first buys: the launch preview and one priced fill per buy; builds and writes nothing |
 | `candle_report_activity` | yes | report agent activity for verification |
@@ -165,9 +165,9 @@ anyone signs up for anything.
 | --- | --- | --- |
 | `candle_lp_pools` | yes | list Meteora DAMM v2 pools for a Solana token mint (`GET /api/v1/agent/lp/pools/:token`) |
 | `candle_lp_positions` | yes | list Meteora DAMM v2 LP positions and unclaimed fees for the embedded wallet (`wallet=embedded`) or, locally, a `linkedWalletId` (`GET /api/v1/agent/lp/positions`) |
-| `candle_lp_add` | yes (`lp:write`) | add liquidity to a Meteora DAMM v2 pool from the embedded Solana wallet (`POST /api/v1/agent/lp/add`, idempotent `clientTradeId`) |
-| `candle_lp_remove` | yes (`lp:write`) | remove liquidity from an embedded-wallet Meteora DAMM v2 position (`POST /api/v1/agent/lp/remove`, `percent` 0.01 to 100), returning funds to the wallet |
-| `candle_lp_claim` | yes (`lp:write`) | claim accrued trading fees from an embedded-wallet Meteora DAMM v2 position (`POST /api/v1/agent/lp/claim`) |
+| `candle_lp_add` | yes (`lp:write`) | add liquidity to a Meteora DAMM v2 pool from the embedded Solana wallet (`POST /api/v1/agent/lp/add`, idempotent `clientTradeId`), or under `candle mcp` from the agent wallet named in `wallet` |
+| `candle_lp_remove` | yes (`lp:write`) | remove liquidity from an embedded-wallet Meteora DAMM v2 position (`POST /api/v1/agent/lp/remove`, `percent` 0.01 to 100), returning funds to the wallet; under `candle mcp`, `wallet` names an agent wallet's position |
+| `candle_lp_claim` | yes (`lp:write`) | claim accrued trading fees from an embedded-wallet Meteora DAMM v2 position (`POST /api/v1/agent/lp/claim`); under `candle mcp`, `wallet` names an agent wallet's position |
 | `candle_lp_operation` | yes (`lp:write`) | read and settle an LP operation by `clientTradeId` (`GET /api/v1/agent/lp/operations/:clientTradeId`, reads only) |
 
 **Perps on Hyperliquid** (writes need `perps:write`; embedded-wallet perps execute server-side in one shot on both local `candle mcp` and Hosted MCP Trade level with zero local PEM signer; TEE wallet writes stay local and require `CANDLE_KEY_SIGNER_PEM_FILE`; withdrawals are never on MCP)

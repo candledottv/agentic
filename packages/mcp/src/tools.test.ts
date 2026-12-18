@@ -833,11 +833,12 @@ describe("tool descriptions carry the rules an agent needs at call time", () => 
    * no mention of the read that answers "did it land" without re-sending.
    */
   // Ember 4c (4c-ED-12): the swap tool keeps its parameters and says where a TEE bridge runs.
-  test("swap still bridges the embedded wallets, and names candle swap for a TEE wallet's bridge", () => {
+  test("swap still bridges the embedded wallets, and bridges an agent wallet into toWallet under candle mcp", () => {
     const d = describeOf("candle_swap")
     expect(d).toContain("BRIDGE")
-    expect(d).toContain("candle swap")
-    expect(d).toContain("same key's TEE wallet")
+    expect(d).toContain("unless `wallet` names an agent wallet")
+    expect(d).toContain("same key's agent wallet on the other chain (`toWallet`)")
+    expect(d).toContain("`candle mcp`")
     expect(d).not.toContain("same-chain only")
   })
 

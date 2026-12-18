@@ -41,6 +41,7 @@ import {
 import { pemToStoredSigner } from "../secret-store"
 import { createCapture, createFakeStore, createTestDeps } from "../test-support"
 import type { SequencedLeg } from "../trading"
+import { callThroughCandleMcp } from "./mcp-agent-wallets.test-support"
 
 const pair = generateKeyPairSync("ec", { namedCurve: "P-256" })
 const pem = pair.privateKey.export({ type: "pkcs8", format: "pem" }).toString()
@@ -694,5 +695,35 @@ describe("swap status renders a bridge (4c-ED-9)", () => {
     expect(out.job).toMatchObject({ status: "submitted" })
     expect(out.bridgeStatus).toBeUndefined()
     expect(f.stderr.text).toBe("")
+  })
+})
+
+describe("2.3: a bridge from an agent wallet through candle mcp", () => {
+  /** A relay signature is random per signing, so only its presence is compared. */
+  const sent = (calls: Awaited<ReturnType<typeof fixture>>["calls"]) =>
+    calls.map(({ body, ...call }) =>
+      body && "authorizationSignature" in body
+        ? { ...call, body: { ...body, authorizationSignature: typeof body.authorizationSignature } }
+        : { ...call, body },
+    )
+
+  test("SOL to ETH into a named destination sends what candle swap sends", async () => {
+    const byCli = await fixture({ rows: ["sol", "hood", "hood2"] })
+    const byMcp = await fixture({ rows: ["sol", "hood", "hood2"] })
+    const cli = bridgeArgs("SOL", "ETH", "1", ["--wallet", "sol", "--to", "hood2", "--slippage-bps", "50"])
+    expect(await run(cli, byCli.deps)).toBe(0)
+    const answer = await callThroughCandleMcp(byMcp.deps, "candle_swap", {
+      from: "SOL",
+      to: "ETH",
+      amount: "1",
+      wallet: "sol",
+      toWallet: "hood2",
+      clientSwapId: "b-1",
+      maxSlippageBps: 50,
+    })
+    expect(answer.isError).toBe(false)
+    expect(answer.body).toEqual({ ...lastJson(byCli.stdout.text), clientSwapId: "b-1" })
+    expect(sent(byMcp.calls)).toEqual(sent(byCli.calls))
+    expect(byMcp.calls.find((call) => call.path === "/api/v1/agent/swap/build")?.body?.toWalletId).toBe("hood-tee-2")
   })
 })

@@ -269,10 +269,10 @@ if [ "$stage_only" -eq 0 ]; then
   acquire_r2_lock
   # Pull ALL previously published packages across all products (candle, candle-harness,
   # candle-desktop, and older versions) before adding ours and regenerating combined metadata.
-  aws s3 sync "s3://${PKG_R2_BUCKET}/apt/pool/" "${repo_root}/apt/pool/" --endpoint-url "$PKG_R2_ENDPOINT" || true
-  aws s3 sync "s3://${PKG_R2_BUCKET}/rpm/" "${repo_root}/rpm/" --endpoint-url "$PKG_R2_ENDPOINT" --exclude "*/repodata/*" || true
+  aws s3 sync "s3://${PKG_R2_BUCKET}/apt/pool/" "${repo_root}/apt/pool/" --endpoint-url "$PKG_R2_ENDPOINT"
+  aws s3 sync "s3://${PKG_R2_BUCKET}/rpm/" "${repo_root}/rpm/" --endpoint-url "$PKG_R2_ENDPOINT" --exclude "*/repodata/*"
   aws s3 sync "s3://${PKG_R2_BUCKET}/arch/" "${repo_root}/arch/" --endpoint-url "$PKG_R2_ENDPOINT" \
-    --exclude "*.db" --exclude "*.db.*" --exclude "*.files" --exclude "*.files.*" || true
+    --exclude "*.db" --exclude "*.db.*" --exclude "*.files" --exclude "*.files.*"
 else
   for tool in zstd python3; do
     command -v "$tool" >/dev/null 2>&1 || { echo "publish-linux-repo.sh: ${tool} is required" >&2; exit 1; }
@@ -786,6 +786,136 @@ for arch_arch in x86_64 aarch64; do
   gpg_sign --detach-sign --output "${arch_dir}/candle.files.tar.gz.sig" "${arch_dir}/candle.files.tar.gz"
   cp "${arch_dir}/candle.files.tar.gz.sig" "${arch_dir}/candle.files.sig"
 done
+
+# The live object at key $1, written to $2: 0 when read, 1 when there is no such object. Any other failure
+# stops the publish.
+live_object() {
+  local err
+  if err="$(aws s3api get-object --endpoint-url "$PKG_R2_ENDPOINT" --bucket "$PKG_R2_BUCKET" --key "$1" "$2" 2>&1 >/dev/null)"; then
+    return 0
+  fi
+  rm -f "$2"
+  case "$err" in *NoSuchKey*|*"(404)"*) return 1 ;; esac
+  echo "publish-linux-repo.sh: couldn't read the live ${1}; nothing was uploaded: ${err}" >&2
+  exit 1
+}
+
+# The primary metadata file the repomd.xml at $1 names, relative to its repository folder.
+primary_href() {
+  local href
+  href="$(sed -n 's/.*href="\(repodata\/[^"]*primary\.xml[^"]*\)".*/\1/p' "$1" | head -n 1)"
+  [ -n "$href" ] || { echo "publish-linux-repo.sh: ${1} names no primary metadata; nothing was uploaded" >&2; exit 1; }
+  printf '%s\n' "$href"
+}
+
+# The metadata file $1, decompressed by its extension into $2.
+unpack_metadata() {
+  case "$1" in
+    *.zst) zstd -dcq -- "$1" > "$2" ;;
+    *.gz) gzip -dc -- "$1" > "$2" ;;
+    *.xz) xz -dc -- "$1" > "$2" ;;
+    *.xml) cp -- "$1" "$2" ;;
+    *) echo "publish-linux-repo.sh: can't read ${1}; nothing was uploaded" >&2; exit 1 ;;
+  esac
+}
+
+# Fails closed. The APT, RPM and pacman repositories are shared by every Candle product, so an index rebuilt from
+# a pool that is missing a package would take that package away from everyone. Before anything is uploaded, every
+# package the live indexes list must be here, and listed again by the indexes about to replace them (pacman's by
+# name: its database keeps each package's newest version).
+verify_live_indexes() {
+  local live="${work}/live-indexes" arch href
+  mkdir -p "$live"
+  for arch in amd64 arm64; do
+    live_object "apt/dists/stable/main/binary-${arch}/Packages" "${live}/apt-${arch}" || true
+  done
+  for arch in x86_64 aarch64; do
+    mkdir -p "${live}/rpm-${arch}/repodata"
+    if live_object "rpm/${arch}/repodata/repomd.xml" "${live}/rpm-${arch}/repodata/repomd.xml"; then
+      href="$(primary_href "${live}/rpm-${arch}/repodata/repomd.xml")"
+      live_object "rpm/${arch}/${href}" "${live}/rpm-${arch}/${href}" || {
+        echo "publish-linux-repo.sh: the live rpm/${arch}/repodata/repomd.xml names ${href}, which isn't there; nothing was uploaded" >&2
+        exit 1
+      }
+      unpack_metadata "${live}/rpm-${arch}/${href}" "${live}/rpm-${arch}.xml"
+    fi
+    href="$(primary_href "${repo_root}/rpm/${arch}/repodata/repomd.xml")"
+    unpack_metadata "${repo_root}/rpm/${arch}/${href}" "${live}/new-rpm-${arch}.xml"
+    live_object "arch/${arch}/candle.db" "${live}/arch-${arch}.db" || true
+  done
+  python3 - "$live" "$repo_root" <<'LIVE_CHECK'
+import os
+import sys
+import tarfile
+import xml.etree.ElementTree as ET
+
+live, root = sys.argv[1], sys.argv[2]
+RPM = "{http://linux.duke.edu/metadata/common}"
+
+
+def apt_files(path):
+    if not os.path.isfile(path):
+        return set()
+    with open(path, encoding="utf-8") as f:
+        return {line[len("Filename: "):].strip() for line in f if line.startswith("Filename: ")}
+
+
+def rpm_files(path):
+    if not os.path.isfile(path):
+        return set()
+    return {p.find(RPM + "location").get("href") for p in ET.parse(path).getroot().iter(RPM + "package")}
+
+
+def pacman_files(path):
+    if not os.path.isfile(path):
+        return {}
+    listed = {}
+    with tarfile.open(path) as db:
+        for member in db.getmembers():
+            if not member.name.endswith("/desc"):
+                continue
+            fields, key = {}, None
+            for line in db.extractfile(member).read().decode().splitlines():
+                if line.startswith("%") and line.endswith("%"):
+                    key = line.strip("%")
+                elif line and key and key not in fields:
+                    fields[key] = line
+            listed[fields["NAME"]] = fields["FILENAME"]
+    return listed
+
+
+absent, unlisted, counts = [], [], {"apt": 0, "rpm": 0, "pacman": 0}
+for arch in ("amd64", "arm64"):
+    was = apt_files(os.path.join(live, f"apt-{arch}"))
+    now = apt_files(os.path.join(root, "apt", "dists", "stable", "main", f"binary-{arch}", "Packages"))
+    counts["apt"] += len(was)
+    absent += [f"apt/{name}" for name in sorted(was) if not os.path.isfile(os.path.join(root, "apt", name))]
+    unlisted += [f"apt {arch}: {name}" for name in sorted(was - now)]
+for arch in ("x86_64", "aarch64"):
+    was = rpm_files(os.path.join(live, f"rpm-{arch}.xml"))
+    now = rpm_files(os.path.join(live, f"new-rpm-{arch}.xml"))
+    counts["rpm"] += len(was)
+    absent += [f"rpm/{arch}/{name}" for name in sorted(was) if not os.path.isfile(os.path.join(root, "rpm", arch, name))]
+    unlisted += [f"rpm {arch}: {name}" for name in sorted(was - now)]
+    was_db = pacman_files(os.path.join(live, f"arch-{arch}.db"))
+    now_db = pacman_files(os.path.join(root, "arch", arch, "candle.db"))
+    counts["pacman"] += len(was_db)
+    absent += [f"arch/{arch}/{name}" for name in sorted(was_db.values()) if not os.path.isfile(os.path.join(root, "arch", arch, name))]
+    unlisted += [f"pacman {arch}: {name}" for name in sorted(set(was_db) - set(now_db))]
+
+if absent or unlisted:
+    for line in [f"not here: {p}" for p in absent[:20]] + [f"not listed again: {p}" for p in unlisted[:20]]:
+        print(f"publish-linux-repo.sh: {line}", file=sys.stderr)
+    print(
+        f"publish-linux-repo.sh: {len(absent)} package(s) the live indexes list aren't here, and {len(unlisted)} wouldn't be listed again; nothing was uploaded",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+print(f"every package the live indexes list is here and listed again: {counts['apt']} apt, {counts['rpm']} rpm, {counts['pacman']} pacman")
+LIVE_CHECK
+}
+
+verify_live_indexes
 
 # Sync static APT, RPM, and Arch trees to Cloudflare R2 (packages before DBs for Arch).
 aws s3 sync "${repo_root}/apt/" "s3://${PKG_R2_BUCKET}/apt/" --endpoint-url "$PKG_R2_ENDPOINT"

@@ -12,6 +12,7 @@ import { pemToStoredSigner } from "../secret-store"
 import { type SolanaScenario, scenarioRpcResult, swapScenario, tokenApprove } from "../solana-verify.fixtures"
 import { createCapture, createFakeConfigStore, createFakeStore, createTestDeps } from "../test-support"
 import { authorizationSignature, BASES, rawAmount } from "../trading"
+import { callThroughCandleMcp, candleMcpClient } from "./mcp-agent-wallets.test-support"
 import { swapJsonResult } from "./swap"
 
 type SwapBuild = Parameters<typeof swapScenario>[0]
@@ -1627,5 +1628,304 @@ describe("candle swap receipt", () => {
       expect(request.method).toBe("GET")
       expect(/^\/api\/v1\/agent\/swap\/(?:receipts|by-client-id)\/[^/]+$/.test(request.path)).toBe(true)
     }
+  })
+})
+
+/**
+ * Surface roles 2.3: an agent wallet spent through `candle mcp`. The server is the real local MCP
+ * server, reached by a client, with the runner `candle mcp` hands it. Each seed runs one call as
+ * the CLI command and once as the MCP tool on twin fixtures, and the traces must match.
+ */
+describe("2.3: agent wallets through candle mcp", () => {
+  type Fixture = Awaited<ReturnType<typeof fixture>>
+  const viaMcp = (f: Fixture, name: string, args: Record<string, unknown>) => callThroughCandleMcp(f.deps, name, args)
+
+  /** Every request as sent, the relay signature checked against the signer and then set aside. */
+  function trace(f: Fixture) {
+    return f.calls.map((call) => {
+      if (!call.path.endsWith("/sign")) return { path: call.path, body: call.body, key: call.headers.get("x-api-key") }
+      const { authorizationSignature: signatureB64, body } = call.body as {
+        authorizationSignature: string
+        body: Record<string, unknown>
+      }
+      const bytes = canonicalAuthorizationPayloadBytes({ appId: "app", privyWalletId: "privy", body })
+      expect(verify("sha256", bytes, pair.publicKey, Buffer.from(signatureB64, "base64"))).toBe(true)
+      return { path: call.path, body, key: call.headers.get("x-api-key") }
+    })
+  }
+
+  const sent = (f: Fixture) =>
+    f.calls.filter(
+      (call) =>
+        call.path.endsWith("/submit") ||
+        call.path.endsWith("/sign") ||
+        call.path === "/api/v1/trade/agent/execute" ||
+        call.body?.method === "sendTransaction",
+    )
+  const builds = (f: Fixture) => f.calls.filter((call) => call.path.endsWith("/build"))
+
+  function random(seed: number) {
+    let state = seed >>> 0
+    return (below: number) => {
+      state = (state + 0x6d2b79f5) >>> 0
+      let t = state
+      t = Math.imul(t ^ (t >>> 15), t | 1)
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+      return (((t ^ (t >>> 14)) >>> 0) % below) as number
+    }
+  }
+
+  /** One call as the CLI takes it and as the MCP tool takes it, drawn from a seed. */
+  function parityCase(seed: number): { cli: string[]; tool: string; args: Record<string, unknown> } {
+    const next = random(seed)
+    const id = `seed-${seed}`
+    const slip = next(5_001)
+    const decimal = `${1 + next(40)}.${String(next(10_000)).padStart(4, "0")}`
+    const shared = ["--wallet", "tee", "--client-trade-id", id, "--slippage-bps", String(slip), "--yes", "--json"]
+    switch (seed % 5) {
+      case 0:
+        return {
+          cli: ["swap", "SOL", "USDC", "--amount", decimal, ...shared],
+          tool: "candle_swap",
+          args: { from: "SOL", to: "USDC", amount: decimal, wallet: "tee", clientSwapId: id, maxSlippageBps: slip },
+        }
+      case 1: {
+        const raw = String(1 + next(9_000_000))
+        return {
+          cli: ["swap", "USDC", "SOL", "--amount", decimalAmountOf(raw, 6), ...shared],
+          tool: "candle_swap",
+          args: { from: "USDC", to: "SOL", amountRaw: raw, wallet: "tee", clientSwapId: id, maxSlippageBps: slip },
+        }
+      }
+      case 2:
+        return {
+          cli: ["swap", "SOL", mint, "--amount", decimal, ...shared],
+          tool: "candle_trade",
+          args: { mint, side: "buy", amount: decimal, wallet: "tee", clientTradeId: id, maxSlippageBps: slip },
+        }
+      case 3: {
+        const percent = 1 + next(100)
+        return {
+          cli: ["swap", mint, "SOL", "--percent", String(percent), ...shared],
+          tool: "candle_trade",
+          args: { mint, side: "sell", percent, wallet: "tee", clientTradeId: id, maxSlippageBps: slip },
+        }
+      }
+      default: {
+        const symbol = `T${next(100_000)}`
+        return {
+          cli: [
+            ...launchArgs.slice(0, 2),
+            `Token ${seed}`,
+            "--symbol",
+            symbol,
+            ...launchArgs.slice(5, 10),
+            id,
+            "--yes",
+            "--json",
+          ],
+          tool: "candle_launch_token",
+          args: {
+            name: `Token ${seed}`,
+            symbol,
+            imageUrl: "https://example.test/image.png",
+            wallet: "tee",
+            clientLaunchId: id,
+          },
+        }
+      }
+    }
+  }
+
+  const decimalAmountOf = (raw: string, decimals: number) =>
+    `${raw.padStart(decimals + 1, "0").slice(0, -decimals)}.${raw.padStart(decimals + 1, "0").slice(-decimals)}`
+
+  for (let seed = 1; seed <= 15; seed += 1)
+    test(`seed ${seed}: the MCP call sends the CLI's build request and signs the same payload`, async () => {
+      const { cli, tool, args } = parityCase(seed)
+      const scopes = ["swap:write", "launch:write"]
+      const byCli = await fixture({ scopes })
+      const byMcp = await fixture({ scopes })
+      expect(await run(cli, byCli.deps)).toBe(0)
+      const answer = await viaMcp(byMcp, tool, args)
+      expect(answer.isError).toBe(false)
+      const idField = { candle_swap: "clientSwapId", candle_trade: "clientTradeId" }[tool] ?? "clientLaunchId"
+      expect(answer.body).toEqual({ ...lastJsonOf(byCli.stdout.text), [idField]: `seed-${seed}` })
+      expect(trace(byMcp)).toEqual(trace(byCli))
+      expect(builds(byMcp)).toHaveLength(1)
+    })
+
+  const lastJsonOf = (text: string) => JSON.parse(text.trimEnd().split("\n").at(-1) ?? "")
+
+  test("an omitted slippage is the 100 bps the MCP tools document, sent explicitly", async () => {
+    const f = await fixture()
+    const answer = await viaMcp(f, "candle_swap", { from: "SOL", to: "USDC", amount: "0.25", wallet: "tee" })
+    expect(answer.isError).toBe(false)
+    expect(builds(f)[0]?.body).toMatchObject({ amountRaw: "250000000", maxSlippageBps: 100 })
+    expect(String(builds(f)[0]?.body.clientTradeId)).toMatch(/^swap-/)
+  })
+
+  for (const [kind, step] of [
+    ["swap", "/api/v1/agent/swap/build"],
+    ["swap", "/api/v1/agent/wallets/wallet/sign"],
+    ["swap", "/api/v1/agent/swap/submit"],
+    ["launch", "/api/v1/launch/self/build"],
+    ["launch", "/api/v1/agent/wallets/wallet/sign"],
+    ["launch", "/api/v1/launch/self/confirm"],
+  ] as const)
+    test(`a ${kind} lost at ${step} is sent once across a restart, an MCP retry and a CLI retry`, async () => {
+      const f = await fixture({ failure: step })
+      const tool = kind === "swap" ? "candle_swap" : "candle_launch_token"
+      const args =
+        kind === "swap"
+          ? { from: "SOL", to: "USDC", amount: "0.25", wallet: "tee", clientSwapId: "test-1", maxSlippageBps: 50 }
+          : {
+              name: "Token",
+              symbol: "TOK",
+              imageUrl: "https://example.test/image.png",
+              wallet: "tee",
+              clientLaunchId: "launch-1",
+            }
+      const first = await viaMcp(f, tool, args)
+      expect(first.isError).toBe(true)
+      const sentAfterCrash = sent(f).length
+      const retried = await viaMcp(f, tool, args)
+      expect(await run(kind === "swap" ? swapArgs : launchArgs, f.deps)).toBeGreaterThanOrEqual(0)
+      expect(builds(f)).toHaveLength(1)
+      const broadcasts = f.calls.filter(
+        (call) => call.path.endsWith("/submit") || call.body?.method === "sendTransaction",
+      )
+      expect(broadcasts.length).toBeLessThanOrEqual(1)
+      if (step.endsWith("/submit") || step.endsWith("/confirm")) expect(sent(f)).toHaveLength(sentAfterCrash)
+      expect(JSON.stringify(retried.body)).toContain(kind === "swap" ? "test-1" : "launch-1")
+    })
+
+  const unconfirmed = { code: "SWAP_FAILED", message: "unknown", stage: "unconfirmed", hashes: ["known-hash"] }
+  for (const [tool, args, cli, submit] of [
+    [
+      "candle_swap",
+      { from: "SOL", to: "USDC", amount: "0.25", wallet: "tee" },
+      ["swap", "SOL", "USDC", "--amount", "0.25"],
+      "/api/v1/agent/swap/submit",
+    ],
+    [
+      "candle_trade",
+      { mint, side: "buy", amount: "0.25", wallet: "tee" },
+      ["swap", "SOL", mint, "--amount", "0.25"],
+      "/api/v1/trade/agent/submit",
+    ],
+  ] as const)
+    for (const [loss, options, exit] of [
+      ["unconfirmed", tool === "candle_swap" ? { swapSubmitError: unconfirmed } : { tradeSubmitError: unconfirmed }, 3],
+      ["unanswered", { failure: submit }, 1],
+    ] as const)
+      test(`${tool}: a send ${loss} with no id given answers with the generated id, which never sends twice`, async () => {
+        const f = await fixture(options)
+        const field = tool === "candle_swap" ? "clientSwapId" : "clientTradeId"
+        const mcp = await candleMcpClient(f.deps)
+        const runner = mcp.agentWallets?.runner
+        const exits: number[] = []
+        if (mcp.agentWallets && runner)
+          mcp.agentWallets.runner = async (call) => {
+            const outcome = await runner(call)
+            exits.push(outcome.exitCode)
+            return outcome
+          }
+        const lost = await mcp.call(tool, args).finally(() => mcp.close())
+        expect(exits).toEqual([exit])
+        expect(lost.isError).toBe(true)
+        const id = String(lost.body[field])
+        expect(id).toMatch(new RegExp(`^${tool === "candle_swap" ? "swap" : "trade"}-[0-9a-f-]{36}$`))
+        expect(builds(f)[0]?.body.clientTradeId).toBe(id)
+        const sentAtLoss = sent(f).length
+        const retried = await viaMcp(f, tool, { ...args, [field]: id })
+        expect(retried.body[field]).toBe(id)
+        await run(
+          [...cli, "--wallet", "tee", "--client-trade-id", id, "--slippage-bps", "100", "--yes", "--json"],
+          f.deps,
+        )
+        expect(builds(f)).toHaveLength(1)
+        expect(sent(f)).toHaveLength(sentAtLoss)
+      })
+
+  test("a wallet this key does not hold is refused before any build", async () => {
+    const f = await fixture()
+    const answer = await viaMcp(f, "candle_swap", {
+      from: "SOL",
+      to: "USDC",
+      amount: "0.25",
+      wallet: "other-keys-wallet",
+    })
+    expect(answer.isError).toBe(true)
+    expect(builds(f)).toHaveLength(0)
+    expect(sent(f)).toHaveLength(0)
+  })
+
+  for (const code of ["KEY_PAUSED", "STOP_ALL_ACTIVE", "KEY_LIMIT_EXCEEDED"])
+    test(`the key's ${code} refusal reaches the agent and nothing is signed`, async () => {
+      const f = await fixture({ swapBuildError: { code, message: `refused: ${code}` }, swapBuildStatus: 403 })
+      const answer = await viaMcp(f, "candle_swap", { from: "SOL", to: "USDC", amount: "0.25", wallet: "tee" })
+      expect(answer.isError).toBe(true)
+      expect(answer.body.code).toBe(code)
+      expect(sent(f)).toHaveLength(0)
+    })
+
+  test("a signer this machine does not hold fails with a next step and sends nothing", async () => {
+    const f = await fixture()
+    f.deps.store = createFakeStore({})
+    const answer = await viaMcp(f, "candle_trade", { mint, side: "buy", amount: "1", wallet: "tee" })
+    expect(answer.isError).toBe(true)
+    expect(answer.body.code).toBe("SIGNER_UNAVAILABLE")
+    expect(String(answer.body.message)).toContain("machine")
+    expect(builds(f)).toHaveLength(0)
+    expect(sent(f)).toHaveLength(0)
+  })
+
+  test("a locked keychain fails with its own next step and sends nothing", async () => {
+    const f = await fixture()
+    const locked =
+      "No keychain available and no CANDLE_KEYRING_PASSPHRASE set; set it to use the encrypted file store on this machine"
+    f.deps.store = {
+      ...createFakeStore({}),
+      get: async () => {
+        throw new Error(locked)
+      },
+    }
+    const answer = await viaMcp(f, "candle_swap", { from: "SOL", to: "USDC", amount: "0.25", wallet: "tee" })
+    expect(answer.isError).toBe(true)
+    expect(String(answer.body.message)).toContain("CANDLE_KEYRING_PASSPHRASE")
+    expect(builds(f)).toHaveLength(0)
+    expect(sent(f)).toHaveLength(0)
+  })
+
+  test("the embedded wallet stays the default: no wallet, or embedded, never reaches the CLI", async () => {
+    const f = await fixture()
+    const mcp = await candleMcpClient(f.deps)
+    const runner = mcp.agentWallets?.runner
+    let ran = 0
+    if (mcp.agentWallets && runner)
+      mcp.agentWallets.runner = async (call) => {
+        ran += 1
+        return runner(call)
+      }
+    try {
+      for (const wallet of [undefined, "embedded", "main"])
+        await mcp.call("candle_swap", { from: "SOL", to: "USDC", amount: "0.25", ...(wallet ? { wallet } : {}) })
+    } finally {
+      await mcp.close()
+    }
+    expect(runner).toBeDefined()
+    expect(ran).toBe(0)
+    expect(f.calls.some((call) => call.path.startsWith("/api/v1/agent/wallets/trading"))).toBe(false)
+  })
+
+  test("--read-only hands the server no runner", async () => {
+    const f = await fixture()
+    let agentWallets: unknown = "unset"
+    f.deps.runMcpServer = async (_env, options) => {
+      agentWallets = options
+    }
+    expect(await run(["mcp", "--read-only"], f.deps)).toBe(0)
+    expect(agentWallets).toEqual({})
   })
 })

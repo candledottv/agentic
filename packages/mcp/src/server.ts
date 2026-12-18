@@ -20,6 +20,7 @@ import { PassThrough, type Readable, type Writable } from "node:stream"
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js"
+import type { AgentWalletOptions } from "./agent-wallets"
 import { type RequestConfig, resolveConfig } from "./client"
 import { EXTERNAL_MARKET_DISCLOSURE, HOLDER_EXIT_DISCLOSURE } from "./market-disclosure"
 import { argumentsAskForPaper, isPaperToolCall, paperRetiredResult } from "./paper-retired"
@@ -127,6 +128,8 @@ CANDLE DATA SIGNALS, PREFLIGHT, INTEL & EXPORT (a production key, cndl_live_; re
 
 WRITING (trade, launch, lp, perps, transfer, sweep, swap) needs a key. If a call returns an auth error, the fix is on the human's side: connect the zero-install hosted MCP at https://mcp.candle.tv/mcp/account, or run \`candle auth login\` and use \`candle mcp\` (CLI keychain, full local toolset). Do not ask them to paste a key into a config file, and do not retry the call until they confirm.
 
+AGENT WALLETS: candle_trade, candle_swap, candle_launch_token and the LP writes take \`wallet\` naming an agent (TEE) wallet bound to the key; omitted, they spend the embedded wallet. Only a server started by \`candle mcp\` can sign for an agent wallet, from the key signer in the CLI's keychain; any other answers with how to start it.
+
 Two chains: solana and hood. Most tools take an explicit chain — resolve it with candle_resolve_token rather than guessing.
 
 Writes are idempotent by client token and may be asynchronous: poll candle_execution_status or candle_get_operation rather than re-issuing a call. Re-issuing is how you double-spend.
@@ -141,11 +144,12 @@ SIGNING IN (keyless session): This MCP session currently has no API key loaded, 
 export function createCandleMcpServer(
   env: Record<string, string | undefined> = process.env,
   resolved?: RequestConfig,
+  agentWallets: AgentWalletOptions = {},
 ): McpServer {
   const cfg = resolved ?? resolveConfig(env)
   const instructions = cfg.apiKey ? INSTRUCTIONS : `${INSTRUCTIONS}${KEYLESS_INSTRUCTIONS}`
   const server = new McpServer({ name: "candle-mcp", version: SERVER_VERSION }, { instructions })
-  registerTools(server, env, cfg)
+  registerTools(server, env, cfg, agentWallets)
   return server
 }
 
@@ -229,10 +233,12 @@ export async function runStdioServer(
   // Injectable only so a test can assert the resolve-on-close property above without owning this
   // process's real stdin. Every caller uses the default.
   transport: Transport = new StdioServerTransport(paperGuardedStdin(process.stdin, process.stdout)),
+  /** Set by `candle mcp` alone: the CLI's runner for agent-wallet calls (2.3). */
+  agentWallets: AgentWalletOptions = {},
 ): Promise<void> {
   env = { ...env }
   const cfg = resolveConfig(env)
-  const server = createCandleMcpServer(env, cfg)
+  const server = createCandleMcpServer(env, cfg, agentWallets)
   await registerEligibleProfileTool(server, env, undefined, cfg)
   await server.connect(transport)
   refusePaperCalls(transport)

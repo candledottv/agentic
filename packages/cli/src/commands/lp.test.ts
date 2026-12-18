@@ -16,6 +16,7 @@ import { humanText } from "../human-output.test-support"
 import { run } from "../index"
 import { pemToStoredSigner } from "../secret-store"
 import { createCapture, createFakeStore, createTestDeps } from "../test-support"
+import { callThroughCandleMcp } from "./mcp-agent-wallets.test-support"
 
 const pair = generateKeyPairSync("ec", { namedCurve: "P-256" })
 const pem = pair.privateKey.export({ type: "pkcs8", format: "pem" }).toString()
@@ -681,5 +682,81 @@ describe("candle lp: the embedded wallet (BE-3406)", () => {
     expect(await run(["lp", "positions", "--wallet", "embedded", "--json"], f.deps)).toBe(0)
     expect(f.calls.map((c) => `${c.path}${c.query}`)).toEqual(["/api/v1/agent/lp/positions?wallet=embedded"])
     expect(JSON.parse(f.stdout.text.trim())).toMatchObject({ wallet: "embedded", positions: [] })
+  })
+})
+
+describe("2.3: LP from an agent wallet through candle mcp", () => {
+  /** Each request as sent; a relay signature is random per signing, so only its presence is kept. */
+  const trace = (calls: Awaited<ReturnType<typeof fixture>>["calls"]) =>
+    calls.map(({ body, ...call }) =>
+      call.path.endsWith("/sign") && body
+        ? { ...call, body: { ...body, authorizationSignature: typeof body.authorizationSignature } }
+        : { ...call, body },
+    )
+  const cases = [
+    {
+      cli: ["lp", "add", POOL, USDC_MINT, "--amount", "1.000000", "--wallet", "tee", "--client-trade-id", "lp-1"],
+      tool: "candle_lp_add",
+      args: { pool: POOL, token: USDC_MINT, amountRaw: "1000000", wallet: "tee", clientTradeId: "lp-1" },
+    },
+    {
+      cli: ["lp", "remove", POSITION, "--percent", "37.5", "--wallet", "tee", "--client-trade-id", "lp-2"],
+      tool: "candle_lp_remove",
+      args: { position: POSITION, percent: 37.5, wallet: "tee", clientTradeId: "lp-2" },
+    },
+    {
+      cli: ["lp", "claim", POSITION, "--wallet", "tee", "--client-trade-id", "lp-3"],
+      tool: "candle_lp_claim",
+      args: { position: POSITION, wallet: "tee", clientTradeId: "lp-3" },
+    },
+  ]
+  for (const { cli, tool, args } of cases)
+    test(`${tool} sends what candle ${cli.slice(0, 2).join(" ")} sends, and its retry sends nothing`, async () => {
+      const byCli = await fixture()
+      const byMcp = await fixture()
+      expect(await run([...cli, "--yes", "--json"], byCli.deps)).toBe(0)
+      const answer = await callThroughCandleMcp(byMcp.deps, tool, args)
+      expect(answer.isError).toBe(false)
+      expect(answer.body).toEqual(JSON.parse(byCli.stdout.text.trim().split("\n").at(-1) ?? ""))
+      expect(trace(byMcp.calls)).toEqual(trace(byCli.calls))
+      const writes = byMcp.calls.filter((call) => call.method !== "GET").length
+      await callThroughCandleMcp(byMcp.deps, tool, args)
+      expect(
+        byMcp.calls.filter((call) => call.path.endsWith("/build") || call.body?.method === "sendTransaction"),
+      ).toHaveLength(2)
+      expect(byMcp.calls.filter((call) => call.method !== "GET").length - writes).toBeLessThanOrEqual(1)
+    })
+
+  test("a send lost with no id given answers with the generated id, and that id never sends twice", async () => {
+    const f = await fixture({ rpcRateLimit: ["sendTransaction"] })
+    const args = { pool: POOL, token: USDC_MINT, amountRaw: "1000000", wallet: "tee" }
+    const lost = await callThroughCandleMcp(f.deps, "candle_lp_add", args)
+    expect(lost.isError).toBe(true)
+    const id = String(lost.body.clientTradeId)
+    expect(id).toMatch(/^lp-[0-9a-f-]{36}$/)
+    const sends = () => f.calls.filter((call) => call.body?.method === "sendTransaction").length
+    const sentAtLoss = sends()
+    expect(sentAtLoss).toBe(1)
+    const retried = await callThroughCandleMcp(f.deps, "candle_lp_add", { ...args, clientTradeId: id })
+    expect(retried.body.clientTradeId).toBe(id)
+    await run(
+      [
+        "lp",
+        "add",
+        POOL,
+        USDC_MINT,
+        "--amount",
+        "1.000000",
+        "--wallet",
+        "tee",
+        "--client-trade-id",
+        id,
+        "--yes",
+        "--json",
+      ],
+      f.deps,
+    )
+    expect(sends()).toBe(sentAtLoss)
+    expect(f.calls.filter((call) => call.path.endsWith("/build"))).toHaveLength(1)
   })
 })
