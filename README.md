@@ -105,7 +105,7 @@ signs up.
 | | `candle_token_events` | no | one token's signals, callouts and tracked-wallet trades, newest first; `kind` filters the page on this server, `nextCursor`/`before` pages it. Off until the deployment switches it on (503 TOKEN_EVENTS_DISABLED) |
 | | `candle_token_card` | no | one token's card data: market, all-time high since launch, forensics coverage, safety and same-name facts, tracked wallets in the last hour, each with its source. Off until the deployment switches it on (503 TOKEN_CARD_DISABLED) |
 | | `candle_token_edit` | yes | as the token's creator, set Candle's copy of its description and links (not name, symbol or image; nothing on chain); an unknown socials key is refused locally; reuse idempotencyKey to retry. Off until the deployment switches it on (503 METADATA_EDIT_DISABLED) |
-| | `candle_token_history` | no | a token's metadata edits, newest first, with the previous values; the author is a published agent name or the neutral Agent |
+| | `candle_token_history` | no | a token's metadata edits, newest first, with the previous values; the author is a published agent name, the neutral Agent, or the token's creator |
 | | `candle_token_page_about` | no | Public About summary with feature switches (unreleased local source) |
 | | `candle_token_page_capabilities` | yes (`token-pages:read`) | Private fresh own eligibility; no write (unreleased local source) |
 | | `candle_token_page_burns` | no | Completed CNDL burn history (unreleased local source) |
