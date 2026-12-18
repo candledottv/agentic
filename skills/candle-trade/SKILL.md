@@ -129,15 +129,22 @@ wallet instead, on a Candle launch. Placing moves nothing. Pass an absolute `exp
 milliseconds, at most 30 days out) and keep the `clientOrderId` the answer names: resending the same
 input under it after a lost answer returns the placed order, never a second one.
 
-**Read who trades it.** Every order that has not ended carries `filledBy` and `whoFills`, read from
-Candle's executor setting each time you place or list (`candle_list_limit_orders`):
+**Read who trades it when it fires.** Every order that has not ended carries `filledBy` and
+`whoFills`, read from Candle's executor setting each time you place or list
+(`candle_list_limit_orders`). That can change while the order is open, so what you read when placing
+it does not decide who trades it. When it triggers, Candle marks it `triggered` and sends
+`order.triggered` (see the candle-webhooks skill) carrying `filledBy` again, read as it fired. Act on
+that one, or list the order again:
 
-- `candle`: Candle trades it from the embedded wallet when it triggers.
-- `agent`: Candle marks it `triggered` and sends `order.triggered` (see the candle-webhooks skill),
-  and nothing moves until you trade it yourself with `candle_trade` and report that trade's
+- `candle`: Candle trades it from the embedded wallet. Do not trade it yourself. One still
+  `triggered` two minutes later lists as `agent`.
+- `agent`: nothing moves until you trade it yourself with `candle_trade` and report that trade's
   `clientTradeId` with `candle_fill_limit_order`. It fills only while your agent is online, so it is
   an alarm, not a guaranteed exit.
-- `unknown`: Candle could not read the setting. List again before relying on Candle to trade it.
+- `unknown`: Candle could not read the setting. List the order again before trading it.
+
+An `order.triggered` with `execution` and no `filledBy` means Candle gave up on it: the order ended
+`failed` and can no longer be filled.
 
 `candle_cancel_limit_order` answers `ORDER_ALREADY_FILLED` when the fill came first: the trade
 stands and nothing was cancelled. A bracket is two orders, a take-profit limit sell and a stop sell,

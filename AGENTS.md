@@ -169,7 +169,7 @@ anyone signs up for anything.
 | `candle_lp_remove` | yes (`lp:write`) | remove liquidity from an embedded-wallet Meteora DAMM v2 position (`POST /api/v1/agent/lp/remove`, `percent` 0.01 to 100), returning funds to the wallet; under `candle mcp`, `wallet` names an agent wallet's position |
 | `candle_lp_claim` | yes (`lp:write`) | claim accrued trading fees from an embedded-wallet Meteora DAMM v2 position (`POST /api/v1/agent/lp/claim`); under `candle mcp`, `wallet` names an agent wallet's position |
 | `candle_lp_operation` | yes (`lp:write`) | read and settle an LP operation by `clientTradeId` (`GET /api/v1/agent/lp/operations/:clientTradeId`, reads only) |
-| `candle_place_limit_order` | yes (`swap:write`, Max plan) | a limit, stop or trailing-stop order; moves nothing until it triggers. The answer names its `clientOrderId` and says in `whoFills` who trades it (`POST /api/v1/trade/agent/orders`) |
+| `candle_place_limit_order` | yes (`swap:write`, Max plan) | a limit, stop or trailing-stop order; moves nothing until it triggers. The answer names its `clientOrderId` and says in `whoFills` who would trade it as of this read; when it fires, act on the `filledBy` that `order.triggered` carries (`POST /api/v1/trade/agent/orders`) |
 | `candle_list_limit_orders` | yes (`swap:write`) | the key's orders, each that has not ended with `filledBy` and `whoFills` (`GET /api/v1/trade/agent/orders`, reads only) |
 | `candle_cancel_limit_order` | yes (`swap:write`) | cancel an order; `ORDER_ALREADY_FILLED` means it filled first (`DELETE /api/v1/trade/agent/orders/:clientOrderId`) |
 | `candle_fill_limit_order` | yes (`swap:write`) | report your own confirmed `candle_trade` for an order you trade yourself (`POST /api/v1/trade/agent/orders/:clientOrderId/fill`) |
