@@ -171,6 +171,10 @@ signs up.
 | | `candle_lp_remove` | yes | remove liquidity from an embedded-wallet Meteora DAMM v2 position (`lp:write`, `percent` 0.01-100) |
 | | `candle_lp_claim` | yes | claim accrued trading fees from an embedded-wallet Meteora DAMM v2 position (`lp:write`) |
 | | `candle_lp_operation` | yes | read and settle an LP operation by `clientTradeId` (`lp:write`, reads only) |
+| **Limit orders** | `candle_place_limit_order` | yes | a limit, stop or trailing-stop order on a Max plan; moves nothing until it triggers, and its answer names its `clientOrderId` and who trades it |
+| | `candle_list_limit_orders` | yes | the key's orders, each that has not ended with who trades it (reads only) |
+| | `candle_cancel_limit_order` | yes | cancel an order; `ORDER_ALREADY_FILLED` means it filled first |
+| | `candle_fill_limit_order` | yes | report your own confirmed `candle_trade` for an order you trade yourself |
 | **Perps (Hyperliquid)** | `candle_perps_setup` | yes | approve Candle's builder fee once (needs `perps:write`) |
 | | `candle_perps_open` | yes | open or add to a position, with optional take-profit and stop-loss |
 | | `candle_perps_close` | yes | close all or part of a position, reduce-only |

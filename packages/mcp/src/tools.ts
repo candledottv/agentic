@@ -117,6 +117,16 @@ import {
   socialsRefusal,
 } from "./launch-schema"
 import {
+  EMBEDDED_PLACE_DESCRIPTION,
+  embeddedOrderShapes,
+  executeOrderTool,
+  isOrderTool,
+  ORDER_TOOL_DESCRIPTIONS,
+  ORDER_TOOL_TITLES,
+  type OrderToolName,
+  orderShapes,
+} from "./limit-orders"
+import {
   EMBEDDED_LP_POSITIONS_DESCRIPTION,
   embeddedLpShapes,
   executeLpTool,
@@ -331,6 +341,10 @@ export const TOOL_NAMES = [
   "candle_lp_remove",
   "candle_lp_claim",
   "candle_lp_operation",
+  "candle_place_limit_order",
+  "candle_list_limit_orders",
+  "candle_cancel_limit_order",
+  "candle_fill_limit_order",
 
   // Hyperliquid perps B (BE-646): the `candle perps` mirror (perps.ts).
   ...PERPS_MARKET_TOOL_NAMES,
@@ -497,6 +511,7 @@ type RestToolName = Exclude<
   | "candle_perps_deposit"
   | "candle_perps_transfer"
   | LpToolName
+  | OrderToolName
   | LabToolName
   | SignalRecordToolName
   | HaccToolName
@@ -2149,6 +2164,8 @@ export interface ToolSubsetOptions {
   embeddedStakingOnly?: boolean
   /** Hosted MCP mode: omit/reject linkedWalletId on LP tools and always hit embedded routes. */
   embeddedLpOnly?: boolean
+  /** Hosted MCP mode: limit orders place from the embedded wallet only, with no payer argument. */
+  embeddedOrdersOnly?: boolean
   /**
    * Hosted MCP mode: force walletId="embedded" on perps tools and deposits, omit/reject
    * non-embedded wallet selection fields, and skip local PEM signer checks.
@@ -2210,6 +2227,7 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
     if (!allowed.has(name)) return
     const isEmbeddedStrict =
       (options.embeddedLpOnly === true && isLpTool(name)) ||
+      (options.embeddedOrdersOnly === true && isOrderTool(name)) ||
       (options.embeddedPerpsOnly === true &&
         ((PERPS_TOOL_NAMES as readonly string[]).includes(name) || name === "candle_perps_deposit"))
     // Owner-only or unknown fields must be refused rather than stripped from a mixed patch or post.
@@ -3236,6 +3254,62 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
       annotations: lpReadAnnotations,
     },
     lpTool("candle_lp_operation"),
+  )
+
+  const orderOptions = { embeddedOnly: options.embeddedOrdersOnly === true }
+  const orderTool = (tool: OrderToolName) => async (args: Record<string, unknown>) => {
+    const result = await executeOrderTool(tool, args, getConfig(), doFetch, orderOptions)
+    return { content: [{ type: "text" as const, text: result.text }], ...(result.isError ? { isError: true } : {}) }
+  }
+  const orderAnnotations = (readOnly: boolean): ToolAnnotations => ({
+    readOnlyHint: readOnly,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: true,
+  })
+  register(
+    "candle_place_limit_order",
+    {
+      title: ORDER_TOOL_TITLES.candle_place_limit_order,
+      description: options.embeddedOrdersOnly
+        ? EMBEDDED_PLACE_DESCRIPTION
+        : ORDER_TOOL_DESCRIPTIONS.candle_place_limit_order,
+      inputSchema: (options.embeddedOrdersOnly
+        ? embeddedOrderShapes.candle_place_limit_order
+        : orderShapes.candle_place_limit_order) as typeof orderShapes.candle_place_limit_order,
+      annotations: orderAnnotations(false),
+    },
+    orderTool("candle_place_limit_order"),
+  )
+  register(
+    "candle_list_limit_orders",
+    {
+      title: ORDER_TOOL_TITLES.candle_list_limit_orders,
+      description: ORDER_TOOL_DESCRIPTIONS.candle_list_limit_orders,
+      inputSchema: orderShapes.candle_list_limit_orders,
+      annotations: orderAnnotations(true),
+    },
+    orderTool("candle_list_limit_orders"),
+  )
+  register(
+    "candle_cancel_limit_order",
+    {
+      title: ORDER_TOOL_TITLES.candle_cancel_limit_order,
+      description: ORDER_TOOL_DESCRIPTIONS.candle_cancel_limit_order,
+      inputSchema: orderShapes.candle_cancel_limit_order,
+      annotations: orderAnnotations(false),
+    },
+    orderTool("candle_cancel_limit_order"),
+  )
+  register(
+    "candle_fill_limit_order",
+    {
+      title: ORDER_TOOL_TITLES.candle_fill_limit_order,
+      description: ORDER_TOOL_DESCRIPTIONS.candle_fill_limit_order,
+      inputSchema: orderShapes.candle_fill_limit_order,
+      annotations: orderAnnotations(false),
+    },
+    orderTool("candle_fill_limit_order"),
   )
 
   register(

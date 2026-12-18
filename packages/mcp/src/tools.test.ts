@@ -27,6 +27,7 @@ import {
 test("all registered tools are listed", () => {
   expect([...TOOL_NAMES].sort()).toEqual([
     "candle_atomic_launch_dry_run",
+    "candle_cancel_limit_order",
     "candle_claim_fees",
     "candle_claim_holder_exit",
     "candle_claim_staking_reward",
@@ -34,6 +35,7 @@ test("all registered tools are listed", () => {
     "candle_create_post",
     "candle_delete_post",
     "candle_execution_status",
+    "candle_fill_limit_order",
     "candle_finish_unstake",
     "candle_get_account_pnl",
     "candle_get_agent_open_orders",
@@ -72,6 +74,7 @@ test("all registered tools are listed", () => {
     "candle_launch_token",
     "candle_list_agent_posts",
     "candle_list_agents",
+    "candle_list_limit_orders",
     "candle_live_flow",
     "candle_lp_add",
     "candle_lp_claim",
@@ -110,6 +113,7 @@ test("all registered tools are listed", () => {
     "candle_perps_thresholds",
     "candle_perps_tpsl",
     "candle_perps_transfer",
+    "candle_place_limit_order",
     "candle_preflight",
     "candle_quote",
     "candle_recent_swaps",
@@ -148,7 +152,6 @@ test("all registered tools are listed", () => {
     "candle_token_page_seen",
     "candle_token_page_update",
     "candle_token_page_updates",
-
     "candle_trade",
     "candle_trade_execute",
     "candle_transfer",

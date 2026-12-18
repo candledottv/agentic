@@ -16,7 +16,17 @@
 
 import { argumentsAskForPaper } from "../../../mcp/src/paper-retired"
 
-export type CardKind = "trade" | "swap" | "launch" | "stake" | "claim" | "perps" | "profile" | "keyaccess" | "transfer"
+export type CardKind =
+  | "trade"
+  | "swap"
+  | "launch"
+  | "stake"
+  | "claim"
+  | "perps"
+  | "profile"
+  | "keyaccess"
+  | "transfer"
+  | "order"
 
 /** The id field a tool already has, or `coreOpId` for a tool with none (the core keeps the id). */
 export type IdKey =
@@ -27,6 +37,7 @@ export type IdKey =
   | "rewardId"
   | "clientId"
   | "clientDepositId"
+  | "clientOrderId"
   | "idempotencyKey"
   | "coreOpId"
 
@@ -115,6 +126,7 @@ export const TOOL_CLASSES: Readonly<Record<string, ToolClass>> = {
   candle_lp_pools: READ,
   candle_lp_positions: READ,
   candle_lp_operation: READ,
+  candle_list_limit_orders: READ,
   candle_perps_markets: READ,
   candle_perps_market: READ,
   candle_perps_book: READ,
@@ -146,6 +158,11 @@ export const TOOL_CLASSES: Readonly<Record<string, ToolClass>> = {
   candle_lp_add: card("trade", "clientTradeId"),
   candle_lp_remove: card("trade", "clientTradeId"),
   candle_lp_claim: card("claim", "clientTradeId"),
+  // A limit order moves nothing when placed, cancelled or reported filled, but a placed one can
+  // trade later and a cancel can drop a stop, so each is approved like any write.
+  candle_place_limit_order: card("order", "clientOrderId"),
+  candle_cancel_limit_order: card("order"),
+  candle_fill_limit_order: card("order"),
   candle_claim_fees: card("claim"),
   // BE-3794: a Hood holder exit (Recovery or team vesting). No id and no record to read back, so an
   // interrupted one stays unknown until the user resolves it, as the staking-reward claim does.
@@ -242,6 +259,7 @@ export const FACTOR_KINDS: ReadonlySet<CardKind> = new Set([
   "perps",
   "keyaccess",
   "transfer",
+  "order",
 ])
 
 /** Kinds a timed window (K-6) never approves: each needs a fresh factor. */

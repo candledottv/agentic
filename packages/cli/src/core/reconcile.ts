@@ -11,7 +11,7 @@
  *   - `candle_claim_fees`: no id and no record (V-5). The core reads the token's claimable amounts
  *     before it sends the claim and again on a check; the two are evidence shown on the reconcile
  *     card, never a verdict.
- *   - `swap`, `stake`, the staking-reward claim, profile and keyaccess writes: no read by an id the
+ *   - `swap`, `stake`, the staking-reward claim, limit orders, profile and keyaccess writes: no read by an id the
  *     core keeps. The only check is a re-send of the same request under the same id, which the
  *     server coalesces (V-5), so these stay `unknown` until the user resolves them.
  *

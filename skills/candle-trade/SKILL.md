@@ -1,6 +1,6 @@
 ---
 name: candle-trade
-description: "[FINANCIAL EXECUTION] Buy or sell a Candle-launched token, or place a Max-tier limit order that triggers server-side and fills once your agent comes online to complete it. Use when the user asks to buy, sell, swap, trade, or set a limit order."
+description: "[FINANCIAL EXECUTION] Buy or sell a Candle-launched token, or place a Max-tier limit, stop or trailing-stop order, which says whether Candle or your agent trades it when it triggers. Use when the user asks to buy, sell, swap, trade, or set a limit order."
 ---
 
 For detailed per-token signals and wallet intelligence, call `GET https://data.candle.tv/v1/signals?asset=<mint>&chain=solana&limit=50` with `x-api-key: <your cndl_live_ key>` (production only, rows filtered to your plan); see [Candle Data](https://docs.candle.tv/developers/data-and-strategy-api).
@@ -120,15 +120,28 @@ from an agent wallet (TEE), use the CLI with the wallet's bound key:
 `candle swap <from> <to> --amount <decimal> --wallet <tee name>`. A bridge from a TEE wallet lands
 only in the same key's TEE wallet on the other chain.
 
-### Limit orders (Max tier, linked wallet only)
+### Limit orders (Max tier)
 
-Candle can watch a price and flip an order to triggered server-side, but it does not fill
-unattended: **an order only fills while your agent is online to react to the trigger and complete
-the trade.** This is honest by design, not a limitation to work around. The trigger itself is
-pushed as an `order.triggered` webhook (see the candle-webhooks skill), with polling as the
-fallback. It requires Max tier and a linked wallet (the account's main embedded wallet cannot
-place one), and it is not exposed as an MCP tool today: it is a REST-only surface your agent's
-own online loop has to drive directly.
+`candle_place_limit_order` places a limit, stop or trailing-stop order from the embedded wallet
+(Max plan, `swap:write`), on any token Candle has a price for. A token with no price is refused
+with `QUOTE_UNAVAILABLE` and nothing is placed. On local `candle mcp`, `payer` can name a linked
+wallet instead, on a Candle launch. Placing moves nothing. Pass an absolute `expiresAt` (Unix
+milliseconds, at most 30 days out) and keep the `clientOrderId` the answer names: resending the same
+input under it after a lost answer returns the placed order, never a second one.
+
+**Read who trades it.** Every order that has not ended carries `filledBy` and `whoFills`, read from
+Candle's executor setting each time you place or list (`candle_list_limit_orders`):
+
+- `candle`: Candle trades it from the embedded wallet when it triggers.
+- `agent`: Candle marks it `triggered` and sends `order.triggered` (see the candle-webhooks skill),
+  and nothing moves until you trade it yourself with `candle_trade` and report that trade's
+  `clientTradeId` with `candle_fill_limit_order`. It fills only while your agent is online, so it is
+  an alarm, not a guaranteed exit.
+- `unknown`: Candle could not read the setting. List again before relying on Candle to trade it.
+
+`candle_cancel_limit_order` answers `ORDER_ALREADY_FILLED` when the fill came first: the trade
+stands and nothing was cancelled. A bracket is two orders, a take-profit limit sell and a stop sell,
+and you cancel the other when one fills.
 
 ## Funding a wallet, and moving value between chains
 
@@ -155,7 +168,7 @@ send leg 2 as a new request.
 
 ## Safety rails
 
-When your agent signs from a linked wallet, which a limit order's completing trade always does,
+When your agent signs from a linked wallet, as the completing trade of a linked wallet's limit order does,
 the relay signs only transactions Candle itself built: at build time Candle hashes the unsigned
 artifact and stamps it onto a single-use claim, and the relay only signs a request whose hash
 matches an unconsumed claim scoped to that same account and wallet. A stolen key cannot get an

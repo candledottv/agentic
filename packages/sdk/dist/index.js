@@ -167,6 +167,9 @@ function newLpTradeId() {
 function newTransferId() {
   return `transfer-${crypto.randomUUID()}`;
 }
+function newOrderId() {
+  return `order-${crypto.randomUUID()}`;
+}
 function newCloseEmptyId() {
   return `close-${crypto.randomUUID()}`;
 }
@@ -255,6 +258,45 @@ function closeEmptyRequest(input) {
 function closeEmptyJobRequest(clientTradeId) {
   return { method: "GET", path: `/api/v1/agent/wallets/embedded/close-empty/jobs/${enc(clientTradeId)}` };
 }
+function placeLimitOrderRequest(input) {
+  const payer = input.payer ?? { type: "main" };
+  return {
+    method: "POST",
+    path: "/api/v1/trade/agent/orders",
+    body: {
+      clientOrderId: input.clientOrderId,
+      ...payer.type === "main" ? { payer: { type: "main" } } : { linkedWalletId: payer.linkedWalletId },
+      mint: input.mint,
+      side: input.side,
+      amountRaw: input.amountRaw,
+      ...input.trigger !== undefined ? { trigger: input.trigger } : {},
+      ...input.targetPrice !== undefined ? { targetPrice: input.targetPrice } : {},
+      ...input.trailBps !== undefined ? { trailBps: input.trailBps } : {},
+      expiresAt: input.expiresAt,
+      ...input.maxSlippageBps !== undefined ? { maxSlippageBps: input.maxSlippageBps } : {},
+      ...input.quoteAsset !== undefined ? { quoteAsset: input.quoteAsset } : {}
+    }
+  };
+}
+function listLimitOrdersRequest(opts = {}) {
+  return {
+    method: "GET",
+    path: `/api/v1/trade/agent/orders${query([
+      ["status", opts.status],
+      ["limit", opts.limit]
+    ])}`
+  };
+}
+function cancelLimitOrderRequest(clientOrderId) {
+  return { method: "DELETE", path: `/api/v1/trade/agent/orders/${enc(clientOrderId)}` };
+}
+function fillLimitOrderRequest(clientOrderId, clientTradeId) {
+  return {
+    method: "POST",
+    path: `/api/v1/trade/agent/orders/${enc(clientOrderId)}/fill`,
+    body: { clientTradeId }
+  };
+}
 function priceHistoryRequest(input) {
   return {
     method: "GET",
@@ -294,7 +336,7 @@ function findTokenRequest(text, limit) {
 init_api_key_file();
 
 // src/version.ts
-var SDK_VERSION = "0.6.70";
+var SDK_VERSION = "0.6.71";
 
 // src/auth.ts
 var AUTH_DEFAULT_API_URL = "https://api.alpha.candle.tv";
@@ -13112,6 +13154,23 @@ class CandleClient {
     const { success: _success, ...status } = await this.agentRequest(lpOperationRequest(clientTradeId));
     return status;
   }
+  async placeLimitOrder(req) {
+    this.requireKey("placeLimitOrder()");
+    return (await this.agentRequest(placeLimitOrderRequest(req))).order;
+  }
+  async listLimitOrders(opts = {}) {
+    this.requireKey("listLimitOrders()");
+    return (await this.agentRequest(listLimitOrdersRequest(opts))).orders;
+  }
+  async cancelLimitOrder(clientOrderId) {
+    this.requireKey("cancelLimitOrder()");
+    await this.agentRequest(cancelLimitOrderRequest(clientOrderId));
+  }
+  async fillLimitOrder(clientOrderId, clientTradeId) {
+    this.requireKey("fillLimitOrder()");
+    const { success: _success, ...filled } = await this.agentRequest(fillLimitOrderRequest(clientOrderId, clientTradeId));
+    return filled;
+  }
   async transfer(req) {
     this.requireKey("transfer()");
     return this.agentRequest(transferRequest(req));
@@ -15721,6 +15780,7 @@ export {
   authenticateDevice,
   buildDefaultDeviceClientName,
   buildFirehoseQuery,
+  cancelLimitOrderRequest,
   closeEmptyJobRequest,
   closeEmptyPreviewRequest,
   closeEmptyRequest,
@@ -15739,6 +15799,7 @@ export {
   extractTokenInspectionFacts,
   feedSwapChannelFor,
   fetchMemberFeeBps,
+  fillLimitOrderRequest,
   filterJoinWallets,
   findTokenRequest,
   forensicsRequest,
@@ -15795,6 +15856,7 @@ export {
   isScorecardDate,
   isSolanaRpcErrorData,
   isValidSolanaMint,
+  listLimitOrdersRequest,
   localRefusal,
   lpAddRequest,
   lpClaimRequest,
@@ -15807,6 +15869,7 @@ export {
   newClientTurnId,
   newCloseEmptyId,
   newLpTradeId,
+  newOrderId,
   newTransferId,
   normalizeAccountAddress,
   normalizeMonitoredAddress,
@@ -15842,6 +15905,7 @@ export {
   perpsRiskExitCode,
   perpsRiskStep,
   perpsSetupStatusProblem,
+  placeLimitOrderRequest,
   planLabel,
   planPromotionLine,
   planTableMarkdown,

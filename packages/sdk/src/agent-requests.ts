@@ -1,13 +1,13 @@
 /**
- * The requests an agent's LP, transfers, account clean-up and token reads send, built once so the
- * SDK and the MCP put the CLI's own bytes on the wire for the same input. Dependency-free: the MCP
+ * The requests an agent's LP, transfers, account clean-up, limit orders and token reads send, built
+ * once so the SDK and the MCP put the CLI's own bytes on the wire for the same input. Dependency-free: the MCP
  * imports this file directly. `packages/cli/src/agent-requests.parity.test.ts` runs the CLI's
  * commands, the SDK and the MCP tools against one fake fetch and holds all three to the same
  * method, path and body.
  */
 
 export interface AgentRequest {
-  method: "GET" | "POST"
+  method: "GET" | "POST" | "DELETE"
   path: string
   body?: Record<string, unknown>
 }
@@ -35,6 +35,11 @@ export function newLpTradeId(): string {
 /** The id a new transfer gets when the caller names none, as `candle transfer` makes it. */
 export function newTransferId(): string {
   return `transfer-${crypto.randomUUID()}`
+}
+
+/** The id a new limit order gets when the caller names none. */
+export function newOrderId(): string {
+  return `order-${crypto.randomUUID()}`
 }
 
 /** The id a new close of empty token accounts gets when the caller names none. */
@@ -195,6 +200,79 @@ export function closeEmptyRequest(input: {
 
 export function closeEmptyJobRequest(clientTradeId: string): AgentRequest {
   return { method: "GET", path: `/api/v1/agent/wallets/embedded/close-empty/jobs/${enc(clientTradeId)}` }
+}
+
+// ── Limit, stop and trailing-stop orders (apps/api/src/routes/trade-agent-orders.ts) ─────────
+
+export type LimitOrderTrigger = "limit" | "stop" | "trailing_stop"
+export type LimitOrderStatus = "open" | "triggered" | "executing" | "filled" | "expired" | "cancelled" | "failed"
+export type LimitOrderPayer = { type: "main" } | { type: "linked"; linkedWalletId: string }
+
+export interface PlaceLimitOrderInput {
+  /** The order's identity: the same id and terms replay the placed order; other terms are refused. */
+  clientOrderId: string
+  mint: string
+  side: "buy" | "sell"
+  /** Raw base units: a buy spends this much of the quote asset, a sell sells this much of the token. */
+  amountRaw: string
+  /** Absent means "limit". */
+  trigger?: LimitOrderTrigger
+  /** A decimal USD price. Every trigger but a trailing stop takes one. */
+  targetPrice?: string
+  /** A trailing stop's retrace in bps, in place of targetPrice. */
+  trailBps?: number
+  /** Unix milliseconds, in the future and at most 30 days out. Absolute, so a retry is the same order. */
+  expiresAt: number
+  /** Default 100 on the server. */
+  maxSlippageBps?: number
+  /** An embedded-wallet order's quote asset id: sol, usdc or cndl on Solana, eth or usdg on Hood. */
+  quoteAsset?: string
+  /** Who pays when it trades: the embedded wallet (the default) or a linked wallet. */
+  payer?: LimitOrderPayer
+}
+
+export function placeLimitOrderRequest(input: PlaceLimitOrderInput): AgentRequest {
+  const payer = input.payer ?? { type: "main" }
+  return {
+    method: "POST",
+    path: "/api/v1/trade/agent/orders",
+    body: {
+      clientOrderId: input.clientOrderId,
+      ...(payer.type === "main" ? { payer: { type: "main" } } : { linkedWalletId: payer.linkedWalletId }),
+      mint: input.mint,
+      side: input.side,
+      amountRaw: input.amountRaw,
+      ...(input.trigger !== undefined ? { trigger: input.trigger } : {}),
+      ...(input.targetPrice !== undefined ? { targetPrice: input.targetPrice } : {}),
+      ...(input.trailBps !== undefined ? { trailBps: input.trailBps } : {}),
+      expiresAt: input.expiresAt,
+      ...(input.maxSlippageBps !== undefined ? { maxSlippageBps: input.maxSlippageBps } : {}),
+      ...(input.quoteAsset !== undefined ? { quoteAsset: input.quoteAsset } : {}),
+    },
+  }
+}
+
+export function listLimitOrdersRequest(opts: { status?: LimitOrderStatus; limit?: number } = {}): AgentRequest {
+  return {
+    method: "GET",
+    path: `/api/v1/trade/agent/orders${query([
+      ["status", opts.status],
+      ["limit", opts.limit],
+    ])}`,
+  }
+}
+
+export function cancelLimitOrderRequest(clientOrderId: string): AgentRequest {
+  return { method: "DELETE", path: `/api/v1/trade/agent/orders/${enc(clientOrderId)}` }
+}
+
+/** Marks a triggered order filled by the agent's own confirmed trade, named by its clientTradeId. */
+export function fillLimitOrderRequest(clientOrderId: string, clientTradeId: string): AgentRequest {
+  return {
+    method: "POST",
+    path: `/api/v1/trade/agent/orders/${enc(clientOrderId)}/fill`,
+    body: { clientTradeId },
+  }
 }
 
 // ── Token reads ──────────────────────────────────────────────────────────────────────────────

@@ -47,20 +47,27 @@ import { base58 } from "@scure/base"
 import {
   type AgentRequest,
   type CopycatsInput,
+  cancelLimitOrderRequest,
   copycatsRequest,
+  fillLimitOrderRequest,
   findTokenRequest,
   forensicsRequest,
+  type LimitOrderStatus,
+  type LimitOrderTrigger,
   type LpAddInput,
   type LpClaimInput,
   type LpRemoveInput,
   type LpWallet,
+  listLimitOrdersRequest,
   lpAddRequest,
   lpClaimRequest,
   lpOperationRequest,
   lpPoolsRequest,
   lpPositionsRequest,
   lpRemoveRequest,
+  type PlaceLimitOrderInput,
   type PriceHistoryInput,
+  placeLimitOrderRequest,
   priceHistoryRequest,
   type TransferInput,
   transferRequest,
@@ -914,8 +921,39 @@ export interface TokenMetadataHistoryItem {
   prevSocials: TokenMetadataSocials
   chainState: TokenMetadataEditResult["chainState"]
   chainTx: string | null
-  /** The published agent's name, or null for the neutral "Agent". Never an account or key. */
-  author: { kind: "agent"; name: string | null }
+  /**
+   * A published agent's name, the neutral "Agent" (name null), or the token's creator editing on the
+   * token page. Never an account or key.
+   */
+  author: { kind: "agent"; name: string | null } | { kind: "creator"; name: "Creator" }
+}
+
+/** A limit, stop or trailing-stop order as Candle stores it. */
+export interface LimitOrder {
+  clientOrderId: string
+  /** "main" when the embedded wallet pays; a linked wallet's order names `linkedWalletId` instead. */
+  payer?: "main"
+  linkedWalletId?: string
+  chain: "solana" | "hood"
+  mint: string
+  side: "buy" | "sell"
+  amountRaw: string
+  maxSlippageBps: number
+  /** For a trailing stop, the stop price it currently holds. */
+  targetPrice: string
+  trigger?: LimitOrderTrigger
+  trailBps?: number
+  status: LimitOrderStatus
+  expiresAt: number
+  triggeredAt?: number
+  createdAt: number
+  updatedAt: number
+  /**
+   * Who trades it once it triggers, read from Candle's executor setting when asked: `candle`, `agent`,
+   * or `unknown` when the setting could not be read. Absent once the order has ended.
+   */
+  filledBy?: "candle" | "agent" | "unknown"
+  [field: string]: unknown
 }
 
 export interface TokenMetadataHistory {
@@ -5776,7 +5814,10 @@ export class CandleClient {
     return (await this.parseResponse<{ success: true; payload: TokenMetadataEditResult }>(res)).payload
   }
 
-  /** A token's metadata edits, newest first (`GET .../metadata/history`). Public; no key is needed. */
+  /**
+   * A token's metadata edits, newest first (`GET .../metadata/history`). Each names its author as a
+   * published agent name, the neutral Agent, or the token's creator. Public; no key is needed.
+   */
   async tokenMetadataHistory(params: {
     chain: Chain
     mint: string
@@ -6634,6 +6675,61 @@ export class CandleClient {
       lpOperationRequest(clientTradeId),
     )
     return status
+  }
+
+  /**
+   * Places a limit, stop or trailing-stop order. Max plan and `swap:write`; other plans are refused
+   * with TIER_REQUIRED. The embedded wallet pays by default; an agent (TEE) wallet cannot hold one.
+   * A limit buy fires at or below `targetPrice` and a limit sell at or above; a stop sell at or below
+   * (stop-loss) and a stop buy at or above; a trailing stop takes `trailBps` and no `targetPrice`.
+   *
+   * `clientOrderId` is the order's identity: the same id and terms replay the placed order, so a lost
+   * answer is retried with the same input; the same id with other terms is IDEMPOTENCY_CONFLICT. A token
+   * Candle has no price for is refused with QUOTE_UNAVAILABLE and nothing is placed: an order nothing can
+   * price would never trigger.
+   *
+   * The answer's `filledBy` says who trades it once it triggers: `candle` while Candle's executor is on
+   * for an embedded-wallet order, `agent` while it is off and for a linked wallet's order (Candle marks it
+   * triggered and sends `order.triggered`; trade it and call fillLimitOrder), `unknown` when Candle could
+   * not read the setting.
+   */
+  async placeLimitOrder(req: PlaceLimitOrderInput): Promise<LimitOrder> {
+    this.requireKey("placeLimitOrder()")
+    return (await this.agentRequest<{ order: LimitOrder }>(placeLimitOrderRequest(req))).order
+  }
+
+  /** The account's orders, newest first, each that has not ended with its `filledBy`. Needs `swap:write`. */
+  async listLimitOrders(opts: { status?: LimitOrderStatus; limit?: number } = {}): Promise<LimitOrder[]> {
+    this.requireKey("listLimitOrders()")
+    return (await this.agentRequest<{ orders: LimitOrder[] }>(listLimitOrdersRequest(opts))).orders
+  }
+
+  /**
+   * Cancels an order that has not filled; cancelling one that already ended otherwise is a no-op. An
+   * order that filled first throws CandleApiError ORDER_ALREADY_FILLED: the trade stands and nothing was
+   * cancelled. One Candle is trading right now throws TRADE_IN_FLIGHT: list it again, it ends filled or
+   * failed.
+   */
+  async cancelLimitOrder(clientOrderId: string): Promise<void> {
+    this.requireKey("cancelLimitOrder()")
+    await this.agentRequest<{ success: true }>(cancelLimitOrderRequest(clientOrderId))
+  }
+
+  /**
+   * Marks a triggered order filled by the agent's own confirmed trade of the same mint, side and
+   * amount, named by that trade's clientTradeId. For an order whose `filledBy` was `agent`.
+   */
+  async fillLimitOrder(
+    clientOrderId: string,
+    clientTradeId: string,
+  ): Promise<{ clientOrderId: string; clientTradeId: string }> {
+    this.requireKey("fillLimitOrder()")
+    const { success: _success, ...filled } = await this.agentRequest<{
+      success: true
+      clientOrderId: string
+      clientTradeId: string
+    }>(fillLimitOrderRequest(clientOrderId, clientTradeId))
+    return filled
   }
 
   /**

@@ -170,6 +170,7 @@ export type {
   LaunchResult,
   LaunchRulesSummary,
   LaunchTier,
+  LimitOrder,
   LinkedSwapRequest,
   LinkedSwapResult,
   LinkedWalletRow,

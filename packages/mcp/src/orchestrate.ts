@@ -97,7 +97,7 @@ function relayRead(body: string, extra: Record<string, unknown>): ToolText {
  * Exported for candle_swap (tools.ts), which sends its own request and needs the same envelope.
  */
 export function transportError(
-  idKey: "clientTradeId" | "clientLaunchId" | "clientSwapId" | "clientTransferId",
+  idKey: "clientTradeId" | "clientLaunchId" | "clientSwapId" | "clientTransferId" | "clientOrderId",
   id: string,
   thrown: unknown,
   noun?: string,

@@ -1,7 +1,7 @@
 /**
  * Surface roles 2.2: for the same input, the CLI's own commands, the SDK and the local MCP tools send
- * the same method, path and body bytes for an agent's LP, transfers, account clean-up, lab cancel
- * and token reads. One fake serves all three; each case runs every surface that offers the action
+ * the same method, path and body bytes for an agent's LP, transfers, account clean-up, limit orders,
+ * lab cancel and token reads. One fake serves all three; each case runs every surface that offers the action
  * and compares what reached the wire, so a builder that drifts on any surface fails here.
  */
 import { afterEach, describe, expect, test } from "bun:test"
@@ -10,6 +10,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { executeCloseEmpty } from "../../mcp/src/close-empty-tool"
 import { executeLabTool } from "../../mcp/src/lab-tools"
+import { executeOrderTool, type OrderToolName } from "../../mcp/src/limit-orders"
 import { executeLpTool, type LpToolName } from "../../mcp/src/lp-tools"
 import { buildRequest, executeTransfer } from "../../mcp/src/tools"
 import type { CopycatsInput } from "../../sdk/src/agent-requests"
@@ -90,6 +91,14 @@ function server() {
       })
     if (path === "/api/v1/agent/wallets/embedded/close-empty")
       return ok({ success: true, closed: ACCOUNTS, signatures: ["sig"], remaining: 0, failed: [], skipped: [] })
+    if (path.startsWith("/api/v1/trade/agent/orders"))
+      return ok({
+        success: true,
+        order: { clientOrderId: "o-1" },
+        orders: [],
+        clientOrderId: "o-1",
+        clientTradeId: "t-1",
+      })
     if (path.endsWith("/forensics")) return ok({ success: true, forensics: { summary: "unknown" } })
     if (path === "/api/v1/markets/vamp-candidates") return ok({ success: true, candidates: [] })
     if (path.endsWith("/candles")) return ok({ success: true, chain: "solana", mint: MINT, candles: [] })
@@ -145,6 +154,9 @@ async function mcp(
 
 const lpTool = (name: LpToolName, args: Record<string, unknown>) =>
   mcp((cfg, fetch) => executeLpTool(name, args, cfg, fetch as never))
+
+const orderTool = (name: OrderToolName, args: Record<string, unknown>) =>
+  mcp((cfg, fetch) => executeOrderTool(name, args, cfg, fetch as never))
 
 /** A token read MCP builds as one request: sent through the same fake. */
 const mcpRead = (name: Parameters<typeof buildRequest>[0], args: Record<string, unknown>) =>
@@ -419,5 +431,59 @@ describe("reads: the same path on every surface that offers them", () => {
       executeLabTool("candle_lab_replay_cancel", { job_id: "42" }, cfg, {}, fetch as never),
     )
     expect(matching(fromMcp, LAB)).toEqual(want)
+  })
+})
+
+describe("limit orders: the SDK and MCP send the same requests (the CLI places none)", () => {
+  const ORDERS = /^\/api\/v1\/trade\/agent\/orders/
+  const EXPIRES = 1_900_000_000_000
+  const PLACES: { name: string; input: Record<string, unknown> }[] = [
+    { name: "a limit buy at the defaults", input: { side: "buy", amountRaw: "1000000", targetPrice: "0.5" } },
+    {
+      name: "a stop sell with slippage and a quote asset",
+      input: {
+        side: "sell",
+        amountRaw: "250",
+        trigger: "stop",
+        targetPrice: "0.25",
+        maxSlippageBps: 300,
+        quoteAsset: "usdc",
+      },
+    },
+    { name: "a trailing stop", input: { side: "sell", amountRaw: "250", trigger: "trailing_stop", trailBps: 500 } },
+    {
+      name: "a linked wallet's limit sell",
+      input: { side: "sell", amountRaw: "9", targetPrice: "2", payer: { type: "linked", linkedWalletId: "lw-1" } },
+    },
+  ]
+  for (const place of PLACES)
+    test(`place: ${place.name}`, async () => {
+      const input = { clientOrderId: "o-1", mint: MINT, expiresAt: EXPIRES, ...place.input }
+      const want = matching(await sdk((c) => c.placeLimitOrder(input as never)), ORDERS)
+      expect(want).toHaveLength(1)
+      expect(want[0]?.method).toBe("POST")
+      expect(matching(await orderTool("candle_place_limit_order", input), ORDERS)).toEqual(want)
+    })
+
+  test("list, cancel and fill", async () => {
+    const cases: [OrderToolName, Record<string, unknown>, (c: CandleClient) => Promise<unknown>][] = [
+      ["candle_list_limit_orders", {}, (c) => c.listLimitOrders()],
+      [
+        "candle_list_limit_orders",
+        { status: "triggered", limit: 200 },
+        (c) => c.listLimitOrders({ status: "triggered", limit: 200 }),
+      ],
+      ["candle_cancel_limit_order", { clientOrderId: "o 1/x" }, (c) => c.cancelLimitOrder("o 1/x")],
+      [
+        "candle_fill_limit_order",
+        { clientOrderId: "o-1", clientTradeId: "t-1" },
+        (c) => c.fillLimitOrder("o-1", "t-1"),
+      ],
+    ]
+    for (const [name, args, sdkCall] of cases) {
+      const want = matching(await sdk(sdkCall), ORDERS)
+      expect(want).toHaveLength(1)
+      expect(matching(await orderTool(name, args), ORDERS)).toEqual(want)
+    }
   })
 })
