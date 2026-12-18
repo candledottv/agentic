@@ -138,7 +138,7 @@ describe("the local server over stdio", () => {
         arguments: { mint: "M1nt1111111111111111111111111111", side: "buy", amount: "0.5", paper },
       })
       expect(code(answer)).not.toBe(PAPER_RETIRED)
-      expect(fetched).toContain("https://api.test/api/v1/trade/agent/build")
+      expect(fetched).toContain("https://api.test/api/v1/markets/solana/M1nt1111111111111111111111111111")
     }
   })
 

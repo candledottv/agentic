@@ -2,9 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { executeLaunchAndSeed, executeSweep, executeTrade, executionStatus, type FetchLike } from "./orchestrate"
 import { __resetUpdateNoticeForTest, noteVersionHeaders } from "./update-notice"
 
-/** The market-read path: what runs for live amount sells, and when the API cannot convert (BE-3924). */
-const legacyTrade = (a: Parameters<typeof executeTrade>[0], c: Parameters<typeof executeTrade>[1], f: FetchLike) =>
-  executeTrade(a, c, f, true)
+const legacyTrade = executeTrade
 
 const CFG = { apiUrl: "https://api.test", apiKey: "cndl_live_k" }
 
@@ -130,21 +128,27 @@ describe("executeTrade: buys", () => {
     expect(result.isError).toBeUndefined()
   })
 
-  test("a market that reports no quoteDecimals is a clear error, no trade attempted", async () => {
+  test("a market that reports no quoteDecimals leaves the buy's conversion to the API", async () => {
     const { calls, fetch } = fakeFetch({
       "https://api.test/api/v1/markets/solana/M1nt1111111111111111111111111111": {
         body: { success: true, market: { decimals: 6 } },
       },
+      "https://api.test/api/v1/trade/agent/build": { body: EXECUTED },
     })
     const result = await legacyTrade(
       { mint: "M1nt1111111111111111111111111111", side: "buy", amount: "1", clientTradeId: "t-no-quote-decimals" },
       CFG,
       fetch,
     )
-    expect(result.isError).toBe(true)
-    expect(result.text).toMatch(/quote decimals/)
-    expect(calls.length).toBe(1)
-    expect(JSON.parse(result.text).clientTradeId).toBe("t-no-quote-decimals")
+    expect(calls.length).toBe(2)
+    const body = JSON.parse(String(calls[1]?.init?.body))
+    expect(body.amountDecimal).toBe("1")
+    expect(body.amountRaw).toBeUndefined()
+    expect(body.amountDecimals).toBeUndefined()
+    expect(JSON.parse(result.text)).toMatchObject({
+      clientTradeId: "t-no-quote-decimals",
+      resolved: { amountDecimal: "1" },
+    })
   })
 
   test("clientTradeId is auto-generated when omitted and echoed back", async () => {

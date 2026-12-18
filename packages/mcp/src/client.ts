@@ -21,6 +21,8 @@ export { CrossOriginRedirectError }
 export interface RequestConfig {
   apiUrl: string
   apiKey?: string
+  /** The Candle site links point at, such as the funding page. Derived from apiUrl when absent. */
+  frontendUrl?: string
 }
 
 // The ALPHA deployment (2026-08-23): production api.candle.tv does not serve /api/v1 yet.

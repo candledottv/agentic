@@ -140,6 +140,7 @@ import {
 import { EXTERNAL_MARKET_DISCLOSURE, HOLDER_EXIT_DISCLOSURE } from "./market-disclosure"
 import {
   executeLaunchAndSeed,
+  executeQuote,
   executeSweep,
   executeTrade,
   executionStatus,
@@ -1500,7 +1501,18 @@ const quoteShape = {
   chain: chainSchema(),
   mint: z.string().describe("Token mint (solana) or contract address (hood)"),
   side: z.enum(["buy", "sell"]),
-  amountRaw: z.string().describe("Positive integer in base units: the quote asset's for a buy, the token's for a sell"),
+  amount: z
+    .string()
+    .optional()
+    .describe(
+      'Decimal amount in the asset\'s own units ("0.05"): the quote asset for a buy, the token for a sell. Pass this or amountRaw, never both',
+    ),
+  amountRaw: z
+    .string()
+    .optional()
+    .describe(
+      "Positive integer in base units: the quote asset's for a buy, the token's for a sell. Pass this or amount",
+    ),
   quoteAsset: z
     .string()
     .optional()
@@ -1508,6 +1520,24 @@ const quoteShape = {
   poolKey: z.unknown().optional().describe("Hood only: a pool hint for a pool nobody has indexed yet"),
   includeRoundTrip: z.boolean().optional().describe("Hood only: also return the buy-then-sell cost in basis points"),
 }
+
+const executionStatusShape = {
+  chain: z
+    .enum(["solana", "hood"])
+    .optional()
+    .describe("Only this network's wallets, balances and blockers in readiness. Every other field is unchanged"),
+}
+
+/** What candle_execution_status's readiness block says, shared by the local and hosted descriptions. */
+export const EXECUTION_READINESS =
+  "readiness: connection (access, the actions this connection allows, active limits with the actions each " +
+  "covers, stopped), wallets[] (per network: the embedded address, whether it exists and is delegated, and " +
+  "each spend asset read from the chain now: spendable and spendableRaw, or read: false, which is unknown and " +
+  "never zero; a portfolio value is never spendable), data (the research tools this connection offers and the " +
+  "plan; quota is null until a Candle Data call answers), blockers[] (reason, the actions and network it " +
+  "blocks, retryable, next, and fundUrl for an empty wallet) and asOf. A missing or empty wallet on one network " +
+  "never blocks the other. It is advisory: Candle checks authorization, limits, funds and the stop again at " +
+  "submission. Pass chain to read one network."
 
 const priceHistoryShape = {
   chain: z.string().optional().describe('"solana" (the default). Hood is refused with the REST route that serves it'),
@@ -2201,6 +2231,11 @@ export interface ToolSubsetOptions {
    * which only `candle mcp` supplies. The hosted server never sets it, so it offers no `wallet`.
    */
   agentWallets?: AgentWalletOptions
+  /**
+   * The hosted connection: its level and every tool registered for it, including tools the host
+   * registers outside this subset. candle_execution_status reports both.
+   */
+  connection?: { access: "read" | "trade"; offered: readonly string[] }
 }
 
 /** Reusable registration only; the caller owns transport, request context and result policy. */
@@ -2604,11 +2639,22 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
         "Price a buy or sell before making it. Moves nothing. Needs an API key with the swap:write scope: a read-only key (account:read) is refused, so use candle_get_market for state instead. " +
         "Returns amountOut (base units), venue, quoteAsset, quoteDecimals and quotedAt; Hood answers also carry fee and price impact. " +
         "route is present only on some answers, so do not assume it. A quote is a snapshot (Hood quotes are cached for 10 seconds), not a promise of the fill. " +
-        "Limited to 600 quotes a minute per key, and counted against the key's own limit. Pass amountRaw in base units; candle_trade and candle_swap take decimals.",
+        "Limited to 600 quotes a minute per key, and counted against the key's own limit. " +
+        'Pass exactly one of amount (decimal, "0.05") or amountRaw (base units). A decimal amount is converted with ' +
+        "the same market decimals candle_trade uses, so the same amount trades the same raw size, and too many " +
+        "fraction digits are refused. Its answer carries resolved {amountDecimal, decimals, amountRaw}, the API's " +
+        "quote under api, and on a buy funding: whether the embedded wallet can pay it now (state enough, short or " +
+        "unknown), the shortfall and a fundUrl when it cannot. An amountRaw answer is the API's quote unchanged.",
       inputSchema: quoteShape,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     },
-    async (args) => callAndRelay("candle_quote", args, getConfig(), doFetch),
+    async (args) => {
+      const cfg = getConfig()
+      const result = await executeQuote(args as never, cfg, doFetch, (amountRaw) =>
+        buildRequest("candle_quote", { ...args, amountRaw }, cfg),
+      )
+      return { content: [{ type: "text", text: result.text }], ...(result.isError ? { isError: true } : {}) }
+    },
   )
 
   register(
@@ -3635,12 +3681,16 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
         "a run starts, or after an authorization error, rather than inferring readiness from a " +
         "failed trade. If a read could not be completed the tool says which one and does NOT " +
         "claim the account is unready: an unreachable endpoint and a missing tier are different " +
-        "problems with different fixes.",
-      inputSchema: {},
+        "problems with different fixes. " +
+        EXECUTION_READINESS,
+      inputSchema: executionStatusShape,
     },
-    async () => {
+    async (args) => {
       const result = await executionStatus(getConfig(), doFetch, {
         teeWallets: options.embeddedExecutionStatus !== true,
+        chain: args.chain,
+        access: options.connection?.access,
+        offered: options.connection?.offered ?? options.tools,
       })
       return { content: [{ type: "text", text: result.text }], ...(result.isError ? { isError: true } : {}) }
     },

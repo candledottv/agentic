@@ -205,7 +205,7 @@ function keyedRedirectGuard(doFetch) {
 }
 
 // src/version.ts
-var SERVER_VERSION = "0.10.82";
+var SERVER_VERSION = "0.10.83";
 
 // src/client.ts
 var DEFAULT_API_URL = "https://api.alpha.candle.tv";
@@ -7046,6 +7046,30 @@ var QUOTE_DECIMALS = {
   eth: 18,
   usdg: 6
 };
+var QUOTE_CHAINS = {
+  sol: "solana",
+  usdc: "solana",
+  cndl: "solana",
+  eth: "hood",
+  usdg: "hood"
+};
+var QUOTE_BALANCE_MINTS = {
+  sol: "native",
+  usdc: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+  cndl: "9dXSV8VWuYvGfTzqvkBeoFwH9ihVTybDuWo5VaJPCNDL",
+  eth: "native",
+  usdg: "0x5fc5360d0400a0fd4f2af552add042d716f1d168"
+};
+function rawToDecimal(raw, decimals) {
+  if (!/^\d+$/.test(raw))
+    throw new Error(`raw must be a non-negative integer string, got "${raw}"`);
+  if (!Number.isInteger(decimals) || decimals < 0)
+    throw new Error(`decimals must be a non-negative integer`);
+  const digits = BigInt(raw).toString().padStart(decimals + 1, "0");
+  const whole = digits.slice(0, digits.length - decimals);
+  const fraction = digits.slice(digits.length - decimals).replace(/0+$/, "");
+  return fraction ? `${whole}.${fraction}` : whole;
+}
 function defaultQuoteId(chain) {
   return chain === "hood" ? "eth" : "sol";
 }
@@ -7683,6 +7707,198 @@ var launchAndSeedShape = (() => {
   };
 })();
 
+// src/readiness.ts
+var FUNDING_CHAINS = ["solana", "hood"];
+var SPEND_ASSETS = {
+  solana: ["sol", "usdc", "cndl"],
+  hood: ["eth", "usdg"]
+};
+var MOVING_ACTIONS = ["trade", "swap", "launch"];
+function fundingUrl(cfg, chain) {
+  const url = new URL("/", frontendOrigin(cfg));
+  url.searchParams.set("deposit", "1");
+  url.searchParams.set("chain", chain);
+  return url.toString();
+}
+function frontendOrigin(cfg) {
+  if (cfg.frontendUrl)
+    return new URL(cfg.frontendUrl).origin;
+  try {
+    const api = new URL(cfg.apiUrl);
+    if (api.protocol === "https:" && api.hostname.startsWith("api.")) {
+      return `https://${api.hostname.slice("api.".length)}`;
+    }
+  } catch {}
+  return "https://candle.tv";
+}
+var WRAPPED_NATIVE = {
+  so11111111111111111111111111111111111111112: "sol",
+  "0x0bd7d308f8e1639fab988df18a8011f41eacad73": "eth"
+};
+function quoteAssetId(value) {
+  if (typeof value !== "string")
+    return;
+  const lower = value.toLowerCase();
+  if (QUOTE_DECIMALS[lower] !== undefined)
+    return lower;
+  if (WRAPPED_NATIVE[lower])
+    return WRAPPED_NATIVE[lower];
+  return Object.entries(QUOTE_BALANCE_MINTS).find(([, mint]) => mint.toLowerCase() === lower)?.[0];
+}
+function fundingChainOf(assetOrChain) {
+  if (FUNDING_CHAINS.includes(assetOrChain))
+    return assetOrChain;
+  return QUOTE_CHAINS[assetOrChain] ?? null;
+}
+async function readAssetBalance(cfg, doFetch, address2, asset) {
+  const decimals = QUOTE_DECIMALS[asset];
+  const mint = QUOTE_BALANCE_MINTS[asset];
+  if (mint === undefined)
+    return { asset, decimals, read: false };
+  try {
+    const res = await doFetch(`${cfg.apiUrl.replace(/\/$/, "")}/api/v1/tokens/${encodeURIComponent(mint)}/balance/${encodeURIComponent(address2)}`, { method: "GET", headers: { "Content-Type": "application/json" } });
+    if (!res.ok)
+      return { asset, decimals, read: false };
+    const body = JSON.parse(await res.text());
+    if (!body || typeof body !== "object" || !("payload" in body))
+      return { asset, decimals, read: false };
+    const raw = body.payload === null ? "0" : body.payload?.balance;
+    if (typeof raw !== "string" || !/^\d+$/.test(raw))
+      return { asset, decimals, read: false };
+    return { asset, decimals, read: true, spendableRaw: raw, spendable: rawToDecimal(raw, decimals) };
+  } catch {
+    return { asset, decimals, read: false };
+  }
+}
+function embeddedAddress(body, chain) {
+  const wallet3 = chain === "solana" ? body?.wallets?.solana : body?.wallets?.evm;
+  return typeof wallet3?.address === "string" && wallet3.address.length > 0 ? wallet3.address : null;
+}
+async function readWallets(cfg, doFetch, embedded, chains, now) {
+  return Promise.all(chains.map(async (chain) => {
+    const address2 = embeddedAddress(embedded, chain);
+    const wallet3 = chain === "solana" ? embedded?.wallets?.solana : embedded?.wallets?.evm;
+    const delegated = typeof wallet3?.delegated === "boolean" ? wallet3.delegated : null;
+    if (!address2)
+      return { chain, address: null, provisioned: false, delegated, spendable: [], readAt: null };
+    const spendable = await Promise.all(SPEND_ASSETS[chain].map((asset) => readAssetBalance(cfg, doFetch, address2, asset)));
+    return { chain, address: address2, provisioned: true, delegated, spendable, readAt: now() };
+  }));
+}
+function blockersFor(args) {
+  const out = [];
+  if (!args.trades) {
+    out.push({
+      reason: "TRADE_NOT_APPROVED",
+      actions: ["quote", ...MOVING_ACTIONS],
+      retryable: false,
+      next: "This connection reads only. Offer the user Trade access: they reconnect Candle in this app and choose Trade on the Candle page. Never assume it."
+    });
+  }
+  if (args.stopped === true) {
+    out.push({ reason: "STOPPED", actions: ["trade", "launch"], retryable: false, next: args.stopNext });
+  } else if (args.stopped === null && args.trades) {
+    out.push({
+      reason: "RISK_UNREAD",
+      actions: ["trade", "launch"],
+      retryable: true,
+      next: "The stop state could not be read; check again before trading."
+    });
+  }
+  if (args.trades && args.embeddedDenied) {
+    out.push({
+      reason: "EMBEDDED_WALLET_DENIED",
+      actions: MOVING_ACTIONS,
+      retryable: false,
+      next: "This connection may not spend the embedded wallet. The account owner changes that in Candle."
+    });
+  }
+  if (!args.walletsRead) {
+    out.push({
+      reason: "WALLETS_UNREAD",
+      actions: MOVING_ACTIONS,
+      retryable: true,
+      next: "The wallets could not be read; check again. This is not an empty wallet."
+    });
+    return out;
+  }
+  for (const wallet3 of args.wallets) {
+    if (!wallet3.provisioned) {
+      out.push({
+        reason: "WALLET_NOT_PROVISIONED",
+        actions: MOVING_ACTIONS,
+        chain: wallet3.chain,
+        retryable: true,
+        next: `This account has no ${wallet3.chain} wallet yet. It does not affect the other network. Open Candle to finish setting it up, then check again.`
+      });
+      continue;
+    }
+    if (args.trades && wallet3.delegated === false) {
+      out.push({
+        reason: "WALLET_NOT_DELEGATED",
+        actions: MOVING_ACTIONS,
+        chain: wallet3.chain,
+        retryable: false,
+        next: "Candle cannot sign for this wallet. The user reconnects Candle in this app and approves Trade again."
+      });
+    }
+    const unread = wallet3.spendable.filter((a) => !a.read);
+    const held = wallet3.spendable.some((a) => a.read && a.spendableRaw !== "0");
+    if (unread.length > 0 && !held) {
+      out.push({
+        reason: "BALANCE_UNREAD",
+        actions: ["trade", "swap"],
+        chain: wallet3.chain,
+        retryable: true,
+        next: `${unread.map((a) => a.asset.toUpperCase()).join(", ")} could not be read; this is unknown, not zero. Check again.`
+      });
+    } else if (!held) {
+      out.push({
+        reason: "NO_FUNDS",
+        actions: ["trade", "swap"],
+        chain: wallet3.chain,
+        retryable: true,
+        next: `The ${wallet3.chain} wallet holds none of ${SPEND_ASSETS[wallet3.chain].map((a) => a.toUpperCase()).join(", ")}. Offer the funding page; research still works. Check again after the user says it is funded; never buy on your own after a deposit.`,
+        fundUrl: fundingUrl(args.cfg, wallet3.chain)
+      });
+    }
+  }
+  return out;
+}
+async function fundingFor(args) {
+  const chain = fundingChainOf(args.asset);
+  const decimals = QUOTE_DECIMALS[args.asset];
+  if (!chain || decimals === undefined)
+    return;
+  const needed = BigInt(args.amountRaw) + BigInt(args.feeRaw ?? "0");
+  const includes = args.feeRaw === null ? "amount only; network fees not included" : "amount and Candle fee; network fees not included";
+  const neededRaw = needed.toString();
+  const base = { chain, asset: args.asset, neededRaw, needed: rawToDecimal(neededRaw, decimals), includes };
+  const sourceWallet = embeddedAddress(args.embedded, chain);
+  if (!sourceWallet) {
+    return { ...base, sourceWallet, state: "unknown", fundUrl: fundingUrl(args.cfg, chain), checkedAt: args.now() };
+  }
+  const balance = await readAssetBalance(args.cfg, args.doFetch, sourceWallet, args.asset);
+  const checkedAt = args.now();
+  if (!balance.read)
+    return { ...base, sourceWallet, state: "unknown", fundUrl: fundingUrl(args.cfg, chain), checkedAt };
+  const held = BigInt(balance.spendableRaw);
+  const spend = { spendableRaw: balance.spendableRaw, spendable: balance.spendable };
+  if (held >= needed)
+    return { ...base, sourceWallet, state: "enough", ...spend, checkedAt };
+  const shortfallRaw = (needed - held).toString();
+  return {
+    ...base,
+    sourceWallet,
+    state: "short",
+    ...spend,
+    shortfallRaw,
+    shortfall: rawToDecimal(shortfallRaw, decimals),
+    fundUrl: fundingUrl(args.cfg, chain),
+    checkedAt
+  };
+}
+
 // src/request-chain.ts
 function requestAddressChain(address2, chain) {
   if (chain !== undefined) {
@@ -7795,17 +8011,135 @@ async function readMarket(mint, cfg, doFetch, extra, chain) {
 function isTruthyFlag(value) {
   return value === true || value === "true" || value === 1 || value === "1";
 }
-function amountDecimalNotHandled(body) {
-  const err = body?.error;
-  if (!err)
-    return false;
-  if (err.code === "VALIDATION_FAILED" && err.field === "amountRaw" && /amountRaw is required/.test(String(err.message)))
-    return true;
-  if (err.code === "VALIDATION_FAILED" && err.field === "amountDecimal" && /^chain_mismatch:/.test(String(err.message)))
-    return true;
-  return err.code === "QUOTE_UNAVAILABLE" && err.field === "amountDecimal";
+async function normalizeTradeAmount(input, cfg, doFetch, extra) {
+  let chain;
+  try {
+    chain = chainForMint(input.mint, input.chain);
+  } catch (err) {
+    return { err: errText(err instanceof Error ? err.message : String(err), extra) };
+  }
+  const read = await readMarket(input.mint, cfg, doFetch, extra, chain);
+  let decimals;
+  if (input.side === "sell") {
+    if (!("market" in read))
+      return { err: read.err };
+    if (typeof read.market.decimals !== "number") {
+      return {
+        err: errText(`could not resolve decimals for mint ${input.mint}; pass a raw-ready amount instead`, extra)
+      };
+    }
+    decimals = read.market.decimals;
+  } else if ("market" in read && (read.market.external === true || read.market.candleLaunched === false || isEvmChain(requireChain(chain)) && read.market.venue === "dex")) {
+    const q = quoteIdDecimals(input.quoteAsset, chain, extra);
+    if ("err" in q)
+      return q;
+    decimals = q.decimals;
+  } else if ("market" in read) {
+    if (typeof read.market.quoteDecimals !== "number") {
+      return {
+        err: errText(`could not resolve the quote decimals for mint ${input.mint}; a buy is denominated in that token's own quote asset and this market does not report its scale. Read the market with candle_get_market, then pass a raw amount instead`, extra),
+        scaleUnknown: true
+      };
+    }
+    decimals = read.market.quoteDecimals;
+  } else if (read.status === 404 && read.reason !== "chain_mismatch") {
+    const q = quoteIdDecimals(input.quoteAsset, chain, extra);
+    if ("err" in q)
+      return q;
+    decimals = q.decimals;
+  } else {
+    return { err: read.err };
+  }
+  const converted = rawOrError(input.amount, decimals, extra);
+  if ("err" in converted)
+    return converted;
+  return { amount: { amountDecimal: input.amount, decimals, amountRaw: converted.raw } };
 }
-async function executeTrade(args, cfg, doFetch, forceMarketRead = false) {
+async function executeQuote(args, cfg, doFetch, quoteRequest) {
+  const apiKey = requireApiKey(cfg);
+  const hasAmount = args.amount !== undefined && args.amount !== "";
+  const hasRaw = args.amountRaw !== undefined && args.amountRaw !== "";
+  if (hasAmount === hasRaw) {
+    return errText("pass exactly one of amount (a decimal in the asset's own units) or amountRaw (base units), not both and not neither");
+  }
+  const send = async (amountRaw) => {
+    const { url, init } = quoteRequest(amountRaw);
+    const res = await doFetch(url, init);
+    noteVersionHeaders(res);
+    return { ok: res.ok, text: await res.text() };
+  };
+  const inTransit = "The quote request failed in transit. A quote moves nothing; ask again.";
+  if (!hasAmount) {
+    try {
+      const answer2 = await send(args.amountRaw);
+      return { text: answer2.text, ...answer2.ok ? {} : { isError: true } };
+    } catch {
+      return errText(inTransit);
+    }
+  }
+  const normalized = await normalizeTradeAmount({ mint: args.mint, side: args.side, amount: args.amount, quoteAsset: args.quoteAsset, chain: args.chain }, cfg, doFetch, {});
+  if ("err" in normalized)
+    return normalized.err;
+  const resolved = normalized.amount;
+  let answer;
+  try {
+    answer = await send(resolved.amountRaw);
+  } catch {
+    return errText(inTransit, { resolved });
+  }
+  let api;
+  try {
+    api = JSON.parse(answer.text);
+  } catch {
+    api = answer.text;
+  }
+  if (!answer.ok)
+    return { text: JSON.stringify({ resolved, api }), isError: true };
+  const quote = api ?? {};
+  if (args.side === "buy" && typeof quote.quoteDecimals === "number" && quote.quoteDecimals !== resolved.decimals) {
+    return {
+      text: JSON.stringify({
+        resolved,
+        success: false,
+        error: {
+          code: "QUOTE_SCALE_MISMATCH",
+          message: `The quote is priced in an asset with ${quote.quoteDecimals} decimals, but the amount was converted with ${resolved.decimals}. Nothing was traded. Ask again with amountRaw, or name the quoteAsset.`
+        },
+        api
+      }),
+      isError: true
+    };
+  }
+  let funding;
+  const asset = quoteAssetId(quote.quoteAsset);
+  if (args.side === "buy" && asset) {
+    const feeInAsset = quoteAssetId(quote.fee?.asset) === asset && typeof quote.fee?.feeRaw === "string";
+    funding = await fundingFor({
+      cfg,
+      doFetch,
+      embedded: await readEmbedded(cfg, doFetch, apiKey),
+      asset,
+      amountRaw: resolved.amountRaw,
+      feeRaw: feeInAsset ? quote.fee?.feeRaw : null,
+      now: Date.now
+    });
+  }
+  return { text: JSON.stringify({ resolved, ...funding ? { funding } : {}, api }) };
+}
+function apiErrorCode(body) {
+  return body?.error?.code;
+}
+async function readEmbedded(cfg, doFetch, apiKey) {
+  try {
+    const res = await doFetch(`${base(cfg)}/api/v1/agent/wallets/embedded`, { method: "GET", headers: headers(apiKey) });
+    if (!res.ok)
+      return;
+    return JSON.parse(await res.text());
+  } catch {
+    return;
+  }
+}
+async function executeTrade(args, cfg, doFetch) {
   if (!paperIsOff(args.paper))
     return paperRetiredText();
   const apiKey = requireApiKey(cfg);
@@ -7819,134 +8153,75 @@ async function executeTrade(args, cfg, doFetch, forceMarketRead = false) {
   if (args.percent !== undefined && args.side !== "sell") {
     return errText("percent is only valid on sells; buys take a quote-asset amount", { clientTradeId });
   }
-  let amountRaw;
-  let resolved = {};
   const deferExecution = isTruthyFlag(args.deferExecution);
   const hide = isHideFlag(args.hide);
-  const serverConverts = !forceMarketRead && args.amount !== undefined && args.side === "buy";
-  if (serverConverts) {
-    const direct = await postJson(`${base(cfg)}/api/v1/trade/agent/build`, apiKey, {
+  const build = async (amount, resolved) => {
+    const posted = await postJson(`${base(cfg)}/api/v1/trade/agent/build`, apiKey, {
       clientTradeId,
       mint: args.mint,
       side: args.side,
-      amountDecimal: args.amount,
+      ...amount,
       payer: { type: "main" },
       ...args.quoteAsset !== undefined ? { quoteAsset: args.quoteAsset } : {},
       ...args.maxSlippageBps !== undefined ? { maxSlippageBps: args.maxSlippageBps } : {},
       ...deferExecution ? { deferExecution: true } : {},
       ...hideField(args.hide)
     }, doFetch);
-    if ("thrown" in direct)
-      return transportError("clientTradeId", clientTradeId, direct.thrown);
-    if (!direct.ok && amountDecimalNotHandled(direct.body)) {
-      return executeTrade({ ...args, clientTradeId }, cfg, doFetch, true);
+    if ("thrown" in posted)
+      return transportError("clientTradeId", clientTradeId, posted.thrown);
+    if (hide && posted.ok && !hideEchoed(posted.body)) {
+      return errText(hideNotConfirmedMessage("candle_trade"), { clientTradeId, api: posted.body });
     }
-    if (hide && direct.ok && !hideEchoed(direct.body)) {
-      return errText(hideNotConfirmedMessage("candle_trade"), { clientTradeId, api: direct.body });
-    }
-    const wrappedDirect = JSON.stringify({ clientTradeId, resolved: { amountDecimal: args.amount }, api: direct.body });
-    return direct.ok ? { text: wrappedDirect } : { text: wrappedDirect, isError: true };
-  }
+    const short = !posted.ok && apiErrorCode(posted.body) === "INSUFFICIENT_OWNER_BALANCE";
+    const chain = short ? fundingChainOf(chainForMint(args.mint)) : null;
+    const funding = chain ? {
+      chain,
+      fundUrl: fundingUrl(cfg, chain),
+      next: "Nothing was traded. Offer the funding page or a smaller amount; after the user funds it, quote again before trading."
+    } : undefined;
+    const wrapped = JSON.stringify({ clientTradeId, resolved, ...funding ? { funding } : {}, api: posted.body });
+    return posted.ok ? { text: wrapped } : { text: wrapped, isError: true };
+  };
   try {
-    if (args.side === "buy") {
-      const amount = args.amount;
-      const read = await readMarket(args.mint, cfg, doFetch, { clientTradeId });
-      let decimals;
-      const buyChain = chainForMint(args.mint);
-      if ("market" in read && (read.market.external === true || read.market.candleLaunched === false || isEvmChain(requireChain(buyChain)) && read.market.venue === "dex")) {
-        const q = quoteIdDecimals(args.quoteAsset, buyChain, { clientTradeId });
-        if ("err" in q)
-          return q.err;
-        decimals = q.decimals;
-      } else if ("market" in read) {
-        const quoteDecimals = read.market.quoteDecimals;
-        if (typeof quoteDecimals !== "number") {
-          return errText(`could not resolve the quote decimals for mint ${args.mint}; a buy is denominated in that token's own quote asset and this market does not report its scale. Read the market with candle_get_market, then trade a raw amount via the SDK instead`, { clientTradeId });
+    if (args.amount !== undefined) {
+      const normalized = await normalizeTradeAmount({ mint: args.mint, side: args.side, amount: args.amount, quoteAsset: args.quoteAsset }, cfg, doFetch, { clientTradeId });
+      if ("err" in normalized) {
+        if (normalized.scaleUnknown && args.side === "buy") {
+          return build({ amountDecimal: args.amount }, { amountDecimal: args.amount });
         }
-        decimals = quoteDecimals;
-      } else if (read.status === 404 && read.reason !== "chain_mismatch") {
-        const q = quoteIdDecimals(args.quoteAsset, chainForMint(args.mint), { clientTradeId });
-        if ("err" in q)
-          return q.err;
-        decimals = q.decimals;
-      } else {
-        return read.err;
+        return normalized.err;
       }
-      const converted = rawOrError(amount, decimals, { clientTradeId });
-      if ("err" in converted)
-        return converted.err;
-      amountRaw = converted.raw;
-      resolved = { amountDecimal: amount, decimals, amountRaw };
-    } else if (args.amount !== undefined) {
-      const read = await readMarket(args.mint, cfg, doFetch, { clientTradeId });
-      let decimals;
-      if ("market" in read) {
-        if (typeof read.market.decimals !== "number") {
-          return errText(`could not resolve decimals for mint ${args.mint}; pass a raw-ready amount via the SDK instead`, { clientTradeId });
-        }
-        decimals = read.market.decimals;
-      } else {
-        return read.err;
-      }
-      const converted = rawOrError(args.amount, decimals, { clientTradeId });
-      if ("err" in converted)
-        return converted.err;
-      amountRaw = converted.raw;
-      resolved = { amountDecimal: args.amount, decimals, amountRaw };
-    } else {
-      const percent = args.percent;
-      const walletsRes = await doFetch(`${base(cfg)}/api/v1/agent/wallets/embedded`, {
-        method: "GET",
-        headers: headers(apiKey)
-      });
-      const walletsText = await walletsRes.text();
-      if (!walletsRes.ok)
-        return relayRead(walletsText, { clientTradeId });
-      const walletsBody = JSON.parse(walletsText);
-      const chain = chainForMint(args.mint);
-      const address2 = isEvmChain(requireChain(chain)) ? walletsBody.wallets?.evm?.address : walletsBody.wallets?.solana?.address;
-      if (!address2) {
-        return errText(`percent sells need an embedded ${isEvmChain(requireChain(chain)) ? "EVM" : "Solana"} wallet, and this account has none`, { clientTradeId });
-      }
-      const balRes = await doFetch(`${base(cfg)}/api/v1/tokens/${encodeURIComponent(args.mint)}/balance/${encodeURIComponent(address2)}`, {
-        method: "GET",
-        headers: headers()
-      });
-      const balText = await balRes.text();
-      if (!balRes.ok)
-        return relayRead(balText, { clientTradeId });
-      const balBody = JSON.parse(balText);
-      const balance = balBody.payload?.balance;
-      if (!balance) {
-        return errText(`the embedded wallet ${address2} holds no ${args.mint}; nothing to sell`, { clientTradeId });
-      }
-      amountRaw = percentOfBalance(balance, percent);
-      resolved = { percent, balanceRaw: balance, amountRaw };
+      const { amountRaw: amountRaw2, decimals } = normalized.amount;
+      return build({ amountRaw: amountRaw2, amountDecimals: decimals }, { ...normalized.amount });
     }
+    const percent = args.percent;
+    const walletsRes = await doFetch(`${base(cfg)}/api/v1/agent/wallets/embedded`, {
+      method: "GET",
+      headers: headers(apiKey)
+    });
+    const walletsText = await walletsRes.text();
+    if (!walletsRes.ok)
+      return relayRead(walletsText, { clientTradeId });
+    const walletsBody = JSON.parse(walletsText);
+    const chain = chainForMint(args.mint);
+    const address2 = isEvmChain(requireChain(chain)) ? walletsBody.wallets?.evm?.address : walletsBody.wallets?.solana?.address;
+    if (!address2) {
+      return errText(`percent sells need an embedded ${isEvmChain(requireChain(chain)) ? "EVM" : "Solana"} wallet, and this account has none`, { clientTradeId });
+    }
+    const balRes = await doFetch(`${base(cfg)}/api/v1/tokens/${encodeURIComponent(args.mint)}/balance/${encodeURIComponent(address2)}`, { method: "GET", headers: headers() });
+    const balText = await balRes.text();
+    if (!balRes.ok)
+      return relayRead(balText, { clientTradeId });
+    const balBody = JSON.parse(balText);
+    const balance = balBody.payload?.balance;
+    if (!balance) {
+      return errText(`the embedded wallet ${address2} holds no ${args.mint}; nothing to sell`, { clientTradeId });
+    }
+    const amountRaw = percentOfBalance(balance, percent);
+    return build({ amountRaw }, { percent, balanceRaw: balance, amountRaw });
   } catch (err) {
     return errText(err instanceof Error ? err.message : String(err), { clientTradeId });
   }
-  if (amountRaw === undefined)
-    return errText("could not size this trade", { clientTradeId });
-  const posted = await postJson(`${base(cfg)}/api/v1/trade/agent/build`, apiKey, {
-    clientTradeId,
-    mint: args.mint,
-    side: args.side,
-    amountRaw,
-    ...typeof resolved.decimals === "number" ? { amountDecimals: resolved.decimals } : {},
-    payer: { type: "main" },
-    ...args.quoteAsset !== undefined ? { quoteAsset: args.quoteAsset } : {},
-    ...args.maxSlippageBps !== undefined ? { maxSlippageBps: args.maxSlippageBps } : {},
-    ...deferExecution ? { deferExecution: true } : {},
-    ...hideField(args.hide)
-  }, doFetch);
-  if ("thrown" in posted)
-    return transportError("clientTradeId", clientTradeId, posted.thrown);
-  if (hide && posted.ok && !hideEchoed(posted.body)) {
-    return errText(hideNotConfirmedMessage("candle_trade"), { clientTradeId, api: posted.body });
-  }
-  const wrapped = JSON.stringify({ clientTradeId, resolved, api: posted.body });
-  return posted.ok ? { text: wrapped } : { text: wrapped, isError: true };
 }
 async function executeLaunchAndSeed(args, cfg, doFetch, imageDir, imageFs, opts = {}) {
   const apiKey = requireApiKey(cfg);
@@ -8253,10 +8528,63 @@ function teePayers(body) {
   }));
   return { paused, scopes, wallets, complete: page.isDone === true };
 }
+var ACTION_TOOLS = [
+  ["account", "candle_get_wallets"],
+  ["quote", "candle_quote"],
+  ["trade", "candle_trade"],
+  ["swap", "candle_swap"],
+  ["launch", "candle_launch_token"],
+  ["orders", "candle_place_limit_order"],
+  ["lp", "candle_lp_add"],
+  ["perps", "candle_perps_open"],
+  ["staking", "candle_stake"],
+  ["fees", "candle_claim_fees"],
+  ["transfer", "candle_transfer"]
+];
+var RESEARCH_TOOLS = [
+  "candle_get_feed",
+  "candle_resolve_token",
+  "candle_get_market",
+  "candle_get_price_history",
+  "candle_token_events",
+  "candle_token_card",
+  "candle_token_forensics",
+  "candle_signals",
+  "candle_signal_catalog",
+  "candle_preflight"
+];
+var CAPPED_ACTIONS = ["trade", "launch", "lp", "perps", "transfer"];
+function limitFacts(limits, risk, actions) {
+  const covers = CAPPED_ACTIONS.filter((action) => actions.includes(action));
+  const body = limits ?? {};
+  const out = [];
+  for (const cap of body.keyLimits ?? []) {
+    out.push({ kind: "per_trade_cap", asset: cap.asset, maxRaw: cap.maxPerTxRaw, covers });
+  }
+  if (body.txLimit) {
+    out.push({
+      kind: "spend_limit",
+      usdMicros: body.txLimit.usdMicros,
+      reset: body.txLimit.reset,
+      use: body.txLimitUse ?? null,
+      covers,
+      exempt: ["token sells"]
+    });
+  }
+  const lossLimits = risk?.lossLimits;
+  if (lossLimits)
+    out.push({ kind: "loss_limits", limits: lossLimits, covers: actions.includes("trade") ? ["trade"] : [] });
+  return out;
+}
 var STOP_CLEARED_BY = "An account owner reviews the profile and resumes it from the agent console; an API key cannot resume it.";
 async function executionStatus(cfg, doFetch, options = {}) {
   const readTee = options.teeWallets !== false;
+  const now = options.now ?? Date.now;
   const apiKey = requireApiKey(cfg);
+  if (options.chain !== undefined && !FUNDING_CHAINS.includes(options.chain)) {
+    return errText('chain must be "solana" or "hood"');
+  }
+  const chains = options.chain === undefined ? FUNDING_CHAINS : [options.chain];
   const get = async (path) => {
     const res = await doFetch(`${base(cfg)}${path}`, { method: "GET", headers: headers(apiKey) });
     noteVersionHeaders(res);
@@ -8287,6 +8615,14 @@ async function executionStatus(cfg, doFetch, options = {}) {
   const tierBody = tier.ok ? tier.body : undefined;
   const riskBody = risk.ok ? risk.body : undefined;
   const stopped = riskBody?.stopped === true;
+  const embedded = wallets.ok ? wallets.body : undefined;
+  const walletReadiness = embedded ? await readWallets(cfg, doFetch, embedded, chains, now) : [];
+  const offered = options.offered ?? [];
+  const actions = [
+    ...offered.some((name) => RESEARCH_TOOLS.includes(name)) ? ["research"] : [],
+    ...ACTION_TOOLS.filter(([, tool]) => offered.includes(tool)).map(([action]) => action)
+  ];
+  const trades = options.access ? options.access === "trade" : tee ? tee.scopes.includes("swap:write") : offered.includes("candle_trade");
   return {
     text: JSON.stringify({
       success: true,
@@ -8303,7 +8639,31 @@ async function executionStatus(cfg, doFetch, options = {}) {
       teeError: trading && !tee ? trading.body : undefined,
       tier: tier.body,
       limits: limits.body,
-      risk: risk.body
+      risk: risk.body,
+      readiness: {
+        connection: {
+          access: options.access ?? "key",
+          actions,
+          limits: limits.ok && risk.ok ? limitFacts(limits.body, risk.body, actions) : null,
+          stopped: risk.ok ? stopped : null
+        },
+        wallets: walletReadiness,
+        data: {
+          actions: RESEARCH_TOOLS.filter((name) => offered.includes(name)),
+          plan: typeof tierBody?.tier === "string" ? tierBody.tier : null,
+          quota: null
+        },
+        blockers: blockersFor({
+          cfg,
+          trades,
+          walletsRead: wallets.ok,
+          embeddedDenied: embedded?.embeddedWalletPermission === "denied",
+          wallets: walletReadiness,
+          stopped: risk.ok ? stopped : null,
+          stopNext: STOP_CLEARED_BY
+        }),
+        asOf: now()
+      }
     }, null, 2),
     ...unreadable.length > 0 ? { isError: true } : {}
   };
@@ -16012,11 +16372,16 @@ var quoteShape = {
   chain: chainSchema(),
   mint: z21.string().describe("Token mint (solana) or contract address (hood)"),
   side: z21.enum(["buy", "sell"]),
-  amountRaw: z21.string().describe("Positive integer in base units: the quote asset's for a buy, the token's for a sell"),
+  amount: z21.string().optional().describe(`Decimal amount in the asset's own units ("0.05"): the quote asset for a buy, the token for a sell. Pass this or amountRaw, never both`),
+  amountRaw: z21.string().optional().describe("Positive integer in base units: the quote asset's for a buy, the token's for a sell. Pass this or amount"),
   quoteAsset: z21.string().optional().describe('Asset to price in, e.g. "sol" or "usdc" on Solana, "eth" or "usdg" on Hood'),
   poolKey: z21.unknown().optional().describe("Hood only: a pool hint for a pool nobody has indexed yet"),
   includeRoundTrip: z21.boolean().optional().describe("Hood only: also return the buy-then-sell cost in basis points")
 };
+var executionStatusShape = {
+  chain: z21.enum(["solana", "hood"]).optional().describe("Only this network's wallets, balances and blockers in readiness. Every other field is unchanged")
+};
+var EXECUTION_READINESS = "readiness: connection (access, the actions this connection allows, active limits with the actions each " + "covers, stopped), wallets[] (per network: the embedded address, whether it exists and is delegated, and " + "each spend asset read from the chain now: spendable and spendableRaw, or read: false, which is unknown and " + "never zero; a portfolio value is never spendable), data (the research tools this connection offers and the " + "plan; quota is null until a Candle Data call answers), blockers[] (reason, the actions and network it " + "blocks, retryable, next, and fundUrl for an empty wallet) and asOf. A missing or empty wallet on one network " + "never blocks the other. It is advisory: Candle checks authorization, limits, funds and the stop again at " + "submission. Pass chain to read one network.";
 var priceHistoryShape = {
   chain: z21.string().optional().describe('"solana" (the default). Hood is refused with the REST route that serves it'),
   mint: z21.string().describe("Token mint"),
@@ -16493,10 +16858,14 @@ function registerToolSubset(server, options) {
   }, async (args) => callAndRelay("candle_get_market", args, getConfig(), doFetch));
   register("candle_quote", {
     title: "Quote a trade",
-    description: "Price a buy or sell before making it. Moves nothing. Needs an API key with the swap:write scope: a read-only key (account:read) is refused, so use candle_get_market for state instead. " + "Returns amountOut (base units), venue, quoteAsset, quoteDecimals and quotedAt; Hood answers also carry fee and price impact. " + "route is present only on some answers, so do not assume it. A quote is a snapshot (Hood quotes are cached for 10 seconds), not a promise of the fill. " + "Limited to 600 quotes a minute per key, and counted against the key's own limit. Pass amountRaw in base units; candle_trade and candle_swap take decimals.",
+    description: "Price a buy or sell before making it. Moves nothing. Needs an API key with the swap:write scope: a read-only key (account:read) is refused, so use candle_get_market for state instead. " + "Returns amountOut (base units), venue, quoteAsset, quoteDecimals and quotedAt; Hood answers also carry fee and price impact. " + "route is present only on some answers, so do not assume it. A quote is a snapshot (Hood quotes are cached for 10 seconds), not a promise of the fill. " + "Limited to 600 quotes a minute per key, and counted against the key's own limit. " + 'Pass exactly one of amount (decimal, "0.05") or amountRaw (base units). A decimal amount is converted with ' + "the same market decimals candle_trade uses, so the same amount trades the same raw size, and too many " + "fraction digits are refused. Its answer carries resolved {amountDecimal, decimals, amountRaw}, the API's " + "quote under api, and on a buy funding: whether the embedded wallet can pay it now (state enough, short or " + "unknown), the shortfall and a fundUrl when it cannot. An amountRaw answer is the API's quote unchanged.",
     inputSchema: quoteShape,
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true }
-  }, async (args) => callAndRelay("candle_quote", args, getConfig(), doFetch));
+  }, async (args) => {
+    const cfg = getConfig();
+    const result2 = await executeQuote(args, cfg, doFetch, (amountRaw) => buildRequest("candle_quote", { ...args, amountRaw }, cfg));
+    return { content: [{ type: "text", text: result2.text }], ...result2.isError ? { isError: true } : {} };
+  });
   register("candle_token_forensics", {
     title: "Token forensics",
     description: "Gate a buy before making it: who launched it (resolved on-chain; pump.fun's shared updateAuthority is never the developer; when no developer is on chain, deployer.attribution names the launchpad or issuer instead, e.g. launched via stonk.fun or issued by xStocks), their went-to-zero rate and last coins, who bought in the deploy window (the creator's own wallets are marked disclosed; strangers in the same slot are the bundle signal), same-funder insider share, same-funder deployer cluster, and safety.summary over sourced flags (mintAuthority, freezeAuthority, tokenExtensions, lpLock, sellability, liquidityDrain; on Hood also buyability, taxes, ownerControl, contractRisk, creatorHistory). Refuse an unprompted buy when flagged; incomplete or unknown is not clearance. On Hood, safety.evm carries hacc's 21 EVM contract-security fields as reported (null means not known), their provenance and observedAt, and a reason when no read ran (no_key, hacc_forbidden, stale, ...); a stale reading is never clear. deployer.priorLaunches is counted (pump.fun curves for a curve creator; record.count says the source); deployer.launcher is the wallet that sent the launch, often a launch tool's signer, never the developer; launch.deployerLaunches is that wallet's inclusive informational count, never a warning. Every measurement carries a coverage note -- 'unavailable' is not 'clean'. No key needed; with a key, Hood contract safety reads hacc on that key's research plan (hacc admits and charges it; researchCredits shows the cost). The key is sent on Hood only.\n\nMARKET_NOT_FOUND means Candle has no market for that token and this could not run. That is also not 'clean': report that you could not check it, rather than reporting the token as safe. That refusal now carries error.coverage -- covered:false, a reason ('external_launchpad' when the token launched somewhere else, 'unknown_mint' when nobody has indexed it), the launchpad when known, and every check that consequently did not run. Read it instead of guessing. Most of the feed, and any Solana mint Jupiter's index knows, now answers with a partial report instead. On Hood, a token Candle did not launch names its launch account (deployer.method cvc_launch_account) for pons.family and pools.trade launches, with no record of earlier coins; other Hood launchpads return no developer.",
@@ -16892,11 +17261,14 @@ function registerToolSubset(server, options) {
   });
   register("candle_execution_status", {
     title: "Can this key execute right now",
-    description: "One call before trading: the embedded wallets to spend from, the TEE wallets bound to this " + "key, the tier that decides what may be traded, this key's own spend limits, and its loss " + "limits and stop state (risk: lossLimits, state, stopped, tripped). `wallets` is the embedded " + "read. `tee` lists the first page of TEE wallets with `chain` (solana or evm), `active` and " + "`spendable` (active, the key not paused — `teePaused` says whether it is — and the key " + "holding a spend scope: swap:write, transfer:write or launch:write; `teeScopes` lists the " + "key's scopes, so a read-only key shows its wallets with `spendable: false`); " + "`teeComplete: false` means more, which candle_get_trading_wallets lists. candle_trade and " + "candle_swap spend the embedded wallet; a TEE wallet is signed locally (the perps tools, the " + "candle CLI's --wallet). A stopped key reports ready: false and a top-level stopped naming " + "the bound that broke; every trade answers RISK_LIMIT_REACHED until an account owner resumes " + "it, so stop trading and say why rather than retrying. Any scope can read its own. Reads " + "only; moves nothing. Call it when " + "a run starts, or after an authorization error, rather than inferring readiness from a " + "failed trade. If a read could not be completed the tool says which one and does NOT " + "claim the account is unready: an unreachable endpoint and a missing tier are different " + "problems with different fixes.",
-    inputSchema: {}
-  }, async () => {
+    description: "One call before trading: the embedded wallets to spend from, the TEE wallets bound to this " + "key, the tier that decides what may be traded, this key's own spend limits, and its loss " + "limits and stop state (risk: lossLimits, state, stopped, tripped). `wallets` is the embedded " + "read. `tee` lists the first page of TEE wallets with `chain` (solana or evm), `active` and " + "`spendable` (active, the key not paused — `teePaused` says whether it is — and the key " + "holding a spend scope: swap:write, transfer:write or launch:write; `teeScopes` lists the " + "key's scopes, so a read-only key shows its wallets with `spendable: false`); " + "`teeComplete: false` means more, which candle_get_trading_wallets lists. candle_trade and " + "candle_swap spend the embedded wallet; a TEE wallet is signed locally (the perps tools, the " + "candle CLI's --wallet). A stopped key reports ready: false and a top-level stopped naming " + "the bound that broke; every trade answers RISK_LIMIT_REACHED until an account owner resumes " + "it, so stop trading and say why rather than retrying. Any scope can read its own. Reads " + "only; moves nothing. Call it when " + "a run starts, or after an authorization error, rather than inferring readiness from a " + "failed trade. If a read could not be completed the tool says which one and does NOT " + "claim the account is unready: an unreachable endpoint and a missing tier are different " + "problems with different fixes. " + EXECUTION_READINESS,
+    inputSchema: executionStatusShape
+  }, async (args) => {
     const result2 = await executionStatus(getConfig(), doFetch, {
-      teeWallets: options.embeddedExecutionStatus !== true
+      teeWallets: options.embeddedExecutionStatus !== true,
+      chain: args.chain,
+      access: options.connection?.access,
+      offered: options.connection?.offered ?? options.tools
     });
     return { content: [{ type: "text", text: result2.text }], ...result2.isError ? { isError: true } : {} };
   });

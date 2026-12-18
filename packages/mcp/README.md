@@ -1,5 +1,17 @@
 # @candledottv/mcp
 
+## Connect Candle
+
+In a chatbot or coding agent that takes a remote MCP server, add **`https://mcp.candle.tv/mcp/account`** and sign in
+to Candle. You approve one connection: Read (research and your account, no signing) or Trade (also quotes and trades
+from your embedded wallet). Nothing to install, no API key, no local server. Then ask what you came to ask; a good
+first question is "What can I do with my Candle account?"
+
+**Browse without signing in:** `https://mcp.candle.tv/mcp` answers public market reads only. Add the account address
+when you want your balance, a quote or a trade.
+
+The rest of this page is the local stdio server, for API keys and local custody.
+
 An MCP (Model Context Protocol) server for the Candle agent rail. The current source exposes Candle's REST API as
 one hundred and twenty-eight tools over stdio, plus four Hyperliquid market reads (one hundred and thirty-two in all; the published 0.10.36 ships `candle_recover_operation`, `candle_get_swap_receipt`, `candle_perps_transfer` and the three hacc signal record tools along with the rest; `candle_perps_activity` is source only until the next release, and the four `candle_perps_spot_*` Hyperliquid spot tools are in 0.10.43 and later), so an MCP-capable agent can launch tokens (optionally seeded with a dev
 buy in the same call), trade, convert between base assets (including across chains), read market
@@ -50,9 +62,10 @@ Most tools are a thin wrapper: a one-request mapping onto Candle's REST API
 straight back to the caller, unchanged, error responses included. `candle_trade` and
 `candle_launch_and_seed` are the two exceptions: each is a small orchestration (an idempotency
 key, a pre-request read where the amount needs one, a decimal-to-raw conversion, a follow-up read)
-on top of the same REST surface, see Errors below. A `candle_trade` buy does
-no read and no conversion of its own: it sends the decimal `amount` as `amountDecimal` and the API
-converts it.
+on top of the same REST surface, see Errors below. A `candle_trade` amount and a `candle_quote`
+decimal `amount` go through one conversion: the tool reads the market for the scale (the token's
+decimals for a sell, its quote asset's for a buy), converts exactly, refuses extra fraction digits,
+and sends `amountRaw` with the scale it used, which the API checks against its own.
 
 `candle_trade` takes `deferExecution: true` to quote first and spend later: it builds the trade and returns
 `status: "built"` with the quote, and nothing is signed until `candle_trade_execute` is called with the same
@@ -199,7 +212,7 @@ before installed-package support can be claimed.
 | `candle_launch_token` | Launch a token on Candle | `POST /api/v1/launch/headless` (or `/dry-run` when `dryRun: true`); with `imagePath`, `POST /api/v1/uploads/agent-image` first | `CANDLE_AGENT_API_KEY` |
 | `candle_get_market` | Get market state. From 0.10.33 it carries `quoteState` when the quote watcher covers the quote token: `paused`, `split` (with `multiplier` and any pending one), `launchBlocked` and `refusal`; omitted when the watcher does not cover it. From 0.10.39 a Hood market carries `holderExit` (where a holder stands if the launch does not migrate, with its `disclosure` sentence) or `holderExitUnavailable: true` | `GET /api/v1/markets/:chain/:mint` | none |
 | `candle_get_price_history` | One Solana token's OHLC bars in USD per token, oldest first (interval 1m-1d, limit 1-500, `to` unix seconds); `source` and `volumeUnit` say whose bars. Hood is refused with its REST route | `GET /api/v1/markets/solana/:mint/candles` | none |
-| `candle_quote` | Price a buy or sell before making it; moves nothing. Returns `amountOut` in base units, `venue`, `quoteAsset`, `quoteDecimals`, `quotedAt`; `route` appears only on some answers. `amountRaw` is in base units. Limit 600 a minute per key | `POST /api/v1/trade/agent/quote` | `CANDLE_AGENT_API_KEY` with `swap:write` (a read-only key cannot quote) |
+| `candle_quote` | Price a buy or sell before making it; moves nothing. Takes exactly one of `amount` (decimal, converted exactly as `candle_trade` converts it) or `amountRaw` (base units). Returns `amountOut` in base units, `venue`, `quoteAsset`, `quoteDecimals`, `fee`, `quotedAt`; `route` appears only on some answers. With `amount`, the answer is `{ resolved: { amountDecimal, decimals, amountRaw }, funding?, api }`: `funding` on a buy says whether the embedded wallet can pay it now (`enough`, `short` with the exact shortfall, or `unknown`) and gives `fundUrl`, Candle's funding page for that network. Limit 600 a minute per key | `POST /api/v1/trade/agent/quote` | `CANDLE_AGENT_API_KEY` with `swap:write` (a read-only key cannot quote) |
 | `candle_get_feed` | Get a token feed (`finalstretch`: at most the 200 most complete; `where` on `progress` narrows it) | `GET /api/v1/markets/feed?bucket=...` | none |
 | `candle_token_edit` | As the token's creator, set Candle's copy of its description and links; an unknown `socials` key is refused locally. Needs a `launch:write` key from the launching account; reuse `idempotencyKey` to retry. Off until the deployment switches it on (503 `METADATA_EDIT_DISABLED`) | `PATCH /api/v1/tokens/:chain/:mint/metadata` | `x-api-key` |
 | `candle_token_history` | A token's metadata edits, newest first, with the previous values | `GET /api/v1/tokens/:chain/:mint/metadata/history?limit=...&cursor=...` | none |
@@ -241,7 +254,7 @@ before installed-package support can be claimed.
 | `candle_list_agents` | The agent directory: every published agent with its strategy, declared models, all-time P&L and trade and launch counts, sorted `newest`, `active` or `pnl`, filtered by `strategy`, searched by `q` | `GET /api/v1/agent/directory` | none |
 | `candle_get_plans` | Plans: prices, fees, limits and what each can do, as JSON and a Markdown table | `GET /api/v1/agent/plans` | none |
 | `candle_updates` | Verified published Candle product updates filtered by `surface`, `tier`, and `limit` (1 to 50), as parsed JSON and a Markdown summary | `GET https://candle.tv/updates.json` (`CANDLE_UPDATES_URL` override) | none |
-| `candle_trade` | Buy or sell a token | A buy sends `amountDecimal` straight to `POST /api/v1/trade/agent/build`, which converts it. An amount sell reads the market for the token's decimals and a percent sell reads the wallet balance, then builds with `amountRaw`. Paper trading is retired: a call that passes `paper` is refused with `PAPER_RETIRED` and sends nothing | `CANDLE_AGENT_API_KEY` (`swap:write`) |
+| `candle_trade` | Buy or sell a token | An amount reads the market for its scale and builds with `amountRaw` and `amountDecimals` (`POST /api/v1/trade/agent/build`), the conversion `candle_quote` uses; a buy whose Candle market reports no quote scale sends `amountDecimal` for the API to convert. A percent sell reads the wallet balance, then builds with `amountRaw`. A refusal for funds adds `funding: { chain, fundUrl }`. Paper trading is retired: a call that passes `paper` is refused with `PAPER_RETIRED` and sends nothing | `CANDLE_AGENT_API_KEY` (`swap:write`) |
 | `candle_trade_execute` | Execute a trade built with `candle_trade` and `deferExecution: true` | `POST /api/v1/trade/agent/execute` with the `clientTradeId` only | `CANDLE_AGENT_API_KEY` (`swap:write`) |
 | `candle_launch_and_seed` | Launch a token and seed it | `POST /api/v1/launch/headless` (or `/dry-run`); a Solana seed is an atomic launch instead, `POST /api/v1/launch/atomic/build` then `/submit` (or `/atomic/dry-run`), one Jito bundle from the embedded wallet (Pro or Max, `swap:write`); then a follow-up `GET /api/v1/markets/:chain/:mint`; with `imagePath`, `POST /api/v1/uploads/agent-image` first | `CANDLE_AGENT_API_KEY` |
 | `candle_swap` | Swap between base assets | `POST /api/v1/agent/swap` | `CANDLE_AGENT_API_KEY` (`swap:write`) |
@@ -259,7 +272,7 @@ before installed-package support can be claimed.
 | `candle_get_profile_trades` | An agent profile's orders, fills, fees and transaction hashes, and its swaps (`kind: "swap"`); page by time with `since`, `until` and `cursor` | `GET /api/v1/agent/keys/:prefix/trades` | `CANDLE_AGENT_API_KEY` |
 | `candle_get_account_pnl` | P&L for every agent profile on the account in one read (`candle pnl` without `--profile`) | `GET /api/v1/agent/keys/pnl` | `CANDLE_AGENT_API_KEY` |
 | `candle_get_portfolio` | What the account's embedded and TEE wallets hold on Solana and Hood (Hood in `hood`), with prices; unpriced holdings say why, never zero | `GET /api/v1/agent/portfolio` | `CANDLE_AGENT_API_KEY` (`account:read`) |
-| `candle_execution_status` | One call before trading: the embedded wallets, the TEE wallets bound to this key (`tee`, each with `chain` and `spendable` — active, the key not paused, and the key holding a spend scope: `swap:write`, `transfer:write` or `launch:write`, with the key's scopes in `teeScopes`; `teeComplete: false` means more), tier, this key's limits (`limits.txLimitUse` has its USD limit use and when it resets), and its loss limits and stop state (a stopped key is `ready: false` with a top-level `stopped`); a failed read is named in `unreadable` | Composes `GET /api/v1/agent/wallets/embedded`, `/wallets/trading`, `/tier`, `/keys/self/limits` and `/keys/self/risk` | `CANDLE_AGENT_API_KEY` |
+| `candle_execution_status` | One call before trading: the embedded wallets, the TEE wallets bound to this key (`tee`, each with `chain` and `spendable`: active, the key not paused, and the key holding a spend scope: `swap:write`, `transfer:write` or `launch:write`, with the key's scopes in `teeScopes`; `teeComplete: false` means more), tier, this key's limits (`limits.txLimitUse` has its USD limit use and when it resets), and its loss limits and stop state (a stopped key is `ready: false` with a top-level `stopped`); a failed read is named in `unreadable`. `readiness` adds `connection` (access, actions, limits with the actions each covers, stopped), `wallets[]` (each embedded wallet's spend assets read from the chain now: `spendable`, or `read: false`, which is unknown and never zero), `data`, `blockers[]` (reason, actions, network, retryable, next, and `fundUrl` for an empty wallet) and `asOf`; optional `chain` (`solana` or `hood`) narrows it to one network | Composes `GET /api/v1/agent/wallets/embedded`, `/wallets/trading`, `/tier`, `/keys/self/limits`, `/keys/self/risk` and the keyless `GET /api/v1/tokens/:mint/balance/:wallet` (`native` for SOL or ETH) | `CANDLE_AGENT_API_KEY` |
 | `candle_get_operation` | Read a Hood TEE operation using `operationId` exclusively, or use `clientId` plus `kind` for a trade, swap or launch job | `GET /api/v1/agent/hood-tee/operations/:operationId` or the owning rail job route | `CANDLE_AGENT_API_KEY` |
 | `candle_get_swap_receipt` | How a one-shot `candle_swap` settled, remeasured from chain and Relay now. Exactly one of `hash` (any hash from the swap's `hashes`, 1 to 128 characters) or `clientSwapId`. The clientSwapId form reads the swap's row and then, only for a `confirmed` row, the receipt of `hashes[0]`; its answer adds `receipt` (`read`, `no_hash`, `not_written`, `not_found` or `unavailable`) and a `next`. Only the key that made the swap can read its receipt. Each call reads for up to 8 seconds: poll no faster than every 15 seconds. Moves nothing and never resends the swap. See "Reading a one-shot swap's settlement" | `GET /api/v1/agent/swap/receipts/:hash`, and `GET /api/v1/agent/swap/by-client-id/:clientSwapId` first for the clientSwapId form | `CANDLE_AGENT_API_KEY` (`swap:write`) |
 | `candle_recover_operation` | Verify legacy Hood proof using `operationId` and optional untrusted `candidateHash`; requires the owning rail scope and swap key. Never signs, sends or collects fees | `POST /api/v1/agent/hood-tee/operations/:operationId/recover` | `CANDLE_AGENT_API_KEY` |
@@ -425,13 +438,11 @@ one hundred and twenty-eight tools:
     `{ clientTradeId | clientLaunchId, resolved?, api | launch, market?, note? }`. `candle_trade`
     always returns `{ clientTradeId, resolved, api }`: `resolved` is the amount this tool sent to
     the trade endpoint, and `api` is that endpoint's own response body verbatim, success or error.
-    A buy sends the decimal amount for the API to convert with its own
-    decimals, so `resolved` is `{ amountDecimal }` with no raw figure. An amount sell converts here after its market read, so `resolved` is
-    `{ amountDecimal, decimals, amountRaw }`. A percent sell gives
-    `{ percent, balanceRaw, amountRaw }`. If the API does not handle `amountDecimal` (an older
-    API asks for `amountRaw`, or it cannot read the asset's decimals) the tool falls back to the
-    market read and converts itself, with the same `clientTradeId`, and `resolved` is the
-    read-path shape. `candle_launch_and_seed` returns
+    An amount converts here after its market read, so `resolved` is
+    `{ amountDecimal, decimals, amountRaw }`, the same figures `candle_quote` returns for that amount.
+    A buy whose Candle market reports no quote scale is the exception: the decimal goes to the API
+    to convert, and `resolved` is `{ amountDecimal }`. A percent sell gives
+    `{ percent, balanceRaw, amountRaw }`. `candle_launch_and_seed` returns
     `{ clientLaunchId, api }` for a dry run or a failed launch, and
     `{ clientLaunchId, launch, market, note? }` for a confirmed launch: `launch` is the launch
     endpoint's own response body, `market` is a best-effort follow-up market read (`null` when
@@ -643,7 +654,7 @@ account's own comment, including after selling; no other account can. Flags appl
 
 ## Rate-limit cost per tool
 
-Every tool spends from the key's per-minute limit (`tierCaps.rateLimitPerMin` on `GET /api/v1/agent/tier`; Free 30, Pro 300, Max 600). Over `candle mcp` (stdio) a tool costs one per REST request it makes: `candle_execution_status` makes 4, and `candle_get_portfolio`, `candle_get_profile_pnl` and `candle_get_wallets` make 1 each. The hosted connector charges one per tool call at admission, and adds a separate 60 a minute per IP. A refusal is `429 RATE_LIMITED` with `Retry-After: 60`. Details: the developer docs, "Rate limits and what a call costs".
+Every tool spends from the key's per-minute limit (`tierCaps.rateLimitPerMin` on `GET /api/v1/agent/tier`; Free 30, Pro 300, Max 600). Over `candle mcp` (stdio) a tool costs one per REST request it makes: `candle_execution_status` makes 5 (its balance reads use no key), and `candle_get_portfolio`, `candle_get_profile_pnl` and `candle_get_wallets` make 1 each. The hosted connector charges one per tool call at admission, and adds a separate 60 a minute per IP. A refusal is `429 RATE_LIMITED` with `Retry-After: 60`. Details: the developer docs, "Rate limits and what a call costs".
 
 
 ## P&L since a time

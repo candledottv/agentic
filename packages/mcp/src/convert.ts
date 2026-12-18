@@ -18,6 +18,39 @@ export const QUOTE_DECIMALS: Record<string, number> = {
   usdg: 6,
 }
 
+/** The network each quote asset settles on. */
+export const QUOTE_CHAINS: Record<string, "solana" | "hood"> = {
+  sol: "solana",
+  usdc: "solana",
+  cndl: "solana",
+  eth: "hood",
+  usdg: "hood",
+}
+
+/**
+ * What the balance route reads for each quote asset in a wallet: `native` for the chain's own coin
+ * (SOL in lamports, ETH in wei), else the token's mint or contract.
+ */
+export const QUOTE_BALANCE_MINTS: Record<string, string> = {
+  sol: "native",
+  usdc: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+  cndl: "9dXSV8VWuYvGfTzqvkBeoFwH9ihVTybDuWo5VaJPCNDL",
+  eth: "native",
+  usdg: "0x5fc5360d0400a0fd4f2af552add042d716f1d168",
+}
+
+/** "1500000000" with 9 decimals -> "1.5". Exact; trailing fraction zeros dropped. */
+export function rawToDecimal(raw: string, decimals: number): string {
+  if (!/^\d+$/.test(raw)) throw new Error(`raw must be a non-negative integer string, got "${raw}"`)
+  if (!Number.isInteger(decimals) || decimals < 0) throw new Error(`decimals must be a non-negative integer`)
+  const digits = BigInt(raw)
+    .toString()
+    .padStart(decimals + 1, "0")
+  const whole = digits.slice(0, digits.length - decimals)
+  const fraction = digits.slice(digits.length - decimals).replace(/0+$/, "")
+  return fraction ? `${whole}.${fraction}` : whole
+}
+
 /**
  * The quote a launch gets when the caller names none, PER CHAIN: SOL on Solana, ETH on Hood.
  * Pinned to the API's own DEFAULT_LAUNCH_QUOTE (packages/shared/src/constants/curve.ts, consumed
