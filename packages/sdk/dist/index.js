@@ -146,11 +146,155 @@ var init_api_key_file = __esm(() => {
   };
 });
 
+// src/agent-requests.ts
+class AgentRequestError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "AgentRequestError";
+  }
+}
+var enc = encodeURIComponent;
+function query(pairs) {
+  const params = new URLSearchParams;
+  for (const [name, value] of pairs)
+    if (value !== undefined)
+      params.set(name, String(value));
+  return params.size > 0 ? `?${params}` : "";
+}
+function newLpTradeId() {
+  return `lp-${crypto.randomUUID()}`;
+}
+function newTransferId() {
+  return `transfer-${crypto.randomUUID()}`;
+}
+function newCloseEmptyId() {
+  return `close-${crypto.randomUUID()}`;
+}
+var LP_DEFAULT_SLIPPAGE_BPS = 100;
+var LP_DEFAULT_PERCENT = 100;
+function lpPoolsRequest(token, page = 1) {
+  return { method: "GET", path: `/api/v1/agent/lp/pools/${enc(token)}?page=${page}` };
+}
+function lpPositionsRequest(wallet = "embedded") {
+  return {
+    method: "GET",
+    path: wallet === "embedded" ? "/api/v1/agent/lp/positions?wallet=embedded" : `/api/v1/agent/lp/positions?linkedWalletId=${enc(wallet.linkedWalletId)}`
+  };
+}
+function lpAddRequest(input) {
+  return {
+    method: "POST",
+    path: "/api/v1/agent/lp/add",
+    body: {
+      clientTradeId: input.clientTradeId,
+      pool: input.pool,
+      token: input.token,
+      amountRaw: input.amountRaw,
+      slippageBps: input.slippageBps ?? LP_DEFAULT_SLIPPAGE_BPS,
+      ...input.position !== undefined ? { position: input.position } : {}
+    }
+  };
+}
+function lpRemoveRequest(input) {
+  return {
+    method: "POST",
+    path: "/api/v1/agent/lp/remove",
+    body: {
+      clientTradeId: input.clientTradeId,
+      position: input.position,
+      percent: input.percent ?? LP_DEFAULT_PERCENT,
+      slippageBps: input.slippageBps ?? LP_DEFAULT_SLIPPAGE_BPS
+    }
+  };
+}
+function lpClaimRequest(input) {
+  return {
+    method: "POST",
+    path: "/api/v1/agent/lp/claim",
+    body: {
+      clientTradeId: input.clientTradeId,
+      position: input.position,
+      ...input.slippageBps !== undefined ? { slippageBps: input.slippageBps } : {}
+    }
+  };
+}
+function lpOperationRequest(clientTradeId) {
+  return { method: "GET", path: `/api/v1/agent/lp/operations/${enc(clientTradeId)}` };
+}
+function transferRequest(input) {
+  if (input.asset === undefined === (input.mint === undefined))
+    throw new AgentRequestError("Pass exactly one of asset and mint. Nothing was sent.");
+  return {
+    method: "POST",
+    path: "/api/v1/agent/transfer",
+    body: {
+      chain: input.chain,
+      ...input.asset !== undefined ? { asset: input.asset } : { mint: input.mint },
+      amountRaw: input.amountRaw,
+      to: input.to,
+      clientTransferId: input.clientTransferId
+    }
+  };
+}
+function transferStatusRequest(clientTransferId) {
+  return { method: "GET", path: `/api/v1/agent/transfer/${enc(clientTransferId)}` };
+}
+function withdrawalAddressesRequest() {
+  return { method: "GET", path: "/api/v1/agent/withdrawal-addresses" };
+}
+function closeEmptyPreviewRequest(keep = []) {
+  return { method: "POST", path: "/api/v1/agent/wallets/embedded/close-empty/preview", body: { keep: [...keep] } };
+}
+function closeEmptyRequest(input) {
+  return {
+    method: "POST",
+    path: "/api/v1/agent/wallets/embedded/close-empty",
+    body: { clientTradeId: input.clientTradeId, keep: [...input.keep ?? []], accounts: [...input.accounts] }
+  };
+}
+function closeEmptyJobRequest(clientTradeId) {
+  return { method: "GET", path: `/api/v1/agent/wallets/embedded/close-empty/jobs/${enc(clientTradeId)}` };
+}
+function priceHistoryRequest(input) {
+  return {
+    method: "GET",
+    path: `/api/v1/markets/${enc(input.chain ?? "solana")}/${enc(input.mint)}/candles${query([
+      ["interval", input.interval],
+      ["limit", input.limit],
+      ["to", input.to]
+    ])}`
+  };
+}
+function forensicsRequest(chain, mint) {
+  return { method: "GET", path: `/api/v1/markets/${enc(chain)}/${enc(mint)}/forensics` };
+}
+function copycatsRequest(input = {}) {
+  return {
+    method: "GET",
+    path: `/api/v1/markets/vamp-candidates${query([
+      ["limit", input.limit],
+      ["minCopies24h", input.minCopies24h],
+      ["stage", input.stage]
+    ])}`
+  };
+}
+function findTokenRequest(text, limit) {
+  if (text.trim().length < 2)
+    throw new AgentRequestError("Search text must be at least 2 characters.");
+  return {
+    method: "GET",
+    path: `/api/v1/search${query([
+      ["q", text],
+      ["limit", limit]
+    ])}`
+  };
+}
+
 // src/index.ts
 init_api_key_file();
 
 // src/version.ts
-var SDK_VERSION = "0.6.69";
+var SDK_VERSION = "0.6.70";
 
 // src/auth.ts
 var AUTH_DEFAULT_API_URL = "https://api.alpha.candle.tv";
@@ -1921,11 +2065,11 @@ function createHaccClient(options) {
     };
   }
   function streamQuery(opts, cursor) {
-    const query = {};
+    const query2 = {};
     for (const name of HACC_SIGNALS_STREAM_FILTERS) {
-      query[name] = name === "after_id" ? cursor : opts[name];
+      query2[name] = name === "after_id" ? cursor : opts[name];
     }
-    return buildSearch(query);
+    return buildSearch(query2);
   }
   async function* wsConnection(opts, cursor) {
     const factory = opts.webSocket ?? options.webSocket ?? ((url, headers) => {
@@ -2118,11 +2262,11 @@ function createHaccClient(options) {
         if (params.collapse !== undefined && (params.group_by !== undefined || params.after_id !== undefined)) {
           throw new HaccValidationError("INVALID_COLLAPSE", "collapse cannot be combined with group_by or after_id.");
         }
-        const query = {};
+        const query2 = {};
         for (const name of HACC_SIGNALS_LIST_PARAMS) {
-          query[name] = name === "exclude_flags" ? excludeFlags : name === "with_scores" ? params.with_scores || undefined : params[name];
+          query2[name] = name === "exclude_flags" ? excludeFlags : name === "with_scores" ? params.with_scores || undefined : params[name];
         }
-        return callJson("GET", `/v1/signals${buildSearch(query)}`);
+        return callJson("GET", `/v1/signals${buildSearch(query2)}`);
       },
       risk(params = {}) {
         if (params.chain !== undefined)
@@ -3790,29 +3934,29 @@ function createCandleDataFirehoseClient(options) {
     if (!isValidSolanaMint(mint)) {
       throw new HaccValidationError("INVALID_MINT", `Invalid Solana mint address: ${String(params.mint)}`);
     }
-    const query = new URLSearchParams;
-    query.set("mint", mint);
+    const query2 = new URLSearchParams;
+    query2.set("mint", mint);
     if (params.limit !== undefined) {
-      query.set("limit", String(validateSafeIntRange(params.limit, 1, FIREHOSE_SWAPS_LIMIT_MAX, "limit")));
+      query2.set("limit", String(validateSafeIntRange(params.limit, 1, FIREHOSE_SWAPS_LIMIT_MAX, "limit")));
     }
     if (params.since !== undefined) {
       if (!Number.isSafeInteger(params.since) || params.since < 0) {
         throw new HaccValidationError("INVALID_PARAM", "since must be a non-negative integer.");
       }
-      query.set("since", String(params.since));
+      query2.set("since", String(params.since));
     }
     if (params.venues !== undefined && params.venues.length > 0) {
-      query.set("venues", validateVenuesList(params.venues).join(","));
+      query2.set("venues", validateVenuesList(params.venues).join(","));
     }
     if (params.min_usd !== undefined) {
-      query.set("min_usd", String(validateNonNegativeFinite(params.min_usd, "min_usd")));
+      query2.set("min_usd", String(validateNonNegativeFinite(params.min_usd, "min_usd")));
     }
     if (params.min_sol !== undefined) {
-      query.set("min_sol", String(validateNonNegativeFinite(params.min_sol, "min_sol")));
+      query2.set("min_sol", String(validateNonNegativeFinite(params.min_sol, "min_sol")));
     }
     return fetchJsonWithTimeout({
       doFetch: guardedFetch,
-      url: `${httpRoot}/v1/firehose/swaps?${query.toString()}`,
+      url: `${httpRoot}/v1/firehose/swaps?${query2.toString()}`,
       headers: authHeaders(),
       timeoutMs: callTimeoutMs,
       route: "GET /v1/firehose/swaps",
@@ -3824,17 +3968,17 @@ function createCandleDataFirehoseClient(options) {
       throw new HaccValidationError("INVALID_MINT", "mints must contain at least one Solana mint address.");
     }
     const mints = validateMintsList(params.mints, FIREHOSE_FLOW_MINTS_MAX, "firehose flow mints");
-    const query = new URLSearchParams;
-    query.set("mints", mints.join(","));
+    const query2 = new URLSearchParams;
+    query2.set("mints", mints.join(","));
     if (params.window_seconds !== undefined) {
-      query.set("window_seconds", String(validateSafeIntRange(params.window_seconds, FIREHOSE_FLOW_WINDOW_MIN, FIREHOSE_FLOW_WINDOW_MAX, "window_seconds")));
+      query2.set("window_seconds", String(validateSafeIntRange(params.window_seconds, FIREHOSE_FLOW_WINDOW_MIN, FIREHOSE_FLOW_WINDOW_MAX, "window_seconds")));
     }
     if (params.venues !== undefined && params.venues.length > 0) {
-      query.set("venues", validateVenuesList(params.venues).join(","));
+      query2.set("venues", validateVenuesList(params.venues).join(","));
     }
     return fetchJsonWithTimeout({
       doFetch: guardedFetch,
-      url: `${httpRoot}/v1/firehose/flow?${query.toString()}`,
+      url: `${httpRoot}/v1/firehose/flow?${query2.toString()}`,
       headers: authHeaders(),
       timeoutMs: callTimeoutMs,
       route: "GET /v1/firehose/flow",
@@ -3842,11 +3986,11 @@ function createCandleDataFirehoseClient(options) {
     });
   }
   async function* firehoseWsOnce(opts, cursor) {
-    const query = buildFirehoseQuery(opts, cursor);
+    const query2 = buildFirehoseQuery(opts, cursor);
     const wsFactory = opts.webSocket ?? defaultWs;
     const heartbeatTimeoutMs = opts.heartbeatTimeoutMs ?? FIREHOSE_DEFAULT_HEARTBEAT_TIMEOUT_MS;
     for await (const text of readWebSocketMessages({
-      url: `${wsRoot}/v1/firehose/stream${query}`,
+      url: `${wsRoot}/v1/firehose/stream${query2}`,
       headers: authHeaders(),
       webSocket: wsFactory,
       heartbeatTimeoutMs,
@@ -3858,13 +4002,13 @@ function createCandleDataFirehoseClient(options) {
     }
   }
   async function* firehoseSseOnce(opts, cursor) {
-    const query = buildFirehoseQuery({ ...opts, transport: "sse" }, cursor);
+    const query2 = buildFirehoseQuery({ ...opts, transport: "sse" }, cursor);
     const headers = {
       accept: "text/event-stream",
       ...authHeaders(),
       ...cursor.since !== undefined ? { "last-event-id": String(cursor.since) } : {}
     };
-    const response = await guardedFetch(`${httpRoot}/v1/firehose/events${query}`, {
+    const response = await guardedFetch(`${httpRoot}/v1/firehose/events${query2}`, {
       method: "GET",
       headers,
       signal: opts.signal
@@ -4311,7 +4455,7 @@ function record(value) {
 function transportRefusal(code, message) {
   return { ok: false, refusal: { status: 0, code, message } };
 }
-function query(values) {
+function query2(values) {
   const search = new URLSearchParams;
   for (const [key, value] of Object.entries(values))
     if (value !== undefined)
@@ -4388,8 +4532,8 @@ function createLabClient(options) {
     replay: (body) => call("POST", "/replay", (b) => validId(b.job_id), body),
     replayGet: (id) => call("GET", jobPath(id), validJob),
     replayCancel: (id) => call("POST", `${jobPath(id)}/cancel`),
-    runners: (q = {}) => call("GET", `/runners${query(q)}`),
-    edges: (q = {}) => call("GET", `/edges${query(q)}`),
+    runners: (q = {}) => call("GET", `/runners${query2(q)}`),
+    edges: (q = {}) => call("GET", `/edges${query2(q)}`),
     async waitForReplay(id, wait = {}) {
       const intervalMs = wait.intervalMs ?? LAB_REPLAY_INTERVAL_MS;
       const timeoutMs = wait.timeoutMs ?? LAB_REPLAY_TIMEOUT_MS;
@@ -4491,25 +4635,25 @@ function createSignalRecordsClient(options) {
       }
       return get(date === undefined ? "/v1/public/scorecard" : `/v1/public/scorecard/${date}`);
     },
-    records(query2 = {}) {
+    records(query3 = {}) {
       const search = new URLSearchParams;
-      if (query2.source !== undefined) {
-        if (!isRecordSource(query2.source)) {
+      if (query3.source !== undefined) {
+        if (!isRecordSource(query3.source)) {
           return Promise.resolve(localRefusal("INVALID_SOURCE", `source must be one of ${RECORD_SOURCES.join(", ")}.`));
         }
-        search.set("source", query2.source);
+        search.set("source", query3.source);
       }
-      if (query2.before !== undefined) {
-        if (!Number.isSafeInteger(query2.before) || query2.before < 1) {
+      if (query3.before !== undefined) {
+        if (!Number.isSafeInteger(query3.before) || query3.before < 1) {
           return Promise.resolve(localRefusal("INVALID_BEFORE", "before must be a positive integer."));
         }
-        search.set("before", String(query2.before));
+        search.set("before", String(query3.before));
       }
-      if (query2.limit !== undefined) {
-        if (!Number.isInteger(query2.limit) || query2.limit < 1 || query2.limit > RECORDS_LIMIT_MAX) {
+      if (query3.limit !== undefined) {
+        if (!Number.isInteger(query3.limit) || query3.limit < 1 || query3.limit > RECORDS_LIMIT_MAX) {
           return Promise.resolve(localRefusal("INVALID_LIMIT", `limit must be an integer from 1 to ${RECORDS_LIMIT_MAX}.`));
         }
-        search.set("limit", String(query2.limit));
+        search.set("limit", String(query3.limit));
       }
       return get(`/v1/public/signal-records${search.size ? `?${search}` : ""}`);
     },
@@ -10448,16 +10592,16 @@ function launchCheckPath(input) {
     throw new LaunchCheckError("VALIDATION_FAILED", "Pass check or dryRun, never both.", "check");
   if (input.quote !== undefined && input.quoteAsset !== undefined)
     throw new LaunchCheckError("VALIDATION_FAILED", "Pass quote or quoteAsset, never both.", "quote");
-  const query2 = new URLSearchParams;
+  const query3 = new URLSearchParams;
   if (input.quote !== undefined) {
     if (typeof input.quote !== "string" || !input.quote.trim() || input.quote.trim().length > 120)
       throw new LaunchCheckError("VALIDATION_FAILED", "quote needs a symbol or token address.", "quote");
-    query2.set("quote", input.quote.trim());
+    query3.set("quote", input.quote.trim());
     for (const key of ["chain", "mode", "stakerAllocationBps", "dexVersion"])
       if (input[key] !== undefined)
-        query2.set(key, String(input[key]));
+        query3.set(key, String(input[key]));
   }
-  return `/api/v1/launch/preflight${query2.size ? `?${query2}` : ""}`;
+  return `/api/v1/launch/preflight${query3.size ? `?${query3}` : ""}`;
 }
 function object2(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -11031,7 +11175,7 @@ function createTokenPagesClient(io) {
   function path(token, suffix = "") {
     return `/api/v1/token-pages/${encodeURIComponent(token.chain)}/${encodeURIComponent(token.address)}${suffix}`;
   }
-  function query2(options = {}) {
+  function query3(options = {}) {
     const params = new URLSearchParams;
     if (options.limit !== undefined)
       params.set("limit", String(options.limit));
@@ -11116,17 +11260,17 @@ function createTokenPagesClient(io) {
   }
   const sectionPath = (section) => `/sections/${encodeURIComponent(section)}`;
   return {
-    updates: (token, options) => request("GET", path(token, `/updates${query2(options)}`), false),
+    updates: (token, options) => request("GET", path(token, `/updates${query3(options)}`), false),
     postUpdate: (token, body, options) => write("POST", path(token, "/updates"), body, options),
     deletePost: (token, id, options) => write("DELETE", path(token, `/posts/${encodeURIComponent(id)}`), {}, options),
-    comments: (token, options) => request("GET", path(token, `/comments${query2(options)}`), false),
+    comments: (token, options) => request("GET", path(token, `/comments${query3(options)}`), false),
     postComment: (token, body, options) => write("POST", path(token, "/comments"), body, options),
     seen: (token) => request("GET", path(token, "/seen"), true),
     markSeen: (token, visibleUpdateSequence, options) => write("POST", path(token, "/seen"), { visibleUpdateSequence }, options),
     about: (token) => request("GET", path(token), false),
     capabilities: (token) => request("GET", path(token, "/capabilities"), true),
-    burns: (token, options) => request("GET", path(token, `/burns${query2(options)}`), false),
-    history: (token, section, options) => request("GET", path(token, `${sectionPath(section)}/history${query2(options)}`), false),
+    burns: (token, options) => request("GET", path(token, `/burns${query3(options)}`), false),
+    history: (token, section, options) => request("GET", path(token, `${sectionPath(section)}/history${query3(options)}`), false),
     creatorChallenge: (token) => request("POST", path(token, "/creator-challenges"), true, {}),
     claim: (token, body, options) => write("POST", path(token, "/claims"), body, options),
     setSection: (token, section, body, options) => write("PUT", path(token, sectionPath(section)), body, options),
@@ -12245,8 +12389,8 @@ class CandleClient {
         params.set("mints", opts.mints.join(","));
       if (opts.cursor !== undefined)
         params.set("cursor", opts.cursor);
-      const query2 = params.size ? `?${params}` : "";
-      return this.requestJson("GET", `/api/v1/agent/wallets/self/balances${query2}`);
+      const query3 = params.size ? `?${params}` : "";
+      return this.requestJson("GET", `/api/v1/agent/wallets/self/balances${query3}`);
     }
   };
   fees = {
@@ -12257,8 +12401,8 @@ class CandleClient {
         params.set("cursor", opts.cursor);
       if (opts.limit !== undefined)
         params.set("limit", String(opts.limit));
-      const query2 = params.size ? `?${params}` : "";
-      return this.requestJson("GET", `/api/v1/agent/fees${query2}`);
+      const query3 = params.size ? `?${params}` : "";
+      return this.requestJson("GET", `/api/v1/agent/fees${query3}`);
     },
     claim: async (mint, opts = {}) => {
       this.requireKey("fees.claim()");
@@ -12408,8 +12552,8 @@ class CandleClient {
     throw new CandleAuthError("NO_CREDENTIALS", "No Candle API credentials found. Run `candle auth login`, set CANDLE_API_KEY or CANDLE_API_KEY_FILE, pass { interactive: true }, or pass { allowKeyless: true } for public reads.");
   }
   async getQuotePairs(chain) {
-    const query2 = chain ? `?chain=${chain}` : "";
-    const body = await this.requestJson("GET", `/api/v1/launch/quote-pairs${query2}`);
+    const query3 = chain ? `?chain=${chain}` : "";
+    const body = await this.requestJson("GET", `/api/v1/launch/quote-pairs${query3}`);
     return body.payload;
   }
   async getPresets() {
@@ -12459,8 +12603,8 @@ class CandleClient {
     return body.market;
   }
   async getHolderExit(curve, account) {
-    const query2 = account === undefined ? "" : `?account=${encodeURIComponent(account)}`;
-    const body = await this.holderExitJson("GET", `/api/v1/hood/curves/${encodeURIComponent(curve)}/holder-exit${query2}`);
+    const query3 = account === undefined ? "" : `?account=${encodeURIComponent(account)}`;
+    const body = await this.holderExitJson("GET", `/api/v1/hood/curves/${encodeURIComponent(curve)}/holder-exit${query3}`);
     return body.payload;
   }
   async getHolderExits(account) {
@@ -12523,16 +12667,16 @@ class CandleClient {
       params.set("limit", String(opts.limit));
     if (opts.before !== undefined)
       params.set("before", opts.before);
-    const query2 = params.toString();
-    const body = await this.requestJson("GET", `/api/v1/tokens/${chain}/${encodeURIComponent(mint)}/events${query2 ? `?${query2}` : ""}`);
+    const query3 = params.toString();
+    const body = await this.requestJson("GET", `/api/v1/tokens/${chain}/${encodeURIComponent(mint)}/events${query3 ? `?${query3}` : ""}`);
     return {
       events: opts.kind === undefined ? body.events : body.events.filter((event) => event.kind === opts.kind),
       nextCursor: body.nextCursor
     };
   }
   async getTokenCard(chain, mint, opts = {}) {
-    const query2 = opts.tag !== undefined ? `?${new URLSearchParams({ cst: opts.tag }).toString()}` : "";
-    const body = await this.requestJson("GET", `/api/v1/tokens/${chain}/${encodeURIComponent(mint)}/card${query2}`);
+    const query3 = opts.tag !== undefined ? `?${new URLSearchParams({ cst: opts.tag }).toString()}` : "";
+    const body = await this.requestJson("GET", `/api/v1/tokens/${chain}/${encodeURIComponent(mint)}/card${query3}`);
     return body.card;
   }
   async editTokenMetadata(request, opts = {}) {
@@ -12549,11 +12693,11 @@ class CandleClient {
     return (await this.parseResponse(res)).payload;
   }
   async tokenMetadataHistory(params) {
-    const query2 = new URLSearchParams({
+    const query3 = new URLSearchParams({
       ...params.limit !== undefined ? { limit: String(params.limit) } : {},
       ...params.cursor !== undefined ? { cursor: params.cursor } : {}
     }).toString();
-    const body = await this.requestJson("GET", `/api/v1/tokens/${params.chain}/${encodeURIComponent(params.mint)}/metadata/history${query2 ? `?${query2}` : ""}`);
+    const body = await this.requestJson("GET", `/api/v1/tokens/${params.chain}/${encodeURIComponent(params.mint)}/metadata/history${query3 ? `?${query3}` : ""}`);
     return body.payload;
   }
   async verify(chain, mint) {
@@ -12825,8 +12969,8 @@ class CandleClient {
   }
   async listWallets(opts = {}) {
     this.requireKey("listWallets()");
-    const query2 = opts.includeRevoked === true ? "?includeRevoked=true" : "";
-    return this.requestJson("GET", `/api/v1/agent/wallets${query2}`);
+    const query3 = opts.includeRevoked === true ? "?includeRevoked=true" : "";
+    return this.requestJson("GET", `/api/v1/agent/wallets${query3}`);
   }
   async getProfileWallets(keyPrefix) {
     this.requireKey("getProfileWallets()");
@@ -12843,8 +12987,8 @@ class CandleClient {
       params.set("until", historyTime(opts.until));
     if (opts.cursor !== undefined)
       params.set("cursor", opts.cursor);
-    const query2 = params.toString() === "" ? "" : `?${params.toString()}`;
-    return this.requestJson("GET", `/api/v1/agent/keys/${encodeURIComponent(keyPrefix)}/trades${query2}`);
+    const query3 = params.toString() === "" ? "" : `?${params.toString()}`;
+    return this.requestJson("GET", `/api/v1/agent/keys/${encodeURIComponent(keyPrefix)}/trades${query3}`);
   }
   async getProfilePnl(keyPrefix, options = {}) {
     this.requireKey("getProfilePnl()");
@@ -12855,8 +12999,8 @@ class CandleClient {
       params.set("include", "legs");
     if (options.closedSinceMs !== undefined)
       params.set("closedSinceMs", String(options.closedSinceMs));
-    const query2 = params.size > 0 ? `?${params}` : "";
-    return this.requestJson("GET", `/api/v1/agent/keys/${encodeURIComponent(keyPrefix)}/pnl${query2}`);
+    const query3 = params.size > 0 ? `?${params}` : "";
+    return this.requestJson("GET", `/api/v1/agent/keys/${encodeURIComponent(keyPrefix)}/pnl${query3}`);
   }
   async getPortfolio() {
     this.requireKey("getPortfolio()");
@@ -12942,6 +13086,59 @@ class CandleClient {
     const body = await this.requestJson("GET", opts.wallet === undefined ? `/api/v1/agent/wallets/embedded/close-empty/jobs/${encodeURIComponent(clientTradeId)}` : `/api/v1/agent/wallets/${encodeURIComponent(opts.wallet)}/close-empty/jobs/${encodeURIComponent(clientTradeId)}`);
     return body.job;
   }
+  async getLpPools(token, opts = {}) {
+    this.requireKey("getLpPools()");
+    const { page, pages, pools } = await this.agentRequest(lpPoolsRequest(token, opts.page));
+    return { page, pages, pools };
+  }
+  async getLpPositions(wallet = "embedded") {
+    this.requireKey("getLpPositions()");
+    return (await this.agentRequest(lpPositionsRequest(wallet))).positions;
+  }
+  async addLiquidity(req) {
+    this.requireKey("addLiquidity()");
+    return this.agentRequest(lpAddRequest(req));
+  }
+  async removeLiquidity(req) {
+    this.requireKey("removeLiquidity()");
+    return this.agentRequest(lpRemoveRequest(req));
+  }
+  async claimLpFees(req) {
+    this.requireKey("claimLpFees()");
+    return this.agentRequest(lpClaimRequest(req));
+  }
+  async getLpOperation(clientTradeId) {
+    this.requireKey("getLpOperation()");
+    const { success: _success, ...status } = await this.agentRequest(lpOperationRequest(clientTradeId));
+    return status;
+  }
+  async transfer(req) {
+    this.requireKey("transfer()");
+    return this.agentRequest(transferRequest(req));
+  }
+  async getTransfer(clientTransferId) {
+    this.requireKey("getTransfer()");
+    return (await this.agentRequest(transferStatusRequest(clientTransferId))).transfer;
+  }
+  async listWithdrawalAddresses() {
+    this.requireKey("listWithdrawalAddresses()");
+    return (await this.agentRequest(withdrawalAddressesRequest())).addresses;
+  }
+  async getPriceHistory(req) {
+    const { success: _success, ...history } = await this.agentRequest(priceHistoryRequest(req));
+    return history;
+  }
+  async findTokens(text, opts = {}) {
+    return (await this.agentRequest(findTokenRequest(text, opts.limit))).tokens;
+  }
+  async getTokenForensics(chain, mint) {
+    return (await this.agentRequest(forensicsRequest(chain, mint))).forensics;
+  }
+  async getCopycats(req = {}) {
+    this.requireKey("getCopycats()");
+    const { success: _success, ...body } = await this.agentRequest(copycatsRequest(req));
+    return body;
+  }
   async importWallet(params) {
     this.requireKey("importWallet()");
     const init = await this.requestJson("POST", "/api/v1/agent/wallets/import/init", { chain: params.chain, address: params.address });
@@ -13019,8 +13216,8 @@ class CandleClient {
       params.set("cursor", options.cursor);
     if (options.limit !== undefined)
       params.set("limit", String(options.limit));
-    const query2 = params.size > 0 ? `?${params}` : "";
-    const body = await this.requestJson("GET", `/api/v1/trade/agent/jobs${query2}`);
+    const query3 = params.size > 0 ? `?${params}` : "";
+    const body = await this.requestJson("GET", `/api/v1/trade/agent/jobs${query3}`);
     return { jobs: body.jobs, nextCursor: body.nextCursor };
   }
   async getTradeJob(clientTradeId) {
@@ -13788,8 +13985,8 @@ class CandleClient {
       params.set("limit", String(opts.limit));
     if (opts.all === true)
       params.set("all", "true");
-    const query2 = params.toString();
-    return this.requestJson("GET", `/api/v1/agent/perps/spot/markets${query2 ? `?${query2}` : ""}`);
+    const query3 = params.toString();
+    return this.requestJson("GET", `/api/v1/agent/perps/spot/markets${query3 ? `?${query3}` : ""}`);
   }
   async perpsSpotBalances(walletId) {
     this.requireKey("perpsSpotBalances()");
@@ -13860,8 +14057,8 @@ class CandleClient {
     }
     let cursor = null;
     for (let page = 0;page < 10; page++) {
-      const query2 = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
-      const listed = await this.requestJson("GET", `/api/v1/agent/wallets/trading${query2}`);
+      const query3 = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
+      const listed = await this.requestJson("GET", `/api/v1/agent/wallets/trading${query3}`);
       const row = (listed.page ?? []).find((r) => r.id === walletId);
       if (row) {
         if (row.chain !== "evm" || !/^0x[0-9a-fA-F]{40}$/.test(row.address))
@@ -14476,6 +14673,9 @@ class CandleClient {
     const res = await this.fetchImpl(`${this.apiUrl}${path}`, init);
     return this.parseResponse(res);
   }
+  agentRequest(req) {
+    return this.requestJson(req.method, req.path, req.body);
+  }
   async parseResponse(res) {
     noteLatestSdkVersion(res.headers?.get?.("x-candle-sdk-latest") ?? null);
     const text = await res.text();
@@ -14570,12 +14770,12 @@ function selfLaunchFeeLegError(args) {
   });
 }
 function solanaSignedTxSignature(signedTransaction, encoding) {
-  const enc = encoding.toLowerCase();
+  const enc2 = encoding.toLowerCase();
   let bytes;
   try {
-    if (enc === "base64")
+    if (enc2 === "base64")
       bytes = fromBase64(signedTransaction);
-    else if (enc === "base58")
+    else if (enc2 === "base58")
       bytes = base582.decode(signedTransaction);
     else
       return;
@@ -14591,11 +14791,11 @@ function solanaSignedTxSignature(signedTransaction, encoding) {
   return base582.encode(first);
 }
 function evmSignedTxHash(signedTransaction, encoding) {
-  const enc = encoding.toLowerCase();
+  const enc2 = encoding.toLowerCase();
   let bytes;
-  if (enc === "base64") {
+  if (enc2 === "base64") {
     bytes = fromBase64(signedTransaction);
-  } else if (enc === "hex" || enc === "rlp" || signedTransaction.startsWith("0x")) {
+  } else if (enc2 === "hex" || enc2 === "rlp" || signedTransaction.startsWith("0x")) {
     const hex2 = signedTransaction.startsWith("0x") ? signedTransaction.slice(2) : signedTransaction;
     if (!/^[0-9a-fA-F]+$/.test(hex2) || hex2.length % 2 !== 0)
       return;
@@ -15000,12 +15200,12 @@ function createQuantKeyClient(options) {
     }),
     cancel: (turnId) => call("POST", `${turnPath(turnId)}/cancel`, (body) => asRecord(body) ?? {}, { timeoutMs: callMs }),
     history: (input = {}) => {
-      const query2 = new URLSearchParams;
+      const query3 = new URLSearchParams;
       if (input.before !== undefined)
-        query2.set("before", input.before);
+        query3.set("before", input.before);
       if (input.limit !== undefined)
-        query2.set("limit", String(input.limit));
-      const encoded = query2.toString();
+        query3.set("limit", String(input.limit));
+      const encoded = query3.toString();
       const suffix = encoded ? `?${encoded}` : "";
       return call("GET", `/history${suffix}`, parseHistory, { timeoutMs: callMs });
     }
@@ -15313,6 +15513,7 @@ function verifyWebhookSignature(secret, header, body, nowSec, toleranceSec = 300
 }
 export {
   AUTH_DEFAULT_API_URL,
+  AgentRequestError,
   ApiKeyFileError,
   BRIDGE_ERROR_CODES,
   CANDLE_ACTIVITY_DELIVERY_MODES,
@@ -15470,6 +15671,8 @@ export {
   LAB_PATH,
   LAB_REPLAY_INTERVAL_MS,
   LAB_REPLAY_TIMEOUT_MS,
+  LP_DEFAULT_PERCENT,
+  LP_DEFAULT_SLIPPAGE_BPS,
   MAX_DEVICE_CLIENT_NAME_LENGTH,
   MEASURE,
   MONITORED_CHAINS,
@@ -15518,7 +15721,11 @@ export {
   authenticateDevice,
   buildDefaultDeviceClientName,
   buildFirehoseQuery,
+  closeEmptyJobRequest,
+  closeEmptyPreviewRequest,
+  closeEmptyRequest,
   computeJitteredBackoffMs,
+  copycatsRequest,
   createCandleDataClient,
   createCandleDataFirehoseClient,
   createHaccClient,
@@ -15533,6 +15740,8 @@ export {
   feedSwapChannelFor,
   fetchMemberFeeBps,
   filterJoinWallets,
+  findTokenRequest,
+  forensicsRequest,
   formatPlanBps,
   generateSignerKeypair,
   haccScaleOutProblem,
@@ -15587,9 +15796,18 @@ export {
   isSolanaRpcErrorData,
   isValidSolanaMint,
   localRefusal,
+  lpAddRequest,
+  lpClaimRequest,
+  lpOperationRequest,
+  lpPoolsRequest,
+  lpPositionsRequest,
+  lpRemoveRequest,
   mergeFeedSwapRing,
   monitoredWalletKey,
   newClientTurnId,
+  newCloseEmptyId,
+  newLpTradeId,
+  newTransferId,
   normalizeAccountAddress,
   normalizeMonitoredAddress,
   operationIds,
@@ -15629,6 +15847,7 @@ export {
   planTableMarkdown,
   planTableRows,
   pollDeviceAuth,
+  priceHistoryRequest,
   quantCodePoints,
   quantRefusalCode,
   readApiKeyFile,
@@ -15646,6 +15865,8 @@ export {
   streamFeedSwaps,
   summarizeEvaluationAccess,
   transferAmountMicros,
+  transferRequest,
+  transferStatusRequest,
   verifyOwnTransferBuild,
   verifyPerpsBuild,
   verifyPerpsBuildAgainstVenue,
@@ -15653,5 +15874,6 @@ export {
   verifyWithdrawMapping,
   verifyWithdrawSendAsset,
   watchPerpsRisk,
-  withMeasure
+  withMeasure,
+  withdrawalAddressesRequest
 };

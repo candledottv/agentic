@@ -2860,7 +2860,7 @@ export const HELP: Record<string, Topic> = {
     intro: "Candle Harness: holdings, feed, agents, approvals",
     summary: "Candle Harness: holdings, the feed, your agents and approval cards, in the terminal",
     description:
-      "Starts Candle Harness (candle-harness first, then candle-tui), which starts the local core for the profile when it is not running. Every live money action an agent proposes becomes an approval card you approve there with your vault factor. Install it from https://github.com/candledottv/harness/releases.",
+      "Starts Candle Harness (candle-harness first, then candle-tui), which starts the local core for the profile when it is not running. Every live money action an agent proposes becomes an approval card you approve there with your vault factor. See https://docs.candle.tv/harness to install it.",
     usage: ["candle tui [--profile <name>]"],
     rows: [],
     examples: ["candle tui", "candle tui --profile staging"],
@@ -2915,7 +2915,7 @@ export const HELP: Record<string, Topic> = {
       { invocation: "--limit <n>", description: "Maximum number of updates to show (1 to 50; default 10)" },
       {
         invocation: "--surface <name>",
-        description: "Show only updates that changed this surface: all, web, cli, sdk-api-mcp, harness, or desktop",
+        description: "Show only updates that changed this surface: all, web, cli, or sdk-api-mcp",
       },
     ],
     examples: ["candle updates", "candle updates --surface cli --limit 5", "candle updates --json"],

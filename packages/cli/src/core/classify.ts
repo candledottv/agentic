@@ -7,10 +7,14 @@
  * time, a name this table does not know is refused with `TOOL_NOT_CLASSIFIED`: a new tool is never
  * silently treated as a read.
  *
- * No card: every read, every paper trade (`candle_trade` with `paper: true`), every launch dry run
- * (`dryRun: true` on the two launch tools). Those are decided by {@link classifyCall} from the
- * arguments, never from the proposer's say-so.
+ * No card: every read and every launch dry run (`dryRun: true` on the two launch tools). Those are
+ * decided by {@link classifyCall} from the arguments, never from the proposer's say-so.
+ *
+ * Paper trading is retired: a write whose arguments ask for `paper` is refused with `PAPER_RETIRED`
+ * before it becomes a card, by the same rule the API and `candle mcp` apply.
  */
+
+import { argumentsAskForPaper } from "../../../mcp/src/paper-retired"
 
 export type CardKind = "trade" | "swap" | "launch" | "stake" | "claim" | "perps" | "profile" | "keyaccess" | "transfer"
 
@@ -56,6 +60,7 @@ export const TOOL_CLASSES: Readonly<Record<string, ToolClass>> = {
   candle_lab_status: READ,
   candle_lab_replay: READ,
   candle_lab_replay_result: READ,
+  candle_lab_replay_cancel: READ,
   candle_lab_runners: READ,
   candle_lab_edges: READ,
   // BE-3411: hacc's public scorecard and signal records. GETs only.
@@ -94,13 +99,12 @@ export const TOOL_CLASSES: Readonly<Record<string, ToolClass>> = {
   candle_get_profile_wallets: READ,
   candle_get_profile_pnl: READ,
   candle_get_profile_trades: READ,
-  candle_get_paper_inventory: READ,
-  candle_get_profile_paper: READ,
   candle_get_account_pnl: READ,
   candle_get_portfolio: READ,
   candle_resolve_token: READ,
   candle_execution_status: READ,
   candle_get_operation: READ,
+  candle_get_transfer: READ,
   // BE-3140 (R97): a one-shot swap's settlement, remeasured. GET only; never resends the swap.
   candle_get_swap_receipt: READ,
   // BE-3096: proof recovery records observations only; no signing, sending or fee collection.
@@ -186,6 +190,8 @@ export const TOOL_CLASSES: Readonly<Record<string, ToolClass>> = {
   // BE-3765: ordinary local MCP only. The core's transfer class refuses harness calls
   // and is never offered; this card does not add a core/TUI transfer approval flow.
   candle_perps_transfer: card("transfer"),
+  // Returns rent into the same embedded wallet. Ordinary local MCP only, as candle_perps_transfer.
+  candle_close_empty_accounts: card("transfer"),
 }
 
 /**
@@ -248,7 +254,7 @@ export function cardLifetimeMs(kind: CardKind): number {
 
 export type CallClass =
   | { class: "read" }
-  | { class: "paper" }
+  | { class: "paper_retired" }
   | { class: "dry_run" }
   | { class: "card"; kind: CardKind; idKey: IdKey }
   | { class: "unclassified" }
@@ -262,7 +268,7 @@ export function classifyCall(tool: string, args: Record<string, unknown>): CallC
       : undefined
   if (known === undefined) return { class: "unclassified" }
   if (known.class === "read") return { class: "read" }
-  if (tool === "candle_trade" && args.paper === true) return { class: "paper" }
+  if (argumentsAskForPaper(args)) return { class: "paper_retired" }
   if ((tool === "candle_launch_token" || tool === "candle_launch_and_seed") && args.dryRun === true) {
     return { class: "dry_run" }
   }

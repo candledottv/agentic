@@ -116,6 +116,7 @@ describe("BE-2039 strategy lab tools: key and URL", () => {
       const args: Partial<Record<ToolName, Record<string, unknown>>> = {
         candle_lab_replay: { definition: { kind: "x" }, from: "2026-10-20T00:00:00Z", to: "2026-10-21T00:00:00Z" },
         candle_lab_replay_result: { job_id: 1 },
+        candle_lab_replay_cancel: { job_id: 1 },
       }
       for (const name of LAB_TOOL_NAMES) {
         const r = await call(name, args[name] ?? {})
@@ -276,6 +277,18 @@ describe("BE-2039 strategy lab tools: calls", () => {
     expect(r.requests).toHaveLength(1)
     expect(hacc(r.requests[0]).url.href).toBe("https://data.candle.tv/v1/strategy-lab/replay/42")
     expect(hacc(r.requests[0]).method).toBe("GET")
+  })
+
+  test("replay_cancel is the CLI's one POST to the job's cancel route, its answer relayed", async () => {
+    const { call, respondWith } = harness()
+    respondWith(() => Response.json({ job_id: 42, cancelled: true }))
+    const r = await call("candle_lab_replay_cancel", { job_id: 42 })
+    if ("invalid" in r) throw new Error("schema refused")
+    expect(r.isError).toBe(false)
+    expect(r.body).toEqual({ job_id: 42, cancelled: true })
+    expect(r.requests).toHaveLength(1)
+    expect(hacc(r.requests[0]).url.href).toBe("https://data.candle.tv/v1/strategy-lab/replay/42/cancel")
+    expect(hacc(r.requests[0]).method).toBe("POST")
   })
 
   test("another owner's job is hacc's 404, relayed as a refusal", async () => {

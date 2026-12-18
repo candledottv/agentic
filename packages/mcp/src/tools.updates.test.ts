@@ -156,10 +156,10 @@ describe("candle_updates reads the feed's surfaces", () => {
 
   test("the input schema takes the feed's surfaces and no longer the old audience names", () => {
     const shape = z.object(updatesToolShape)
-    for (const surface of ["all", "web", "cli", "sdk-api-mcp", "harness", "desktop"]) {
+    for (const surface of ["all", "web", "cli", "sdk-api-mcp"]) {
       expect(shape.safeParse({ surface }).success).toBe(true)
     }
-    for (const surface of ["traders", "developers", "agents", "mcp", "tui"]) {
+    for (const surface of ["traders", "developers", "agents", "mcp", "tui", "harness", "desktop"]) {
       expect(shape.safeParse({ surface }).success).toBe(false)
     }
   })
@@ -178,7 +178,7 @@ describe("candle_updates reads the feed's surfaces", () => {
       generatedAt: "2026-12-03T00:00:00Z",
       entries: [
         probe("new-surface", "2026-12-03T06:00:00Z", { surfaces: ["mobile", "cli", "cli"] }),
-        probe("only-unknown", "2026-12-03T05:00:00Z", { surfaces: ["mobile"] }),
+        probe("only-unknown", "2026-12-03T05:00:00Z", { surfaces: ["mobile", "harness", "desktop"] }),
         probe("old-shape", "2026-12-03T04:00:00Z", { audience: "traders" }),
         probe("spotlight", "2026-12-03T03:00:00Z", { surfaces: ["web"], tier: "spotlight" }),
         probe("withdrawn", "2026-12-03T02:00:00Z", { surfaces: ["web"], status: "withdrawn" }),

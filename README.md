@@ -1,6 +1,6 @@
 # Candle Agentic
 
-[Harness](https://github.com/candledottv/harness) · [CLI](https://github.com/candledottv/cli) · **Agentic** · [TUI](https://github.com/candledottv/tui) · [Homebrew](https://github.com/candledottv/homebrew-tap)
+[CLI](https://github.com/candledottv/cli) · **Agentic** · [TUI](https://github.com/candledottv/tui) · [Homebrew](https://github.com/candledottv/homebrew-tap)
 
 Candle is the onchain terminal and launchpad your coding agent can drive. Give an agent a wallet,
 launch a token on Solana or Hood (Robinhood Chain), trade it from live market state, and earn
@@ -83,7 +83,7 @@ Ask an agent to call `candle_get_feed` with `{ "bucket": "new" }` and it works b
 
 ## The tool surface
 
-One hundred and nine tools in current source; sixty-one are in published `@candledottv/mcp` 0.10.25. The sixteen token-page tools, `candle_token_clusters`, `candle_token_edit`, `candle_token_history`, `candle_trade_execute`, `candle_get_paper_inventory`, `candle_get_profile_paper`, `candle_get_account_pnl`, `candle_get_trading_wallets`, `candle_get_spendable_balances`, `candle_recover_operation`, `candle_get_swap_receipt`, the five strategy lab tools and the three signal record tools await a human-owned release. Public page editing and posts are released. Twenty-four source tools need no key, so a client can be pointed at the server and used before anyone
+One hundred and nine tools in current source; sixty-one are in published `@candledottv/mcp` 0.10.25. The sixteen token-page tools, `candle_token_clusters`, `candle_token_edit`, `candle_token_history`, `candle_trade_execute`, `candle_get_account_pnl`, `candle_get_trading_wallets`, `candle_get_spendable_balances`, `candle_recover_operation`, `candle_get_swap_receipt`, the five strategy lab tools and the three signal record tools await a human-owned release. Public page editing and posts are released. Twenty-four source tools need no key, so a client can be pointed at the server and used before anyone
 signs up.
 
 | | Tool | Key | What it does |
@@ -96,8 +96,6 @@ signs up.
 | | `candle_set_profile_wallets` | yes | replace the linked wallets this profile may spend from |
 | | `candle_get_profile_pnl` | yes | this profile's P&L: realized, unrealized at current marks, fees, open positions |
 | | `candle_get_profile_trades` | yes | this profile's orders, fills, fees and transaction hashes; `since`, `until`, `cursor` page it by time |
-| | `candle_get_profile_paper` | yes | this profile's PAPER P&L and latest paper trades, from quotes; never live figures |
-| | `candle_get_paper_inventory` | yes | this key's paper positions in raw units (`swap:write`) |
 | | `candle_get_account_pnl` | yes | P&L for every agent profile on the account in one read |
 | | `candle_get_portfolio` | yes | what the account's wallets hold on Solana and Hood, with prices (needs `account:read`) |
 | **Find a token** | `candle_resolve_token` | no | an address in, the token and its chain out |
@@ -147,7 +145,9 @@ signs up.
 | | `candle_trade` | yes | buy or sell a token; `deferExecution: true` builds and quotes without spending |
 | | `candle_trade_execute` | yes | execute a trade built with `deferExecution: true`, by its `clientTradeId` (within 30 minutes) |
 | | `candle_swap` | yes | convert base assets; a pair spanning both chains is a bridge |
-| | `candle_transfer` | yes | move an asset to an own or owner-approved address |
+| | `candle_transfer` | yes | move an asset to an own or owner-approved address; send the same `clientTransferId` again after a lost answer |
+| | `candle_get_transfer` | yes | where a transfer stands, by its `clientTransferId` (24 hours) |
+| | `candle_close_empty_accounts` | yes | close the embedded Solana wallet's empty token accounts and return their rent to it (`preview: true` first; local server only) |
 | | `candle_sweep` | yes | sweep a wallet's base assets to one destination |
 | | `candle_launch_token` | yes | launch a token on Solana or Hood; `mode` `exp-a`, `exp-b` or `exp-c` picks an experimental preset curve, and `mode: "exp-custom"` with `curve` picks your own Solana curve, permanently available (`dryRun: true` first) |
 | | `candle_launch_and_seed` | yes | launch from the embedded wallet with an optional dev buy (same transaction on Solana; best-effort follow-up on Hood), on every plan |
@@ -207,6 +207,7 @@ signs up.
 | **Strategy lab (hacc)** | `candle_lab_status` | yes, production | your lab access: plan, allowed, replays used of today's cap, reset time, active job; the plan decides access (`lab_plan` when it does not include it) |
 | | `candle_lab_replay` | yes, production | submit a backtest; returns the job id at once, never waits, and spends one of today's replays |
 | | `candle_lab_replay_result` | yes, production | read one replay job; read the lead card first. Backtests are a model of the past; the lab never trades |
+| | `candle_lab_replay_cancel` | yes, production | cancel your queued or running replay |
 | | `candle_lab_runners` | yes, production | the lab's runners table |
 | | `candle_lab_edges` | yes, production | the lab's edges table, net of the round-trip cost it states |
 | | `candle_lab_export` | yes, production | filtered ledger rows (`mode: "ledger"`), 90-day alpha-mining NDJSON rows (`mode: "alpha"`) or launch marks with outcomes (`mode: "launch_marks"`); read-only, local server only |

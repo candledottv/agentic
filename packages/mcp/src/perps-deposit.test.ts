@@ -37,7 +37,13 @@ const leg = (nonce: number) => ({
 })
 
 function fake(
-  opts: { build?: Record<string, unknown>; destination?: Record<string, unknown>; scopes?: string[] } = {},
+  opts: {
+    build?: Record<string, unknown>
+    destination?: Record<string, unknown>
+    scopes?: string[]
+    /** The account's embedded wallets; none by default, a TEE-only account. */
+    embedded?: { solana?: string; evm?: string; permission?: "allowed" | "denied" }
+  } = {},
 ) {
   const calls: { url: string; body?: Record<string, unknown> }[] = []
   let submits = 0
@@ -45,6 +51,15 @@ function fake(
     const body = init?.body ? JSON.parse(String(init.body)) : undefined
     calls.push({ url, body })
     const ok = (value: unknown) => ({ ok: true, status: 200, text: async () => JSON.stringify(value) })
+    if (url === "https://api.test/api/v1/agent/wallets/embedded")
+      return ok({
+        success: true,
+        wallets: {
+          solana: opts.embedded?.solana ? { address: opts.embedded.solana } : null,
+          evm: opts.embedded?.evm ? { address: opts.embedded.evm } : null,
+        },
+        ...(opts.embedded?.permission ? { embeddedWalletPermission: opts.embedded.permission } : {}),
+      })
     if (url === "https://api.test/api/v1/agent/wallets/trading")
       return ok({
         scopes: opts.scopes ?? ["swap:write"],
@@ -118,14 +133,15 @@ describe("candle_perps_deposit", () => {
       f.fetch,
     )
     expect(result.isError).toBeUndefined()
-    expect(f.calls[1]?.body).toEqual({
+    const at = (suffix: string) => f.calls.find((c) => c.url.endsWith(suffix))?.body
+    expect(at("/perps/deposit")).toEqual({
       clientDepositId: "dep-1",
       walletId: "sol-tee",
       asset: "USDC",
       amountRaw: "20000000",
       perpsWalletId: "hood-tee",
     })
-    const relay = f.calls[2]?.body as { authorizationSignature: string; body: Record<string, unknown> }
+    const relay = at("/sign") as unknown as { authorizationSignature: string; body: Record<string, unknown> }
     expect(relay.body).toEqual({ method: "signTransaction", params: { encoding: "base64", transaction: "AQID" } })
     const payload = hyperliquidCanonicalJson({
       body: relay.body,
@@ -137,7 +153,11 @@ describe("candle_perps_deposit", () => {
     expect(
       verify("sha256", Buffer.from(payload), pair.publicKey, Buffer.from(relay.authorizationSignature, "base64")),
     ).toBe(true)
-    expect(f.calls[3]?.body).toEqual({ clientDepositId: "dep-1", depositId: "d-1", signedTransactionsBase64: ["BAUG"] })
+    expect(at("/deposit/submit")).toEqual({
+      clientDepositId: "dep-1",
+      depositId: "d-1",
+      signedTransactionsBase64: ["BAUG"],
+    })
   })
 
   test("Hood: signs and submits each leg in turn", async () => {
@@ -206,6 +226,38 @@ describe("candle_perps_deposit", () => {
     const real = fake()
     await executePerpsDeposit({ asset: "USDG", amount: "25" }, cfg, env(), real.fetch)
     expect(real.calls.find((c) => c.url.endsWith("/perps/deposit"))?.body?.preview).toBeUndefined()
+  })
+
+  test("surface roles 2.2: with no wallet named, the embedded wallet pays when it can, with no signer here", async () => {
+    const f = fake({ embedded: { solana: SOLANA, evm: EVM } })
+    const result = await executePerpsDeposit(
+      { asset: "USDC", amount: "20", clientDepositId: "dep-e" },
+      cfg,
+      {},
+      f.fetch,
+    )
+    expect(result.isError).toBeUndefined()
+    expect(f.calls.find((c) => c.url.endsWith("/perps/deposit"))?.body).toEqual({
+      clientDepositId: "dep-e",
+      walletId: "embedded",
+      asset: "USDC",
+      amountRaw: "20000000",
+    })
+    expect(f.calls.some((c) => c.url.endsWith("/sign") || c.url.endsWith("/wallets/trading"))).toBe(false)
+  })
+
+  test("none on the asset's chain, a denied embedded wallet, or a TEE perpsWallet keeps the TEE wallet", async () => {
+    const cases = [
+      { embedded: { evm: EVM }, args: {} },
+      { embedded: { solana: SOLANA, evm: EVM, permission: "denied" as const }, args: {} },
+      { embedded: { solana: SOLANA, evm: EVM }, args: { perpsWallet: "hood" } },
+    ]
+    for (const c of cases) {
+      const f = fake({ embedded: c.embedded })
+      const result = await executePerpsDeposit({ asset: "USDC", amount: "20", ...c.args }, cfg, env(), f.fetch)
+      expect(result.isError).toBeUndefined()
+      expect(f.calls.find((call) => call.url.endsWith("/perps/deposit"))?.body?.walletId).toBe("sol-tee")
+    }
   })
 
   test("a preview answer to a real deposit is never signed", async () => {

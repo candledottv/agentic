@@ -132,12 +132,8 @@ function defaultRespond(call: ApiCall): Response {
   if (call.url.endsWith("/api/v1/agent/keys"))
     return Response.json({ key: READ_KEY, keyPrefix: "rrrrrrrr", scopes: ["account:read"] })
   if (call.url.includes("/api/v1/trade/agent/build")) {
-    const body = call.body as { clientTradeId?: string; paper?: boolean }
-    return Response.json({
-      success: true,
-      paper: body.paper === true,
-      job: { clientTradeId: body.clientTradeId, status: "confirmed" },
-    })
+    const body = call.body as { clientTradeId?: string }
+    return Response.json({ success: true, job: { clientTradeId: body.clientTradeId, status: "confirmed" } })
   }
   if (call.url.includes("/api/v1/trade/agent/jobs/"))
     return Response.json({ success: true, job: { status: "confirmed" } })
@@ -205,6 +201,7 @@ describe("the core MCP face (A-5)", () => {
             name !== "candle_transfer" &&
             name !== "candle_sweep" &&
             name !== "candle_perps_transfer" &&
+            name !== "candle_close_empty_accounts" &&
             !TOKEN_PAGE_CORE_DEFERRED.includes(name),
         ),
         "candle_get_signals",
@@ -329,47 +326,51 @@ describe("the core MCP face (A-5)", () => {
     expect(different.body).toMatchObject({ error: { code: "OP_ID_CONFLICT" } })
   })
 
-  test("T-11: reads and paper raise no card; paper needs trading on and a paper window; the server's refusal is journaled", async () => {
+  test("T-11: reads raise no card; paper is refused in every state, raises no card and sends nothing", async () => {
     const core = await startCore()
     await core.view?.request("subscribe", { topics: ["cards"] })
     const h = await harnessClient(core)
     const paper = { mint: MINT, side: "buy", amount: "0.1", paper: true }
-    expect((await h.call("candle_trade", paper)).body).toMatchObject({ error: { code: "TRADING_OFF" } })
+    expect((await h.call("candle_trade", paper)).body).toMatchObject({ error: { code: "PAPER_RETIRED" } })
     const read = await h.call("candle_get_market", { chain: "solana", mint: MINT })
     expect(read.body).toMatchObject({ success: true })
     await h.call("candle_get_portfolio", {})
     // Before trading on, the plain key is still the profile's own; the core uses it for reads only.
     expect(core.m.api.filter((call) => call.url.includes("portfolio")).at(-1)?.key).toBe(WRITE_KEY)
     await turnOn(core)
-    expect((await h.call("candle_trade", paper)).body).toMatchObject({ error: { code: "PAPER_WINDOW_REQUIRED" } })
     await core.view?.request("settings.set", { path: "paperWindow", value: { minutes: 5 }, factor: core.factor })
-    const ran = await h.call("candle_trade", paper)
-    expect(ran.body).toMatchObject({ api: { success: true, paper: true } })
-    const build = core.m.api.filter((call) => call.url.includes("/trade/agent/build")).at(-1)
-    expect(build?.key).toBe(WRITE_KEY)
+    await core.view?.request("settings.set", { path: "window", value: { minutes: 5 }, factor: core.factor })
+    for (const args of [paper, { ...paper, paper: "1" }, { ...paper, paper: { on: false } }]) {
+      expect((await h.call("candle_trade", args)).body).toMatchObject({ error: { code: "PAPER_RETIRED" } })
+    }
+    expect((await h.call("candle_swap", { from: "SOL", to: "USDC", amount: "1", paper: "TRUE" })).body).toMatchObject({
+      error: { code: "PAPER_RETIRED" },
+    })
+    expect(core.m.api.filter((call) => call.method !== "GET" && !call.url.endsWith("/api/v1/agent/keys"))).toEqual([])
     // After trading on, reads use the minted Read key.
     await h.call("candle_get_portfolio", {})
     expect(core.m.api.filter((call) => call.url.includes("portfolio")).at(-1)?.key).toBe(READ_KEY)
-    // The kill switch: the server refuses paper too, and that refusal is a paper row.
-    core.m.respond.current = (call) =>
-      call.url.includes("/trade/agent/build")
-        ? Response.json(
-            { success: false, error: { code: "AGENT_TRADING_DISABLED", message: "Agent trading is paused" } },
-            { status: 503 },
-          )
-        : defaultRespond(call)
-    expect((await h.call("candle_trade", paper)).isError).toBe(true)
     await new Promise((resolve) => setTimeout(resolve, 20))
     const cardEvents = core.view?.events.filter((e) => e.topic === "cards" && !e.snapshot) ?? []
     expect(cardEvents).toEqual([])
     const rows = (await readJournal(core.paths.journal)).rows
-    const paperRows = rows.filter((row) => row.type === "paper.call")
-    expect(paperRows.map((row) => row.mode)).toEqual(["paper", "paper"])
-    expect(paperRows.at(-1)).toMatchObject({ isError: true })
-    expect(JSON.stringify(paperRows)).toContain("AGENT_TRADING_DISABLED")
+    expect(rows.filter((row) => row.type === "paper.call")).toEqual([])
+    // A harness speaking to the core directly, without candle core mcp, meets the same refusal.
+    for (const [tool, args] of [
+      ["candle_trade", paper],
+      ["candle_swap", { from: "SOL", to: "USDC", amount: "1", paper: 1 }],
+    ] as const) {
+      expect(await harnessClientCall(core, h.token, tool, args)).toMatchObject({ error: { code: "PAPER_RETIRED" } })
+    }
+    const refusedRows = (await readJournal(core.paths.journal)).rows.filter((row) => row.code === "PAPER_RETIRED")
+    expect(refusedRows.map((row) => [row.type, row.tool])).toEqual([
+      ["tool.refused", "candle_trade"],
+      ["tool.refused", "candle_swap"],
+    ])
+    expect(core.m.api.filter((call) => call.method !== "GET" && !call.url.endsWith("/api/v1/agent/keys"))).toEqual([])
   })
 
-  test("T-18: a core started without the TUI permits only paper and reads, and restores no window", async () => {
+  test("T-18: a core started without the TUI permits only dry runs and reads, and restores no window", async () => {
     const first = await startCore()
     await turnOn(first)
     const h = await harnessClient(first)
@@ -408,7 +409,7 @@ describe("the core MCP face (A-5)", () => {
     expect(
       (await again.call("candle_trade", { mint: MINT, side: "buy", amount: "0.1", paper: true })).body,
     ).toMatchObject({
-      error: { code: "PAPER_WINDOW_REQUIRED" },
+      error: { code: "PAPER_RETIRED" },
     })
     expect((await again.call("candle_get_market", { chain: "solana", mint: MINT })).body).toMatchObject({
       success: true,

@@ -192,12 +192,12 @@ describe("proposing (K-1, K-2, K-3)", () => {
     })
   })
 
-  test("reads, paper trades and dry runs are not cards; an unknown tool is refused", async () => {
+  test("reads and dry runs are not cards; paper is retired; an unknown tool is refused", async () => {
     const s = await setup()
     await expect(s.book.propose({ tool: "candle_get_market", params: {} }, HARNESS)).rejects.toMatchObject({
       code: "NOT_A_CARD",
     })
-    await expect(s.trade({ paper: true })).rejects.toMatchObject({ code: "NOT_A_CARD" })
+    await expect(s.trade({ paper: true })).rejects.toMatchObject({ code: "PAPER_RETIRED" })
     await expect(
       s.book.propose({ tool: "candle_launch_token", params: { dryRun: true } }, HARNESS),
     ).rejects.toMatchObject({ code: "NOT_A_CARD" })

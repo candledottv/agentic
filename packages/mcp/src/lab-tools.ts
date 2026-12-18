@@ -29,6 +29,7 @@ export type LabToolName =
   | "candle_lab_status"
   | "candle_lab_replay"
   | "candle_lab_replay_result"
+  | "candle_lab_replay_cancel"
   | "candle_lab_runners"
   | "candle_lab_edges"
 
@@ -77,6 +78,11 @@ export const labShapes = {
       .union([z.string().min(1).max(128), z.number().int().positive()])
       .describe("The job_id candle_lab_replay returned"),
   },
+  candle_lab_replay_cancel: {
+    job_id: z
+      .union([z.string().min(1).max(128), z.number().int().positive()])
+      .describe("The job_id candle_lab_replay returned"),
+  },
   candle_lab_runners: {
     hours: z.number().int().min(1).max(48).optional().describe("Look-back in hours"),
     min_wallets: z.number().int().min(1).max(50).optional().describe("Fewest tracked wallets a runner needs"),
@@ -107,6 +113,10 @@ export const LAB_DESCRIPTIONS: Record<LabToolName, string> = {
     "carries peak_multiple_held (highest mark from entry to exit, over entry) and peak_multiple_24h (highest " +
     "within 24 hours of entry); peak_multiple_by_entry_bucket groups them by entry multiple, and caught_by_tier " +
     "appears only for ladder exits. " +
+    `${LAB_DISCLOSURE}${LAB_KEY}`,
+  candle_lab_replay_cancel:
+    "Cancel a replay that is pending or running, by the job_id candle_lab_replay returned, the same as " +
+    "`candle lab replay cancel`. A cancelled replay still counts against today's allowance. " +
     `${LAB_DISCLOSURE}${LAB_KEY}`,
   candle_lab_runners: `The lab's runners table: tokens tracked wallets bought that ran, with peak and current gain; age_s says how old the snapshot is (0 when this read computed it).${LAB_KEY}`,
   candle_lab_edges:
@@ -177,6 +187,8 @@ export async function executeLabTool(
     }
     case "candle_lab_replay_result":
       return answerText(await lab.replayGet((args as { job_id: string | number }).job_id))
+    case "candle_lab_replay_cancel":
+      return answerText(await lab.replayCancel((args as { job_id: string | number }).job_id))
     case "candle_lab_runners": {
       const { hours, min_wallets } = args as { hours?: number; min_wallets?: number }
       return answerText(await lab.runners({ hours, min_wallets }))

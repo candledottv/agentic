@@ -16,12 +16,22 @@
  * the server the exact environment it means: the CLI builds one with every inherited credential
  * stripped, and reading the ambient environment here would quietly undo that.
  */
+import { PassThrough, type Readable, type Writable } from "node:stream"
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js"
 import { type RequestConfig, resolveConfig } from "./client"
 import { EXTERNAL_MARKET_DISCLOSURE, HOLDER_EXIT_DISCLOSURE } from "./market-disclosure"
-import { registerEligibleProfileTool, registerTools } from "./tools"
+import { argumentsAskForPaper, isPaperToolCall, paperRetiredResult } from "./paper-retired"
+import {
+  FIREHOSE_TOOL_NAMES,
+  HACC_TOOL_NAMES,
+  LAB_TOOL_NAMES,
+  registerEligibleProfileTool,
+  registerTools,
+  SIGNAL_RECORD_TOOL_NAMES,
+  WALLET_MONITOR_TOOL_NAMES,
+} from "./tools"
 import { SERVER_VERSION } from "./version"
 
 /**
@@ -139,6 +149,67 @@ export function createCandleMcpServer(
   return server
 }
 
+/** Candle Data tools: their arguments are queries and strategies, never a request to act. */
+const PAPER_EXEMPT_TOOLS: ReadonlySet<string> = new Set([
+  ...LAB_TOOL_NAMES,
+  ...SIGNAL_RECORD_TOOL_NAMES,
+  ...HACC_TOOL_NAMES,
+  ...WALLET_MONITOR_TOOL_NAMES,
+  ...FIREHOSE_TOOL_NAMES,
+])
+
+const paperRefusal = (id: unknown) => ({
+  jsonrpc: "2.0" as const,
+  id: id as string | number,
+  result: paperRetiredResult(),
+})
+
+/**
+ * Answers every `tools/call` whose arguments ask for paper with PAPER_RETIRED, from the parsed
+ * params before a tool's schema strips the field. Call it after `connect`.
+ */
+export function refusePaperCalls(transport: Transport): void {
+  const dispatch = transport.onmessage
+  transport.onmessage = (message, extra) => {
+    if (
+      "method" in message &&
+      message.method === "tools/call" &&
+      "id" in message &&
+      !PAPER_EXEMPT_TOOLS.has(String(message.params?.name)) &&
+      argumentsAskForPaper(message.params)
+    ) {
+      void transport.send(paperRefusal(message.id))
+    } else dispatch?.(message, extra)
+  }
+}
+
+/**
+ * stdin with every `tools/call` that asks for paper answered on stdout and taken out. Read from the
+ * raw line, before the SDK parses it, because `{"paper":true,"paper":false}` parses to false.
+ */
+export function paperGuardedStdin(stdin: Readable, stdout: Writable): Readable {
+  const out = new PassThrough()
+  let buffered = Buffer.alloc(0)
+  stdin.on("data", (chunk: Buffer | string) => {
+    buffered = Buffer.concat([buffered, typeof chunk === "string" ? Buffer.from(chunk) : chunk])
+    for (let end = buffered.indexOf(10); end !== -1; end = buffered.indexOf(10)) {
+      const line = buffered.subarray(0, end + 1)
+      buffered = buffered.subarray(end + 1)
+      const text = line.toString("utf8").replace(/\r?\n$/, "")
+      if (isPaperToolCall(text, PAPER_EXEMPT_TOOLS)) {
+        stdout.write(`${JSON.stringify(paperRefusal((JSON.parse(text) as { id?: unknown }).id))}\n`)
+      } else out.write(line)
+    }
+  })
+  stdin.on("end", () => {
+    if (buffered.length > 0) out.write(buffered)
+    out.end()
+  })
+  stdin.on("error", (error) => out.destroy(error))
+  out.on("pause", () => stdin.pause())
+  return out
+}
+
 /**
  * Start the server on the stdio transport and resolve only once that transport CLOSES, which is
  * when the client hangs up its end of stdin.
@@ -157,13 +228,14 @@ export async function runStdioServer(
   env: Record<string, string | undefined> = process.env,
   // Injectable only so a test can assert the resolve-on-close property above without owning this
   // process's real stdin. Every caller uses the default.
-  transport: Transport = new StdioServerTransport(),
+  transport: Transport = new StdioServerTransport(paperGuardedStdin(process.stdin, process.stdout)),
 ): Promise<void> {
   env = { ...env }
   const cfg = resolveConfig(env)
   const server = createCandleMcpServer(env, cfg)
   await registerEligibleProfileTool(server, env, undefined, cfg)
   await server.connect(transport)
+  refusePaperCalls(transport)
   const dispatch = transport.onmessage
   transport.onmessage = (message, extra) => {
     if ("method" in message && message.method === "tools/list") {

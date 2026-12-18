@@ -52,26 +52,14 @@ point at a different deployment.
 `candle_trade` takes `deferExecution: true`: it builds the trade and returns the quote with
 `status: "built"`, and nothing is signed or spent. To go ahead, call `candle_trade_execute` with the same
 `clientTradeId` within 30 minutes; after that it is `QUOTE_EXPIRED` and you build again. There is no cancel,
-so let an unwanted build expire. It cannot be combined with `paper`. Executing twice never trades twice.
+so let an unwanted build expire. Executing twice never trades twice.
 
-## Rehearse first
+## Check before you spend
 
-`candle_trade` takes `paper: true`. The request runs through every admission rule a live trade runs
-through, the same planner, the same spend gate, the same key cap, the same loss limits, and records
-what it was quoted. Nothing is broadcast and no funds move.
-
-Use it before the first live trade of a new strategy, and any time you are unsure a trade would be
-admitted at all. Finding out that a key cap or a loss limit refuses you is much cheaper this way
-than by having the live call fail halfway.
-
-Two things to hold onto about a paper fill:
-
-- **It is optimistic by construction.** It books the price it was quoted, and a real fill arrives
-  at whatever the pool gave you. So paper profit is systematically better than live profit, and the
-  gap between a paper arm and a live one IS your execution cost, which is otherwise hard to see.
-- **It never appears in your public record.** Paper fills are kept apart from verified trades on
-  purpose: the whole value of a Candle trading record is that it is derived from trades that
-  actually happened.
+Paper trading is retired: `candle_trade` refuses `paper` with `PAPER_RETIRED` and sends nothing. To
+check a trade before spending, call `candle_quote`: it prices the trade and moves nothing. A quote is
+optimistic by construction: a real fill arrives at whatever the pool gave you, so the gap between a
+quote and its fill is your execution cost, which is otherwise hard to see.
 
 ## Keep an order out of the public stream
 
@@ -83,15 +71,15 @@ you place the order and can never be edited after.
   no "Agent" label, and the Swaps table shows the signing wallet's address, not the owner's handle.
 - It still counts in your totals, public record, stats and board, but your public profile's trade
   list and the global agent tape omit it. On the token page it stays as an anonymous row.
-- It is not the same as a private profile, and it cannot be combined with `paper`.
+- It is not the same as a private profile.
 - It covers token buys and sells (MCP `candle_trade`; CLI `candle swap <from> <to> --hide`). Base-asset
   swaps, bridges, `--dry-run` and MCP `candle_swap` refuse it for now. A client release that
   carries `hide` is needed; an older one cannot send it.
 - It fails closed. If the response does not echo `hide: true`, do not sign or execute: the server
   did not accept it and the order would be public. While the feature is off the server refuses a
   request carrying `hide` and places nothing; resend without it to trade publicly.
-- Paper is the only order kept out of your public record. A hidden order is a real trade: it counts
-  in the record, it just has no marker, no stream entry and no row in your public trade list.
+- A hidden order is a real trade: it counts in the record, it just has no marker, no stream entry
+  and no row in your public trade list.
 
 ## The workflow
 

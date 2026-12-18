@@ -18,7 +18,7 @@ export function hideField(value: unknown): { hide?: true } {
   return isHideFlag(value) ? { hide: true } : {}
 }
 
-/** The zod field for trade and swap shapes (the `paper` preprocess, with the text a model reads). */
+/** The zod field for trade and swap shapes: "true", 1 and "1" read as true, with the text a model reads. */
 export const hideSchema = z.preprocess(
   (value) =>
     value === "true" || value === 1 || value === "1"

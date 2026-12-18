@@ -4,9 +4,10 @@
  *
  * Every call is classified (`classify.ts`) before anything runs:
  *   - a read passes through to the API with the core's Read key, and its answer is relayed as is;
- *   - a paper trade (`candle_trade` with `paper: true`) or a launch dry run runs at once, with no
- *     card, using the Write key held by a paper window (the Write key is sealed under the vault on
- *     this build, so the user opens that window once with the factor); trading off is `TRADING_OFF`;
+ *   - a launch dry run runs at once, with no card, using the Write key held by a paper window (the
+ *     Write key is sealed under the vault on this build, so the user opens that window once with
+ *     the factor); trading off is `TRADING_OFF`;
+ *   - a write asking for `paper` is refused (`PAPER_RETIRED`): paper trading is retired;
  *   - a money write becomes a card and answers `APPROVAL_REQUIRED` at once, never executing;
  *   - a transfer is refused (`TRANSFER_USER_ONLY`) and never listed;
  *   - an unclassified tool is refused (`TOOL_NOT_CLASSIFIED`).
@@ -15,6 +16,7 @@
  * `candle_get_operation` answers from the card first, for every kind the core issued.
  */
 
+import { PAPER_RETIRED, PAPER_RETIRED_MESSAGE } from "../../../mcp/src/paper-retired"
 import { canonicalJson } from "../vault/canonical-json"
 import type { Card, CardBook, CardOrigin, Operation } from "./cards"
 import { CORE_LOCAL_TOOLS, classifyCall, isCoreLocalTool, TOOL_CLASSES } from "./classify"
@@ -159,6 +161,10 @@ export function registerToolFace(
       })
       return refusal("TOOL_NOT_CLASSIFIED", `${name} is not a tool this core has classified, so it is refused.`)
     }
+    if (verdict.class === "paper_retired") {
+      await deps.journal.append({ type: "tool.refused", clientId: client.clientId, tool: name, code: PAPER_RETIRED })
+      return refusal(PAPER_RETIRED, PAPER_RETIRED_MESSAGE)
+    }
     if (verdict.class === "card" && verdict.kind === "transfer") {
       await deps.journal.append({
         type: "tool.refused",
@@ -181,8 +187,8 @@ export function registerToolFace(
         return refusal("NO_READ_KEY", "The core holds no Read key for this profile. Sign in with candle auth login.")
       return relay(await deps.executor.call(name, callArgs, readKey))
     }
-    if (verdict.class === "paper" || verdict.class === "dry_run") {
-      // Paper and dry runs never raise a card (invariant 9), and are journaled as paper rows.
+    if (verdict.class === "dry_run") {
+      // Dry runs never raise a card (invariant 9), and are journaled as paper rows.
       try {
         const answer = await deps.trading.withPaperCredentials((credentials) =>
           deps.executor.call(name, callArgs, credentials.writeKey),

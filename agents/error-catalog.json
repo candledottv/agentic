@@ -298,6 +298,11 @@
       "retryable": false,
       "action": "A different case-sensitive Solana address occupies the allowlist lookup. The owner must inspect the exact destination and revoke the existing approval before adding its replacement. Never change the case of a Solana address to make it match.",
       "codes": ["WITHDRAWAL_ADDRESS_CASE_COLLISION"]
+    },
+    "paper_retired": {
+      "retryable": false,
+      "action": "Paper trading is retired and nothing was reserved, built or signed. Never resend the call without `paper` to get an answer: that would be a live action with real money. To check a trade, ask for a quote (POST /api/v1/trade/agent/quote); to check a launch, use its dry run.",
+      "codes": ["PAPER_RETIRED"]
     }
   }
 }

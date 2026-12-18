@@ -186,7 +186,13 @@ describe("LP MCP tools", () => {
       expect(requests[1]).toEqual({
         url: "https://api.test/api/v1/agent/lp/add",
         method: "POST",
-        body: JSON.stringify({ clientTradeId: "lp-emb-1", pool: POOL, token: MINT, amountRaw: "1000" }),
+        body: JSON.stringify({
+          clientTradeId: "lp-emb-1",
+          pool: POOL,
+          token: MINT,
+          amountRaw: "1000",
+          slippageBps: 100,
+        }),
       })
     } finally {
       await client.close()

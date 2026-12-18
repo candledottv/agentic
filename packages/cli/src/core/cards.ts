@@ -35,6 +35,7 @@
  *     an `embedded` one never (T-8, which corrects S1 R-3 for transfers).
  */
 import { createHash, randomBytes, randomUUID } from "node:crypto"
+import { PAPER_RETIRED, PAPER_RETIRED_MESSAGE } from "../../../mcp/src/paper-retired"
 import { terminalText } from "../render"
 import { canonicalJson } from "../vault/canonical-json"
 import { type CardKind, cardLifetimeMs, classifyCall, FACTOR_KINDS, type IdKey } from "./classify"
@@ -333,10 +334,11 @@ export class CardBook {
         `${terminalText(tool)} is not a tool this core has classified, so it is refused.`,
       )
     }
+    if (verdict.class === "paper_retired") throw refused(PAPER_RETIRED, PAPER_RETIRED_MESSAGE)
     if (verdict.class !== "card") {
       throw refused(
         "NOT_A_CARD",
-        `This ${verdict.class === "read" ? "read" : verdict.class === "paper" ? "paper trade" : "dry run"} needs no card; call the tool directly.`,
+        `This ${verdict.class === "read" ? "read" : "dry run"} needs no card; call the tool directly.`,
       )
     }
     const { kind, idKey } = verdict

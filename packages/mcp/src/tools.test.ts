@@ -11,6 +11,7 @@ import {
 } from "./swap-receipt"
 import {
   buildRequest,
+  executeTransfer,
   OPERATION_NOT_FOUND_RULE,
   operationNotFoundNext,
   PROFILE_EDIT_TOOL_NAMES,
@@ -29,6 +30,7 @@ test("all registered tools are listed", () => {
     "candle_claim_fees",
     "candle_claim_holder_exit",
     "candle_claim_staking_reward",
+    "candle_close_empty_accounts",
     "candle_create_post",
     "candle_delete_post",
     "candle_execution_status",
@@ -44,13 +46,11 @@ test("all registered tools are listed", () => {
     "candle_get_fees",
     "candle_get_market",
     "candle_get_operation",
-    "candle_get_paper_inventory",
     "candle_get_perp_candles",
     "candle_get_perp_market",
     "candle_get_plans",
     "candle_get_portfolio",
     "candle_get_price_history",
-    "candle_get_profile_paper",
     "candle_get_profile_pnl",
     "candle_get_profile_trades",
     "candle_get_profile_wallets",
@@ -58,11 +58,13 @@ test("all registered tools are listed", () => {
     "candle_get_staking",
     "candle_get_swap_receipt",
     "candle_get_trading_wallets",
+    "candle_get_transfer",
     "candle_get_wallets",
     "candle_holder_exit",
     "candle_lab_edges",
     "candle_lab_export",
     "candle_lab_replay",
+    "candle_lab_replay_cancel",
     "candle_lab_replay_result",
     "candle_lab_runners",
     "candle_lab_status",
@@ -548,30 +550,16 @@ describe("registerTools: CANDLE_MCP_TOOLS filtering", () => {
   })
 })
 
-describe("buildRequest: paper book, account P&L and trade windows (BE-2651)", () => {
+describe("buildRequest: account P&L and trade windows (BE-2651)", () => {
   const cfg = { apiUrl: "https://api.test", apiKey: "cndl_live_k" }
-  const key = (r: { init: RequestInit }) => (r.init.headers as Record<string, string>)["x-api-key"]
 
-  test("candle_get_paper_inventory reads the trade-agent paper inventory with the key", () => {
-    const r = buildRequest("candle_get_paper_inventory", {}, cfg)
-    expect(r.url).toBe("https://api.test/api/v1/trade/agent/paper/inventory")
-    expect(r.init.method).toBe("GET")
-    expect(key(r)).toBe("cndl_live_k")
-  })
-  test("candle_get_profile_paper reads the profile's paper results", () => {
-    const r = buildRequest("candle_get_profile_paper", { keyPrefix: "cndl_live_ab" }, cfg)
-    expect(r.url).toBe("https://api.test/api/v1/agent/keys/cndl_live_ab/paper")
-    expect(key(r)).toBe("cndl_live_k")
-  })
   test("candle_get_account_pnl reads /keys/pnl, not a profile", () => {
     const r = buildRequest("candle_get_account_pnl", {}, cfg)
     expect(r.url).toBe("https://api.test/api/v1/agent/keys/pnl")
     expect(r.init.method).toBe("GET")
   })
-  test("the paper and account reads need a key", () => {
-    for (const name of ["candle_get_paper_inventory", "candle_get_account_pnl"] as const) {
-      expect(() => buildRequest(name, {}, { apiUrl: "https://api.test" })).toThrow()
-    }
+  test("the account read needs a key", () => {
+    expect(() => buildRequest("candle_get_account_pnl", {}, { apiUrl: "https://api.test" })).toThrow()
   })
   test("candle_get_profile_trades forwards limit, since, until and cursor", () => {
     const r = buildRequest(
@@ -594,13 +582,57 @@ describe("buildRequest: paper book, account P&L and trade windows (BE-2651)", ()
 })
 
 describe("buildRequest: candle_transfer", () => {
-  test("maps to POST /api/v1/agent/transfer with the key header and the body verbatim", () => {
-    const args = { chain: "solana", asset: "SOL", amountRaw: "max", to: "SomeOwnWallet" }
+  test("maps to POST /api/v1/agent/transfer with the key header, in the CLI's field order, with an id", () => {
+    const args = { to: "SomeOwnWallet", amountRaw: "max", asset: "SOL", chain: "solana" }
     const r = buildRequest("candle_transfer", args, { apiUrl: "https://api.test", apiKey: "cndl_live_k" })
     expect(r.url).toBe("https://api.test/api/v1/agent/transfer")
     expect(r.init.method).toBe("POST")
     expect((r.init.headers as Record<string, string>)["x-api-key"]).toBe("cndl_live_k")
-    expect(JSON.parse(String(r.init.body))).toEqual(args)
+    const body = JSON.parse(String(r.init.body))
+    expect(Object.keys(body)).toEqual(["chain", "asset", "amountRaw", "to", "clientTransferId"])
+    expect(body.clientTransferId).toMatch(/^transfer-[0-9a-f-]{36}$/)
+    const named = buildRequest(
+      "candle_transfer",
+      { ...args, clientTransferId: "t-1" },
+      { apiUrl: "https://api.test", apiKey: "k" },
+    )
+    expect(JSON.parse(String(named.init.body)).clientTransferId).toBe("t-1")
+  })
+  test("the tool answers with the id it sent, and a lost answer names that id to retry with", async () => {
+    const args = { chain: "solana", asset: "SOL", amountRaw: "1", to: "SomeOwnWallet" }
+    const sent: string[] = []
+    const answered = await executeTransfer(args, { apiUrl: "https://api.test", apiKey: "k" }, (async (
+      _url: string,
+      init?: RequestInit,
+    ) => {
+      sent.push(String(init?.body))
+      return Response.json({ success: true, status: "sent", signature: "sig" })
+    }) as unknown as FetchLike)
+    const id = JSON.parse(sent[0] as string).clientTransferId
+    expect(JSON.parse(answered.content[0]?.text as string)).toEqual({
+      clientTransferId: id,
+      success: true,
+      status: "sent",
+      signature: "sig",
+    })
+    const lost = await executeTransfer(args, { apiUrl: "https://api.test", apiKey: "k" }, (async () => {
+      throw new Error("socket hang up")
+    }) as unknown as FetchLike)
+    const body = JSON.parse(lost.content[0]?.text as string)
+    expect(lost.isError).toBe(true)
+    expect(body.error.code).toBe("MCP_TRANSPORT")
+    expect(body.clientTransferId).toMatch(/^transfer-/)
+    expect(body.error.message).toContain(`THIS SAME clientTransferId ("${body.clientTransferId}")`)
+  })
+  test("transfer names exactly one of asset and mint", () => {
+    for (const extra of [{}, { asset: "SOL", mint: "So11111111111111111111111111111111111111112" }])
+      expect(() =>
+        buildRequest(
+          "candle_transfer",
+          { chain: "solana", amountRaw: "1", to: "x", ...extra },
+          { apiUrl: "https://api.test", apiKey: "k" },
+        ),
+      ).toThrow(/exactly one of asset and mint/)
   })
   test("transfer without a key throws before any request is built", () => {
     expect(() =>

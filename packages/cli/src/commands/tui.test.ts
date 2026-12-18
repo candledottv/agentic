@@ -75,12 +75,13 @@ describe("candle tui", () => {
     expect(s.runs[0]?.path).toBe(join(s.bin, "candle-tui"))
   })
 
-  test("names Candle Harness and its releases when neither binary is installed", async () => {
+  test("names Candle Harness and where to install it when neither binary is installed", async () => {
     const s = await setup([])
     expect(await tui([], s.ctx)).toBe(1)
     const output = (s.deps.stderr as ReturnType<typeof createCapture>).text
     expect(output).toContain("Candle Harness")
-    expect(output).toContain("https://github.com/candledottv/harness/releases")
+    expect(output).toContain("https://docs.candle.tv/harness")
+    expect(output).not.toContain("github.com/candledottv/harness")
     expect(s.runs).toHaveLength(0)
     expect(await tui(["extra"], s.ctx)).toBe(2)
   })

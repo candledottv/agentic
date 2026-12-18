@@ -1,6 +1,7 @@
 import { type FeedSwapsStreamFrame, type FeedSwapsStreamOptions } from "./firehose-stream";
 import type { HoodTeeOperation } from "./hood-tee";
 import { type OwnTransferBuild } from "./hyperliquid-transfer";
+import { type CopycatsInput, type LpAddInput, type LpClaimInput, type LpRemoveInput, type LpWallet, type PriceHistoryInput, type TransferInput } from "./agent-requests";
 import { type DeviceAuthStartResult } from "./auth";
 import { type CandleDataClient, type CandleDataTransportOptions } from "./candle-data";
 import { type SignedTradeLeg } from "./errors";
@@ -4175,6 +4176,123 @@ export interface CloseEmptyAccountsJob {
      */
     result?: CloseEmptyAccountsResult | Record<string, unknown>;
 }
+/** One Meteora DAMM v2 pool listing a token. Figures are indexed, not quotes. */
+export interface LpPool {
+    pool: string;
+    tokens: string[];
+    liquidityUsd?: number | null;
+    baseFeePercent?: number | null;
+    volume24hUsd?: number | null;
+    estimatedAprPercent?: number | null;
+    [field: string]: unknown;
+}
+export interface LpPoolsPage {
+    page: number;
+    pages: number;
+    pools: LpPool[];
+}
+export interface LpPosition {
+    position: string;
+    pool: string;
+    tokens: {
+        mint: string;
+        decimals: number;
+        amountRaw: string;
+        unclaimedFeesRaw: string;
+        valueUsd?: number | null;
+        [field: string]: unknown;
+    }[];
+    poolShare?: number;
+    valueUsd?: number | null;
+    [field: string]: unknown;
+}
+/** An embedded-wallet LP add, remove or claim that landed, or the stored answer a repeat of its id replays. */
+export interface LpOperationResult {
+    success: true;
+    wallet: "embedded";
+    walletAddress: string;
+    clientTradeId: string;
+    action: "add" | "remove" | "claim";
+    pool: string;
+    position: string;
+    signature: string;
+    preview: Record<string, unknown> | null;
+    confirmed: {
+        amounts: unknown[];
+        timestamp: number;
+    };
+    replay: boolean;
+}
+export interface LpOperationStatus {
+    clientTradeId: string;
+    wallet: "embedded" | "tee";
+    action: "add" | "remove" | "claim";
+    pool: string;
+    position: string;
+    state: "built" | "signed" | "unconfirmed" | "confirmed" | "reverted" | "expired";
+    signature?: string;
+    [field: string]: unknown;
+}
+/** A transfer from the embedded wallet: the send, or its stored answer on a repeat of the same id. */
+export interface TransferResult {
+    success: true;
+    clientTransferId?: string;
+    status?: string;
+    signature?: string;
+    amountRaw?: string;
+    destinationClass?: string;
+    [field: string]: unknown;
+}
+/**
+ * An address the owner approved for withdrawals, on candle.tv. A new one waits 24 hours: the API
+ * refuses a transfer to it while `activationState` is `pending`.
+ */
+export interface WithdrawalAddress {
+    id: string;
+    chain: "solana" | "hood";
+    address: string;
+    label?: string;
+    createdAt: number;
+    revokedAt?: number;
+    activationState: "active" | "pending" | "revoked";
+    /** Epoch ms the wait ends, or null for an address that never had one. */
+    activeAfter: number | null;
+}
+/** One OHLC bar in USD per token. A minute with no trades has no bar. */
+export interface PriceBar {
+    /** Unix seconds of the bar's start. */
+    time: number;
+    open: number;
+    high: number;
+    low: number;
+    close: number;
+    /** USD when `volumeUnit` is `usd`, tokens when it is `token`. */
+    volume: number;
+}
+export interface PriceHistory {
+    chain: string;
+    mint: string;
+    interval: string;
+    source: string;
+    volumeUnit: "usd" | "token";
+    /** Oldest first. An empty list means no bars in the searched coverage, not no history. */
+    candles: PriceBar[];
+}
+/** One match from Candle's token search, the same rows as the search box on candle.tv. */
+export interface FoundToken {
+    mint: string;
+    name: string;
+    symbol: string;
+    image: string;
+    chain?: string;
+    isCandle?: boolean;
+    volume24h?: number;
+    priceUsd?: number;
+    marketCapUsd?: number;
+    liquidityUsd?: number;
+    credibility?: "failed";
+    [field: string]: unknown;
+}
 /** trade()'s one-call request: mirrors BuildTradeRequest minus clientTradeId/payer, plus who signs. */
 export interface TradeRequest<Wait extends TradeWaitMode = "confirmed"> {
     mint: string;
@@ -4928,6 +5046,77 @@ export declare class CandleClient {
      * the chain, so a `recovering` close settles by reading it again. It never signs or sends.
      */
     getCloseEmptyAccountsJob(clientTradeId: string, opts?: CloseEmptyAccountsJobOptions): Promise<CloseEmptyAccountsJob>;
+    /** Meteora DAMM v2 pools that list a Solana token, a page at a time (default 1). Any key; reads only. */
+    getLpPools(token: string, opts?: {
+        page?: number;
+    }): Promise<LpPoolsPage>;
+    /**
+     * DAMM v2 positions and their unclaimed fees: the embedded Solana wallet's by default, or a Solana
+     * TEE wallet's by `{ linkedWalletId }`. Any key; reads only.
+     */
+    getLpPositions(wallet?: LpWallet): Promise<LpPosition[]>;
+    /**
+     * MOVES REAL FUNDS. Adds liquidity to a DAMM v2 pool from the embedded Solana wallet: Candle
+     * builds, signs, sends and confirms in one call. Needs `lp:write` and the key's embedded wallet
+     * allowed. `amountRaw` is the deposit of `token` in raw units; `slippageBps` defaults to 100.
+     * Omit `position` to open a new one.
+     *
+     * `clientTradeId` is required and is the operation's identity: the same id and body replays the
+     * stored answer and never sends twice, and the same id with another body is refused. On
+     * `LP_UNCONFIRMED` or a lost answer, read getLpOperation(clientTradeId) before anything new.
+     */
+    addLiquidity(req: LpAddInput): Promise<LpOperationResult>;
+    /**
+     * MOVES REAL FUNDS. Removes `percent` (0.01 to 100, default 100) of an embedded-wallet position's
+     * liquidity back to the wallet; 100 also claims its fees and closes it. Same id rules as addLiquidity().
+     */
+    removeLiquidity(req: LpRemoveInput): Promise<LpOperationResult>;
+    /** MOVES REAL FUNDS. Claims an embedded-wallet position's fees and rewards. Same id rules as addLiquidity(). */
+    claimLpFees(req: LpClaimInput): Promise<LpOperationResult>;
+    /**
+     * An LP operation by its clientTradeId. An embedded operation that may still land is settled from
+     * the chain by this read; it never sends a second transaction. Needs `lp:write`.
+     */
+    getLpOperation(clientTradeId: string): Promise<LpOperationStatus>;
+    /**
+     * MOVES REAL FUNDS. Sends an asset from the embedded wallet. Needs a Withdraw key
+     * (`transfer:write`) with the embedded wallet allowed; a Write key is refused SCOPE_MISSING.
+     *
+     * The API decides where it may go and refuses anything else before signing: one of the account's
+     * own wallets, or an address the owner approved on candle.tv whose 24-hour wait has passed
+     * (listWithdrawalAddresses()). To an approved address only base assets move, under the key's
+     * caps. `amountRaw` is raw units, or "max" for the spendable balance.
+     *
+     * `clientTransferId` is required: a repeat of a sent transfer replays its answer, an id that may
+     * have landed is refused, and getTransfer(clientTransferId) reads it. Never retry under a new id.
+     */
+    transfer(req: TransferInput): Promise<TransferResult>;
+    /** A transfer by its clientTransferId, with its state. Needs `transfer:write`. */
+    getTransfer(clientTransferId: string): Promise<Record<string, unknown>>;
+    /** The withdrawal addresses the owner approved, each with whether its wait has passed. Reads only. */
+    listWithdrawalAddresses(): Promise<WithdrawalAddress[]>;
+    /**
+     * A Solana token's price history: OHLC bars in USD per token, the same bars as its chart on
+     * Candle. Keyless. Hood is refused with a pointer to Hood's own route.
+     */
+    getPriceHistory(req: PriceHistoryInput): Promise<PriceHistory>;
+    /**
+     * Finds tokens by name, ticker or address across Candle, Solana and Hood: the search box on
+     * candle.tv. An exact address comes first. Keyless; at least 2 characters.
+     */
+    findTokens(text: string, opts?: {
+        limit?: number;
+    }): Promise<FoundToken[]>;
+    /**
+     * A token's forensics report: deployer history, holder concentration and sourced safety flags.
+     * Unknown is not clean. A configured key is sent; past the free rate the route asks for payment.
+     */
+    getTokenForensics(chain: Chain, mint: string): Promise<Record<string, unknown>>;
+    /**
+     * Solana tokens near or past graduation whose ticker other tokens are copying, most copied in the
+     * last 24 hours first, each with a launch draft. Needs a key.
+     */
+    getCopycats(req?: CopycatsInput): Promise<Record<string, unknown>>;
     /**
      * Imports an existing wallet via Candle's ciphertext-only flow (PR3): calls
      * `/agent/wallets/import/init` for Privy's HPKE receiver public key, encrypts `privateKey`
@@ -5745,6 +5934,8 @@ export declare class CandleClient {
      */
     private runOperation;
     private requestJson;
+    /** One request from agent-requests.ts, sent as built. */
+    private agentRequest;
     private parseResponse;
     /**
      * Minimal fetch-based JSON-RPC 2.0 call, used only by broadcastSignedTransaction(). Both

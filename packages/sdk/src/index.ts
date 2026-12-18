@@ -1,3 +1,5 @@
+// BE-3794: Hood holder exits (types, `HolderExitError`).
+export * from "./agent-requests"
 export {
   type ApiKeyFileCode,
   ApiKeyFileError,
@@ -147,6 +149,7 @@ export type {
   FeedBucket,
   FeedResult,
   FeedToken,
+  FoundToken,
   GetAgentPositionsOptions,
   GetPerpCandlesOptions,
   HoodSwapBuildRequest,
@@ -174,6 +177,11 @@ export type {
   ListAgentsOptions,
   ListTradeJobsOptions,
   ListWalletsResult,
+  LpOperationResult,
+  LpOperationStatus,
+  LpPool,
+  LpPoolsPage,
+  LpPosition,
   MarketState,
   MigrationStatus,
   OwnAgentProfile,
@@ -247,6 +255,8 @@ export type {
   PreviewCloseEmptyAccountsRequest,
   PreviewHoodSwapRequest,
   PreviewTradeRequest,
+  PriceBar,
+  PriceHistory,
   ProfileBoardPnl,
   ProfileChainPnl,
   ProfileClosedPosition,
@@ -316,9 +326,11 @@ export type {
   TradeRoute,
   TradeRouteHop,
   TradeSide,
+  TransferResult,
   TxLimitUse,
   VerifyResult,
   WalletKind,
+  WithdrawalAddress,
 } from "./client"
 export { CANDLE_DEFAULT_API_URL, CandleClient, CrossOriginRedirectError, perpsDepositProblem } from "./client"
 export type {
@@ -731,7 +743,6 @@ export {
   resolveHaccApiUrl,
   type X402Offer,
 } from "./hacc"
-// BE-3794: Hood holder exits (types, `HolderExitError`).
 export * from "./holder-exit"
 export type { GuardReason, GuardSummary, HoodPreview, HoodTeeOperation, WalletBusyDetails } from "./hood-tee"
 export {

@@ -11,8 +11,17 @@
  * are never called here.
  */
 
-import { randomUUID } from "node:crypto"
 import { z } from "zod"
+import {
+  type AgentRequest,
+  lpAddRequest,
+  lpClaimRequest,
+  lpOperationRequest,
+  lpPoolsRequest,
+  lpPositionsRequest,
+  lpRemoveRequest,
+  newLpTradeId,
+} from "../../sdk/src/agent-requests"
 import type { RequestConfig } from "./client"
 import { type FetchLike, type ToolText, transportError } from "./orchestrate"
 import { noteVersionHeaders } from "./update-notice"
@@ -185,17 +194,26 @@ export function buildLpRequest(
     "Content-Type": "application/json",
     "x-api-key": cfg.apiKey,
   }
+  const built = (request: AgentRequest, clientTradeId?: string): BuiltLpRequest => ({
+    url: `${base}${request.path}`,
+    init: {
+      method: request.method,
+      headers,
+      ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}),
+    },
+    ...(clientTradeId !== undefined ? { clientTradeId } : {}),
+  })
+  const embeddedOnly = (tool: string) => {
+    if (args.linkedWalletId !== undefined)
+      throw new LpValidationError(`${tool} uses the embedded wallet only; omit linkedWalletId.`)
+    if (args.wallet !== undefined && args.wallet !== "embedded")
+      throw new LpValidationError(`${tool} uses the embedded wallet only; omit wallet or pass "embedded".`)
+    return typeof args.clientTradeId === "string" && args.clientTradeId.length > 0 ? args.clientTradeId : newLpTradeId()
+  }
 
   switch (name) {
-    case "candle_lp_pools": {
-      const token = String(args.token ?? "")
-      const page = args.page
-      const query = page !== undefined ? `?${new URLSearchParams({ page: String(page) })}` : ""
-      return {
-        url: `${base}/api/v1/agent/lp/pools/${encodeURIComponent(token)}${query}`,
-        init: { method: "GET", headers },
-      }
-    }
+    case "candle_lp_pools":
+      return built(lpPoolsRequest(String(args.token ?? ""), typeof args.page === "number" ? args.page : undefined))
 
     case "candle_lp_positions": {
       const wallet = args.wallet
@@ -207,106 +225,68 @@ export function buildLpRequest(
         if (wallet !== undefined && wallet !== "embedded") {
           throw new LpValidationError('Only the embedded wallet is supported here; wallet must be "embedded".')
         }
-        return {
-          url: `${base}/api/v1/agent/lp/positions?wallet=embedded`,
-          init: { method: "GET", headers },
-        }
+        return built(lpPositionsRequest("embedded"))
       }
       if (wallet !== undefined && linkedWalletId !== undefined) {
         throw new LpValidationError("Pass exactly one of linkedWalletId and wallet.")
       }
-      if (linkedWalletId !== undefined) {
-        return {
-          url: `${base}/api/v1/agent/lp/positions?${new URLSearchParams({ linkedWalletId: String(linkedWalletId) })}`,
-          init: { method: "GET", headers },
-        }
-      }
+      if (linkedWalletId !== undefined) return built(lpPositionsRequest({ linkedWalletId: String(linkedWalletId) }))
       if (wallet !== undefined && wallet !== "embedded") {
         throw new LpValidationError('wallet must be "embedded".')
       }
-      return {
-        url: `${base}/api/v1/agent/lp/positions?wallet=embedded`,
-        init: { method: "GET", headers },
-      }
+      return built(lpPositionsRequest("embedded"))
     }
 
     case "candle_lp_add": {
-      if (args.linkedWalletId !== undefined) {
-        throw new LpValidationError("candle_lp_add uses the embedded wallet only; omit linkedWalletId.")
+      const clientTradeId = embeddedOnly("candle_lp_add")
+      const { pool, token, amountRaw, position, slippageBps } = args as {
+        pool: string
+        token: string
+        amountRaw: string
+        position?: string
+        slippageBps?: number
       }
-      if (args.wallet !== undefined && args.wallet !== "embedded") {
-        throw new LpValidationError('candle_lp_add uses the embedded wallet only; omit wallet or pass "embedded".')
-      }
-      const clientTradeId =
-        typeof args.clientTradeId === "string" && args.clientTradeId.length > 0 ? args.clientTradeId : randomUUID()
-      const { pool, token, amountRaw, position, slippageBps: slippage } = args
-      const body: Record<string, unknown> = {
+      return built(
+        lpAddRequest({
+          clientTradeId,
+          pool,
+          token,
+          amountRaw,
+          ...(position !== undefined ? { position } : {}),
+          ...(slippageBps !== undefined ? { slippageBps } : {}),
+        }),
         clientTradeId,
-        pool,
-        token,
-        amountRaw,
-        ...(position !== undefined ? { position } : {}),
-        ...(slippage !== undefined ? { slippageBps: slippage } : {}),
-      }
-      return {
-        url: `${base}/api/v1/agent/lp/add`,
-        init: { method: "POST", headers, body: JSON.stringify(body) },
-        clientTradeId,
-      }
+      )
     }
 
     case "candle_lp_remove": {
-      if (args.linkedWalletId !== undefined) {
-        throw new LpValidationError("candle_lp_remove uses the embedded wallet only; omit linkedWalletId.")
-      }
-      if (args.wallet !== undefined && args.wallet !== "embedded") {
-        throw new LpValidationError('candle_lp_remove uses the embedded wallet only; omit wallet or pass "embedded".')
-      }
-      const clientTradeId =
-        typeof args.clientTradeId === "string" && args.clientTradeId.length > 0 ? args.clientTradeId : randomUUID()
-      const { position, percent, slippageBps: slippage } = args
-      const body: Record<string, unknown> = {
+      const clientTradeId = embeddedOnly("candle_lp_remove")
+      const { position, percent, slippageBps } = args as { position: string; percent?: number; slippageBps?: number }
+      return built(
+        lpRemoveRequest({
+          clientTradeId,
+          position,
+          ...(percent !== undefined ? { percent } : {}),
+          ...(slippageBps !== undefined ? { slippageBps } : {}),
+        }),
         clientTradeId,
-        position,
-        ...(percent !== undefined ? { percent } : {}),
-        ...(slippage !== undefined ? { slippageBps: slippage } : {}),
-      }
-      return {
-        url: `${base}/api/v1/agent/lp/remove`,
-        init: { method: "POST", headers, body: JSON.stringify(body) },
-        clientTradeId,
-      }
+      )
     }
 
     case "candle_lp_claim": {
-      if (args.linkedWalletId !== undefined) {
-        throw new LpValidationError("candle_lp_claim uses the embedded wallet only; omit linkedWalletId.")
-      }
-      if (args.wallet !== undefined && args.wallet !== "embedded") {
-        throw new LpValidationError('candle_lp_claim uses the embedded wallet only; omit wallet or pass "embedded".')
-      }
-      const clientTradeId =
-        typeof args.clientTradeId === "string" && args.clientTradeId.length > 0 ? args.clientTradeId : randomUUID()
-      const { position, slippageBps: slippage } = args
-      const body: Record<string, unknown> = {
+      const clientTradeId = embeddedOnly("candle_lp_claim")
+      return built(
+        lpClaimRequest({
+          clientTradeId,
+          position: String(args.position ?? ""),
+          ...(typeof args.slippageBps === "number" ? { slippageBps: args.slippageBps } : {}),
+        }),
         clientTradeId,
-        position,
-        ...(slippage !== undefined ? { slippageBps: slippage } : {}),
-      }
-      return {
-        url: `${base}/api/v1/agent/lp/claim`,
-        init: { method: "POST", headers, body: JSON.stringify(body) },
-        clientTradeId,
-      }
+      )
     }
 
-    case "candle_lp_operation": {
-      const clientTradeId = String(args.clientTradeId ?? "")
-      return {
-        url: `${base}/api/v1/agent/lp/operations/${encodeURIComponent(clientTradeId)}`,
-        init: { method: "GET", headers },
-      }
-    }
+    case "candle_lp_operation":
+      return built(lpOperationRequest(String(args.clientTradeId ?? "")))
   }
 }
 

@@ -1,7 +1,7 @@
 # @candledottv/mcp
 
 An MCP (Model Context Protocol) server for the Candle agent rail. The current source exposes Candle's REST API as
-one hundred and twenty-three tools over stdio, plus four Hyperliquid market reads (one hundred and twenty-seven in all; the published 0.10.36 ships `candle_recover_operation`, `candle_get_swap_receipt`, `candle_perps_transfer` and the three hacc signal record tools along with the rest; `candle_perps_activity` is source only until the next release, and the four `candle_perps_spot_*` Hyperliquid spot tools are in 0.10.43 and later), so an MCP-capable agent can launch tokens (optionally seeded with a dev
+one hundred and twenty-four tools over stdio, plus four Hyperliquid market reads (one hundred and twenty-eight in all; the published 0.10.36 ships `candle_recover_operation`, `candle_get_swap_receipt`, `candle_perps_transfer` and the three hacc signal record tools along with the rest; `candle_perps_activity` is source only until the next release, and the four `candle_perps_spot_*` Hyperliquid spot tools are in 0.10.43 and later), so an MCP-capable agent can launch tokens (optionally seeded with a dev
 buy in the same call), trade, convert between base assets (including across chains), read market
 and feed data, read one token's signals and tracked-wallet trades and its card data, report on-chain activity,
 check an agent profile, backtest a strategy in hacc's strategy lab, and read hacc's scorecard and signal records without hand-rolling HTTP calls. The five
@@ -39,7 +39,7 @@ environment.
 To mint a key for another agent without keeping it as the CLI profile's working key, run `candle keys create --access write --label agent-one --no-store` after device login. The key is printed once; put it in the intended agent's secret store. `--json` reports `stored: false` and exits 0. The profile's existing working key, prefix and scopes stay unchanged, even when it has no working key. Add `--embedded-wallet allow` at a terminal if this key needs the account's embedded wallet. This is a CLI storage option; it adds no MCP tool and does not change tool counts.
 
 `CANDLE_MCP_TOOLS` (optional) is a comma-separated allowlist of tool names; only those register.
-Unset means all one hundred and twenty-seven: the one hundred and twenty-three tools in the table below plus the four Hyperliquid
+Unset means all one hundred and twenty-eight: the one hundred and twenty-four tools in the table below plus the four Hyperliquid
 market reads. An unknown name fails startup with the valid names in the message, rather
 than silently registering the wrong surface. `candle mcp --read-only` / `--tools` set this for
 you.
@@ -50,7 +50,7 @@ Most tools are a thin wrapper: a one-request mapping onto Candle's REST API
 straight back to the caller, unchanged, error responses included. `candle_trade` and
 `candle_launch_and_seed` are the two exceptions: each is a small orchestration (an idempotency
 key, a pre-request read where the amount needs one, a decimal-to-raw conversion, a follow-up read)
-on top of the same REST surface, see Errors below. A `candle_trade` buy or paper amount sell does
+on top of the same REST surface, see Errors below. A `candle_trade` buy does
 no read and no conversion of its own: it sends the decimal `amount` as `amountDecimal` and the API
 converts it.
 
@@ -58,11 +58,10 @@ converts it.
 `status: "built"` with the quote, and nothing is signed until `candle_trade_execute` is called with the same
 `clientTradeId`. The build holds for 30 minutes (after that the execute is `QUOTE_EXPIRED` and you build
 again); rebuilding with the same `clientTradeId` re-quotes it until it has been sent to execute. There is no cancel
-yet: let an unwanted build expire. `deferExecution` cannot be combined with `paper`, and a sell that would fall
-back to the paper book is refused rather than built. One execution per build: a repeat call returns the stored
+yet: let an unwanted build expire. One execution per build: a repeat call returns the stored
 result, or `IDEMPOTENCY_CONFLICT` while the first is unconfirmed (read `candle_get_operation`).
 
-`candle_trade`, `candle_swap` and `candle_launch_and_seed` take `hide: true` to keep the order out of the public activity stream (no agent mark, no handle); `candle_launch_token` takes it too, from the shared launch definition. It is sent only when true. The API must confirm it with a `hide: true` echo: without that, the tool answers an error (`HIDE_NOT_CONFIRMED`) and, where this server signs, nothing is signed or submitted first. `hide` cannot be combined with `paper`, and it is rejected while the API has it switched off. A hidden launch's creator wallet is still public on chain.
+`candle_trade`, `candle_swap` and `candle_launch_and_seed` take `hide: true` to keep the order out of the public activity stream (no agent mark, no handle); `candle_launch_token` takes it too, from the shared launch definition. It is sent only when true. The API must confirm it with a `hide: true` echo: without that, the tool answers an error (`HIDE_NOT_CONFIRMED`) and, where this server signs, nothing is signed or submitted first. It is rejected while the API has it switched off. A hidden launch's creator wallet is still public on chain.
 
 Both take decimal amounts, never raw base units, and resolve the scale themselves:
 
@@ -173,9 +172,13 @@ before installed-package support can be claimed.
   you try to write. `candle_trade` additionally needs the key's `swap:write` scope server-side,
   which is opt-in only and never granted by omission, see
   [Agent access](https://docs.candle.tv/developers/agent-access).
-- `CANDLE_KEY_SIGNER_PEM_FILE` -- the perps write tools only: the path to the key signer's PEM
-  (`candle tee signer new --out <pem>` writes one). The relay's authorization is signed with it;
-  without it those tools refuse before anything is built.
+- `CANDLE_KEY_SIGNER_PEM_FILE` -- the perps write tools on a TEE wallet only: the path to the key
+  signer's PEM (`candle tee signer new --out <pem>` writes one). The relay's authorization is signed
+  with it; without it those tools refuse before anything is built. The embedded wallet needs none:
+  Candle signs its orders. With no `wallet` named, a perps tool uses the embedded wallet when the
+  account has one and the key may use it, otherwise the key's only EVM TEE wallet; reading,
+  closing and protecting a position use the wallet that holds it, and two holders are refused with
+  `PERPS_WALLET_AMBIGUOUS` (0.10.80).
 - `CANDLE_IMAGE_DIR` -- the launch tools only: an absolute path to a directory of images you mean
   to publish. Set, `candle_launch_token` and `candle_launch_and_seed` accept `imagePath` for a
   file inside it; unset, they take `imageUrl` only and the server reads no image file. See
@@ -238,12 +241,14 @@ before installed-package support can be claimed.
 | `candle_list_agents` | The agent directory: every published agent with its strategy, declared models, all-time P&L and trade and launch counts, sorted `newest`, `active` or `pnl`, filtered by `strategy`, searched by `q` | `GET /api/v1/agent/directory` | none |
 | `candle_get_plans` | Plans: prices, fees, limits and what each can do, as JSON and a Markdown table | `GET /api/v1/agent/plans` | none |
 | `candle_updates` | Verified published Candle product updates filtered by `surface`, `tier`, and `limit` (1 to 50), as parsed JSON and a Markdown summary | `GET https://candle.tv/updates.json` (`CANDLE_UPDATES_URL` override) | none |
-| `candle_trade` | Buy or sell a token | A buy or paper amount sell sends `amountDecimal` straight to `POST /api/v1/trade/agent/build`, which converts it. A live amount sell reads the market for the token's decimals and a live percent sell reads the wallet balance, then builds with `amountRaw`; a paper percent sell forwards `percent` | `CANDLE_AGENT_API_KEY` (`swap:write`) |
+| `candle_trade` | Buy or sell a token | A buy sends `amountDecimal` straight to `POST /api/v1/trade/agent/build`, which converts it. An amount sell reads the market for the token's decimals and a percent sell reads the wallet balance, then builds with `amountRaw`. Paper trading is retired: a call that passes `paper` is refused with `PAPER_RETIRED` and sends nothing | `CANDLE_AGENT_API_KEY` (`swap:write`) |
 | `candle_trade_execute` | Execute a trade built with `candle_trade` and `deferExecution: true` | `POST /api/v1/trade/agent/execute` with the `clientTradeId` only | `CANDLE_AGENT_API_KEY` (`swap:write`) |
 | `candle_launch_and_seed` | Launch a token and seed it | `POST /api/v1/launch/headless` (or `/dry-run`); a Solana seed is an atomic launch instead, `POST /api/v1/launch/atomic/build` then `/submit` (or `/atomic/dry-run`), one Jito bundle from the embedded wallet (Pro or Max, `swap:write`); then a follow-up `GET /api/v1/markets/:chain/:mint`; with `imagePath`, `POST /api/v1/uploads/agent-image` first | `CANDLE_AGENT_API_KEY` |
 | `candle_swap` | Swap between base assets | `POST /api/v1/agent/swap` | `CANDLE_AGENT_API_KEY` (`swap:write`) |
 | `candle_transfer` | Transfer an asset | `POST /api/v1/agent/transfer` | `CANDLE_AGENT_API_KEY`, Withdraw (`transfer:write`) |
+| `candle_get_transfer` | Where a transfer stands, by its `clientTransferId` (24 hours) | `GET /api/v1/agent/transfer/:clientTransferId` | `CANDLE_AGENT_API_KEY`, Withdraw (`transfer:write`) |
 | `candle_sweep` | Sweep a wallet to one destination | One `POST /api/v1/agent/transfer` per asset, `amountRaw: "max"` | `CANDLE_AGENT_API_KEY`, Withdraw (`transfer:write`) |
+| `candle_close_empty_accounts` | Close the embedded Solana wallet's empty token accounts and return their rent to it (`preview: true` closes nothing; `keep` leaves mints open; a `clientTradeId` that already ran answers with its report) | `GET .../close-empty/jobs/:id` for a named id, `GET /api/v1/agent/wallets/embedded`, `POST /api/v1/agent/wallets/embedded/close-empty/preview`, then `POST .../close-empty` | `CANDLE_AGENT_API_KEY` (`swap:write` or `transfer:write`) |
 | `candle_resolve_token` | Turn a bare mint or contract address into Candle's market for it | `GET /api/v1/markets/:chain/:mint` | none |
 | `candle_get_wallets` | The account's embedded wallets, one per chain, with delegation state | `GET /api/v1/agent/wallets/embedded` | `CANDLE_AGENT_API_KEY` |
 | `candle_get_trading_wallets` | The TEE wallets bound to this key, on Solana and Hood (`chain: evm`), each with `active` (a false row cannot pay) and `allowLaunch`, plus the key's `scopes` and `paused`; paged by `cursor`. Signed locally (the perps tools, `candle swap --wallet`); `candle_trade` and `candle_swap` spend the embedded wallet | `GET /api/v1/agent/wallets/trading` | `CANDLE_AGENT_API_KEY` (any scope) |
@@ -252,8 +257,6 @@ before installed-package support can be claimed.
 | `candle_set_profile_wallets` | Replace the wallets an agent profile may spend from | `PUT /api/v1/agent/keys/:prefix/wallets` | `CANDLE_AGENT_API_KEY` |
 | `candle_get_profile_pnl` | An agent profile's share of the account's P&L, the console's figures to the cent: realized on its sales, fees, and the open positions that belong to it at cost basis, marked at current prices (unpriced positions counted, not zeroed), with `totalUsd`, the closed positions as made, lost and partial sells (`closed`), dust flagged and counted apart (`openPositionsExDust`), split by wallet (`pnl.byWallet`, summing to the total) and by chain (`pnl.byChain`), with `chain` and `wallet` on every position; `sinceMs` adds a `window` of realized and open mark changes, including older holdings (see "P&L since a time") | `GET /api/v1/agent/keys/:prefix/pnl` | `CANDLE_AGENT_API_KEY` |
 | `candle_get_profile_trades` | An agent profile's orders, fills, fees and transaction hashes, and its swaps (`kind: "swap"`); page by time with `since`, `until` and `cursor` | `GET /api/v1/agent/keys/:prefix/trades` | `CANDLE_AGENT_API_KEY` |
-| `candle_get_profile_paper` | An agent profile's PAPER P&L and 50 latest paper trades, from quotes (`basis: "quote"`), never live figures | `GET /api/v1/agent/keys/:prefix/paper` | `CANDLE_AGENT_API_KEY` |
-| `candle_get_paper_inventory` | This key's paper positions in raw units (needs `swap:write`) | `GET /api/v1/trade/agent/paper/inventory` | `CANDLE_AGENT_API_KEY` |
 | `candle_get_account_pnl` | P&L for every agent profile on the account in one read (`candle pnl` without `--profile`) | `GET /api/v1/agent/keys/pnl` | `CANDLE_AGENT_API_KEY` |
 | `candle_get_portfolio` | What the account's embedded and TEE wallets hold on Solana and Hood (Hood in `hood`), with prices; unpriced holdings say why, never zero | `GET /api/v1/agent/portfolio` | `CANDLE_AGENT_API_KEY` (`account:read`) |
 | `candle_execution_status` | One call before trading: the embedded wallets, the TEE wallets bound to this key (`tee`, each with `chain` and `spendable` — active, the key not paused, and the key holding a spend scope: `swap:write`, `transfer:write` or `launch:write`, with the key's scopes in `teeScopes`; `teeComplete: false` means more), tier, this key's limits (`limits.txLimitUse` has its USD limit use and when it resets), and its loss limits and stop state (a stopped key is `ready: false` with a top-level `stopped`); a failed read is named in `unreadable` | Composes `GET /api/v1/agent/wallets/embedded`, `/wallets/trading`, `/tier`, `/keys/self/limits` and `/keys/self/risk` | `CANDLE_AGENT_API_KEY` |
@@ -305,6 +308,7 @@ before installed-package support can be claimed.
 | `candle_lab_status` | Strategy lab access: plan, allowed, replays and export pages each used of today's allowance, reset times, active job | Candle Data `GET /v1/strategy-lab/status` | `CANDLE_AGENT_API_KEY` (production) |
 | `candle_lab_replay` | Submit a strategy replay; returns the job id at once and never waits. Spends one of today's replays | Candle Data `POST /v1/strategy-lab/replay`; without a fee, `GET /api/v1/agent/tier` first for the plan fee | `CANDLE_AGENT_API_KEY` (production) |
 | `candle_lab_replay_result` | Read one replay job: status, and when done the result with its lead card first | Candle Data `GET /v1/strategy-lab/replay/:id` | `CANDLE_AGENT_API_KEY` (production) |
+| `candle_lab_replay_cancel` | Cancel your queued or running replay | Candle Data `POST /v1/strategy-lab/replay/:id/cancel` | `CANDLE_AGENT_API_KEY` (production) |
 | `candle_lab_runners` | The lab's runners table | Candle Data `GET /v1/strategy-lab/runners` | `CANDLE_AGENT_API_KEY` (production) |
 | `candle_lab_edges` | The lab's edges table, net of the round-trip cost it states | Candle Data `GET /v1/strategy-lab/edges` | `CANDLE_AGENT_API_KEY` (production) |
 | `candle_signal_scorecard` | Candle Data's daily scorecard: signal lift against the matched baseline, and per source, rule and horizon counts, coverage, conservative and priced mean net returns, tails and delay. Read-only; every result, errors included, carries `measure: "Measured record, not a forecast."` | Candle Data `GET /v1/public/scorecard[/:date]` | `CANDLE_AGENT_API_KEY` (production) |
@@ -317,7 +321,7 @@ before installed-package support can be claimed.
 | `candle_lab_export` | Filtered ledger export (`mode: "ledger"`), 90-day alpha-mining NDJSON rows (`mode: "alpha"`) launch marks with outcomes (`mode: "launch_marks"`, cursor `after_at` + `after_mint`), or the manifest of Candle Data's settled Parquet day files (`mode: "datasets"`, with `dataset` and `chain`: each file's rows, sha256 and route and each column's `known_at`, never a file's bytes; with `period: "hour"`, or a `flow_*` dataset, the flow tape's hour files, Max only, from yesterday unless `from_day` says otherwise; download them with `candle data pull`). Ledger rows name their `wallet_address` and filter by `wallet_ids`, `addresses`, `group`, `slice_id` and `min_max_x`. Read-only; the exports count against the plan's daily export allowance, and past it return Candle Data's 429 `lab_quota` with `resets_at`; the manifest spends none | Candle Data `GET /v1/strategy-lab/ledger-export`, `/alpha-export`, `/launch-marks-export` or `/v1/datasets` | `CANDLE_AGENT_API_KEY` (production) |
 | `candle_slices` | Custom wallet slices (`action`: `create` from `wallets` or a typed `where` predicate, `count` as a dry run, `list`, `get`, `coverage`, `scorecard`, `backtest` with `sizing`, `live`, `delete`). A backtest spends a daily replay and returns a `job_id` for `candle_lab_replay_result`; `live` saves the slice as your user group, follows its members and lists the ones it refused in `refused`. Moves no funds | Candle Data `/v1/slices` | `CANDLE_AGENT_API_KEY` (production) |
 
-Hidden orders (`@candledottv/mcp` 0.10.34). `candle_trade`, `candle_swap` and `candle_launch_and_seed` take `hide: true` (also accepted as `"true"` or `1`), and `candle_launch_token` takes it from the shared launch definition. It keeps that one order out of the public activity stream, with no agent mark and no handle, and is sent only when true. The API must confirm it with `hide: true` in its answer; a result without that confirmation comes back as an error `HIDE_NOT_CONFIRMED`, because a server that predates `hide` would have placed the order publicly (for an embedded-wallet `candle_trade`, which executes inside the build call, the error says the order may already have been public, so read it back before sending another). A hidden `candle_launch_token` is gated on a dry run's confirmation first and nothing is sent if it lacks one. `hide` with `paper` is refused. The API rejects `hide` while its `AGENT_HIDE_ENABLED` switch is off, and refuses it on swaps until the API supports hide there, so `candle_swap` with `hide` fails with nothing placed. A hidden launch removes Candle's identity layer, but the creator wallet is public on chain.
+Hidden orders (`@candledottv/mcp` 0.10.34). `candle_trade`, `candle_swap` and `candle_launch_and_seed` take `hide: true` (also accepted as `"true"` or `1`), and `candle_launch_token` takes it from the shared launch definition. It keeps that one order out of the public activity stream, with no agent mark and no handle, and is sent only when true. The API must confirm it with `hide: true` in its answer; a result without that confirmation comes back as an error `HIDE_NOT_CONFIRMED`, because a server that predates `hide` would have placed the order publicly (for an embedded-wallet `candle_trade`, which executes inside the build call, the error says the order may already have been public, so read it back before sending another). A hidden `candle_launch_token` is gated on a dry run's confirmation first and nothing is sent if it lacks one. The API rejects `hide` while its `AGENT_HIDE_ENABLED` switch is off, and refuses it on swaps until the API supports hide there, so `candle_swap` with `hide` fails with nothing placed. A hidden launch removes Candle's identity layer, but the creator wallet is public on chain.
 
 ### Launching with an image file
 
@@ -356,6 +360,8 @@ OWN wallets freely (any asset, `amountRaw` in RAW base units or `"max"` for the 
 balance), or to an address the OWNER pre-approved as a withdrawal address in the Candle console
 (base assets only, bounded by the account's spend caps and the key's transaction limit).
 Anything else is refused before signing -- an agent key can never approve its own destination.
+Every call carries a `clientTransferId`, generated when omitted and returned on the result; after
+a lost answer, read it with `candle_get_transfer` or send the same id again, never a new one.
 
 `candle_sweep` is the whole-wallet loop: one `"max"` transfer per asset on the chosen chain,
 tokens before the native asset (the native asset pays the fees), plus any `mints` named
@@ -386,7 +392,7 @@ it: a same-id resend replays the stored first answer.
 ## Errors
 
 This package never reinterprets an error body, and that body is not one uniform shape across all
-one hundred and twenty-three tools:
+one hundred and twenty-four tools:
 
 - `candle_token_events`, called with `kind`, is the one narrowing of a SUCCESS body, never an
   error one: the relayed `events` are filtered to that kind and the body gains `filteredByKind`.
@@ -415,10 +421,10 @@ one hundred and twenty-three tools:
     `{ clientTradeId | clientLaunchId, resolved?, api | launch, market?, note? }`. `candle_trade`
     always returns `{ clientTradeId, resolved, api }`: `resolved` is the amount this tool sent to
     the trade endpoint, and `api` is that endpoint's own response body verbatim, success or error.
-    A buy or paper amount sell sends the decimal amount for the API to convert with its own
-    decimals, so `resolved` is `{ amountDecimal }` with no raw figure. A live amount sell converts here after its market read, so `resolved` is
-    `{ amountDecimal, decimals, amountRaw }`. A percent sell gives `{ percent }` on paper and
-    `{ percent, balanceRaw, amountRaw }` live. If the API does not handle `amountDecimal` (an older
+    A buy sends the decimal amount for the API to convert with its own
+    decimals, so `resolved` is `{ amountDecimal }` with no raw figure. An amount sell converts here after its market read, so `resolved` is
+    `{ amountDecimal, decimals, amountRaw }`. A percent sell gives
+    `{ percent, balanceRaw, amountRaw }`. If the API does not handle `amountDecimal` (an older
     API asks for `amountRaw`, or it cannot read the asset's decimals) the tool falls back to the
     market read and converts itself, with the same `clientTradeId`, and `resolved` is the
     read-path shape. `candle_launch_and_seed` returns

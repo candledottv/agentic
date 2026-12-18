@@ -30,6 +30,7 @@ import { decimalToRaw, defaultQuoteId, percentOfBalance, QUOTE_DECIMALS } from "
 import { hideEchoed, hideField, hideNotConfirmedMessage, hideUnsupportedByDryRunMessage, isHideFlag } from "./hide"
 import { checkedFields, type ImageFs, imageRefusalBody, resolveLaunchImage, uploadedFields } from "./image"
 import { chainLaunchOptionsRefusal, socialsRefusal } from "./launch-schema"
+import { paperIsOff, paperRetiredText } from "./paper-retired"
 import { requestAddressChain } from "./request-chain"
 import { noteVersionHeaders, updateAvailable } from "./update-notice"
 
@@ -96,12 +97,14 @@ function relayRead(body: string, extra: Record<string, unknown>): ToolText {
  * Exported for candle_swap (tools.ts), which sends its own request and needs the same envelope.
  */
 export function transportError(
-  idKey: "clientTradeId" | "clientLaunchId" | "clientSwapId",
+  idKey: "clientTradeId" | "clientLaunchId" | "clientSwapId" | "clientTransferId",
   id: string,
   thrown: unknown,
+  noun?: string,
 ): ToolText {
   const detail = thrown instanceof Error ? thrown.message : String(thrown)
-  const second = idKey === "clientSwapId" ? "swap" : "trade or launch"
+  const second =
+    noun ?? (idKey === "clientSwapId" ? "swap" : idKey === "clientTransferId" ? "transfer" : "trade or launch")
   return {
     text: JSON.stringify({
       [idKey]: id,
@@ -217,51 +220,9 @@ async function readMarket(
   return { market: (JSON.parse(text) as { market?: MarketRead }).market ?? {} }
 }
 
-interface PaperInventoryPosition {
-  mint: string
-  amountRaw: string
-  tokenDecimals?: number
-}
-
-/**
- * MCP hosts and models pass `paper` as a boolean, the string "true", or 1. Only `=== true`
- * treated those last two as live, so a paper sell then read the embedded wallet (always empty
- * after a paper buy) and returned MCP_VALIDATION instead of closing the paper book.
- */
-export function isPaperFlag(value: unknown): boolean {
+/** The opt-in set the build flags share (`deferExecution`, `hide`): true, "true", 1 or "1". */
+export function isTruthyFlag(value: unknown): boolean {
   return value === true || value === "true" || value === 1 || value === "1"
-}
-
-function heldPaperPosition(
-  positions: readonly PaperInventoryPosition[],
-  mint: string,
-): PaperInventoryPosition | undefined {
-  // EVM checksum casing is not identity; Solana base58 is case-sensitive.
-  const key = (value: string) => {
-    const trimmed = value.trim()
-    return /^0x[0-9a-fA-F]{40}$/.test(trimmed) ? trimmed.toLowerCase() : trimmed
-  }
-  return positions.find((p) => key(p.mint) === key(mint) && p.amountRaw !== "0")
-}
-
-/**
- * GET /api/v1/trade/agent/paper/inventory -- this key's paper book. Used to convert a paper
- * amount sell of an external mint (no Candle market, so no decimals on the market read) and
- * documented so an agent can inspect what a later percent sell will close.
- */
-async function readPaperInventory(
-  cfg: RequestConfig,
-  doFetch: FetchLike,
-  extra: Record<string, unknown>,
-): Promise<{ positions: PaperInventoryPosition[] } | { err: ToolText }> {
-  const res = await doFetch(`${base(cfg)}/api/v1/trade/agent/paper/inventory`, {
-    method: "GET",
-    headers: headers(cfg.apiKey),
-  })
-  const text = await res.text()
-  if (!res.ok) return { err: relayRead(text, extra) }
-  const body = JSON.parse(text) as { positions?: PaperInventoryPosition[] }
-  return { positions: body.positions ?? [] }
 }
 
 export interface TradeArgs {
@@ -272,7 +233,7 @@ export interface TradeArgs {
   quoteAsset?: string
   maxSlippageBps?: number
   clientTradeId?: string
-  /** Rehearse: run every admission rule, record the quote, broadcast nothing. */
+  /** Retired. Anything but false, "false", 0 or "0" is refused with PAPER_RETIRED before any request. */
   paper?: unknown
   /** Build and quote only; the trade fires on candle_trade_execute with the same clientTradeId. */
   deferExecution?: unknown
@@ -307,6 +268,7 @@ export async function executeTrade(
   /** Internal: take the decimals from the market read instead of letting the API convert. */
   forceMarketRead = false,
 ): Promise<ToolText> {
+  if (!paperIsOff(args.paper)) return paperRetiredText()
   const apiKey = requireApiKey(cfg)
   const clientTradeId = args.clientTradeId ?? randomUUID()
 
@@ -320,28 +282,13 @@ export async function executeTrade(
     return errText("percent is only valid on sells; buys take a quote-asset amount", { clientTradeId })
   }
   let amountRaw: string | undefined
-  // Assigned on every path that reaches the /build POST. Initialized so tsc (target-aware
-  // definite-assignment) does not treat the wallet-empty → paper-inventory branch as unassigned.
   let resolved: Record<string, unknown> = {}
-  // Set when the caller asked for paper, or when a sell that looked live has no on-chain
-  // holding but this key does have a paper position for the mint (Cented / SOLCAT: the sell
-  // omitted `paper: true` after a paper buy, then MCP checked the wallet and 404'd the market).
-  let paper = isPaperFlag(args.paper)
-  const deferExecution = isPaperFlag(args.deferExecution)
+  const deferExecution = isTruthyFlag(args.deferExecution)
   const hide = isHideFlag(args.hide)
-  if (hide && paper) {
-    return errText("hide cannot be combined with paper; a paper trade is never in the public stream", { clientTradeId })
-  }
-  if (deferExecution && paper) {
-    return errText("deferExecution cannot be combined with paper; a paper trade records a quote and never executes", {
-      clientTradeId,
-    })
-  }
-  // The API converts a decimal amount with its own trusted decimals (BE-3924), so a buy, or a
-  // sell the caller marked paper, needs no market read first. A live amount sell still reads: a
-  // sell of a mint with no Candle market falls back to the paper book below, which only the read
-  // can tell. Percent sells size from a balance and keep their reads.
-  const serverConverts = !forceMarketRead && args.amount !== undefined && (args.side === "buy" || paper)
+  // The API converts a decimal amount with its own trusted decimals (BE-3924), so a buy needs no
+  // market read first. An amount sell still reads the token's decimals from the market, and a
+  // percent sell sizes from the wallet's balance.
+  const serverConverts = !forceMarketRead && args.amount !== undefined && args.side === "buy"
   if (serverConverts) {
     const direct = await postJson(
       `${base(cfg)}/api/v1/trade/agent/build`,
@@ -354,7 +301,6 @@ export async function executeTrade(
         payer: { type: "main" },
         ...(args.quoteAsset !== undefined ? { quoteAsset: args.quoteAsset } : {}),
         ...(args.maxSlippageBps !== undefined ? { maxSlippageBps: args.maxSlippageBps } : {}),
-        ...(paper ? { paper: true } : {}),
         ...(deferExecution ? { deferExecution: true } : {}),
         ...hideField(args.hide),
       },
@@ -429,26 +375,6 @@ export async function executeTrade(
           )
         }
         decimals = read.market.decimals
-      } else if (read.status === 404 && read.reason !== "chain_mismatch") {
-        // No Candle market. Live used to stop here (MARKET_NOT_FOUND). A paper buy of a
-        // Jupiter / pump.fun mint leaves a position on the paper book, so consult that
-        // before giving up -- including when the caller forgot `paper: true` on the exit.
-        const inventory = await readPaperInventory(cfg, doFetch, { clientTradeId })
-        if ("err" in inventory) {
-          return paper ? inventory.err : read.err
-        }
-        const held = heldPaperPosition(inventory.positions, args.mint)
-        if (typeof held?.tokenDecimals !== "number") {
-          if (paper) {
-            return errText(
-              `could not resolve decimals for mint ${args.mint}; no Candle market and no paper position with a known scale. Buy it in paper first, or pass a raw amount via the SDK`,
-              { clientTradeId },
-            )
-          }
-          return read.err
-        }
-        decimals = held.tokenDecimals
-        paper = true
       } else {
         return read.err
       }
@@ -456,10 +382,6 @@ export async function executeTrade(
       if ("err" in converted) return converted.err
       amountRaw = converted.raw
       resolved = { amountDecimal: args.amount, decimals, amountRaw }
-    } else if (paper) {
-      // Paper percent: the API sizes against paper inventory. Do not read the live wallet --
-      // paper never credits it, so that path always looks empty after a paper buy.
-      resolved = { percent: args.percent }
     } else {
       const percent = args.percent as number
       const walletsRes = await doFetch(`${base(cfg)}/api/v1/agent/wallets/embedded`, {
@@ -478,55 +400,34 @@ export async function executeTrade(
       const address = isEvmChain(requireChain(chain))
         ? walletsBody.wallets?.evm?.address
         : walletsBody.wallets?.solana?.address
-      let walletEmpty: ToolText | undefined
       if (!address) {
-        walletEmpty = errText(
+        return errText(
           `percent sells need an embedded ${isEvmChain(requireChain(chain)) ? "EVM" : "Solana"} wallet, and this account has none`,
           { clientTradeId },
         )
-      } else {
-        const balRes = await doFetch(
-          `${base(cfg)}/api/v1/tokens/${encodeURIComponent(args.mint)}/balance/${encodeURIComponent(address)}`,
-          {
-            method: "GET",
-            headers: headers(),
-          },
-        )
-        const balText = await balRes.text()
-        if (!balRes.ok) return relayRead(balText, { clientTradeId })
-        const balBody = JSON.parse(balText) as { payload?: { balance: string } | null }
-        const balance = balBody.payload?.balance
-        if (balance) {
-          amountRaw = percentOfBalance(balance, percent)
-          resolved = { percent, balanceRaw: balance, amountRaw }
-        } else {
-          walletEmpty = errText(`the embedded wallet ${address} holds no ${args.mint}; nothing to sell`, {
-            clientTradeId,
-          })
-        }
       }
-      if (walletEmpty) {
-        // On-chain is empty (the paper-buy case). Close the paper book instead of blocking.
-        const inventory = await readPaperInventory(cfg, doFetch, { clientTradeId })
-        if (!("err" in inventory) && heldPaperPosition(inventory.positions, args.mint)) {
-          paper = true
-          resolved = { percent }
-        } else {
-          return walletEmpty
-        }
+      const balRes = await doFetch(
+        `${base(cfg)}/api/v1/tokens/${encodeURIComponent(args.mint)}/balance/${encodeURIComponent(address)}`,
+        {
+          method: "GET",
+          headers: headers(),
+        },
+      )
+      const balText = await balRes.text()
+      if (!balRes.ok) return relayRead(balText, { clientTradeId })
+      const balBody = JSON.parse(balText) as { payload?: { balance: string } | null }
+      const balance = balBody.payload?.balance
+      if (!balance) {
+        return errText(`the embedded wallet ${address} holds no ${args.mint}; nothing to sell`, { clientTradeId })
       }
+      amountRaw = percentOfBalance(balance, percent)
+      resolved = { percent, balanceRaw: balance, amountRaw }
     }
   } catch (err) {
     return errText(err instanceof Error ? err.message : String(err), { clientTradeId })
   }
 
-  if (deferExecution && paper) {
-    // Reached only when a sell with no on-chain holding fell back to the paper book above.
-    return errText(
-      "deferExecution needs a live holding, and this sell resolved to the paper book (the wallet holds none of the mint); a paper trade never executes",
-      { clientTradeId },
-    )
-  }
+  if (amountRaw === undefined) return errText("could not size this trade", { clientTradeId })
 
   // The caller's quoteAsset still rides along untouched: the API validates it and uses it where
   // it applies (an arbitrary mint with no `tokens` row). It just never drives the conversion.
@@ -537,18 +438,11 @@ export async function executeTrade(
       clientTradeId,
       mint: args.mint,
       side: args.side,
-      ...(amountRaw !== undefined ? { amountRaw } : { percent: args.percent }),
-      ...(typeof resolved.decimals === "number" && amountRaw !== undefined
-        ? { amountDecimals: resolved.decimals }
-        : {}),
+      amountRaw,
+      ...(typeof resolved.decimals === "number" ? { amountDecimals: resolved.decimals } : {}),
       payer: { type: "main" },
       ...(args.quoteAsset !== undefined ? { quoteAsset: args.quoteAsset } : {}),
       ...(args.maxSlippageBps !== undefined ? { maxSlippageBps: args.maxSlippageBps } : {}),
-      // Forwarded only when the caller actually asked for it. Sending `paper: false` explicitly
-      // would be identical in effect but would put the word "paper" in the body of every live
-      // trade, which is exactly the string someone greps for when working out whether real money
-      // moved.
-      ...(paper ? { paper: true } : {}),
       ...(deferExecution ? { deferExecution: true } : {}),
       ...hideField(args.hide),
     },

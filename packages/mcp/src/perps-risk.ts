@@ -38,7 +38,9 @@ import { call, fail, type PerpsRiskToolName, Refusal, walletFor } from "./perps"
 const wallet = z
   .string()
   .optional()
-  .describe("The EVM TEE wallet by id, address or label. Omit when the key has exactly one.")
+  .describe(
+    "embedded, or an EVM TEE wallet by id, address or label. Omitted: the wallet holding positions, else the embedded wallet, else the key's only TEE wallet.",
+  )
 const bps = (what: string) => z.number().int().nullable().optional().describe(`${what}, in bps; null clears it`)
 
 export const perpsRiskShapes = {
@@ -125,7 +127,7 @@ export async function executePerpsRisk(
       return { text: JSON.stringify(answer) }
     }
     const name = typeof args.wallet === "string" ? args.wallet : undefined
-    const { row } = await walletFor(cfg, fetch, name)
+    const { row } = await walletFor(cfg, fetch, name, undefined, { holding: { network: network(env) } })
     const now = Date.now()
     const start = tool === "candle_perps_account" ? sinceStart(args.since, now) : now
     if (typeof start === "string") return fail("MCP_VALIDATION", start)

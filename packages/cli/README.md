@@ -34,11 +34,6 @@ after the server accepted, the command prints address-keyed rows (`<address> <ne
 under `--json`) to run again: the old label no longer resolves on the server, and a re-run leaves
 the server label alone and finishes the vault.
 
-`candle tui [--profile <name>]` opens Candle Harness in an interactive terminal. Install it
-from the [Candle Harness releases](https://github.com/candledottv/harness/releases) and add
-`candle-harness` to PATH. The CLI looks for `candle-harness` first, then falls back to
-`candle-tui` for older installs; if neither is found, it prints the release link.
-
 ## Quick start
 
 ```
@@ -203,7 +198,7 @@ Every command accepts these global options:
 | `--no-verify-account` | Skips the check that the stored key belongs to the profile's account. |
 | `--full` | Prints ids in full where a table would shorten them (`9EAq…9Hd7`). |
 | `--json` | Machine-readable output instead of a formatted table or summary, generally the underlying API response. Two exceptions: `auth login`'s JSON result still omits the plaintext device token and API key, matching its human-readable summary, since login never displays either value in any mode; and its device-code progress (code, approval URL, expiry) is printed to stderr as one JSON object with `"stage":"device_code"`, keeping stdout a single parseable JSON value. |
-| `--prompt-fd <n>` | For a Candle view (Candle Harness, Candle Desktop) that started this process: every prompt and every line travels as a typed step over inherited descriptor `n` (a socket or pipe, 3 or above) instead of the terminal. Every step is still asked and answered by a person; see [the prompt channel](https://docs.candle.tv/developers/cli-prompt-channel). |
+| `--prompt-fd <n>` | For a Candle view that started this process: every prompt and every line travels as a typed step over inherited descriptor `n` (a socket or pipe, 3 or above) instead of the terminal. Every step is still asked and answered by a person; see [the prompt channel](https://docs.candle.tv/developers/cli-prompt-channel). |
 | `--help`, `-h` | Prints usage. |
 | `--version`, `-v` | Prints the CLI version. |
 
@@ -258,7 +253,7 @@ An owner step made with the device token that widens what the account's keys can
 3. When you approve at `/dev/agent/confirm`, sends the identical request again and prints its result. Deny it and the command exits 1 with `Denied in the browser; nothing changed.`; let it expire and it exits 1 with `The confirmation expired; nothing changed. Run the command again.`
 4. With `--no-wait` it prints the code and exits 7 without waiting. The command does not resume later: run it again without `--no-wait`, or make the change in the console.
 
-One approval covers exactly one request, from this device, for this account. The steps that ask for it: `keys create` (every key, a read-only one included), `keys rotate`, `keys access` when it widens, `keys update --embedded-wallet allow`, `auth login --embedded-wallet allow` when it allows the new key the embedded wallet, `keys signer approve` (not `--reject`), `tee rebind` (not the preview), `wallets allow-launch`, `vault promote --to-key` (one approval per wallet), `keys limit` when it raises, clears or changes the window of a transaction limit, `perps thresholds set` and `clear` when they loosen, `perps reduce-only off`, and `transfer` from the embedded wallet when the profile holds no Withdraw key (every transfer; see [From the embedded wallet with your sign-in](https://docs.candle.tv/developers/cli#from-the-embedded-wallet-with-your-sign-in)). The Candle Harness shows the same summary, URL and code when its core mints a key. Narrowing steps never ask: revoking or stopping a key, narrowing access, `rotate --finish`, tightening a limit, `reduce-only on`. An older CLI prints the server's message, which carries the URL and code, but cannot finish the step: update the CLI before this is on. A signed-in console session never sees the confirm.
+One approval covers exactly one request, from this device, for this account. The steps that ask for it: `keys create` (every key, a read-only one included), `keys rotate`, `keys access` when it widens, `keys update --embedded-wallet allow`, `auth login --embedded-wallet allow` when it allows the new key the embedded wallet, `keys signer approve` (not `--reject`), `tee rebind` (not the preview), `wallets allow-launch`, `vault promote --to-key` (one approval per wallet), `keys limit` when it raises, clears or changes the window of a transaction limit, `perps thresholds set` and `clear` when they loosen, `perps reduce-only off`, and `transfer` from the embedded wallet when the profile holds no Withdraw key (every transfer; see [From the embedded wallet with your sign-in](https://docs.candle.tv/developers/cli#from-the-embedded-wallet-with-your-sign-in)). Narrowing steps never ask: revoking or stopping a key, narrowing access, `rotate --finish`, tightening a limit, `reduce-only on`. An older CLI prints the server's message, which carries the URL and code, but cannot finish the step: update the CLI before this is on. A signed-in console session never sees the confirm.
 
 ## The `--json` contract
 

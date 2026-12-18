@@ -1,6 +1,6 @@
 export type UpdateTier = "headline" | "notable"
 /** The feed's surfaces, in its canonical order (landing-page `src/lib/updates.ts`). */
-export const UPDATE_SURFACES = ["web", "cli", "sdk-api-mcp", "harness", "desktop"] as const
+export const UPDATE_SURFACES = ["web", "cli", "sdk-api-mcp"] as const
 export type UpdateSurface = (typeof UPDATE_SURFACES)[number]
 export type UpdateStatus = "published" | "withdrawn"
 

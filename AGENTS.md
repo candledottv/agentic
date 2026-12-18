@@ -16,9 +16,9 @@ Signing and funding stay with the key owner's own wallet. Candle never holds it.
    `candle_token_forensics`, `candle_token_clusters`, `candle_holder_exit`, `candle_resolve_token`,
    `candle_get_plans` and `candle_updates` need no API key. Use them to confirm the server is wired before asking anyone for a credential.
 2. **Connect your account** when you need to write or read Candle Data intelligence (below):
-   - **Coding agents on your computer (start here):** Connect Hosted MCP at `https://mcp.candle.tv/mcp/account` (one browser approval on `/agents/connect`, nothing to install). Choose **Read** (no wallet delegation needed) or **Trade** (delegates the embedded wallet in-page; includes swaps, launches, and LP, plus an optional unchecked-by-default **Trade Hyperliquid perps** checkbox covering embedded-wallet perps writes and deposits with withdrawals excluded).
+   - **Coding agents on your computer (start here):** Connect Hosted MCP at `https://mcp.candle.tv/mcp/account` (one browser approval on `/agents/connect`, nothing to install). Choose **Read** (no wallet delegation needed) or **Trade** (delegates the embedded wallet in-page; includes swaps, launches, LP, and embedded-wallet Hyperliquid perps writes and deposits with withdrawals excluded).
    - **Servers and SSH:** Hosted OAuth requires a browser on the same machine. Install the Candle CLI (`curl -fsSL https://candle.tv/install.sh | bash` or `brew install candledottv/tap/candle`), run `candle auth login --start --no-browser --json`, have the user approve on their laptop or phone on `/dev/agent/device`, run `candle auth login --complete --json` (exit `3` while pending, `0` once approved), and trade through `candle mcp`.
-   - **Agent wallets (TEE), transfers, and the full local toolset (lab replays, wallet tracking):** Install the CLI for setup, sign-in, and custody (`candle setup` or two-phase `candle auth login --start --json` / `--complete --json`; pass `--perps` to add `perps:write`, `--read-only` for read-only access with embedded wallet denied, or `--embedded-wallet deny` to opt out of single-consent), and trade through `candle mcp` (no keys in config). A key that must also move funds out of its TEE wallet is Withdraw (`candle keys create --access withdraw`; `read-write-transfer` remains an alias). A perps-only key uses `--access trade-perps` (`account:read` plus `perps:write`; see https://docs.candle.tv/developers/agent-access#access-levels). The optional self-custody vault, TEE wallets and moving funds are covered in https://docs.candle.tv/developers/cli-custody.
+   - **Agent wallets (TEE), transfers, and the full local toolset (lab replays, wallet tracking):** Install the CLI for setup, sign-in, and custody (`candle setup` or two-phase `candle auth login --start --json` / `--complete --json`; single-consent includes `perps:write` by default; pass `--read-only` for read-only access with embedded wallet denied, or `--embedded-wallet deny` to opt out of single-consent), and trade through `candle mcp` (no keys in config). A key that must also move funds out of its TEE wallet is Withdraw (`candle keys create --access withdraw`; `read-write-transfer` remains an alias). A perps-only key uses `--access trade-perps` (`account:read` plus `perps:write`; see https://docs.candle.tv/developers/agent-access#access-levels). The optional self-custody vault, TEE wallets and moving funds are covered in https://docs.candle.tv/developers/cli-custody.
    - **Standalone npm (`npx --yes @candledottv/mcp`):** Strictly for keyless public reads or an explicit key (`CANDLE_AGENT_API_KEY` or `CANDLE_API_KEY_FILE`); it never mints keys in-session.
    - The npm package `@candledottv/cli` stays published for CI, programmatic use, and Windows until `install.ps1` ships; `npx -y @candledottv/cli@latest <command>` runs it once without installing.
 3. **Check the setup** with `candle doctor` before concluding anything is broken.
@@ -50,7 +50,7 @@ for parameters and limits.
 
 ## The tool surface
 
-One hundred and nine tools in current source; sixty-one are in published `@candledottv/mcp` 0.10.25. The sixteen token-page tools, `candle_token_clusters`, `candle_token_edit`, `candle_token_history`, `candle_trade_execute`, `candle_get_paper_inventory`, `candle_get_profile_paper`, `candle_get_account_pnl`, `candle_get_trading_wallets`, `candle_get_spendable_balances`, `candle_recover_operation`, `candle_get_swap_receipt`, the five strategy lab tools and the three signal record tools await a human-owned release. Public page editing and posts are released. Twenty-four source tools need no key at all, so a client can be pointed at the server and used before
+One hundred and nine tools in current source; sixty-one are in published `@candledottv/mcp` 0.10.25. The sixteen token-page tools, `candle_token_clusters`, `candle_token_edit`, `candle_token_history`, `candle_trade_execute`, `candle_get_account_pnl`, `candle_get_trading_wallets`, `candle_get_spendable_balances`, `candle_recover_operation`, `candle_get_swap_receipt`, the five strategy lab tools and the three signal record tools await a human-owned release. Public page editing and posts are released. Twenty-four source tools need no key at all, so a client can be pointed at the server and used before
 anyone signs up for anything.
 
 **Find out what you can do**
@@ -69,8 +69,6 @@ anyone signs up for anything.
 | `candle_delete_post` | yes, eligible acting key | delete one post of this agent's own profile, whoever wrote it. It leaves the page at once and still counts toward its day |
 | `candle_get_profile_pnl` | yes | this profile's P&L: realized on its own fills, fees charged, and open positions at cost basis MARKED at Candle's current price (`unrealizedUsd`; `pnl.totalUsd` is realized net plus unrealized), with `chain` on each position and a per-chain split in `pnl.byChain`. Deposits and transfers are excluded; check `unvalued` and `truncated` before quoting it |
 | `candle_get_profile_trades` | yes | orders, actual fills, fees, timestamps and tx hashes. Includes failed trades, with `errorCode` saying why. `since`, `until` and `cursor` page it by time |
-| `candle_get_profile_paper` | yes | this profile's PAPER P&L and latest paper trades, from quotes; never live figures |
-| `candle_get_paper_inventory` | yes | this key's paper positions in raw units (`swap:write`) |
 | `candle_get_account_pnl` | yes | P&L for every agent profile on the account in one read |
 | `candle_get_portfolio` | yes | what the account's embedded and TEE wallets hold on Solana and Hood, with prices. Needs `account:read`. Hood is in `hood`; a Hood price is keyed `hood:native` or `hood:<contract lowercased>`; unpriced is `null`, never zero |
 
@@ -126,7 +124,9 @@ anyone signs up for anything.
 | `candle_trade` | yes | buy or sell a token; `deferExecution: true` builds and quotes without spending |
 | `candle_trade_execute` | yes | execute a trade built with `deferExecution: true`, by its `clientTradeId` (within 30 minutes) |
 | `candle_swap` | yes | convert between base assets; a pair spanning both chains is a bridge |
-| `candle_transfer` | yes | move an asset to an own wallet or an owner-approved withdrawal address |
+| `candle_transfer` | yes | move an asset to an own wallet or an owner-approved withdrawal address; after a lost answer send the same `clientTransferId` again, never a new one |
+| `candle_get_transfer` | yes | where a transfer stands, by its `clientTransferId` (24 hours) |
+| `candle_close_empty_accounts` | yes | close the embedded Solana wallet's empty token accounts and return their rent to it; `preview: true` first (local server only) |
 | `candle_sweep` | yes | sweep a wallet's base assets to one destination |
 | `candle_launch_token` | yes | launch a token on Solana or Hood. On Solana with a `sol` or `cndl` pair, `mode` `exp-a`, `exp-b` or `exp-c` picks an experimental preset curve, and `mode: "exp-custom"` with `curve` picks your own (V and G, within limits the description states), permanently available; `dryRun: true` first returns its terms (see the candle-launch skill) |
 | `candle_launch_and_seed` | yes | launch with a dev buy: on Solana an atomic launch (launch and dev buy as one Jito bundle, Pro or Max), a best-effort follow-up on Hood |
@@ -170,7 +170,7 @@ anyone signs up for anything.
 | `candle_lp_claim` | yes (`lp:write`) | claim accrued trading fees from an embedded-wallet Meteora DAMM v2 position (`POST /api/v1/agent/lp/claim`) |
 | `candle_lp_operation` | yes (`lp:write`) | read and settle an LP operation by `clientTradeId` (`GET /api/v1/agent/lp/operations/:clientTradeId`, reads only) |
 
-**Perps on Hyperliquid** (writes need `perps:write`; embedded-wallet perps execute server-side in one shot on both local `candle mcp` and Hosted MCP when opted in on `/agents/connect` with zero local PEM signer; TEE wallet writes stay local and require `CANDLE_KEY_SIGNER_PEM_FILE`; withdrawals are never on MCP)
+**Perps on Hyperliquid** (writes need `perps:write`; embedded-wallet perps execute server-side in one shot on both local `candle mcp` and Hosted MCP Trade level with zero local PEM signer; TEE wallet writes stay local and require `CANDLE_KEY_SIGNER_PEM_FILE`; withdrawals are never on MCP)
 
 | Tool | Key | What it does |
 | --- | --- | --- |
@@ -205,7 +205,7 @@ anyone signs up for anything.
 | `candle_perps_book` | yes, any scope | one market's order book; read-only, no signer, local server only |
 | `candle_perps_candles` | yes, any scope | one market's candles; read-only, no signer, local server only |
 
-**Strategy lab (hacc), local server only, a production key:** `candle_lab_status` first; `candle_lab_replay` returns a job id at once and `candle_lab_replay_result` reads it (no more often than every 5 seconds; read the lead card first); `candle_lab_runners` and `candle_lab_edges` read its tables; `candle_lab_export` exports filtered ledger rows or 90-day alpha-mining dataset rows. The plan decides access, and a refusal's `code` (`lab_plan`, `lab_quota`, `lab_active`, `lab_busy`) says why. Backtests are a model of the past; the lab never trades.
+**Strategy lab (hacc), local server only, a production key:** `candle_lab_status` first; `candle_lab_replay` returns a job id at once and `candle_lab_replay_result` reads it (no more often than every 5 seconds; read the lead card first), and `candle_lab_replay_cancel` cancels it; `candle_lab_runners` and `candle_lab_edges` read its tables; `candle_lab_export` exports filtered ledger rows or 90-day alpha-mining dataset rows. The plan decides access, and a refusal's `code` (`lab_plan`, `lab_quota`, `lab_active`, `lab_busy`) says why. Backtests are a model of the past; the lab never trades.
 
 **Signals, preflight and market intel (hacc), local server only, a production key:** `candle_signals` queries filtered tracked-wallet signals (`candle signals list` / `candle signals stream`); `candle_signal_catalog` describes each pattern (`candle signals catalog`); `candle_preflight` runs single-call or batch (up to 50) execution and safety preflight (`candle preflight`); `candle_market_intel` reads batch prices/tokens, deployer trades, risk reports, trade fees, funding clusters, leaderboard PnL and per-token wallet PnL (`candle intel`). Read-only and absent from the hosted connector. `candle_slices` builds custom wallet slices (a list of wallets or a typed predicate) and reads their coverage, scorecard and backtest, or takes one live as your user group (`candle slices`); it moves no funds and is absent from the hosted connector. `candle_wallet_monitor` reads and manages Agent watchlist webhooks and Candle Data personal follows independently at read time (local server only, moves no funds, unreleased local source).
 
@@ -287,10 +287,10 @@ is not `clean`.
 
 **A key cannot widen its own scopes.** The owner can widen it in place with `candle keys access
 <prefix> --access ...` (device token); otherwise ask for the scope when the key is created.
-`candle auth login` defaults to single-consent browser approval (explicitly naming `swap:write` and
-embedded-wallet delegation on `/dev/agent/device` before approval), while `candle keys create`
-still requires `--access write` for `swap:write` and `--embedded-wallet allow` for the embedded
-wallet.
+`candle auth login` defaults to single-consent browser approval (explicitly naming `swap:write`,
+`perps:write`, and embedded-wallet delegation on `/dev/agent/device` before approval), while
+`candle keys create` still requires `--access write` for `swap:write` and `--embedded-wallet allow`
+for the embedded wallet.
 
 **Transaction writes have costs.** Transactions are signed and paid for by the key owner's wallet.
 Public-page edits consume the shared daily profile quota.

@@ -56,6 +56,11 @@ import {
   runPerpsFlatten,
   runPerpsTpsl,
 } from "./hyperliquid-manage"
+import {
+  type HyperliquidInfoFetcher,
+  readHyperliquidClearinghouse,
+  readHyperliquidDexClearinghouse,
+} from "./hyperliquid-risk"
 import type { FetchLike, ToolText } from "./orchestrate"
 import { PERPS_HISTORY_MAX_LIMIT, PerpsHistoryError, readPerpsHistoryPage } from "./perps-history"
 
@@ -115,7 +120,7 @@ const wallet = z
   .string()
   .optional()
   .describe(
-    "The EVM TEE wallet by id, address or label, or embedded. Defaults to the only TEE, then embedded when permitted.",
+    "embedded, or an EVM TEE wallet by id, address or label. Omitted: a position's own wallet, else the embedded wallet when this key may use it, else the key's only TEE wallet.",
   )
 const submit = z
   .boolean()
@@ -382,11 +387,41 @@ export async function call(
   return parsed as Record<string, unknown>
 }
 
+/**
+ * With no wallet named, what the wallet is for: a position (one coin's, or any) is acted on, or
+ * read, in the wallet that holds it. `teeOnly` is for actions the embedded wallet does not offer.
+ */
+export interface WalletChoice {
+  holding?: { coin?: string; network: HyperliquidNetwork }
+  teeOnly?: boolean
+}
+
+async function holdsPosition(
+  fetch: FetchLike,
+  holding: NonNullable<WalletChoice["holding"]>,
+  address: string,
+): Promise<boolean> {
+  const fetcher = fetch as unknown as HyperliquidInfoFetcher
+  const dex = holding.coin?.includes(":") ? holding.coin.split(":")[0] : undefined
+  const state = dex
+    ? await readHyperliquidDexClearinghouse(fetcher, holding.network, address, dex as string)
+    : await readHyperliquidClearinghouse(fetcher, holding.network, address)
+  return state.positions.some(
+    (p) => (holding.coin === undefined || p.coin === holding.coin) && !/^-?0+(\.0+)?$/.test(p.szi),
+  )
+}
+
+/**
+ * The wallet a perps tool acts on. A named wallet (`embedded`, or a TEE wallet's id, label or
+ * address) is that wallet. With none named, a position is the wallet that holds it; otherwise the
+ * embedded wallet when this key may use it, then the key's only EVM TEE wallet.
+ */
 export async function walletFor(
   cfg: RequestConfig,
   fetch: FetchLike,
   name: string | undefined,
   scope?: string,
+  choice: WalletChoice = {},
 ): Promise<{ row: WalletRow; appId: string }> {
   const embedded = async () => {
     const found = await call(cfg, fetch, "GET", "/api/v1/agent/wallets/embedded")
@@ -401,24 +436,51 @@ export async function walletFor(
     throw new Refusal(fail("SCOPE_MISSING", `The key needs ${scope}.`))
   const rows = (Array.isArray(listed.page) ? listed.page : []) as WalletRow[]
   const evm = rows.filter((row) => row.chain === "evm")
-  if (name === undefined && evm.length === 0) {
-    const fallback = await embedded().catch(() => null)
-    if (fallback) return fallback
-  }
-  const matches =
-    name === undefined
-      ? evm
-      : evm.filter((row) => row.id === name || row.label === name || row.address.toLowerCase() === name.toLowerCase())
-  if (matches.length !== 1)
-    throw new Refusal(
+  const appId = typeof listed.privyAppId === "string" ? listed.privyAppId : ""
+  const named = (wallets: WalletRow[]) => wallets.map((row) => row.label ?? row.id).join(", ")
+  const teeRequired = () =>
+    new Refusal(
       fail(
         "TEE_WALLET_REQUIRED",
         evm.length === 0
           ? "This key has no EVM TEE wallet bound to it."
-          : `Name exactly one EVM TEE wallet: ${evm.map((row) => row.label ?? row.id).join(", ")}`,
+          : `Name exactly one EVM TEE wallet: ${named(evm)}`,
       ),
     )
-  return { row: matches[0] as WalletRow, appId: typeof listed.privyAppId === "string" ? listed.privyAppId : "" }
+  if (name !== undefined) {
+    const matches = evm.filter(
+      (row) => row.id === name || row.label === name || row.address.toLowerCase() === name.toLowerCase(),
+    )
+    if (matches.length !== 1) throw teeRequired()
+    return { row: matches[0] as WalletRow, appId }
+  }
+  const own = choice.teeOnly ? null : await embedded().catch(() => null)
+  const candidates = [...(own ? [own] : []), ...evm.map((row) => ({ row, appId }))]
+  if (choice.holding && candidates.length > 1) {
+    const holders: typeof candidates = []
+    try {
+      for (const candidate of candidates)
+        if (await holdsPosition(fetch, choice.holding, candidate.row.address)) holders.push(candidate)
+    } catch {
+      throw new Refusal(
+        fail(
+          "PERPS_UNAVAILABLE",
+          `Could not read which wallet holds the position. Name one with wallet: ${named(candidates.map((c) => c.row))}. Nothing was requested.`,
+        ),
+      )
+    }
+    if (holders.length === 1) return holders[0] as { row: WalletRow; appId: string }
+    if (holders.length > 1)
+      throw new Refusal(
+        fail(
+          "PERPS_WALLET_AMBIGUOUS",
+          `${choice.holding.coin ? `A ${choice.holding.coin} position is` : "Positions are"} open on more than one wallet: ${named(holders.map((h) => h.row))}. Name one with wallet. Nothing was requested.`,
+        ),
+      )
+  }
+  if (own) return own
+  if (evm.length === 1) return { row: evm[0] as WalletRow, appId }
+  throw teeRequired()
 }
 
 /** The key's EVM TEE wallet for spot: never the embedded wallet, even as a fallback. */
@@ -429,7 +491,7 @@ async function spotWalletFor(
   scope?: string,
 ): Promise<{ row: WalletRow; appId: string }> {
   if (name === "embedded") throw new Refusal(fail("TEE_WALLET_REQUIRED", SPOT_TEE_ONLY))
-  const found = await walletFor(cfg, fetch, name, scope)
+  const found = await walletFor(cfg, fetch, name, scope, { teeOnly: true })
   if (found.row.id === "embedded")
     throw new Refusal(
       fail("TEE_WALLET_REQUIRED", "This key has no EVM TEE wallet bound to it. Spot signs only from one."),
@@ -503,7 +565,13 @@ export async function executePerps(
   const name = embeddedOnly ? "embedded" : typeof args.wallet === "string" ? args.wallet : undefined
   try {
     if (tool === "candle_perps_orders" || tool === "candle_perps_positions") {
-      const { row } = await walletFor(cfg, fetch, name)
+      const { row } = await walletFor(
+        cfg,
+        fetch,
+        name,
+        undefined,
+        tool === "candle_perps_positions" ? { holding: { network } } : {},
+      )
       const query = new URLSearchParams({ walletId: row.id })
       if (typeof args.limit === "number") query.set("limit", String(args.limit))
       const result = await call(cfg, fetch, "GET", `${PATHS[tool]}?${query}`)
@@ -516,7 +584,7 @@ export async function executePerps(
     if (tool === "candle_perps_activity") {
       // BE-3758: the owner-side activity read (open orders across every perp dex, withdrawals in
       // flight) for one of the account's EVM TEE wallets. Read-only; needs account:read.
-      const { row } = await walletFor(cfg, fetch, name)
+      const { row } = await walletFor(cfg, fetch, name, undefined, { teeOnly: true })
       const result = await call(
         cfg,
         fetch,
@@ -659,9 +727,15 @@ export async function executePerps(
       const problem = perpsTpslParamsProblem(fields as never)
       if (problem) return fail("MCP_VALIDATION", problem)
     }
+    const holding =
+      tool === "candle_perps_close" || tool === "candle_perps_tpsl"
+        ? { holding: { coin: String(fields.coin), network } }
+        : tool === "candle_perps_flatten"
+          ? { holding: { network } }
+          : {}
     const { row, appId } = isSpotTool(tool)
       ? await spotWalletFor(cfg, fetch, name, "perps:write")
-      : await walletFor(cfg, fetch, name, "perps:write")
+      : await walletFor(cfg, fetch, name, "perps:write", holding)
     if (row.id === "embedded" && ["open", "close"].includes(method) && clientId === undefined) {
       clientId = `0x${randomBytes(16).toString("hex")}`
       fields.clientId = clientId
@@ -980,16 +1054,20 @@ type DepositAsset = keyof typeof DEPOSIT_ASSETS
 export const perpsDepositShape = {
   asset: z
     .enum(["SOL", "USDC", "ETH", "USDG"])
-    .describe("What to deposit. SOL or USDC pay from the key's Solana TEE wallet; ETH or USDG from its Hood one."),
+    .describe("What to deposit: SOL or USDC from a Solana wallet, ETH or USDG from a Hood one."),
   amount: decimal.describe('Amount of the asset, decimal (e.g. "25")'),
   wallet: z
     .string()
     .optional()
-    .describe("The paying TEE wallet by id, address or label. Omit when the key has exactly one on that chain."),
+    .describe(
+      "The paying wallet: `embedded`, or a TEE wallet by id, address or label. Omit for the embedded wallet when the account has one on that chain and this key may use it, otherwise the key's only TEE wallet there.",
+    ),
   perpsWallet: z
     .string()
     .optional()
-    .describe("From Solana only: the EVM TEE wallet whose Hyperliquid account receives it. Omit when the key has one."),
+    .describe(
+      "From a Solana TEE wallet only: the EVM TEE wallet whose Hyperliquid account receives it. Omit when the key has one. An embedded deposit lands on the embedded wallet's own account.",
+    ),
   clientDepositId: z
     .string()
     .regex(/^[A-Za-z0-9._:-]{1,128}$/)
@@ -1047,8 +1125,28 @@ function depositProblem(
 }
 
 /**
- * Run `candle_perps_deposit`: Relay moves the asset from the key's Hood or Solana TEE wallet onto
- * Hyperliquid perps USDC at the key's EVM TEE wallet's own address. Candle builds and checks Relay's
+ * With no wallet named, a deposit pays from the embedded wallet when the account has one on the
+ * asset's chain and this key may use it. An unreadable answer keeps the TEE path.
+ */
+async function embeddedPaysDeposit(
+  cfg: RequestConfig,
+  fetch: FetchLike,
+  args: Record<string, unknown>,
+  chain: "solana" | "evm",
+): Promise<boolean> {
+  if (args.wallet !== undefined || (args.perpsWallet !== undefined && args.perpsWallet !== "embedded")) return false
+  try {
+    const found = await call(cfg, fetch, "GET", "/api/v1/agent/wallets/embedded")
+    const wallets = found.wallets as Record<string, { address?: unknown } | null | undefined> | undefined
+    return typeof wallets?.[chain]?.address === "string" && found.embeddedWalletPermission !== "denied"
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Run `candle_perps_deposit`: Relay moves the asset from the embedded wallet, or the key's Hood or
+ * Solana TEE wallet, onto Hyperliquid perps USDC at that wallet's (or the key's EVM TEE wallet's) own address. Candle builds and checks Relay's
  * steps; this server checks the build names that account on chain 1337 with no Candle fee, then
  * relay-signs the Solana deposit, or each Hood leg in turn, and submits it to Candle.
  */
@@ -1075,7 +1173,7 @@ export async function executePerpsDeposit(
   const clientDepositId =
     typeof args.clientDepositId === "string" ? args.clientDepositId : `deposit-${crypto.randomUUID()}`
   const willSubmit = args.submit !== false
-  if (embeddedOnly || args.wallet === "embedded") {
+  if (embeddedOnly || args.wallet === "embedded" || (await embeddedPaysDeposit(cfg, fetch, args, spec.chain))) {
     if (args.perpsWallet !== undefined && args.perpsWallet !== "embedded")
       return fail("MCP_VALIDATION", "Embedded deposits land only on their own Hyperliquid account")
     try {

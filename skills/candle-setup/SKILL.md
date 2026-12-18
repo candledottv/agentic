@@ -11,7 +11,7 @@ agent runs:
 
 | Where the agent runs | Route |
 | --- | --- |
-| Coding agents on your computer (Claude Code, Cursor, Codex, OpenCode, Windsurf) and chat apps | **Hosted MCP first** (`https://mcp.candle.tv/mcp/account`). One browser approval on `/agents/connect`, nothing to install. Trade delegates the embedded wallet in-page and covers swaps, launches, and LP, plus an optional unchecked-by-default **Trade Hyperliquid perps** checkbox (embedded deposits included, withdrawals excluded). |
+| Coding agents on your computer (Claude Code, Cursor, Codex, OpenCode, Windsurf) and chat apps | **Hosted MCP first** (`https://mcp.candle.tv/mcp/account`). One browser approval on `/agents/connect`, nothing to install. Trade delegates the embedded wallet in-page and covers swaps, launches, LP, and Hyperliquid perps (embedded deposits included, withdrawals excluded). |
 | Servers and SSH (no browser on the same machine) | **CLI sign-in, then `candle mcp`**. Run `candle auth login --start --no-browser --json`, have the user approve on their laptop or phone, run `candle auth login --complete --json`, and trade through `candle mcp`. |
 | Agent wallets (TEE), transfers, or the full local toolset (lab replays, Candle Data signals/preflight, wallet tracking) | **Install the CLI** for setup, sign-in, and custody, and **trade through `candle mcp`** (never CLI trading commands). |
 
@@ -38,9 +38,7 @@ transfers, lab replays, or wallet tracking, start with Hosted MCP:
 1. Add `https://mcp.candle.tv/mcp/account` as a remote MCP server in the client.
 2. In the browser page (`/agents/connect`), the user chooses **Read** (no wallet delegation needed)
    or **Trade** (delegates the embedded wallet automatically in-page on **Approve**; includes swaps,
-   launches, and LP). If they also want embedded-wallet Hyperliquid perps writes and deposits, they
-   tick the separate **Trade Hyperliquid perps** checkbox under Trade (unchecked by default;
-   withdrawals are never available hosted).
+   launches, LP, and embedded-wallet Hyperliquid perps writes and deposits, with withdrawals excluded).
 3. Verify with `candle_execution_status` (spends nothing). Stop here unless the user needs servers/SSH,
    TEE wallets, transfers, or the full local toolset.
 
@@ -66,14 +64,14 @@ tracking). Install the CLI for setup, sign-in, and custody, and trade through `c
    (On a server or over SSH without a local browser, pass `--no-browser` so the user approves from
    their laptop or phone: `candle auth login --start --no-browser --json`. On a fresh install with no
    profiles, the CLI defaults to `https://api.alpha.candle.tv`; pass `--api-url` only for another
-   deployment. Pass `--perps` to also request `perps:write` for embedded-wallet or TEE perps,
+   deployment. Single-consent includes `perps:write` by default (`--perps` remains accepted); pass
    `--read-only` for read-only access with embedded wallet denied, or `--embedded-wallet deny` to
    opt out of single-consent.)
    `--start` exits `0` immediately and prints `{ stage: "pending", profile, apiUrl, userCode, verificationUri, expiresAt }` on stdout without blocking or printing `deviceCode`.
 3. **Ask the user to approve once in their browser:**
    Show the user the 8-character `userCode` and `https://alpha.candle.tv/dev/agent/device` (or the
    full approval URL). On that single page the user reviews the client name and scopes (`swap:write`
-   included, zero withdrawal scopes) and clicks Approve. Single-consent delegates their embedded
+   and `perps:write` included, zero withdrawal scopes) and clicks Approve. Single-consent delegates their embedded
    wallet automatically right on that page with zero Agents tab detour and zero key copy-paste.
 4. **Complete sign-in and save credentials:**
    Once the user says they approved (or while polling briefly with `--timeout <seconds>`, 1 to 600,
@@ -194,9 +192,8 @@ https://docs.candle.tv/developers/cli-custody#in-an-emergency.
 
 "Set up Candle so my agent can trade."
 1. On the user's own computer (when they do not need TEE wallets, transfers, lab replays, or wallet
-   tracking): have them connect Hosted MCP at `https://mcp.candle.tv/mcp/account`, choose Trade
-   (plus the optional Hyperliquid perps checkbox if wanted), click Approve once, and verify with
-   `candle_execution_status`.
+   tracking): have them connect Hosted MCP at `https://mcp.candle.tv/mcp/account`, choose Trade,
+   click Approve once, and verify with `candle_execution_status`.
 2. On a server/SSH or when they need agent wallets (TEE), transfers, or the full local toolset:
    install the Candle CLI, run `candle auth login --start --no-browser --json` (or `--start --json`
    locally), show the 8-character code and `https://alpha.candle.tv/dev/agent/device`, wait for

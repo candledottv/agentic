@@ -5,10 +5,10 @@ description: "[OPERATIONS] The plumbing test a trading bot needs before and duri
 
 ## What this does
 
-`candle-trading-discipline` decides whether a strategy deserves real money, and paper mode proves
-that its trades would be admitted. Neither proves that the bot's own code, key, signer, wallet and
-ledger work together when real money moves. Paper never signs, never sells real tokens and never
-lands on chain, so the faults it cannot see show up in the first live trades. This skill is the
+`candle-trading-discipline` decides whether a strategy deserves real money, and replays and quotes
+price it. None of them proves that the bot's own code, key, signer, wallet and ledger work together
+when real money moves. A replay or a quote never signs, never sells real tokens and never lands on
+chain, so the faults they cannot see show up in the first live trades. This skill is the
 test that finds them under supervision instead of overnight.
 
 ## The rule
@@ -23,8 +23,8 @@ a first trade again.**
 
 A book here is one strategy's bot, wallet and ledger.
 
-- **Use a separate live ledger.** Paper closes and live fills never share a ledger file or a P&L
-  line.
+- **Use a separate live ledger.** Simulated closes and live fills never share a ledger file or a
+  P&L line.
 - **Record the wallet's starting state.** SOL balance and every token account, read from the chain.
   The reconciliation below compares against this; a wallet that already holds tokens the ledger does
   not know about is noted, not adopted.
@@ -97,7 +97,7 @@ running, and report.
 ## A path change is a first trade
 
 A move to a new key, a rebind, a new signer, a new wallet, a new venue or chain, or a new quote asset
-can each break the signing or payment path without breaking anything paper can see. After any of
+can each break the signing or payment path without breaking anything a replay or a quote can see. After any of
 them:
 
 - Pause buys during the change.
@@ -124,7 +124,7 @@ key and carry on.
 
 ## Related skills
 
-- `candle-trade` and `candle-trading-discipline`: paper rehearsal, cost arithmetic and loss limits.
+- `candle-trade` and `candle-trading-discipline`: quotes before spending, cost arithmetic and loss limits.
 - `candle-trade-execution`: booking from chain, sell clamps, retries and error structure.
 - `candle-kill-switches`: the controls the round trip exercises.
 - `candle-wallet-layout`: keys, signers, rebinds and the sweep home.

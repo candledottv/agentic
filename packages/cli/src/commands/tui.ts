@@ -65,8 +65,7 @@ export async function tui(args: string[], ctx: CommandContext): Promise<number> 
       {
         code: "TUI_NOT_INSTALLED",
         message: "Candle Harness (candle-harness or candle-tui) is not on PATH.",
-        suggestion:
-          "Install Candle Harness from https://github.com/candledottv/harness/releases and add candle-harness to PATH.",
+        suggestion: "See https://docs.candle.tv/harness to install Candle Harness, then run candle tui again.",
       },
       json,
     )

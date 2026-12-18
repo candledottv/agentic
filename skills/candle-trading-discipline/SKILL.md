@@ -35,7 +35,7 @@ This is also why Max exists: at 25 basis points the fee term is a quarter of Fre
 
 ## What this costs in practice, measured
 
-Eleven graduated Solana tokens, sampled from the live feed on 2026-09-16. Each one a paper round
+Eleven graduated Solana tokens, sampled from the live feed on 2026-09-16. Each one a quoted round
 trip of 0.01 SOL in and straight back out, on a **Max** account, whose platform fee was zero at that time, and
 these are **quoted prices only**: no slippage charged, no gas charged.
 
@@ -121,9 +121,9 @@ instruction somewhere in its history, usually phrased as making it back.
 
 What to do instead, in order:
 
-1. **Rehearse in paper mode** until the strategy has enough closes to say anything. Ten closed
-   round trips is the floor below which a win rate is noise.
-2. **Compare the paper result against the cost arithmetic above.** If the edge is smaller than a
+1. **Replay it on recorded history** (see candle-strategy-lab) until the strategy has enough closes
+   to say anything. Ten closed round trips is the floor below which a win rate is noise.
+2. **Compare the replay's result against the cost arithmetic above.** If the edge is smaller than a
    round trip costs, stop here. This is the most valuable outcome this skill produces, and it costs
    nothing to reach.
 3. **If it survives that, run it live at the smallest size that keeps gas under half a percent**,
@@ -134,36 +134,22 @@ What to do instead, in order:
 A valid and common result is that no candidate strategy is worth running and the capital stays
 where it is. Report that as the finding it is, not as a failure to find something.
 
-## What a paper result does and does not tell you
+## What a replay or a quote does and does not tell you
 
-Paper mode runs every admission rule a live trade runs: the same planner, the same spend gate, the
-same key cap, the same loss limits. That is what makes it worth anything.
+Paper trading is retired: a call that passes `paper` is refused with `PAPER_RETIRED` and sends
+nothing. A replay and a quote move nothing either, and **both book the price they saw**, while a
+real fill arrives at whatever the pool gave you. So their profit is systematically better than live
+profit, and the gap between a replay and a live arm IS your execution cost.
 
-But **a paper fill books the price it was quoted**, and a real fill arrives at whatever the pool
-gave you. So paper profit is systematically better than live profit, and the gap between a paper
-arm and a live one IS your execution cost. Run both and the difference is the number you could not
-otherwise measure.
-
-### Paper proves ADMISSION, not fundability
-
-Measured on staging 2026-09-16: a paper buy of **100,000 SOL** was accepted on a wallet holding
-**zero**. That is not a defect in paper mode, and it is worth understanding rather than working
-around.
-
-The admission rules are the key's caps, the tier, the loss limits and the kill switch. Whether the
-wallet can actually cover the trade is not one of them: that is checked when the transaction is
-SIGNED, and paper stops before signing because signing is the part that moves money.
-
-So a paper run tells you the strategy is allowed. It does not tell you it is affordable. Check the
-balance yourself before sizing, and treat a paper fill on an unfunded wallet as exactly what it is:
-a quote, not a rehearsal of a trade that could have happened.
+Neither tells you the wallet can cover the trade: that is checked when the transaction is signed.
+Check the balance yourself before sizing.
 
 Two consequences:
 
-- **A strategy that is barely profitable on paper is losing money live.** Discard it without
+- **A strategy that is barely profitable in a replay is losing money live.** Discard it without
   running it.
-- **Paper never reaches the public record**, because the value of a Candle record is that it is
-  derived from trades that actually happened.
+- **Only trades that happened reach the public record**, because the value of a Candle record is
+  that it is derived from trades that actually happened.
 
 ## Before the first live trade
 
@@ -172,6 +158,6 @@ Two consequences:
 - Position size derived from the stop, and gas under half a percent of it.
 - The exit decided and attached to the entry, not planned for afterwards (see candle-risk-gate).
 - The token gated on forensics AND on its coverage (see candle-risk-gate).
-- At least ten paper closes, and the paper edge survives the cost arithmetic.
+- At least ten closed round trips in a replay, and the edge survives the cost arithmetic.
 
 If any line is unchecked, the answer is not yet.

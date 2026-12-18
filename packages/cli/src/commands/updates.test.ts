@@ -165,9 +165,16 @@ describe("candle updates reads the feed's surfaces", () => {
     expect(await run(["updates", "--surface", "SDK-API-MCP", "--json"], sdk.deps)).toBe(0)
     expect(slugs(sdk.out())).toEqual(["developer-cli-api-updates"])
 
-    const desktop = live()
-    expect(await run(["updates", "--surface", "desktop"], desktop.deps)).toBe(0)
-    expect(desktop.out()).toContain('No published updates matched surface "desktop"')
+    const web = live()
+    expect(await run(["updates", "--surface", "web", "--json"], web.deps)).toBe(0)
+    expect(slugs(web.out())).toEqual([
+      "agent-profiles-live-stats",
+      "the-new-candle-tv",
+      "hyperliquid-perps-browse",
+      "stock-token-launches-tslax",
+      "simplified-referral-program",
+      "withdrawal-address-delay",
+    ])
   })
 
   test("the table tags a notable update with its surfaces", async () => {
@@ -176,11 +183,11 @@ describe("candle updates reads the feed's surfaces", () => {
     expect(out()).toContain("cli, sdk-api-mcp")
   })
 
-  test("the old audience names are no longer filters", async () => {
-    for (const name of ["traders", "developers", "agents", "mcp", "tui"]) {
+  test("the old audience names and the retired harness and desktop surfaces are no longer filters", async () => {
+    for (const name of ["traders", "developers", "agents", "mcp", "tui", "harness", "desktop"]) {
       const { deps, err } = live()
       expect(await run(["updates", "--surface", name], deps)).toBe(2)
-      expect(err()).toContain("all, web, cli, sdk-api-mcp, harness, desktop")
+      expect(err()).toContain(`--surface must be one of all, web, cli, sdk-api-mcp (got ${name})`)
     }
   })
 
@@ -198,7 +205,7 @@ describe("candle updates reads the feed's surfaces", () => {
       generatedAt: "2026-12-03T00:00:00Z",
       entries: [
         probe("new-surface", "2026-12-03T06:00:00Z", { surfaces: ["mobile", "cli", "cli"] }),
-        probe("only-unknown", "2026-12-03T05:00:00Z", { surfaces: ["mobile"] }),
+        probe("only-unknown", "2026-12-03T05:00:00Z", { surfaces: ["mobile", "harness", "desktop"] }),
         probe("old-shape", "2026-12-03T04:00:00Z", { audience: "traders" }),
         probe("spotlight", "2026-12-03T03:00:00Z", { surfaces: ["web"], tier: "spotlight" }),
         probe("withdrawn", "2026-12-03T02:00:00Z", { surfaces: ["web"], status: "withdrawn" }),

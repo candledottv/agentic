@@ -11,7 +11,7 @@ import {
   hyperliquidL1TypedData,
 } from "./hyperliquid"
 import type { FetchLike } from "./orchestrate"
-import { executePerps, perpsShapes } from "./perps"
+import { executePerps, perpsShapes, walletFor } from "./perps"
 import { registerToolSubset } from "./tools"
 import { TPSL_TERMS, tpslTermsFixture } from "./tpsl-terms.fixture"
 
@@ -107,6 +107,8 @@ function fake(
         ])
       return ok({ assetPositions: [{ position: { coin: "BTC", szi: "-0.5" } }] })
     }
+    // A TEE-only account: the embedded probe that an unnamed wallet makes finds no EVM wallet.
+    if (url === "https://api.test/api/v1/agent/wallets/embedded") return ok({ success: true, wallets: { evm: null } })
     if (url === "https://api.test/api/v1/agent/wallets/trading")
       return ok({
         scopes: opts.scopes ?? ["perps:write"],
@@ -290,7 +292,7 @@ describe("the release builder pin", () => {
         f.fetch,
       )
       expect(JSON.parse(result.text).error.code).toBe("PERPS_BUILD_REFUSED")
-      expect(f.calls.every((c) => c.url.endsWith("/wallets/trading"))).toBe(true)
+      expect(f.calls.every((c) => /\/wallets\/(trading|embedded)$/.test(c.url))).toBe(true)
     }
     const f = fake()
     const result = await executePerps("candle_perps_open", { ...OPEN, submit: false }, cfg, env(), f.fetch)
@@ -306,16 +308,17 @@ describe("candle_perps_open", () => {
     expect(result.isError).toBeUndefined()
     expect(f.calls.map((c) => c.url)).toEqual([
       "https://api.test/api/v1/agent/wallets/trading",
+      "https://api.test/api/v1/agent/wallets/embedded",
       "https://api.test/api/v1/agent/perps/open",
       "https://api.hyperliquid.xyz/info",
       "https://api.test/api/v1/agent/wallets/wallet/sign",
       "https://api.hyperliquid.xyz/exchange",
       "https://api.test/api/v1/agent/perps/reconcile",
     ])
-    expect(f.calls[5]?.body).toEqual({ walletId: "wallet" })
-    expect(f.calls[1]?.body).toEqual({ walletId: "wallet", ...OPEN, type: "market" })
-    expect(f.calls[2]?.body).toEqual({ type: "metaAndAssetCtxs" })
-    const relay = f.calls[3]?.body as { authorizationSignature: string; body: unknown }
+    expect(f.calls[6]?.body).toEqual({ walletId: "wallet" })
+    expect(f.calls[2]?.body).toEqual({ walletId: "wallet", ...OPEN, type: "market" })
+    expect(f.calls[3]?.body).toEqual({ type: "metaAndAssetCtxs" })
+    const relay = f.calls[4]?.body as { authorizationSignature: string; body: unknown }
     const payload = hyperliquidCanonicalJson({
       body: relay.body,
       headers: { "privy-app-id": "app" },
@@ -424,6 +427,7 @@ describe("reads", () => {
     // BE-1582: the thresholds read joins Candle's calls; the rest is Hyperliquid, read directly.
     expect(f.calls.map((c) => c.url).filter((url) => !url.includes("hyperliquid"))).toEqual([
       "https://api.test/api/v1/agent/wallets/trading",
+      "https://api.test/api/v1/agent/wallets/embedded",
       "https://api.test/api/v1/agent/perps/positions?walletId=wallet",
       "https://api.test/api/v1/agent/keys/self/limits",
     ])
@@ -554,7 +558,7 @@ describe("clientId on candle_perps_open and candle_perps_close", () => {
       f.fetch,
     )
     expect(result.isError).toBeUndefined()
-    expect(f.calls[1]?.body).toMatchObject({ clientId: ID })
+    expect(f.calls.find((c) => c.url.endsWith("/perps/open"))?.body).toMatchObject({ clientId: ID })
   })
 
   test("a replay is returned with nothing signed or sent", async () => {
@@ -589,6 +593,7 @@ describe("candle_perps_fills and candle_perps_funding", () => {
     expect(page.fills).toHaveLength(1)
     expect(f.calls.filter((c) => c.url.startsWith("https://api.test")).map((c) => c.url)).toEqual([
       "https://api.test/api/v1/agent/wallets/trading",
+      "https://api.test/api/v1/agent/wallets/embedded",
     ])
     expect(f.calls.find((c) => c.body?.type === "userFillsByTime")?.body).toEqual({
       type: "userFillsByTime",
@@ -885,7 +890,12 @@ describe("BE-3996: hide on perps orders", () => {
     const f = fake({ build: { ...build(order()), hide: true } })
     const result = await executePerps("candle_perps_open", { ...OPEN, hide: true }, cfg, env(), f.fetch)
     expect(result.isError).toBeUndefined()
-    expect(f.calls[1]?.body).toEqual({ walletId: "wallet", ...OPEN, hide: true, type: "market" })
+    expect(f.calls.find((c) => c.url.endsWith("/perps/open"))?.body).toEqual({
+      walletId: "wallet",
+      ...OPEN,
+      hide: true,
+      type: "market",
+    })
     expect(f.calls.slice(-2).map((c) => c.url)).toEqual([
       "https://api.hyperliquid.xyz/exchange",
       "https://api.test/api/v1/agent/perps/reconcile",
@@ -917,5 +927,156 @@ describe("BE-3996: hide on perps orders", () => {
     for (const tool of ["candle_perps_open", "candle_perps_close", "candle_perps_modify", "candle_perps_tpsl"] as const)
       expect(perpsShapes[tool]).toHaveProperty("hide")
     expect(perpsShapes.candle_perps_cancel).not.toHaveProperty("hide")
+  })
+})
+
+describe("surface roles 2.2: with no wallet named, the embedded wallet, and a position's own wallet", () => {
+  const EMBEDDED = "0x2222222222222222222222222222222222222222"
+  const TEE_A = "0x3333333333333333333333333333333333333333"
+  const TEE_B = "0x4444444444444444444444444444444444444444"
+  const position = (coin: string, szi: string) => ({
+    position: {
+      coin,
+      szi,
+      entryPx: "1",
+      positionValue: "1",
+      unrealizedPnl: "0",
+      returnOnEquity: "0",
+      marginUsed: "1",
+      leverage: { type: "cross", value: 1 },
+      liquidationPx: null,
+      cumFunding: { sinceOpen: "0" },
+    },
+  })
+  const clearinghouse = (positions: unknown[]) => ({
+    marginSummary: { accountValue: "1", totalMarginUsed: "0" },
+    crossMarginSummary: { accountValue: "1", totalMarginUsed: "0" },
+    crossMaintenanceMarginUsed: "0",
+    withdrawable: "1",
+    assetPositions: positions,
+  })
+  function accounts(opts: {
+    embedded?: string | null
+    permission?: "allowed" | "denied"
+    tees?: string[]
+    held?: Record<string, unknown[]>
+    venueDown?: boolean
+  }) {
+    const reads: Array<{ user: string; dex?: string }> = []
+    const asked: string[] = []
+    const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input)
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined
+      if (url.startsWith("https://api.test/api/v1/agent/perps/overview/activity")) {
+        asked.push(url)
+        return Response.json({ success: true, orders: [] })
+      }
+      if (url === "https://api.test/api/v1/agent/wallets/embedded")
+        return Response.json({
+          success: true,
+          wallets: { evm: opts.embedded ? { address: opts.embedded } : null },
+          ...(opts.permission ? { embeddedWalletPermission: opts.permission } : {}),
+        })
+      if (url === "https://api.test/api/v1/agent/wallets/trading")
+        return Response.json({
+          scopes: ["perps:write"],
+          privyAppId: "app",
+          page: (opts.tees ?? []).map((address, index) => ({
+            id: `tee-${index}`,
+            address,
+            label: `agent-${index}`,
+            chain: "evm",
+          })),
+          isDone: true,
+        })
+      if (url.includes("hyperliquid") && body?.type === "clearinghouseState") {
+        reads.push({ user: body.user, ...(body.dex ? { dex: body.dex } : {}) })
+        if (opts.venueDown) return new Response("down", { status: 503 })
+        return Response.json(clearinghouse(opts.held?.[body.user] ?? []))
+      }
+      throw new Error(`unexpected ${url}`)
+    }) as unknown as FetchLike
+    return { fetch, reads, asked }
+  }
+  const pick = async (a: ReturnType<typeof accounts>, choice: Parameters<typeof walletFor>[4] = {}, scope?: string) =>
+    (await walletFor(cfg, a.fetch, undefined, scope, choice)).row.address
+  const refusal = async (picking: Promise<unknown>) => {
+    const thrown = await picking.then(
+      () => undefined,
+      (error: { tool?: { text: string } }) => error,
+    )
+    return JSON.parse(thrown?.tool?.text ?? "{}").error?.code
+  }
+
+  test("an open with a TEE wallet bound still uses the embedded wallet; a named wallet is that wallet", async () => {
+    const a = accounts({ embedded: EMBEDDED, tees: [TEE_A] })
+    expect(await pick(a, {}, "perps:write")).toBe(EMBEDDED)
+    expect((await walletFor(cfg, a.fetch, "agent-0", "perps:write")).row.address).toBe(TEE_A)
+    expect(a.reads).toEqual([])
+  })
+
+  test("without the embedded wallet, the only TEE wallet; with two and no position to go by, name one", async () => {
+    expect(await pick(accounts({ embedded: null, tees: [TEE_A] }))).toBe(TEE_A)
+    expect(await pick(accounts({ embedded: EMBEDDED, permission: "denied", tees: [TEE_A] }), {}, "perps:write")).toBe(
+      TEE_A,
+    )
+    expect(await refusal(pick(accounts({ embedded: null, tees: [TEE_A, TEE_B] })))).toBe("TEE_WALLET_REQUIRED")
+  })
+
+  test("closing a position uses the wallet that holds it, read from the venue", async () => {
+    const a = accounts({ embedded: EMBEDDED, tees: [TEE_A], held: { [TEE_A]: [position("BTC", "0.5")] } })
+    expect(await pick(a, { holding: { coin: "BTC", network: "mainnet" } })).toBe(TEE_A)
+    expect(a.reads).toEqual([{ user: EMBEDDED }, { user: TEE_A }])
+  })
+
+  test("a builder dex coin is read on its own dex; a zero size holds nothing", async () => {
+    const a = accounts({
+      embedded: EMBEDDED,
+      tees: [TEE_A],
+      held: { [EMBEDDED]: [position("xyz:TSLA", "0.0")], [TEE_A]: [position("xyz:TSLA", "-2")] },
+    })
+    expect(await pick(a, { holding: { coin: "xyz:TSLA", network: "mainnet" } })).toBe(TEE_A)
+    expect(a.reads).toEqual([
+      { user: EMBEDDED, dex: "xyz" },
+      { user: TEE_A, dex: "xyz" },
+    ])
+  })
+
+  test("the same coin open on two wallets is refused, and nothing is chosen for the caller", async () => {
+    const a = accounts({
+      embedded: EMBEDDED,
+      tees: [TEE_A],
+      held: { [EMBEDDED]: [position("ETH", "1")], [TEE_A]: [position("ETH", "-1")] },
+    })
+    expect(await refusal(pick(a, { holding: { coin: "ETH", network: "mainnet" } }))).toBe("PERPS_WALLET_AMBIGUOUS")
+  })
+
+  test("a venue that cannot be read refuses rather than guessing; no position anywhere falls back to the embedded wallet", async () => {
+    expect(
+      await refusal(
+        pick(accounts({ embedded: EMBEDDED, tees: [TEE_A], venueDown: true }), { holding: { network: "mainnet" } }),
+      ),
+    ).toBe("PERPS_UNAVAILABLE")
+    expect(
+      await pick(accounts({ embedded: EMBEDDED, tees: [TEE_A] }), { holding: { coin: "SOL", network: "mainnet" } }),
+    ).toBe(EMBEDDED)
+  })
+
+  test("one wallet in reach needs no venue read", async () => {
+    const a = accounts({ embedded: EMBEDDED })
+    expect(await pick(a, { holding: { coin: "BTC", network: "mainnet" } })).toBe(EMBEDDED)
+    expect(a.reads).toEqual([])
+  })
+
+  test("spot and transfers between perps and spot never reach for the embedded wallet", async () => {
+    const a = accounts({ embedded: EMBEDDED, tees: [TEE_A] })
+    expect(await pick(a, { teeOnly: true })).toBe(TEE_A)
+  })
+
+  test("the activity read, served for TEE wallets only, asks for the TEE wallet", async () => {
+    const a = accounts({ embedded: EMBEDDED, tees: [TEE_A] })
+    const result = await executePerps("candle_perps_activity", {}, cfg, {}, a.fetch)
+    expect(result.isError).toBeUndefined()
+    expect(a.asked).toEqual(["https://api.test/api/v1/agent/perps/overview/activity?walletId=tee-0"])
   })
 })

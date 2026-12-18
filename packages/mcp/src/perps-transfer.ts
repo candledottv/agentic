@@ -53,7 +53,7 @@ export async function executePerpsTransfer(
   if (env.CANDLE_HYPERLIQUID_NETWORK === "testnet")
     return fail("PERPS_TRANSFER_UNSUPPORTED_NETWORK", "Transfers are mainnet only.")
   try {
-    const { row, appId } = await walletFor(cfg, fetch, a.wallet, "perps:write")
+    const { row, appId } = await walletFor(cfg, fetch, a.wallet, "perps:write", { teeOnly: true })
     if (row.id === "embedded") return fail("PERPS_EMBEDDED_DISABLED", "Embedded transfers are not enabled.")
     let pem: string | undefined
     if (a.submit !== false) {

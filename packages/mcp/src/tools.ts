@@ -53,9 +53,21 @@ import { randomUUID } from "node:crypto"
 import type { McpServer, RegisteredTool } from "@modelcontextprotocol/sdk/server/mcp.js"
 import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js"
 import { z } from "zod"
+import {
+  AgentRequestError,
+  type CopycatsInput,
+  copycatsRequest,
+  forensicsRequest,
+  newTransferId,
+  type PriceHistoryInput,
+  priceHistoryRequest,
+  transferRequest,
+  transferStatusRequest,
+} from "../../sdk/src/agent-requests"
 import { PLAN_CAPABILITY_NOTE, type PlanTable, planPromotionLine, planTableMarkdown } from "../../sdk/src/plans"
 import { chainSchema } from "./chain-registry"
 import { keyedRedirectGuard, type RequestConfig, resolveConfig, withClientSurface } from "./client"
+import { CLOSE_EMPTY_DESCRIPTION, closeEmptyShape, executeCloseEmpty } from "./close-empty-tool"
 import { CLUSTER_READ_DESCRIPTION, readTokenClusters, tokenClustersShape } from "./cluster-read"
 import { decimalToRaw, QUOTE_DECIMALS } from "./convert"
 import {
@@ -270,7 +282,10 @@ export const TOOL_NAMES = [
   "candle_atomic_launch_dry_run",
   "candle_swap",
   "candle_transfer",
+  // Surface roles 2.2: a transfer by its clientTransferId, and the embedded wallet's empty token accounts closed.
+  "candle_get_transfer",
   "candle_sweep",
+  "candle_close_empty_accounts",
   "candle_get_wallets",
   // BE-2650 (R25): the wallets this key may pay from, beside the embedded ones.
   "candle_get_trading_wallets",
@@ -279,10 +294,8 @@ export const TOOL_NAMES = [
   "candle_set_profile_wallets",
   "candle_get_profile_pnl",
   "candle_get_profile_trades",
-  // BE-2651 (R4, R51): the paper book and the account-wide P&L. Stdio only; the hosted
-  // connector's Read set (apps/api/src/mcp/hosted.ts) does not offer them.
-  "candle_get_paper_inventory",
-  "candle_get_profile_paper",
+  // BE-2651 (R4, R51): the account-wide P&L. Stdio only; the hosted connector's Read set
+  // (apps/api/src/mcp/hosted.ts) does not offer it.
   "candle_get_account_pnl",
   "candle_get_portfolio",
   "candle_resolve_token",
@@ -347,6 +360,7 @@ export const TOOL_NAMES = [
   "candle_lab_status",
   "candle_lab_replay",
   "candle_lab_replay_result",
+  "candle_lab_replay_cancel",
   "candle_lab_runners",
   "candle_lab_edges",
   // BE-3411 (hacc north-star CL1): hacc's public scorecard and signal records over a production
@@ -380,6 +394,7 @@ export const LAB_TOOL_NAMES = [
   "candle_lab_status",
   "candle_lab_replay",
   "candle_lab_replay_result",
+  "candle_lab_replay_cancel",
   "candle_lab_runners",
   "candle_lab_edges",
 ] as const satisfies readonly (ToolName & LabToolName)[]
@@ -463,6 +478,7 @@ type RestToolName = Exclude<
   | "candle_trade"
   | "candle_launch_and_seed"
   | "candle_sweep"
+  | "candle_close_empty_accounts"
   | "candle_resolve_token"
   | "candle_execution_status"
   | "candle_token_clusters"
@@ -625,22 +641,8 @@ export function buildRequest(name: RestToolName, args: Record<string, unknown>, 
     case "candle_get_price_history": {
       // Keyless like the market read: the bars are the same for every caller. The route is the
       // validator (interval, limit, to, and the Hood refusal that names Hood's own route).
-      const { chain, mint, interval, limit, to } = args as {
-        chain?: string
-        mint: string
-        interval?: string
-        limit?: number
-        to?: number
-      }
-      const query = new URLSearchParams()
-      if (interval !== undefined) query.set("interval", interval)
-      if (limit !== undefined) query.set("limit", String(limit))
-      if (to !== undefined) query.set("to", String(to))
-      const qs = query.size > 0 ? `?${query}` : ""
-      return {
-        url: `${base}/api/v1/markets/${encodeURIComponent(chain ?? "solana")}/${encodeURIComponent(mint)}/candles${qs}`,
-        init: { method: "GET", headers: jsonHeaders() },
-      }
+      const request = priceHistoryRequest(args as unknown as PriceHistoryInput)
+      return { url: `${base}${request.path}`, init: { method: "GET", headers: jsonHeaders() } }
     }
 
     case "candle_token_events": {
@@ -691,7 +693,7 @@ export function buildRequest(name: RestToolName, args: Record<string, unknown>, 
       // R96: a configured key is sent on Hood only, where it pays for hacc's EVM contract-safety
       // read on that key's own research plan. Solana stays keyless, byte for byte.
       return {
-        url: `${base}/api/v1/markets/${encodeURIComponent(chain)}/${encodeURIComponent(mint)}/forensics`,
+        url: `${base}${forensicsRequest(chain, mint).path}`,
         // chain-lint-allowed: the key rides Hood forensics only; Solana stays keyless (R96 spec 9.4)
         init: { method: "GET", headers: jsonHeaders(chain === "hood" ? cfg.apiKey : undefined) },
       }
@@ -725,14 +727,9 @@ export function buildRequest(name: RestToolName, args: Record<string, unknown>, 
 
     case "candle_vamp_candidates": {
       const apiKey = requireApiKey(cfg)
-      const { limit, minCopies24h, stage } = args as { limit?: number; minCopies24h?: number; stage?: string }
       // Only what was set is forwarded, so the API's own defaults (20, 1, all) apply otherwise.
-      const params = new URLSearchParams()
-      if (limit !== undefined) params.set("limit", String(limit))
-      if (minCopies24h !== undefined) params.set("minCopies24h", String(minCopies24h))
-      if (stage !== undefined) params.set("stage", stage)
       return {
-        url: `${base}/api/v1/markets/vamp-candidates${params.size ? `?${params}` : ""}`,
+        url: `${base}${copycatsRequest(args as CopycatsInput).path}`,
         init: { method: "GET", headers: jsonHeaders(apiKey) },
       }
     }
@@ -1152,21 +1149,6 @@ export function buildRequest(name: RestToolName, args: Record<string, unknown>, 
       }
     }
 
-    case "candle_get_paper_inventory": {
-      return {
-        url: `${base}/api/v1/trade/agent/paper/inventory`,
-        init: { method: "GET", headers: jsonHeaders(requireApiKey(cfg)) },
-      }
-    }
-
-    case "candle_get_profile_paper": {
-      const { keyPrefix } = args as { keyPrefix: string }
-      return {
-        url: `${base}/api/v1/agent/keys/${encodeURIComponent(keyPrefix)}/paper`,
-        init: { method: "GET", headers: jsonHeaders(requireApiKey(cfg)) },
-      }
-    }
-
     case "candle_get_account_pnl": {
       return {
         url: `${base}/api/v1/agent/keys/pnl`,
@@ -1174,11 +1156,29 @@ export function buildRequest(name: RestToolName, args: Record<string, unknown>, 
       }
     }
 
-    case "candle_transfer": {
+    case "candle_get_transfer": {
       const apiKey = requireApiKey(cfg)
       return {
-        url: `${base}/api/v1/agent/transfer`,
-        init: { method: "POST", headers: jsonHeaders(apiKey), body: JSON.stringify(args) },
+        url: `${base}${transferStatusRequest(String(args.clientTransferId ?? "")).path}`,
+        init: { method: "GET", headers: jsonHeaders(apiKey) },
+      }
+    }
+
+    case "candle_transfer": {
+      const apiKey = requireApiKey(cfg)
+      const { chain, asset, mint, amountRaw, to, clientTransferId } = args as Partial<Record<string, string>>
+      const request = transferRequest({
+        chain: String(chain ?? ""),
+        ...(asset !== undefined ? { asset } : {}),
+        ...(mint !== undefined ? { mint } : {}),
+        amountRaw: String(amountRaw ?? ""),
+        to: String(to ?? ""),
+        clientTransferId:
+          clientTransferId !== undefined && clientTransferId !== "" ? clientTransferId : newTransferId(),
+      })
+      return {
+        url: `${base}${request.path}`,
+        init: { method: "POST", headers: jsonHeaders(apiKey), body: JSON.stringify(request.body) },
       }
     }
   }
@@ -1245,6 +1245,47 @@ async function callAndRelay(name: RestToolName, args: Record<string, unknown>, c
     content: [{ type: "text" as const, text }],
     ...(res.ok ? {} : { isError: true }),
   }
+}
+
+/**
+ * candle_transfer: the id is fixed before the request, as `candle transfer` fixes it, so a lost
+ * answer still names the transfer to read back or resend, and the result always carries it.
+ */
+export async function executeTransfer(args: Record<string, unknown>, cfg: RequestConfig, doFetch: FetchLike) {
+  const named = args.clientTransferId
+  const clientTransferId = typeof named === "string" && named !== "" ? named : newTransferId()
+  let built: BuiltRequest
+  try {
+    built = buildRequest("candle_transfer", { ...args, clientTransferId }, cfg)
+  } catch (error) {
+    if (!(error instanceof AgentRequestError)) throw error
+    return {
+      content: [
+        {
+          type: "text" as const,
+          text: JSON.stringify({ success: false, error: { code: "VALIDATION_FAILED", message: error.message } }),
+        },
+      ],
+      isError: true,
+    }
+  }
+  let res: Awaited<ReturnType<FetchLike>>
+  try {
+    res = await doFetch(built.url, built.init)
+  } catch (thrown) {
+    const failed = transportError("clientTransferId", clientTransferId, thrown)
+    return { content: [{ type: "text" as const, text: failed.text }], isError: true }
+  }
+  noteVersionHeaders(res)
+  let text = await res.text()
+  try {
+    const parsed = JSON.parse(text) as unknown
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && !("clientTransferId" in parsed))
+      text = JSON.stringify({ clientTransferId, ...(parsed as Record<string, unknown>) })
+  } catch {
+    // Not JSON: relayed as it came.
+  }
+  return { content: [{ type: "text" as const, text }], ...(res.ok ? {} : { isError: true }) }
 }
 
 /**
@@ -1887,11 +1928,7 @@ const tradeShape = {
   percent: z
     .number()
     .optional()
-    .describe(
-      "Sells only: sell this percent (integer 1-100) of the holding. Live trades size against the " +
-        "embedded wallet. Paper trades (`paper: true`) size against this key's paper inventory -- " +
-        "the position a previous paper buy credited -- because paper never moves the live wallet.",
-    ),
+    .describe("Sells only: sell this percent (integer 1-100) of the embedded wallet's holding."),
   quoteAsset: z
     .string()
     .optional()
@@ -1917,26 +1954,13 @@ const tradeShape = {
       "Idempotency key. Auto-generated when omitted and echoed in the result. Retrying with the " +
         "SAME id is safe (idempotent replay); a new id is a SECOND trade.",
     ),
-  paper: z.preprocess(
-    (value) =>
-      value === "true" || value === 1 || value === "1"
-        ? true
-        : value === "false" || value === 0 || value === "0"
-          ? false
-          : value,
-    z
-      .boolean()
-      .optional()
-      .describe(
-        "Rehearse instead of trading. The request passes every admission rule a live trade passes " +
-          "-- the same planner, spend gate, key cap and loss limits -- and records the quote, but " +
-          "nothing is ever broadcast and no funds move. Use it to check that a strategy is admitted " +
-          "before risking anything on it. A paper fill is optimistic by construction: it books the " +
-          "quoted price, so the gap between a paper arm and a live one IS the execution cost. " +
-          "A sell of a mint this key already paper-bought also closes that paper book when the " +
-          "live wallet is empty, even if this flag is omitted.",
-      ),
-  ),
+  paper: z
+    .unknown()
+    .optional()
+    .describe(
+      "Retired. Paper trading no longer exists, so any value but false is refused with PAPER_RETIRED " +
+        "and nothing is sent. To price a trade without spending, call candle_quote.",
+    ),
   deferExecution: z.preprocess(
     (value) =>
       value === "true" || value === 1 || value === "1"
@@ -1952,8 +1976,7 @@ const tradeShape = {
           'status "built"; NOTHING is signed or spent until candle_trade_execute is called with the same ' +
           "clientTradeId. The build holds for 30 minutes; executing after that is QUOTE_EXPIRED and you " +
           "build again for a fresh quote. Rebuilding with the same clientTradeId re-quotes it, until it has " +
-          "been sent to candle_trade_execute. There is no cancel: let an unwanted build expire. Cannot be " +
-          "combined with `paper`.",
+          "been sent to candle_trade_execute. There is no cancel: let an unwanted build expire.",
       ),
   ),
   hide: hideSchema,
@@ -2030,7 +2053,18 @@ const transferShape = {
     .describe(
       "Destination address. Must be one of the account's own wallets, or an address the OWNER pre-approved as a withdrawal address in the Candle console -- anything else is refused before signing.",
     ),
-  clientTransferId: z.string().optional().describe("Caller-chosen idempotency key for safe retries"),
+  clientTransferId: z
+    .string()
+    .min(1)
+    .max(128)
+    .optional()
+    .describe(
+      "Stable id for this transfer. Generated when omitted and returned on the result. After a timeout, read it with candle_get_transfer or send the same request with the same id; never a new id.",
+    ),
+}
+
+const getTransferShape = {
+  clientTransferId: z.string().min(1).max(128).describe("The clientTransferId candle_transfer returned"),
 }
 
 const sweepShape = {
@@ -2962,7 +2996,7 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
       title: "Candle product updates",
       description:
         "Reads verified published Candle product updates from https://candle.tv/updates.json. No key needed. Reads only. " +
-        "Supports filtering by the surface an update changed (all, web, cli, sdk-api-mcp, harness, desktop), tier (all, headline, notable), " +
+        "Supports filtering by the surface an update changed (all, web, cli, sdk-api-mcp), tier (all, headline, notable), " +
         "and limit (1 to 50). Returns the parsed JSON payload and a Markdown summary.",
       inputSchema: updatesToolShape,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
@@ -3391,34 +3425,6 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
   )
 
   register(
-    "candle_get_paper_inventory",
-    {
-      title: "Read this key's paper inventory",
-      description:
-        "This key's PAPER book in raw units: the positions that paper buys have credited and a paper " +
-        "percent sell sizes itself from. Derived from admitted quotes; no money moved and the live " +
-        "wallet is untouched. Never mix it with live holdings (candle_get_portfolio). Fails retryably " +
-        "when the book cannot be read completely. Needs swap:write on the key. Reads only.",
-      inputSchema: noArgsShape,
-    },
-    async (args) => callAndRelay("candle_get_paper_inventory", args, getConfig(), doFetch),
-  )
-
-  register(
-    "candle_get_profile_paper",
-    {
-      title: "Read an agent profile's paper P&L",
-      description:
-        "One profile's PAPER results: the same accounting as candle_get_profile_pnl, from trades that " +
-        "never happened. `pnl` is the paper P&L and `trades` its 50 most recent paper trades. Carries " +
-        '`basis: "quote"`: the figures come from quotes at admission and are optimistic by the ' +
-        "slippage and fees real execution pays. Never add them to live P&L. Reads only.",
-      inputSchema: profilePnlShape,
-    },
-    async (args) => callAndRelay("candle_get_profile_paper", args, getConfig(), doFetch),
-  )
-
-  register(
     "candle_get_account_pnl",
     {
       title: "Read P&L across all of an account's agent keys",
@@ -3571,7 +3577,33 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
         "Move an asset from the account's embedded wallet to one of the account's own wallets, or to an owner-approved withdrawal address. amountRaw 'max' sweeps the spendable balance of that asset.",
       inputSchema: transferShape,
     },
-    async (args) => callAndRelay("candle_transfer", args, getConfig(), doFetch),
+    async (args) => executeTransfer(args, getConfig(), doFetch),
+  )
+
+  register(
+    "candle_get_transfer",
+    {
+      title: "Read a transfer",
+      description:
+        "Read a transfer by the clientTransferId candle_transfer returned: its state, amount, destination and signature. " +
+        "Needs transfer:write. Reads only; moves nothing. A transfer that may still land says so, and is never sent again by this read.",
+      inputSchema: getTransferShape,
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    },
+    async (args) => callAndRelay("candle_get_transfer", args, getConfig(), doFetch),
+  )
+
+  register(
+    "candle_close_empty_accounts",
+    {
+      title: "Close empty token accounts",
+      description: CLOSE_EMPTY_DESCRIPTION,
+      inputSchema: closeEmptyShape,
+    },
+    async (args) => {
+      const result = await executeCloseEmpty(args as Record<string, unknown>, getConfig(), doFetch)
+      return { content: [{ type: "text" as const, text: result.text }], ...(result.isError ? { isError: true } : {}) }
+    },
   )
 
   register(
@@ -3610,13 +3642,8 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
         "Plans: every plan can buy and sell Candle-launched tokens, base assets, and a token " +
         "Candle did not launch. Each trade pays the " +
         "plan's agent fee on top (feeBps in candle_get_plans).\n\n" +
-        "Pass `paper: true` to rehearse: every admission rule runs and the quote is recorded, but " +
-        "nothing broadcasts and no funds move. A paper buy credits this key's paper inventory, " +
-        "including for external Solana mints routed through Jupiter. A later sell by amount or " +
-        "percent closes that book without reading the live wallet and without MARKET_NOT_FOUND " +
-        "-- including when `paper` is omitted on the exit, as long as the paper position exists. " +
-        "Do this before the first live trade of a new strategy, and whenever you are unsure a " +
-        "trade would be admitted at all.\n\n" +
+        "To check a trade before spending, call candle_quote: it prices the trade and moves nothing. " +
+        "Paper trading is retired: a call that passes `paper` is refused with PAPER_RETIRED.\n\n" +
         "After the call:\n" +
         "- A timeout is not a failure. Retry with the SAME clientTradeId from the result -- it " +
         "coalesces the duplicate. A NEW id is a SECOND trade, and that is how you double-spend.\n" +
@@ -4217,6 +4244,17 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
       annotations: labRead,
     },
     labTool("candle_lab_replay_result"),
+  )
+
+  register(
+    "candle_lab_replay_cancel",
+    {
+      title: "Cancel a strategy lab replay",
+      description: LAB_DESCRIPTIONS.candle_lab_replay_cancel,
+      inputSchema: labShapes.candle_lab_replay_cancel,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    },
+    labTool("candle_lab_replay_cancel"),
   )
 
   register(

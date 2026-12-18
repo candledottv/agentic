@@ -54,9 +54,15 @@ describe("T-1: the card table matches TOOL_NAMES", () => {
     expect(classifyCall("toString", {})).toEqual({ class: "unclassified" })
   })
 
-  test("paper trades and launch dry runs need no card; the live forms do", () => {
-    expect(classifyCall("candle_trade", { paper: true })).toEqual({ class: "paper" })
-    expect(classifyCall("candle_trade", { paper: "true" })).toMatchObject({ class: "card", kind: "trade" })
+  test("launch dry runs need no card; the live forms do; paper is refused on every write", () => {
+    for (const paper of [true, "true", 1, "1", "yes", null, {}])
+      expect(classifyCall("candle_trade", { paper })).toEqual({ class: "paper_retired" })
+    expect(classifyCall("candle_swap", { from: "SOL", to: "USDC", amount: "1", Paper: "TRUE" })).toEqual({
+      class: "paper_retired",
+    })
+    expect(classifyCall("candle_launch_token", { dryRun: true, paper: true })).toEqual({ class: "paper_retired" })
+    for (const paper of [false, "false", 0, "0"])
+      expect(classifyCall("candle_trade", { paper })).toMatchObject({ class: "card", kind: "trade" })
     expect(classifyCall("candle_trade", {})).toMatchObject({ class: "card", kind: "trade", idKey: "clientTradeId" })
     expect(classifyCall("candle_launch_and_seed", { dryRun: true })).toEqual({ class: "dry_run" })
     expect(classifyCall("candle_launch_token", {})).toMatchObject({ class: "card", kind: "launch" })

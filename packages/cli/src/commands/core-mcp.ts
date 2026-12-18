@@ -7,7 +7,7 @@
  * one documented superset: `candle_get_operation`'s `kind` also
  * accepts the core's own kinds (swap, stake, claim, perps, profile). The core decides everything
  * else: a money write answers `APPROVAL_REQUIRED` with its card and operation id instead of
- * executing, paper passes through, transfers are not offered.
+ * executing, dry runs pass through, paper is refused, transfers are not offered.
  *
  * This process holds no Candle credential and reads no secret store: its only credential is the
  * harness token the user pasted into this harness's config (`--token`, or `CANDLE_CORE_TOKEN` to
@@ -40,7 +40,7 @@ Sending the same request with the same id again is always safe: it returns the c
 
 OUTCOME_UNKNOWN means Candle could not confirm a write. It is not proof that nothing moved. Do not propose it again; the user resolves it in the TUI.
 
-Paper trades (candle_trade with paper: true) and launch dry runs run at once, with no card. They need trading on, and a paper window the user opened in the TUI.
+Launch dry runs run at once, with no card. They need trading on, and a paper window the user opened in the TUI. Paper trading is retired: a call that passes paper is refused with PAPER_RETIRED. To price a trade without spending, call candle_quote.
 
 Transfers are not offered here. Only the user starts a transfer, in the TUI.`
 
@@ -61,7 +61,14 @@ export async function buildCoreMcpServer(connection: CoreConnection): Promise<Co
     ...(await toolDefinitions(offered.filter((name) => !isCoreLocalTool(name)))),
     ...coreLocalDefinitions().filter((definition) => offered.includes(definition.name)),
   ]
+  const { refusePaperCalls } = await import("../../../mcp/src/server")
   const server = new McpServer({ name: "candle-core", version: CLI_VERSION }, { instructions: CORE_MCP_INSTRUCTIONS })
+  const connect = server.connect.bind(server)
+  server.connect = async (transport) => {
+    await connect(transport)
+    // The CLI's MCP SDK is an older copy than packages/mcp's; onmessage and send are the same in both.
+    refusePaperCalls(transport as unknown as Parameters<typeof refusePaperCalls>[0])
+  }
   for (const definition of definitions) {
     const inputSchema = definition.name === "candle_get_operation" ? operationShape(definition) : definition.inputSchema
     ;(server.registerTool as (...a: unknown[]) => unknown)(
@@ -168,7 +175,8 @@ export async function coreMcp(args: string[], ctx: CommandContext): Promise<numb
   }
   const server = await buildCoreMcpServer(connection)
   const { StdioServerTransport } = await import("@modelcontextprotocol/sdk/server/stdio.js")
+  const { paperGuardedStdin } = await import("../../../mcp/src/server")
   connection.onClose(() => void server.close())
-  await server.connect(new StdioServerTransport())
+  await server.connect(new StdioServerTransport(paperGuardedStdin(process.stdin, process.stdout)))
   return 0
 }
