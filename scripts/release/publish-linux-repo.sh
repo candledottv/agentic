@@ -10,9 +10,8 @@
 # R2 or GPG (for tests and local inspection).
 #
 # Multi-package merge invariant: all Candle products (candle, candle-harness, candle-desktop) share
-# the same R2 bucket (apt/pool/, rpm/, arch/). Before adding this release's packages and rebuilding
-# combined metadata, this script syncs ALL existing packages from R2 so publishing one product never
-# wipes another.
+# the same R2 bucket (apt/, rpm/, arch/). This script adds this release's packages to the live
+# indexes instead of rebuilding them, so publishing one product never wipes another.
 set -euo pipefail
 # Cloudflare R2 rejects AWS runner default regions (e.g. us-west-2) with InvalidRegionName (#4572).
 export AWS_REGION=auto AWS_DEFAULT_REGION=auto
@@ -245,6 +244,304 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# The APT, RPM and pacman repositories are shared by every Candle product. A publish downloads none of the packages
+# already there: it reads the live indexes, adds this release's entries to them, checks the result against what the
+# bucket holds, and uploads its own packages before the indexes that list them.
+
+# The live object at key $1, written to $2: 0 when read, 1 when there is no such object. Any other failure
+# stops the publish.
+live_object() {
+  local err
+  if err="$(aws s3api get-object --endpoint-url "$PKG_R2_ENDPOINT" --bucket "$PKG_R2_BUCKET" --key "$1" "$2" 2>&1 >/dev/null)"; then
+    return 0
+  fi
+  rm -f "$2"
+  case "$err" in *NoSuchKey*|*"(404)"*) return 1 ;; esac
+  echo "publish-linux-repo.sh: couldn't read the live ${1}; nothing was uploaded: ${err}" >&2
+  exit 1
+}
+
+# Reads the live indexes into ${work}/live under their keys, and what the bucket holds under each repository. An
+# index that doesn't exist yet is empty; any other failed read stops the publish.
+fetch_live_indexes() {
+  local live="${work}/live" arch href prefix
+  for arch in amd64 arm64; do
+    mkdir -p "${live}/apt/dists/stable/main/binary-${arch}"
+    live_object "apt/dists/stable/main/binary-${arch}/Packages" "${live}/apt/dists/stable/main/binary-${arch}/Packages" || true
+  done
+  for arch in x86_64 aarch64; do
+    mkdir -p "${live}/rpm/${arch}/repodata" "${live}/arch/${arch}"
+    if live_object "rpm/${arch}/repodata/repomd.xml" "${live}/rpm/${arch}/repodata/repomd.xml"; then
+      while IFS= read -r href; do
+        live_object "rpm/${arch}/${href}" "${live}/rpm/${arch}/${href}" || {
+          echo "publish-linux-repo.sh: the live rpm/${arch}/repodata/repomd.xml names ${href}, which isn't there; nothing was uploaded" >&2
+          exit 1
+        }
+      done < <(sed -n 's/.*<location href="\(repodata\/[^"]*\)".*/\1/p' "${live}/rpm/${arch}/repodata/repomd.xml")
+    fi
+    live_object "arch/${arch}/candle.db" "${live}/arch/${arch}/candle.db" || true
+    live_object "arch/${arch}/candle.files" "${live}/arch/${arch}/candle.files" || true
+  done
+  for prefix in apt rpm arch; do
+    aws s3api list-objects-v2 --endpoint-url "$PKG_R2_ENDPOINT" --bucket "$PKG_R2_BUCKET" --prefix "${prefix}/" \
+      --output json > "${live}/bucket-${prefix}.json"
+  done
+}
+
+# The live RPM metadata for architecture $1 with this release's packages added, in place of the metadata
+# createrepo_c wrote for them alone. A package of the same name, version and release takes the live one's place.
+merge_rpm_repodata() {
+  local merged="${work}/rpm-merged-$1"
+  [ -f "${work}/live/rpm/$1/repodata/repomd.xml" ] || return 0
+  rm -rf "$merged"
+  mergerepo_c --repo "file://${repo_root}/rpm/$1" --repo "file://${work}/live/rpm/$1" \
+    --all --omit-baseurl --noupdateinfo --outputdir "$merged" > /dev/null
+  rm -rf "${repo_root}/rpm/$1/repodata"
+  mv "${merged}/repodata" "${repo_root}/rpm/$1/repodata"
+}
+
+# Uploads what this publish wrote: packages first, then the indexes that list them, each repository's signed index
+# last, so a client never reads an index naming a package that isn't there.
+upload_repo() {
+  local s3="s3://${PKG_R2_BUCKET}"
+  aws s3 sync "${repo_root}/apt/" "${s3}/apt/" --endpoint-url "$PKG_R2_ENDPOINT" --exclude "dists/*"
+  aws s3 sync "${repo_root}/rpm/" "${s3}/rpm/" --endpoint-url "$PKG_R2_ENDPOINT" --exclude "*/repodata/*"
+  aws s3 sync "${repo_root}/arch/" "${s3}/arch/" --endpoint-url "$PKG_R2_ENDPOINT" \
+    --exclude "*/candle.db*" --exclude "*/candle.files*"
+  aws s3 sync "${repo_root}/apt/dists/" "${s3}/apt/dists/" --endpoint-url "$PKG_R2_ENDPOINT" --exclude "*Release*"
+  aws s3 sync "${repo_root}/rpm/" "${s3}/rpm/" --endpoint-url "$PKG_R2_ENDPOINT" \
+    --exclude "*" --include "*/repodata/*" --exclude "*/repodata/repomd.xml*"
+  aws s3 sync "${repo_root}/apt/dists/" "${s3}/apt/dists/" --endpoint-url "$PKG_R2_ENDPOINT" --exclude "*" --include "*Release*"
+  aws s3 sync "${repo_root}/rpm/" "${s3}/rpm/" --endpoint-url "$PKG_R2_ENDPOINT" \
+    --exclude "*" --include "*/repodata/repomd.xml*"
+  aws s3 sync "${repo_root}/arch/" "${s3}/arch/" --endpoint-url "$PKG_R2_ENDPOINT" \
+    --exclude "*" --include "*/candle.db*" --include "*/candle.files*"
+}
+
+# apt <live> <repo>: each Packages index this publish wrote for its own packages becomes the live one with them in
+# place of any entry of the same file name.
+# pacman <live arch dir> <arch dir>: candle.db and candle.files become the live ones with this publish's packages,
+# each name keeping its newest version.
+# verify <live> <repo>: stops the publish unless every package the indexes about to be uploaded list is uploaded by
+# it or is in the bucket at the size they say, and every entry of the live indexes is listed again.
+repo_tool() {
+  python3 - "$@" <<'REPO_TOOL'
+import gzip
+import io
+import json
+import lzma
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import xml.etree.ElementTree as ET
+
+RPM = "{http://linux.duke.edu/metadata/common}"
+REPO = "{http://linux.duke.edu/metadata/repo}"
+
+
+def stop(message):
+    print(f"publish-linux-repo.sh: {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+def rpmvercmp(a, b):
+    if a == b:
+        return 0
+    ia, ib, na, nb = 0, 0, len(a), len(b)
+    while ia < na and ib < nb:
+        while ia < na and not a[ia].isalnum():
+            ia += 1
+        while ib < nb and not b[ib].isalnum():
+            ib += 1
+        if ia >= na or ib >= nb:
+            break
+        sa, sb = ia, ib
+        isnum = a[ia].isdigit()
+        test = str.isdigit if isnum else str.isalpha
+        while ia < na and test(a[ia]):
+            ia += 1
+        while ib < nb and test(b[ib]):
+            ib += 1
+        sega, segb = a[sa:ia], b[sb:ib]
+        if not segb:
+            return 1 if isnum else -1
+        if isnum and int(sega) != int(segb):
+            return 1 if int(sega) > int(segb) else -1
+        if not isnum and sega != segb:
+            return 1 if sega > segb else -1
+    if ia >= na and ib >= nb:
+        return 0
+    if (ia >= na and not b[ib].isalpha()) or (ia < na and a[ia].isalpha()):
+        return -1
+    return 1
+
+
+def vercmp(a, b):
+    def evr(v):
+        epoch, rest = v.split(":", 1) if ":" in v else ("0", v)
+        ver, rel = rest.rsplit("-", 1) if "-" in rest else (rest, None)
+        return epoch, ver, rel
+
+    (ea, va, ra), (eb, vb, rb) = evr(a), evr(b)
+    return rpmvercmp(ea, eb) or rpmvercmp(va, vb) or (rpmvercmp(ra, rb) if ra is not None and rb is not None else 0)
+
+
+def stanzas(path):
+    if not os.path.isfile(path):
+        return []
+    with open(path, encoding="utf-8") as f:
+        return [s.strip("\n") for s in f.read().split("\n\n") if s.strip()]
+
+
+def field(stanza, name):
+    for line in stanza.splitlines():
+        if line.startswith(name + ":"):
+            return line.split(":", 1)[1].strip()
+    return None
+
+
+def apt_entries(path):
+    return {field(s, "Filename"): int(field(s, "Size") or -1) for s in stanzas(path)}
+
+
+def apt_index(arch):
+    return os.path.join("apt", "dists", "stable", "main", f"binary-{arch}", "Packages")
+
+
+def merge_apt(live, root):
+    for arch in ("amd64", "arm64"):
+        mine = stanzas(os.path.join(root, apt_index(arch)))
+        names = {field(s, "Filename") for s in mine}
+        merged = [s for s in stanzas(os.path.join(live, apt_index(arch))) if field(s, "Filename") not in names] + mine
+        with open(os.path.join(root, apt_index(arch)), "w", encoding="utf-8") as f:
+            f.write("\n\n".join(merged) + "\n" if merged else "")
+
+
+def unpack(path):
+    with open(path, "rb") as f:
+        data = f.read()
+    if path.endswith(".zst"):
+        return subprocess.run(["zstd", "-dcq"], input=data, capture_output=True, check=True).stdout
+    if path.endswith(".gz"):
+        return gzip.decompress(data)
+    if path.endswith(".xz"):
+        return lzma.decompress(data)
+    return data
+
+
+def rpm_entries(repo):
+    repomd = os.path.join(repo, "repodata", "repomd.xml")
+    if not os.path.isfile(repomd):
+        return {}
+    for data in ET.parse(repomd).getroot().iter(REPO + "data"):
+        if data.get("type") == "primary":
+            primary = ET.fromstring(unpack(os.path.join(repo, data.find(REPO + "location").get("href"))))
+            return {
+                p.find(RPM + "location").get("href"): int(p.find(RPM + "size").get("package"))
+                for p in primary.iter(RPM + "package")
+            }
+    stop(f"{repomd} names no primary metadata; nothing was uploaded")
+
+
+def db_entries(path):
+    entries = {}
+    if not os.path.isfile(path):
+        return entries
+    with tarfile.open(path) as db:
+        for member in db.getmembers():
+            if member.isfile():
+                folder, _, name = member.name.removeprefix("./").partition("/")
+                entries.setdefault(folder, {})[name] = db.extractfile(member).read()
+    named = {}
+    for folder, files in entries.items():
+        fields, key = {}, None
+        for line in files["desc"].decode().splitlines():
+            if line.startswith("%") and line.endswith("%"):
+                key = line.strip("%")
+            elif line and key and key not in fields:
+                fields[key] = line
+        named[fields["NAME"]] = {"folder": folder, "files": files, "fields": fields}
+    return named
+
+
+def write_db(path, entries):
+    with open(path + ".tmp", "wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as gz:
+        with tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as tf:
+            for entry in sorted(entries, key=lambda e: e["folder"]):
+                folder = tarfile.TarInfo(entry["folder"])
+                folder.type, folder.mode = tarfile.DIRTYPE, 0o755
+                tf.addfile(folder)
+                for name in sorted(entry["files"]):
+                    member = tarfile.TarInfo(f"{entry['folder']}/{name}")
+                    member.size, member.mode = len(entry["files"][name]), 0o644
+                    tf.addfile(member, io.BytesIO(entry["files"][name]))
+    os.replace(path + ".tmp", path)
+
+
+def merge_pacman(live, arch_dir):
+    for kind in ("db", "files"):
+        merged = db_entries(os.path.join(live, f"candle.{kind}"))
+        for name, entry in db_entries(os.path.join(arch_dir, f"candle.{kind}.tar.gz")).items():
+            was = merged.get(name)
+            if was is None or vercmp(entry["fields"]["VERSION"], was["fields"]["VERSION"]) >= 0:
+                merged[name] = entry
+            elif kind == "db":
+                print(f"publish-linux-repo.sh: the live candle.db has {name} {was['fields']['VERSION']}, newer than {entry['fields']['VERSION']}; it stays")
+        write_db(os.path.join(arch_dir, f"candle.{kind}.tar.gz"), merged.values())
+        shutil.copyfile(os.path.join(arch_dir, f"candle.{kind}.tar.gz"), os.path.join(arch_dir, f"candle.{kind}"))
+
+
+def verify(live, root):
+    held = {}
+    for prefix in ("apt", "rpm", "arch"):
+        with open(os.path.join(live, f"bucket-{prefix}.json"), encoding="utf-8") as f:
+            text = f.read().strip()
+        for item in (json.loads(text).get("Contents") or []) if text else []:
+            held[item["Key"]] = int(item["Size"])
+
+    absent, unlisted, counts = [], [], {"apt": 0, "rpm": 0, "pacman": 0}
+
+    def there(key, size):
+        if os.path.isfile(os.path.join(root, key)):
+            return
+        if key not in held:
+            absent.append(f"not in the bucket: {key}")
+        elif size is not None and held[key] != size:
+            absent.append(f"wrong size in the bucket: {key} (its index says {size}, the bucket holds {held[key]})")
+
+    for arch in ("amd64", "arm64"):
+        now = apt_entries(os.path.join(root, apt_index(arch)))
+        counts["apt"] += len(now)
+        for name, size in sorted(now.items()):
+            there(f"apt/{name}", size)
+        unlisted += [f"apt {arch}: {n}" for n in sorted(set(apt_entries(os.path.join(live, apt_index(arch)))) - set(now))]
+    for arch in ("x86_64", "aarch64"):
+        now = rpm_entries(os.path.join(root, "rpm", arch))
+        counts["rpm"] += len(now)
+        for name, size in sorted(now.items()):
+            there(f"rpm/{arch}/{name}", size)
+        unlisted += [f"rpm {arch}: {n}" for n in sorted(set(rpm_entries(os.path.join(live, "rpm", arch))) - set(now))]
+        now_db = db_entries(os.path.join(root, "arch", arch, "candle.db"))
+        counts["pacman"] += len(now_db)
+        for entry in now_db.values():
+            there(f"arch/{arch}/{entry['fields']['FILENAME']}", int(entry["fields"]["CSIZE"]))
+            there(f"arch/{arch}/{entry['fields']['FILENAME']}.sig", None)
+        unlisted += [f"pacman {arch}: {n}" for n in sorted(set(db_entries(os.path.join(live, "arch", arch, "candle.db"))) - set(now_db))]
+
+    if absent or unlisted:
+        for line in absent[:20] + [f"not listed again: {p}" for p in unlisted[:20]]:
+            print(f"publish-linux-repo.sh: {line}", file=sys.stderr)
+        stop(f"{len(absent)} package(s) the indexes list aren't in the bucket as listed, and {len(unlisted)} live entries wouldn't be listed again; nothing was uploaded")
+    print(f"every package the indexes list is uploaded now or in the bucket at its listed size, and every live entry is listed again: {counts['apt']} apt, {counts['rpm']} rpm, {counts['pacman']} pacman")
+
+
+command, args = sys.argv[1], sys.argv[2:]
+{"apt": merge_apt, "pacman": merge_pacman, "verify": verify}[command](*args)
+REPO_TOOL
+}
+
 if [ "$stage_only" -eq 1 ]; then
   repo_root="$stage_dir"
   mkdir -p "$repo_root"
@@ -263,16 +560,11 @@ mkdir -p \
   "${repo_root}/arch/aarch64"
 
 if [ "$stage_only" -eq 0 ]; then
-  for tool in aws dpkg-scanpackages apt-ftparchive createrepo_c rpmsign gpg gzip zstd python3; do
+  for tool in aws dpkg-scanpackages apt-ftparchive createrepo_c mergerepo_c rpmsign gpg gzip zstd python3; do
     command -v "$tool" >/dev/null 2>&1 || { echo "publish-linux-repo.sh: ${tool} is required" >&2; exit 1; }
   done
   acquire_r2_lock
-  # Pull ALL previously published packages across all products (candle, candle-harness,
-  # candle-desktop, and older versions) before adding ours and regenerating combined metadata.
-  aws s3 sync "s3://${PKG_R2_BUCKET}/apt/pool/" "${repo_root}/apt/pool/" --endpoint-url "$PKG_R2_ENDPOINT"
-  aws s3 sync "s3://${PKG_R2_BUCKET}/rpm/" "${repo_root}/rpm/" --endpoint-url "$PKG_R2_ENDPOINT" --exclude "*/repodata/*"
-  aws s3 sync "s3://${PKG_R2_BUCKET}/arch/" "${repo_root}/arch/" --endpoint-url "$PKG_R2_ENDPOINT" \
-    --exclude "*.db" --exclude "*.db.*" --exclude "*.files" --exclude "*.files.*"
+  fetch_live_indexes
 else
   for tool in zstd python3; do
     command -v "$tool" >/dev/null 2>&1 || { echo "publish-linux-repo.sh: ${tool} is required" >&2; exit 1; }
@@ -741,9 +1033,9 @@ for arch, entries in by_arch.items():
     with open(out_file, "w", encoding="utf-8") as f:
         f.write("\n\n".join(entries) + "\n")
 PYEOF
-  for arch in amd64 arm64; do
-    gzip -9nc "dists/stable/main/binary-${arch}/Packages" > "dists/stable/main/binary-${arch}/Packages.gz"
-  done
+  repo_tool apt "${work}/live" "$repo_root"
+  # Release lists only the uncompressed Packages: Cloudflare caches .gz files for hours, so a gzipped copy
+  # would go stale against the fresh InRelease and fail apt-get update.
   apt-ftparchive \
     -o APT::FTPArchive::Release::Origin="Candle" \
     -o APT::FTPArchive::Release::Label="Candle" \
@@ -766,6 +1058,7 @@ for rpm_arch in x86_64 aarch64; do
     --define "_gpg_digest_algo sha256" \
     --addsign "${repo_root}/rpm/${rpm_arch}/candle-${version}-${rpm_arch}.rpm"
   createrepo_c --update "${repo_root}/rpm/${rpm_arch}"
+  merge_rpm_repodata "$rpm_arch"
   gpg_sign --armor --detach-sign --output "${repo_root}/rpm/${rpm_arch}/repodata/repomd.xml.asc" "${repo_root}/rpm/${rpm_arch}/repodata/repomd.xml"
 done
 
@@ -781,147 +1074,13 @@ for arch_arch in x86_64 aarch64; do
     fi
   done
   build_pacman_db "$arch_dir" "candle" "1"
+  repo_tool pacman "${work}/live/arch/${arch_arch}" "$arch_dir"
   gpg_sign --detach-sign --output "${arch_dir}/candle.db.tar.gz.sig" "${arch_dir}/candle.db.tar.gz"
   cp "${arch_dir}/candle.db.tar.gz.sig" "${arch_dir}/candle.db.sig"
   gpg_sign --detach-sign --output "${arch_dir}/candle.files.tar.gz.sig" "${arch_dir}/candle.files.tar.gz"
   cp "${arch_dir}/candle.files.tar.gz.sig" "${arch_dir}/candle.files.sig"
 done
 
-# The live object at key $1, written to $2: 0 when read, 1 when there is no such object. Any other failure
-# stops the publish.
-live_object() {
-  local err
-  if err="$(aws s3api get-object --endpoint-url "$PKG_R2_ENDPOINT" --bucket "$PKG_R2_BUCKET" --key "$1" "$2" 2>&1 >/dev/null)"; then
-    return 0
-  fi
-  rm -f "$2"
-  case "$err" in *NoSuchKey*|*"(404)"*) return 1 ;; esac
-  echo "publish-linux-repo.sh: couldn't read the live ${1}; nothing was uploaded: ${err}" >&2
-  exit 1
-}
-
-# The primary metadata file the repomd.xml at $1 names, relative to its repository folder.
-primary_href() {
-  local href
-  href="$(sed -n 's/.*href="\(repodata\/[^"]*primary\.xml[^"]*\)".*/\1/p' "$1" | head -n 1)"
-  [ -n "$href" ] || { echo "publish-linux-repo.sh: ${1} names no primary metadata; nothing was uploaded" >&2; exit 1; }
-  printf '%s\n' "$href"
-}
-
-# The metadata file $1, decompressed by its extension into $2.
-unpack_metadata() {
-  case "$1" in
-    *.zst) zstd -dcq -- "$1" > "$2" ;;
-    *.gz) gzip -dc -- "$1" > "$2" ;;
-    *.xz) xz -dc -- "$1" > "$2" ;;
-    *.xml) cp -- "$1" "$2" ;;
-    *) echo "publish-linux-repo.sh: can't read ${1}; nothing was uploaded" >&2; exit 1 ;;
-  esac
-}
-
-# Fails closed. The APT, RPM and pacman repositories are shared by every Candle product, so an index rebuilt from
-# a pool that is missing a package would take that package away from everyone. Before anything is uploaded, every
-# package the live indexes list must be here, and listed again by the indexes about to replace them (pacman's by
-# name: its database keeps each package's newest version).
-verify_live_indexes() {
-  local live="${work}/live-indexes" arch href
-  mkdir -p "$live"
-  for arch in amd64 arm64; do
-    live_object "apt/dists/stable/main/binary-${arch}/Packages" "${live}/apt-${arch}" || true
-  done
-  for arch in x86_64 aarch64; do
-    mkdir -p "${live}/rpm-${arch}/repodata"
-    if live_object "rpm/${arch}/repodata/repomd.xml" "${live}/rpm-${arch}/repodata/repomd.xml"; then
-      href="$(primary_href "${live}/rpm-${arch}/repodata/repomd.xml")"
-      live_object "rpm/${arch}/${href}" "${live}/rpm-${arch}/${href}" || {
-        echo "publish-linux-repo.sh: the live rpm/${arch}/repodata/repomd.xml names ${href}, which isn't there; nothing was uploaded" >&2
-        exit 1
-      }
-      unpack_metadata "${live}/rpm-${arch}/${href}" "${live}/rpm-${arch}.xml"
-    fi
-    href="$(primary_href "${repo_root}/rpm/${arch}/repodata/repomd.xml")"
-    unpack_metadata "${repo_root}/rpm/${arch}/${href}" "${live}/new-rpm-${arch}.xml"
-    live_object "arch/${arch}/candle.db" "${live}/arch-${arch}.db" || true
-  done
-  python3 - "$live" "$repo_root" <<'LIVE_CHECK'
-import os
-import sys
-import tarfile
-import xml.etree.ElementTree as ET
-
-live, root = sys.argv[1], sys.argv[2]
-RPM = "{http://linux.duke.edu/metadata/common}"
-
-
-def apt_files(path):
-    if not os.path.isfile(path):
-        return set()
-    with open(path, encoding="utf-8") as f:
-        return {line[len("Filename: "):].strip() for line in f if line.startswith("Filename: ")}
-
-
-def rpm_files(path):
-    if not os.path.isfile(path):
-        return set()
-    return {p.find(RPM + "location").get("href") for p in ET.parse(path).getroot().iter(RPM + "package")}
-
-
-def pacman_files(path):
-    if not os.path.isfile(path):
-        return {}
-    listed = {}
-    with tarfile.open(path) as db:
-        for member in db.getmembers():
-            if not member.name.endswith("/desc"):
-                continue
-            fields, key = {}, None
-            for line in db.extractfile(member).read().decode().splitlines():
-                if line.startswith("%") and line.endswith("%"):
-                    key = line.strip("%")
-                elif line and key and key not in fields:
-                    fields[key] = line
-            listed[fields["NAME"]] = fields["FILENAME"]
-    return listed
-
-
-absent, unlisted, counts = [], [], {"apt": 0, "rpm": 0, "pacman": 0}
-for arch in ("amd64", "arm64"):
-    was = apt_files(os.path.join(live, f"apt-{arch}"))
-    now = apt_files(os.path.join(root, "apt", "dists", "stable", "main", f"binary-{arch}", "Packages"))
-    counts["apt"] += len(was)
-    absent += [f"apt/{name}" for name in sorted(was) if not os.path.isfile(os.path.join(root, "apt", name))]
-    unlisted += [f"apt {arch}: {name}" for name in sorted(was - now)]
-for arch in ("x86_64", "aarch64"):
-    was = rpm_files(os.path.join(live, f"rpm-{arch}.xml"))
-    now = rpm_files(os.path.join(live, f"new-rpm-{arch}.xml"))
-    counts["rpm"] += len(was)
-    absent += [f"rpm/{arch}/{name}" for name in sorted(was) if not os.path.isfile(os.path.join(root, "rpm", arch, name))]
-    unlisted += [f"rpm {arch}: {name}" for name in sorted(was - now)]
-    was_db = pacman_files(os.path.join(live, f"arch-{arch}.db"))
-    now_db = pacman_files(os.path.join(root, "arch", arch, "candle.db"))
-    counts["pacman"] += len(was_db)
-    absent += [f"arch/{arch}/{name}" for name in sorted(was_db.values()) if not os.path.isfile(os.path.join(root, "arch", arch, name))]
-    unlisted += [f"pacman {arch}: {name}" for name in sorted(set(was_db) - set(now_db))]
-
-if absent or unlisted:
-    for line in [f"not here: {p}" for p in absent[:20]] + [f"not listed again: {p}" for p in unlisted[:20]]:
-        print(f"publish-linux-repo.sh: {line}", file=sys.stderr)
-    print(
-        f"publish-linux-repo.sh: {len(absent)} package(s) the live indexes list aren't here, and {len(unlisted)} wouldn't be listed again; nothing was uploaded",
-        file=sys.stderr,
-    )
-    sys.exit(1)
-print(f"every package the live indexes list is here and listed again: {counts['apt']} apt, {counts['rpm']} rpm, {counts['pacman']} pacman")
-LIVE_CHECK
-}
-
-verify_live_indexes
-
-# Sync static APT, RPM, and Arch trees to Cloudflare R2 (packages before DBs for Arch).
-aws s3 sync "${repo_root}/apt/" "s3://${PKG_R2_BUCKET}/apt/" --endpoint-url "$PKG_R2_ENDPOINT"
-aws s3 sync "${repo_root}/rpm/" "s3://${PKG_R2_BUCKET}/rpm/" --endpoint-url "$PKG_R2_ENDPOINT"
-aws s3 sync "${repo_root}/arch/" "s3://${PKG_R2_BUCKET}/arch/" --endpoint-url "$PKG_R2_ENDPOINT" \
-  --exclude "*.db" --exclude "*.db.*" --exclude "*.files" --exclude "*.files.*"
-aws s3 sync "${repo_root}/arch/" "s3://${PKG_R2_BUCKET}/arch/" --endpoint-url "$PKG_R2_ENDPOINT" \
-  --exclude "*" --include "*.db" --include "*.db.*" --include "*.files" --include "*.files.*"
+repo_tool verify "${work}/live" "$repo_root"
+upload_repo
 echo "published static APT, RPM, and Arch pacman repositories for candle ${version} to s3://${PKG_R2_BUCKET}"

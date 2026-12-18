@@ -9,14 +9,35 @@
  */
 import { describe, expect, test } from "bun:test"
 import { spawn, spawnSync } from "node:child_process"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { gzipSync } from "node:zlib"
+import { gunzipSync, gzipSync } from "node:zlib"
 
 const SCRIPT = join(import.meta.dir, "publish-linux-repo.sh")
 const VERSION = "0.13.88"
 const LOCK_KEY = ".locks/linux-repo-publish.lock"
+/** Stands in for mergerepo_c: the repositories' primary packages, the first of each location kept. */
+const MERGEREPO_STUB = String.raw`#!/usr/bin/env python3
+import gzip, os, re, sys
+args = sys.argv[1:]
+repos = [args[i + 1].removeprefix("file://") for i, a in enumerate(args) if a == "--repo"]
+out = args[args.index("--outputdir") + 1]
+seen, blocks = set(), []
+for repo in repos:
+    repomd = open(os.path.join(repo, "repodata", "repomd.xml")).read()
+    href = re.search(r'href="(repodata/[^"]*primary[^"]*)"', repomd).group(1)
+    for block in re.findall(r'<package type="rpm">.*?</package>', gzip.decompress(open(os.path.join(repo, href), "rb").read()).decode(), re.S):
+        loc = re.search(r'<location href="([^"]+)"', block).group(1)
+        if loc in seen or (os.environ.get("MOCK_MERGE_DROPS") and os.environ["MOCK_MERGE_DROPS"] in loc):
+            continue
+        seen.add(loc)
+        blocks.append(block)
+os.makedirs(os.path.join(out, "repodata"))
+primary = '<metadata xmlns="http://linux.duke.edu/metadata/common">' + "".join(blocks) + "</metadata>"
+open(os.path.join(out, "repodata", "merged-primary.xml.gz"), "wb").write(gzip.compress(primary.encode(), mtime=0))
+open(os.path.join(out, "repodata", "repomd.xml"), "w").write('<repomd xmlns="http://linux.duke.edu/metadata/repo"><data type="primary"><location href="repodata/merged-primary.xml.gz"/></data></repomd>')
+`
 
 function makeFixture() {
   const root = mkdtempSync(join(tmpdir(), "candle-linux-repo-test-"))
@@ -112,6 +133,19 @@ if len(args) >= 2 and args[0] == "s3api":
             print(json.dumps({"ETag": '"mock"'}))
             sys.exit(0)
 
+    if op == "list-objects-v2":
+        if os.environ.get("MOCK_FAIL_LIST") == "1":
+            sys.stderr.write("An error occurred (AccessDenied) when calling the ListObjectsV2 operation: Access Denied\\n")
+            sys.exit(254)
+        held = []
+        for here, _, names in os.walk(bucket_dir):
+            for name in names:
+                k = os.path.relpath(os.path.join(here, name), bucket_dir)
+                if k.startswith(opts["--prefix"]):
+                    held.append({"Key": k, "Size": os.path.getsize(os.path.join(here, name))})
+        print(json.dumps({"Contents": sorted(held, key=lambda o: o["Key"])} if held else {}))
+        sys.exit(0)
+
     if op == "get-object":
         out_path = positional[0]
         if os.environ.get("MOCK_FAIL_GET_KEY") == key:
@@ -132,19 +166,6 @@ if len(args) >= 2 and args[0] == "s3api":
 
 if len(args) >= 4 and args[0] == "s3" and args[1] == "sync":
     src, dst = args[2], args[3]
-    if src.startswith("s3://"):
-        if os.environ.get("MOCK_FAIL_DOWNLOAD") == "1":
-            sys.stderr.write(f"download failed: {src} to {dst} [Errno 28] No space left on device\\n")
-            sys.exit(1)
-        prefix = os.path.join(bucket_dir, src.split("/", 3)[3] if src.count("/") >= 3 else "")
-        excludes = [args[i + 1] for i, a in enumerate(args) if a == "--exclude"]
-        for here, _, names in os.walk(prefix):
-            for name in names:
-                rel = os.path.relpath(os.path.join(here, name), prefix)
-                if any(fnmatch.fnmatch(rel, pattern) for pattern in excludes):
-                    continue
-                os.makedirs(os.path.dirname(os.path.join(dst, rel)), exist_ok=True)
-                shutil.copyfile(os.path.join(here, name), os.path.join(dst, rel))
     if dst.startswith("s3://"):
         if swap_lock_owner:
             lock_path = os.path.join(bucket_dir, "${LOCK_KEY}")
@@ -153,6 +174,21 @@ if len(args) >= 4 and args[0] == "s3" and args[1] == "sync":
         if fail_sync_upload:
             sys.stderr.write("simulated upload failure\\n")
             sys.exit(17)
+        to = dst.split("/", 3)[3]
+        filters = [(a, args[i + 1]) for i, a in enumerate(args) if a in ("--exclude", "--include")]
+        with open(os.environ["MOCK_UPLOADED"], "a", encoding="utf-8") as sent:
+            for here, dirs, names in os.walk(src):
+                dirs.sort()
+                for name in sorted(names):
+                    rel = os.path.relpath(os.path.join(here, name), src)
+                    keep = True
+                    for kind, pattern in filters:
+                        if fnmatch.fnmatchcase(rel, pattern):
+                            keep = kind == "--include"
+                    if keep:
+                        os.makedirs(os.path.dirname(os.path.join(bucket_dir, to + rel)), exist_ok=True)
+                        shutil.copyfile(os.path.join(here, name), os.path.join(bucket_dir, to + rel))
+                        sent.write(to + rel + "\\n")
     sys.exit(0)
 
 sys.exit(0)
@@ -169,9 +205,8 @@ sys.exit(0)
     "dpkg-scanpackages",
     `#!/usr/bin/env bash
 find "\${!#}" -name '*.deb' | LC_ALL=C sort | while read -r f; do
-  case "$f" in *"\${MOCK_SCAN_SKIPS:-//}"*) continue ;; esac
   case "$f" in *amd64.deb) arch=amd64 ;; *arm64.deb) arch=arm64 ;; *) arch=all ;; esac
-  printf 'Package: candle\\nVersion: ${VERSION}\\nArchitecture: %s\\nFilename: %s\\n\\n' "$arch" "$f"
+  printf 'Package: candle\\nVersion: ${VERSION}\\nArchitecture: %s\\nFilename: %s\\nSize: %s\\n\\n' "$arch" "$f" "$(wc -c < "$f" | tr -d ' ')"
 done
 `,
   )
@@ -183,12 +218,13 @@ dir="\${!#}"
 mkdir -p "\${dir}/repodata"
 {
   printf '<metadata xmlns="http://linux.duke.edu/metadata/common">\\n'
-  for f in "\${dir}"/*.rpm; do [ -f "$f" ] && printf '<package type="rpm"><location href="%s"/></package>\\n' "$(basename "$f")"; done
+  for f in "\${dir}"/*.rpm; do [ -f "$f" ] && printf '<package type="rpm"><location href="%s"/><size package="%s"/></package>\\n' "$(basename "$f")" "$(wc -c < "$f" | tr -d ' ')"; done
   printf '</metadata>\\n'
 } | gzip -n > "\${dir}/repodata/primary.xml.gz"
 printf '<repomd xmlns="http://linux.duke.edu/metadata/repo">\\n  <data type="primary">\\n    <location href="repodata/primary.xml.gz"/>\\n  </data>\\n</repomd>\\n' > "\${dir}/repodata/repomd.xml"
 `,
   )
+  writeStub("mergerepo_c", MERGEREPO_STUB)
   writeStub("rpmsign", "#!/usr/bin/env bash\nexit 0\n")
   writeStub(
     "gpg",
@@ -236,6 +272,7 @@ exit 0
         PKG_R2_LOCK_TTL_S: "900",
         MOCK_R2_DIR: bucketDir,
         MOCK_AWS_LOG: logFile,
+        MOCK_UPLOADED: join(root, "uploaded.txt"),
         ...extra,
       }
     },
@@ -246,6 +283,10 @@ exit 0
         .split("\n")
         .filter(Boolean)
         .map((line) => JSON.parse(line))
+    },
+    uploaded(): string[] {
+      const sent = join(root, "uploaded.txt")
+      return existsSync(sent) ? readFileSync(sent, "utf8").trim().split("\n") : []
     },
     cleanup() {
       rmSync(root, { recursive: true, force: true })
@@ -359,107 +400,197 @@ describe("publish-linux-repo.sh (#4572)", () => {
   })
 })
 
-describe("publish-linux-repo.sh fails closed against the live indexes", () => {
+describe("publish-linux-repo.sh adds this release to the live indexes", () => {
   const DEB = "pool/main/c/candle-harness/candle-harness_0.7.11_amd64.deb"
   const RPM = "candle-harness-0.7.11-1.x86_64.rpm"
   const PKG = "candle-harness-0.7.11-1-x86_64.pkg.tar.zst"
   const SIBLING = ["candle", "harness"].join("-")
 
-  /** What the bucket holds of a sibling product: candle-harness 0.7.11's .deb, .rpm and pacman package, and live indexes listing each. */
-  function seedLiveRepo(bucketDir: string, root: string): void {
+  /**
+   * What the bucket holds of a sibling product, candle-harness 0.7.11's .deb, .rpm and pacman package, with live
+   * indexes listing each at its size; and in each pacman database any further entries given.
+   */
+  function seedLiveRepo(
+    bucketDir: string,
+    root: string,
+    pacman: { arch: "x86_64" | "aarch64"; name: string; version: string }[] = [],
+  ): void {
     mkdirSync(join(bucketDir, "apt", "pool", "main", "c", "candle-harness"), { recursive: true })
     writeFileSync(join(bucketDir, "apt", DEB), "harness-deb")
     mkdirSync(join(bucketDir, "apt", "dists", "stable", "main", "binary-amd64"), { recursive: true })
     writeFileSync(
       join(bucketDir, "apt", "dists", "stable", "main", "binary-amd64", "Packages"),
-      `Package: ${SIBLING}\nVersion: 0.7.11\nArchitecture: amd64\nFilename: ${DEB}\n\n`,
+      `Package: ${SIBLING}\nVersion: 0.7.11\nArchitecture: amd64\nFilename: ${DEB}\nSize: 11\n\n`,
     )
     mkdirSync(join(bucketDir, "rpm", "x86_64", "repodata"), { recursive: true })
     writeFileSync(join(bucketDir, "rpm", "x86_64", RPM), "harness-rpm")
     writeFileSync(
       join(bucketDir, "rpm", "x86_64", "repodata", "abc-primary.xml.gz"),
       gzipSync(
-        `<metadata xmlns="http://linux.duke.edu/metadata/common"><package type="rpm"><location href="${RPM}"/></package></metadata>\n`,
+        `<metadata xmlns="http://linux.duke.edu/metadata/common"><package type="rpm"><location href="${RPM}"/><size package="11"/></package></metadata>\n`,
       ),
     )
     writeFileSync(
       join(bucketDir, "rpm", "x86_64", "repodata", "repomd.xml"),
       '<repomd xmlns="http://linux.duke.edu/metadata/repo">\n  <data type="primary">\n    <location href="repodata/abc-primary.xml.gz"/>\n  </data>\n</repomd>\n',
     )
-    const src = join(root, "sibling-pkg")
-    mkdirSync(src, { recursive: true })
-    writeFileSync(
-      join(src, ".PKGINFO"),
-      "pkgname = candle-harness\npkgver = 0.7.11-1\npkgdesc = Candle Harness\nsize = 1024\narch = x86_64\n",
-    )
-    mkdirSync(join(bucketDir, "arch", "x86_64"), { recursive: true })
-    const pkg = spawnSync(
-      "bash",
-      ["-c", `tar -C "${src}" -cf - .PKGINFO | zstd -q -o "${join(bucketDir, "arch", "x86_64", PKG)}"`],
-      { encoding: "utf8" },
-    )
-    expect(pkg.status).toBe(0)
-    const db = join(root, "sibling-db")
-    mkdirSync(join(db, "candle-harness-0.7.11-1"), { recursive: true })
-    writeFileSync(
-      join(db, "candle-harness-0.7.11-1", "desc"),
-      `%FILENAME%\n${PKG}\n\n%NAME%\n${SIBLING}\n\n%VERSION%\n0.7.11-1\n\n`,
-    )
-    const tar = spawnSync(
-      "tar",
-      ["-czf", join(bucketDir, "arch", "x86_64", "candle.db"), "-C", db, "candle-harness-0.7.11-1"],
-      { encoding: "utf8" },
-    )
-    expect(tar.status).toBe(0)
+    for (const arch of ["x86_64", "aarch64"] as const) {
+      const entries = [
+        ...(arch === "x86_64" ? [{ arch, name: SIBLING, version: "0.7.11" }] : []),
+        ...pacman.filter((p) => p.arch === arch),
+      ]
+      if (entries.length === 0) continue
+      mkdirSync(join(bucketDir, "arch", arch), { recursive: true })
+      const db = join(root, `live-db-${arch}`)
+      for (const entry of entries) {
+        const folder = [entry.name, entry.version, "1"].join("-")
+        const file = [folder, arch].join("-") + ".pkg.tar.zst"
+        const src = join(root, "pkg-src", folder)
+        mkdirSync(src, { recursive: true })
+        writeFileSync(
+          join(src, ".PKGINFO"),
+          "pkgname = " + entry.name + "\npkgver = " + entry.version + "-1\narch = " + arch + "\n",
+        )
+        const made = spawnSync("bash", [
+          "-c",
+          'tar -C "$1" -cf - .PKGINFO | zstd -q -o "$2"',
+          "_",
+          src,
+          join(bucketDir, "arch", arch, file),
+        ])
+        expect(made.status).toBe(0)
+        writeFileSync(join(bucketDir, "arch", arch, file + ".sig"), "sig")
+        mkdirSync(join(db, folder), { recursive: true })
+        writeFileSync(
+          join(db, folder, "desc"),
+          "%FILENAME%\n" +
+            file +
+            "\n\n%NAME%\n" +
+            entry.name +
+            "\n\n%VERSION%\n" +
+            entry.version +
+            "-1\n\n%CSIZE%\n" +
+            String(statSync(join(bucketDir, "arch", arch, file)).size) +
+            "\n\n",
+        )
+      }
+      for (const kind of ["candle.db", "candle.files"]) {
+        const folders = entries.map((e) => [e.name, e.version, "1"].join("-"))
+        expect(spawnSync("tar", ["-czf", join(bucketDir, "arch", arch, kind), "-C", db, ...folders]).status).toBe(0)
+      }
+    }
   }
 
   const uploads = (calls: { args: string[] }[]) =>
     calls.filter((c) => c.args[0] === "s3" && c.args[1] === "sync" && String(c.args[3]).startsWith("s3://"))
+  const dbFolders = (path: string) =>
+    spawnSync("tar", ["-tzf", path], { encoding: "utf8" })
+      .stdout.split("\n")
+      .filter((l) => l.endsWith("/desc"))
+      .map((l) => l.slice(0, -"/desc".length))
+  const isIndex = (key: string) => /\/dists\/|\/repodata\/|\/candle\.(db|files)/.test(key)
+  const isSignedIndex = (key: string) => /Release|repomd\.xml|\/candle\.(db|files)/.test(key)
+  const mine = (...parts: string[]) => ["candle", VERSION, ...parts].join("-")
 
-  test("over live indexes, every package they list is here and listed again, and the publish goes ahead", () => {
+  test("adds this release to the live indexes without downloading a package, uploading packages before the indexes that list them", () => {
     const fx = makeFixture()
     try {
       seedLiveRepo(fx.bucketDir, fx.root)
       const res = spawnSync("bash", [SCRIPT, VERSION, fx.dist], { env: fx.env(), encoding: "utf8" })
       expect(res.stderr).not.toContain("nothing was uploaded")
       expect(res.status).toBe(0)
-      expect(res.stdout).toContain(
-        "every package the live indexes list is here and listed again: 1 apt, 1 rpm, 1 pacman",
+      expect(res.stdout).toContain("every live entry is listed again: 3 apt, 3 rpm, 3 pacman")
+      expect(fx.readAwsLog().filter((c) => c.args[1] === "sync" && String(c.args[2]).startsWith("s3://"))).toEqual([])
+
+      const packages = readFileSync(
+        join(fx.bucketDir, "apt", "dists", "stable", "main", "binary-amd64", "Packages"),
+        "utf8",
       )
-      expect(uploads(fx.readAwsLog()).length).toBeGreaterThan(0)
+      expect(packages).toContain("Filename: " + DEB + "\nSize: 11")
+      expect(packages).toContain(mine("amd64.deb"))
+      const repomd = readFileSync(join(fx.bucketDir, "rpm", "x86_64", "repodata", "repomd.xml"), "utf8")
+      const href = /href="(repodata\/[^"]*primary[^"]*)"/.exec(repomd)?.[1] ?? ""
+      const primary = gunzipSync(readFileSync(join(fx.bucketDir, "rpm", "x86_64", href))).toString()
+      expect(primary).toContain('<location href="' + RPM + '"/><size package="11"/>')
+      expect(primary).toContain(mine("x86_64.rpm"))
+      expect(dbFolders(join(fx.bucketDir, "arch", "x86_64", "candle.db"))).toEqual([
+        mine("1"),
+        [SIBLING, "0.7.11", "1"].join("-"),
+      ])
+
+      const uploaded = fx.uploaded()
+      expect(uploaded.filter((k) => k.startsWith("apt/dists/") && k.endsWith(".gz"))).toEqual([])
+      expect(uploaded).not.toContain("apt/" + DEB)
+      expect(uploaded.findIndex(isIndex)).toBeGreaterThan(uploaded.findLastIndex((k) => !isIndex(k)))
+      expect(uploaded.findIndex(isSignedIndex)).toBeGreaterThan(
+        uploaded.findLastIndex((k) => isIndex(k) && !isSignedIndex(k)),
+      )
       expect(existsSync(fx.lockPath)).toBe(false)
     } finally {
       fx.cleanup()
     }
   })
 
-  test("a download that fails stops the publish before anything is uploaded", () => {
+  test("pacman keeps each name's newest version: an older live entry gives way, a newer one stays", () => {
     const fx = makeFixture()
     try {
-      seedLiveRepo(fx.bucketDir, fx.root)
-      const res = spawnSync("bash", [SCRIPT, VERSION, fx.dist], {
-        env: fx.env({ MOCK_FAIL_DOWNLOAD: "1" }),
-        encoding: "utf8",
-      })
-      expect(res.status).not.toBe(0)
-      expect(res.stderr).toContain("No space left on device")
-      expect(uploads(fx.readAwsLog())).toEqual([])
-      expect(existsSync(fx.lockPath)).toBe(false)
+      seedLiveRepo(fx.bucketDir, fx.root, [
+        { arch: "x86_64", name: "candle", version: "0.13.80" },
+        { arch: "aarch64", name: "candle", version: "0.13.99" },
+      ])
+      const res = spawnSync("bash", [SCRIPT, VERSION, fx.dist], { env: fx.env(), encoding: "utf8" })
+      expect(res.stderr).toBe("")
+      expect(res.status).toBe(0)
+      expect(res.stdout).toContain("the live candle.db has candle 0.13.99-1, newer than " + VERSION + "-1; it stays")
+      expect(dbFolders(join(fx.bucketDir, "arch", "x86_64", "candle.db"))).toEqual([
+        mine("1"),
+        [SIBLING, "0.7.11", "1"].join("-"),
+      ])
+      expect(dbFolders(join(fx.bucketDir, "arch", "aarch64", "candle.db"))).toEqual(["candle-0.13.99-1"])
+      expect(dbFolders(join(fx.bucketDir, "arch", "aarch64", "candle.files"))).toEqual(["candle-0.13.99-1"])
     } finally {
       fx.cleanup()
     }
   })
 
-  test("a package the live indexes list that never arrived stops the publish before anything is uploaded", () => {
-    for (const [gone, said] of [
-      [["apt", DEB], `not here: apt/${DEB}`],
-      [["rpm", "x86_64", RPM], `not here: rpm/x86_64/${RPM}`],
-      [["arch", "x86_64", PKG], `not here: arch/x86_64/${PKG}`],
+  test("a live index or a listing of the bucket that can't be read stops the publish before anything is uploaded", () => {
+    for (const [extra, said] of [
+      [
+        { MOCK_FAIL_GET_KEY: "rpm/x86_64/repodata/repomd.xml" },
+        "couldn't read the live rpm/x86_64/repodata/repomd.xml; nothing was uploaded",
+      ],
+      [{ MOCK_FAIL_LIST: "1" }, "ListObjectsV2 operation: Access Denied"],
     ] as const) {
       const fx = makeFixture()
       try {
         seedLiveRepo(fx.bucketDir, fx.root)
-        rmSync(join(fx.bucketDir, ...gone))
+        const res = spawnSync("bash", [SCRIPT, VERSION, fx.dist], { env: fx.env(extra), encoding: "utf8" })
+        expect(res.status).not.toBe(0)
+        expect(res.stderr).toContain(said)
+        expect(uploads(fx.readAwsLog())).toEqual([])
+        expect(existsSync(fx.lockPath)).toBe(false)
+      } finally {
+        fx.cleanup()
+      }
+    }
+  })
+
+  test("a package the indexes list that isn't in the bucket at its listed size stops the publish before anything is uploaded", () => {
+    for (const [change, said] of [
+      [(b: string) => rmSync(join(b, "apt", DEB)), "not in the bucket: apt/" + DEB],
+      [
+        (b: string) => writeFileSync(join(b, "rpm", "x86_64", RPM), "rpm"),
+        "wrong size in the bucket: rpm/x86_64/" + RPM + " (its index says 11, the bucket holds 3)",
+      ],
+      [
+        (b: string) => rmSync(join(b, "arch", "x86_64", PKG + ".sig")),
+        "not in the bucket: arch/x86_64/" + PKG + ".sig",
+      ],
+    ] as const) {
+      const fx = makeFixture()
+      try {
+        seedLiveRepo(fx.bucketDir, fx.root)
+        change(fx.bucketDir)
         const res = spawnSync("bash", [SCRIPT, VERSION, fx.dist], { env: fx.env(), encoding: "utf8" })
         expect(res.status).toBe(1)
         expect(res.stderr).toContain(said)
@@ -472,34 +603,17 @@ describe("publish-linux-repo.sh fails closed against the live indexes", () => {
     }
   })
 
-  test("a rebuilt index that leaves out a package the live one lists stops the publish before anything is uploaded", () => {
+  test("a merge that leaves out a live entry stops the publish before anything is uploaded", () => {
     const fx = makeFixture()
     try {
       seedLiveRepo(fx.bucketDir, fx.root)
       const res = spawnSync("bash", [SCRIPT, VERSION, fx.dist], {
-        env: fx.env({ MOCK_SCAN_SKIPS: "candle-harness_0.7.11" }),
+        env: fx.env({ MOCK_MERGE_DROPS: "harness-0.7.11" }),
         encoding: "utf8",
       })
       expect(res.status).toBe(1)
-      expect(res.stderr).toContain(`not listed again: apt amd64: ${DEB}`)
+      expect(res.stderr).toContain("not listed again: rpm x86_64: " + RPM)
       expect(uploads(fx.readAwsLog())).toEqual([])
-    } finally {
-      fx.cleanup()
-    }
-  })
-
-  test("a live index that can't be read stops the publish before anything is uploaded", () => {
-    const fx = makeFixture()
-    try {
-      seedLiveRepo(fx.bucketDir, fx.root)
-      const res = spawnSync("bash", [SCRIPT, VERSION, fx.dist], {
-        env: fx.env({ MOCK_FAIL_GET_KEY: "rpm/x86_64/repodata/repomd.xml" }),
-        encoding: "utf8",
-      })
-      expect(res.status).toBe(1)
-      expect(res.stderr).toContain("couldn't read the live rpm/x86_64/repodata/repomd.xml; nothing was uploaded")
-      expect(uploads(fx.readAwsLog())).toEqual([])
-      expect(existsSync(fx.lockPath)).toBe(false)
     } finally {
       fx.cleanup()
     }
