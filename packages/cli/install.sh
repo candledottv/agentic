@@ -136,7 +136,7 @@ if [ "$FORCE" -eq 0 ] && command -v candle >/dev/null 2>&1; then
   if [ -L "$existing" ]; then resolved="$(readlink "$existing")"; fi
   case "$resolved" in
     */Cellar/candle/*|/opt/homebrew/*|/usr/local/Cellar/*|/home/linuxbrew/*)
-      echo "candle is installed by Homebrew at $existing. Run: brew upgrade candle (or rerun with --force)."
+      echo "candle is installed by Homebrew at $existing. Run: brew upgrade candledottv/tap/candle (or rerun with --force)."
       exit 0 ;;
     /usr/bin/candle|/bin/candle)
       pm_cmd="your system package manager (e.g. sudo apt upgrade candle, sudo dnf upgrade candle, or sudo pacman -Syu)"

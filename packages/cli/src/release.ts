@@ -150,6 +150,12 @@ const PACMAN_DISTRO_IDS = new Set([
   "steamos",
 ])
 
+/**
+ * Homebrew 6 refuses a short formula name from a tap it has not recorded as trusted, which every
+ * install made before Homebrew 6 is; the full name works on every Homebrew and records the trust.
+ */
+export const HOMEBREW_FORMULA = "candledottv/tap/candle"
+
 /** A compiled binary reports its own path as execPath; a script run by node or bun reports the runtime. */
 export function detectInstall(execPath: string, realExecPath: string): InstallMethod {
   const base = execPath.split("/").pop() ?? ""

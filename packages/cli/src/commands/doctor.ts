@@ -27,6 +27,7 @@ import {
   detectInstall,
   detectSystemPackageManager,
   fetchLatest,
+  HOMEBREW_FORMULA,
   helperAssetName,
   releaseBaseUrl,
   systemPackageReinstallCommand,
@@ -683,7 +684,7 @@ export async function doctor(args: string[], ctx: CommandContext): Promise<numbe
     // what the next lookup finds. The operator has to correct the variable or unset it.
     const fix = helper.installable
       ? method === "homebrew"
-        ? "brew reinstall candle"
+        ? `brew reinstall ${HOMEBREW_FORMULA}`
         : method === "package-manager"
           ? systemPackageReinstallCommand(packageManager ?? "unknown")
           : "candle vault factor add security-key --install-helper"
@@ -710,7 +711,7 @@ export async function doctor(args: string[], ctx: CommandContext): Promise<numbe
           detail: updateBody.available
             ? `${latest.manifest.version} available: ${
                 method === "homebrew"
-                  ? "brew upgrade candle"
+                  ? `brew upgrade ${HOMEBREW_FORMULA}`
                   : method === "package-manager"
                     ? (
                         systemPackageUpgradeCommand(packageManager ?? "unknown") ??

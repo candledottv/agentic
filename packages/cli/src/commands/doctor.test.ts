@@ -664,7 +664,7 @@ describe("BE-275 D9: the security key helper row", () => {
       ...healthyStores(),
     })
     expect(await run(["doctor"], deps)).toBe(1)
-    expect(flat(stdout.text)).toMatch(/✗ Security key helper .*Fix: brew reinstall candle/)
+    expect(flat(stdout.text)).toMatch(/✗ Security key helper .*Fix: brew reinstall candledottv\/tap\/candle\b/)
   })
 
   test("a system package manager install with no helper points at reinstalling the package", async () => {

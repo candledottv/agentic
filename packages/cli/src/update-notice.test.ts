@@ -156,7 +156,7 @@ describe("update notice", () => {
     test("a Homebrew install is pointed at brew", async () => {
       const { deps, stderr } = binaryDeps("99.0.1", "/opt/homebrew/Cellar/candle/1/bin/candle")
       await run(["wallets"], deps)
-      expect(stderr.text).toContain("Run: brew upgrade candle")
+      expect(stderr.text).toContain("Run: brew upgrade candledottv/tap/candle\n")
     })
 
     test("a system package manager install (/usr/bin/candle) is pointed at the distro manager", async () => {

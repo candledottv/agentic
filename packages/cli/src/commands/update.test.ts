@@ -275,7 +275,7 @@ describe("update", () => {
       realpath: async () => "/opt/homebrew/Cellar/candle/0.5.0/bin/candle",
     })
     expect(await run(["update"], deps)).toBe(0)
-    expect(stdout.text).toContain("brew upgrade candle")
+    expect(stdout.text).toContain("brew upgrade candledottv/tap/candle\n")
     expect(f.calls).toHaveLength(0)
   })
 

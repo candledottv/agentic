@@ -25,6 +25,7 @@ import {
   detectInstall,
   detectSystemPackageManager,
   fetchLatest,
+  HOMEBREW_FORMULA,
   isPlainVersion,
   releaseBaseUrl,
   systemPackageUpgradeCommand,
@@ -63,7 +64,7 @@ export async function maybeWriteUpdateNotice(
     let action = "Run: npm i -g @candledottv/cli@latest"
     if (method !== "script") {
       if (method === "homebrew") {
-        action = "Run: brew upgrade candle"
+        action = `Run: brew upgrade ${HOMEBREW_FORMULA}`
       } else if (method === "package-manager") {
         const upgradeCmd = systemPackageUpgradeCommand(await detectSystemPackageManager(deps))
         action = upgradeCmd ? `Run: ${upgradeCmd}` : "Upgrade with your system package manager"

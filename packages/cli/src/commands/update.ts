@@ -30,6 +30,7 @@ import {
   detectSystemPackageManager,
   fetchLatest,
   fetchPinned,
+  HOMEBREW_FORMULA,
   helperAssetName,
   homeRepository,
   manifestHomeMismatch,
@@ -95,7 +96,7 @@ export async function update(args: string[], ctx: CommandContext, current: strin
       deps.stdout.write(`${JSON.stringify(payload)}\n`)
     } else {
       writeFields(deps, "stdout", [["Installed by", "Homebrew"]])
-      notice(deps, "stdout", "note", "Run:\nbrew upgrade candle")
+      notice(deps, "stdout", "note", `Run:\nbrew upgrade ${HOMEBREW_FORMULA}`)
     }
     return 0
   }
