@@ -17,8 +17,7 @@
  */
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
 import { createHash } from "node:crypto"
-import { access, chmod, constants, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises"
-import { tmpdir } from "node:os"
+import { access, chmod, constants, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { sha256 } from "@noble/hashes/sha256"
 import { base58, base64 } from "@scure/base"
@@ -46,7 +45,7 @@ import {
 } from "../test-support"
 import { HELPER_ENV } from "../vault/fido2"
 import { HIDRAW_MESSAGE, SHIPPING_TARGETS } from "../vault/platform"
-import { generatedPassphraseFrom, useCheapKdf } from "../vault/test-vault"
+import { generatedPassphraseFrom, tempDir, useCheapKdf } from "../vault/test-vault"
 import { CLI_VERSION } from "../version"
 import {
   createKeystore,
@@ -127,7 +126,7 @@ interface HarnessOptions {
 }
 
 async function harness(opts: HarnessOptions = {}): Promise<Harness> {
-  const dir = opts.env?.CANDLE_CONFIG_DIR ?? (await mkdtemp(join(tmpdir(), "candle-vault-sk-")))
+  const dir = opts.env?.CANDLE_CONFIG_DIR ?? (await tempDir("candle-vault-sk-"))
   const stdout = createCapture()
   const stderr = createCapture()
   const asked: string[] = []
@@ -698,7 +697,7 @@ describe("unlocking with a security key", () => {
 
   test("backup opens the copy with the same key (a second touch) and verifies it in full", async () => {
     const v = await vaultWithKey()
-    const dest = join(await mkdtemp(join(tmpdir(), "candle-vault-copy-")), "vault-backup.enc")
+    const dest = join(await tempDir("candle-vault-copy-"), "vault-backup.enc")
     const backup = await harness({ env: { CANDLE_CONFIG_DIR: v.dir }, secrets: [PIN] })
     const code = await run(
       ["vault", "backup", "--to", dest, "--factor", "security-key", "--keystore", v.vaultPath],

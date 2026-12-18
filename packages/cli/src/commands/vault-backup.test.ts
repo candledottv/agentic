@@ -620,7 +620,7 @@ describe("backup runs the full verifier, and records only on a full pass", () =>
 
   test("an existing destination is not overwritten", async () => {
     const h = await vaultWithKey()
-    const to = join(h.dir, "..", `occupied-${Date.now()}.enc`)
+    const to = join(tempDir("candle-vault-backup-out-"), `occupied-${Date.now()}.enc`)
     await writeFile(to, "someone else's file\n", "utf8")
 
     const b = await harness({ env: { CANDLE_CONFIG_DIR: h.dir } })
@@ -631,7 +631,7 @@ describe("backup runs the full verifier, and records only on a full pass", () =>
 
   test("verify-backup on a corrupt copy fails and records NOTHING", async () => {
     const h = await vaultWithKey()
-    const to = join(h.dir, "..", `corrupt-${Date.now()}.enc`)
+    const to = join(tempDir("candle-vault-backup-out-"), `corrupt-${Date.now()}.enc`)
     const b = await harness({ env: { CANDLE_CONFIG_DIR: h.dir }, secrets: [h.passphrase] })
     expect(await run(["vault", "backup", "--to", to, "--keystore", h.vaultPath], b.deps)).toBe(0)
     const recordedAt = (await readSidecar(sidecarPath(h.vaultPath)))?.lastVerifiedBackupAt
@@ -662,7 +662,7 @@ describe("backup runs the full verifier, and records only on a full pass", () =>
 
   test("--json carries the verdict and the counters, and no secret", async () => {
     const h = await vaultWithKey()
-    const to = join(h.dir, "..", `json-${Date.now()}.enc`)
+    const to = join(tempDir("candle-vault-backup-out-"), `json-${Date.now()}.enc`)
     const b = await harness({ env: { CANDLE_CONFIG_DIR: h.dir }, secrets: [h.passphrase] })
     expect(await run(["vault", "backup", "--to", to, "--json", "--keystore", h.vaultPath], b.deps)).toBe(0)
     const body = JSON.parse(b.stdout.text) as Record<string, unknown>

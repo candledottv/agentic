@@ -9,8 +9,7 @@
  * the test scripted fails loudly instead of hanging.
  */
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
-import { mkdir, mkdtemp, readFile, rename, stat, writeFile } from "node:fs/promises"
-import { tmpdir } from "node:os"
+import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import type { Deps } from "../deps"
 import { humanText } from "../human-output.test-support"
@@ -19,7 +18,7 @@ import { displayWidth } from "../presentation"
 import { createCapture, createTestDeps } from "../test-support"
 import { GENERATED_WORD_COUNT, SAVE_THE_PASSPHRASE, SAVED_IT_PROMPT } from "../vault/passphrase"
 import { readSidecar, sidecarPath } from "../vault/sidecar"
-import { generatedPassphraseFrom, makeVault, relabelEntries, useCheapKdf } from "../vault/test-vault"
+import { generatedPassphraseFrom, makeVault, relabelEntries, tempDir, useCheapKdf } from "../vault/test-vault"
 import { INIT_PASSPHRASE_PROMPT } from "./vault-init"
 import { duplicateLabelLines, LIST_POINTER } from "./vault-status"
 
@@ -52,7 +51,7 @@ interface Harness {
 async function harness(
   opts: { secrets?: string[]; lines?: string[]; env?: Record<string, string>; tty?: boolean; platform?: string } = {},
 ): Promise<Harness> {
-  const dir = await mkdtemp(join(tmpdir(), "candle-vault-cmd-"))
+  const dir = await tempDir("candle-vault-cmd-")
   const stdout = createCapture()
   const stderr = createCapture()
   const asked: string[] = []
@@ -684,7 +683,7 @@ describe("BE-178 finding 1: passphrases and surrounding whitespace", () => {
 describe("BE-178 finding 2: a new vault does not inherit another vault's verified-backup stamp", () => {
   test("retire-legacy refuses after the old vault.enc was moved aside and a new vault made at the path", async () => {
     const h = await initVault()
-    const backupPath = join(h.dir, "..", `be178-backup-${Date.now()}.enc`)
+    const backupPath = join(await tempDir("candle-vault-backup-out-"), `be178-backup-${Date.now()}.enc`)
     const b = await harness({ env: { CANDLE_CONFIG_DIR: h.dir }, secrets: [h.passphrase] })
     expect(await run(["vault", "backup", "--to", backupPath, "--keystore", h.vaultPath], b.deps)).toBe(0)
     const stamped = await readSidecar(sidecarPath(h.vaultPath))
@@ -1392,7 +1391,7 @@ describe("--count is a convenience for one unlock, never a way to derive keys un
 describe("BE-245: init offers a backup, and status nags until there is one", () => {
   /** A home of the test's own with iCloud Drive in it, separate from CANDLE_CONFIG_DIR. */
   async function homeWithIcloud(): Promise<string> {
-    const home = await mkdtemp(join(tmpdir(), "candle-vault-home-"))
+    const home = await tempDir("candle-vault-home-")
     await mkdir(join(home, "Library", "Mobile Documents", "com~apple~CloudDocs"), { recursive: true })
     return home
   }
@@ -1458,7 +1457,7 @@ describe("BE-245: init offers a backup, and status nags until there is one", () 
       humanText("No backup of this vault has ever been verified from this machine."),
     )
 
-    const elsewhere = await mkdtemp(join(tmpdir(), "candle-vault-backup-to-"))
+    const elsewhere = await tempDir("candle-vault-backup-to-")
     const b = await harness({ env: { CANDLE_CONFIG_DIR: h.dir }, secrets: [h.passphrase] })
     expect(
       await run(["vault", "backup", "--to", join(elsewhere, "vault.enc"), "--keystore", h.vaultPath], b.deps),

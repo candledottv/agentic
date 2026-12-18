@@ -27,6 +27,7 @@ import {
   type UnlockedVault,
   unlockWithPassphrase,
 } from "./store"
+import { registerTempDir } from "./test-temp-registry"
 
 /** ED-3's accepted floor: the cheapest parameters the reader will open at all. */
 export const CHEAP_KDF = { version: ARGON2_BOUNDS.version, m: ARGON2_BOUNDS.m.min, t: ARGON2_BOUNDS.t.min, p: 1 }
@@ -71,7 +72,9 @@ export function generatedPassphraseFrom(output: string): string {
 }
 
 export async function tempDir(prefix = "candle-vault-"): Promise<string> {
-  return mkdtemp(join(tmpdir(), prefix))
+  const dir = await mkdtemp(join(tmpdir(), prefix))
+  registerTempDir(dir)
+  return dir
 }
 
 /** A minimal clock for the vault modules, which need only `now` and `sleep`. */

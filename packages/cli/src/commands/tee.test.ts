@@ -6,8 +6,7 @@
  * solana-lite.test.ts) so the test proves what was SIGNED, not what was logged.
  */
 import { describe, expect, test } from "bun:test"
-import { mkdir, mkdtemp, readFile as realReadFile, rename, rmdir } from "node:fs/promises"
-import { tmpdir } from "node:os"
+import { mkdir, readFile as realReadFile, rename, rmdir } from "node:fs/promises"
 import { join } from "node:path"
 import { ed25519 } from "@noble/curves/ed25519"
 import { base58 } from "@scure/base"
@@ -40,6 +39,7 @@ import {
   type RouteHandler,
   TEST_HOME,
 } from "../test-support"
+import { tempDir as vaultTempDir } from "../vault/test-vault"
 import {
   createKeystore,
   defaultTeeKeystorePath,
@@ -67,7 +67,7 @@ const MINT_2022 = Keypair.generate().publicKey
 const BLOCKHASH = "EkSnNWid2cvwEVnVx9aBqawnmiCNiDgp3gUdkDPTKN1N"
 
 async function tempDir(): Promise<string> {
-  return await mkdtemp(join(tmpdir(), "candle-tee-"))
+  return await vaultTempDir("candle-tee-")
 }
 
 function prompts(answers: string[]) {
