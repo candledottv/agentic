@@ -261,6 +261,7 @@
       "action": "The capability is switched off or a required leg is absent in this environment. Retry later; escalate if it persists. TEST_FLEET_PRODUCTION_DISABLED is a standing refusal on any deployment that is not staging: do not retry it there. TELEGRAM_NOTIFICATIONS_DISABLED with reason paused clears by itself; with reason disabled it waits on a switch.",
       "codes": [
         "LAUNCH_DISABLED",
+        "SERVER_ORDERS_OFF",
         "FEE_LEG_MISSING",
         "HOOD_LAUNCH_UNAVAILABLE",
         "CLOSE_LEDGER_UNAVAILABLE",
