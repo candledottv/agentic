@@ -44,12 +44,14 @@ export const ALL_AGENT_SCOPES = [
   "account:read",
   "activity:write",
   "swap:write",
+  // Meteora DAMM v2 liquidity. Write and Withdraw hold it since 2026-12-17; never in the default.
+  "lp:write",
   "transfer:write",
   // Read:Write:Transfer (2026-09-24 spec, D1): move funds out of the wallet this key runs. Never
   // in the default, and never put on a device login by this CLI (the API refuses it there).
   "transfer:bound",
-  // Hyperliquid perps: set up and trade perps from the key's EVM TEE wallet. Never in the default;
-  // `keys create --access trade-perps` grants it with `account:read` (2026-10-17 C spec, section 7).
+  // Hyperliquid perps: set up and trade perps. Never in the default; `--access write` and `withdraw`
+  // hold it since 2026-12-17, and `--access trade-perps` grants it with `account:read`.
   "perps:write",
   // Client Telegram notifications (BE-3179): queue a message for the owner's linked Quant chat.
   // Every key holds it (BE-4185): the API grants it at check time, so the default and the presets
@@ -64,6 +66,7 @@ export type AgentScope = (typeof ALL_AGENT_SCOPES)[number]
 export const DEFAULT_AGENT_SCOPES: readonly AgentScope[] = ALL_AGENT_SCOPES.filter(
   (scope) =>
     scope !== "swap:write" &&
+    scope !== "lp:write" &&
     scope !== "transfer:write" &&
     scope !== "transfer:bound" &&
     scope !== "perps:write" &&

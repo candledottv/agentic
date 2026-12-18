@@ -3,9 +3,9 @@
  *
  * `auth login`'s binding sequence (task-3-brief.md Step 4):
  *   1. POST /device/code, clientName = label ?? `candle-cli/<version>@<hostname>`, capped at the
- *      server's 64 characters (see MAX_CLIENT_NAME_LENGTH), scopes omitted unless --scopes was
- *      given (omitted = the server's omission default, the four non-fund scopes: no swap:write
- *      since BE-3323; name --scopes to trade).
+ *      server's 64 characters (see MAX_CLIENT_NAME_LENGTH). Without --scopes, --read-only or
+ *      --embedded-wallet deny it asks for single consent, which the server grants as Write (spot,
+ *      launches, liquidity and Hyperliquid perps, no transfers); with --scopes it names them.
  *   2. Print the user code and verificationUriComplete; unless --no-browser, best-effort open the
  *      browser; the URL is ALWAYS printed too, for SSH sessions. In `--json` mode this progress
  *      goes to stderr as one JSON object (R60) instead of plain lines, so stdout stays exactly
@@ -90,12 +90,15 @@ const DEFAULT_COMPLETE_TIMEOUT_SECONDS = 15
 const MIN_COMPLETE_TIMEOUT_SECONDS = 1
 const MAX_COMPLETE_TIMEOUT_SECONDS = 600
 const READ_ONLY_SCOPES: readonly string[] = ["account:read", "launch:read"]
-const SINGLE_CONSENT_BASE_SCOPES: readonly string[] = [
+/** What the server's single consent grants: Write, as its device route lists it. */
+const SINGLE_CONSENT_SCOPES: readonly string[] = [
   "launch:write",
   "launch:read",
   "account:read",
   "activity:write",
   "swap:write",
+  "lp:write",
+  "perps:write",
 ]
 
 /**
@@ -1224,10 +1227,7 @@ async function finishLogin(
     }
   } else if (body.apiKeyError) {
     const authorizedScopes =
-      requested.scopes ??
-      (requested.singleConsent
-        ? [...SINGLE_CONSENT_BASE_SCOPES, ...(requested.perps ? ["perps:write"] : [])]
-        : DEVICE_LOGIN_DEFAULT_SCOPES)
+      requested.scopes ?? (requested.singleConsent ? SINGLE_CONSENT_SCOPES : DEVICE_LOGIN_DEFAULT_SCOPES)
     deps.stdout.write(scopeSummary(authorizedScopes, style, "Authorized scopes (no key issued yet)"))
     notice(deps, "stdout", "warning", `${body.apiKeyError}\nRun: candle keys create`)
   }

@@ -213,7 +213,7 @@ var init_api_key_file2 = __esm(() => {
 });
 
 // src/version.ts
-var CLI_VERSION = "0.13.96";
+var CLI_VERSION = "0.13.97";
 
 // src/client.ts
 function withCliClientSurface(doFetch) {
@@ -679,15 +679,14 @@ function sameSet(scopes, preset) {
   return held.size === preset.length && preset.every((scope) => held.has(scope));
 }
 function presetForScopes(scopes) {
-  if (sameSet(scopes, READ_SCOPES))
-    return "read";
-  if (sameSet(scopes, READWRITE_SCOPES))
-    return "readwrite";
-  if (sameSet(scopes, READWRITETRANSFER_SCOPES))
-    return "readwritetransfer";
-  if (sameSet(scopes, TRADEPERPS_SCOPES))
-    return "tradeperps";
+  for (const preset of ["read", "readwrite", "readwritetransfer", "tradeperps"]) {
+    if (PRESET_VERSIONS[preset].some((version) => sameSet(scopes, version)))
+      return preset;
+  }
   return null;
+}
+function agentKeyLevel(scopes) {
+  return presetForScopes(scopes.filter((scope) => !AGENT_KEY_TOKEN_PAGE_SCOPES.includes(scope)));
 }
 function agentKeyCapabilities(scopes) {
   return {
@@ -695,6 +694,7 @@ function agentKeyCapabilities(scopes) {
     launch: scopes.includes(CAPABILITY_SCOPES.launch),
     trade: scopes.includes(CAPABILITY_SCOPES.trade),
     lp: scopes.includes(CAPABILITY_SCOPES.lp),
+    perps: scopes.includes(CAPABILITY_SCOPES.perps),
     transfer: scopes.includes(CAPABILITY_SCOPES.transfer),
     linkedTransfer: scopes.includes(CAPABILITY_SCOPES.linkedTransfer),
     report: scopes.includes(CAPABILITY_SCOPES.report)
@@ -720,10 +720,19 @@ function agentKeyAccessWords(access) {
 function sortAgentKeyScopes(scopes) {
   return [...scopes].sort();
 }
-var READ_SCOPES, READWRITE_SCOPES, READWRITETRANSFER_SCOPES, TRADEPERPS_SCOPES, AGENT_KEY_PRESET_LABELS, UNIVERSAL_SCOPES, CAPABILITY_SCOPES, NAMED_CAPABILITY_SCOPES, AGENT_KEY_CAPABILITY_CHIPS;
+var READ_SCOPES, READWRITE_SCOPES, READWRITE_SCOPES_2026_10_08, READWRITETRANSFER_SCOPES, READWRITETRANSFER_SCOPES_2026_09_24, TRADEPERPS_SCOPES, PRESET_VERSIONS, AGENT_KEY_PRESET_LABELS, UNIVERSAL_SCOPES, LEVEL_SCOPES, AGENT_KEY_TOKEN_PAGE_SCOPES, CAPABILITY_SCOPES, NAMED_CAPABILITY_SCOPES, AGENT_KEY_CAPABILITY_CHIPS;
 var init_agent_key_access = __esm(() => {
   READ_SCOPES = ["account:read"];
   READWRITE_SCOPES = [
+    "launch:write",
+    "launch:read",
+    "activity:write",
+    "swap:write",
+    "lp:write",
+    "perps:write",
+    "account:read"
+  ];
+  READWRITE_SCOPES_2026_10_08 = [
     "launch:write",
     "launch:read",
     "activity:write",
@@ -735,11 +744,28 @@ var init_agent_key_access = __esm(() => {
     "launch:read",
     "activity:write",
     "swap:write",
+    "lp:write",
+    "perps:write",
+    "transfer:write",
+    "account:read",
+    "transfer:bound"
+  ];
+  READWRITETRANSFER_SCOPES_2026_09_24 = [
+    "launch:write",
+    "launch:read",
+    "activity:write",
+    "swap:write",
     "transfer:write",
     "account:read",
     "transfer:bound"
   ];
   TRADEPERPS_SCOPES = ["account:read", "perps:write"];
+  PRESET_VERSIONS = {
+    read: [READ_SCOPES],
+    readwrite: [READWRITE_SCOPES, READWRITE_SCOPES_2026_10_08],
+    readwritetransfer: [READWRITETRANSFER_SCOPES, READWRITETRANSFER_SCOPES_2026_09_24],
+    tradeperps: [TRADEPERPS_SCOPES]
+  };
   AGENT_KEY_PRESET_LABELS = {
     read: "Read",
     readwrite: "Write",
@@ -747,11 +773,14 @@ var init_agent_key_access = __esm(() => {
     tradeperps: "Trade perps"
   };
   UNIVERSAL_SCOPES = new Set(["telegram:notify"]);
+  LEVEL_SCOPES = new Set(READWRITETRANSFER_SCOPES);
+  AGENT_KEY_TOKEN_PAGE_SCOPES = ["token-pages:read", "token-pages:write"];
   CAPABILITY_SCOPES = {
     read: "account:read",
     launch: "launch:write",
     trade: "swap:write",
     lp: "lp:write",
+    perps: "perps:write",
     transfer: "transfer:write",
     linkedTransfer: "transfer:bound",
     report: "activity:write"
@@ -762,6 +791,7 @@ var init_agent_key_access = __esm(() => {
     ["Launch", "launch"],
     ["Trade", "trade"],
     ["LP", "lp"],
+    ["Perps", "perps"],
     ["Transfer", "transfer"],
     ["Withdraw", "linkedTransfer"],
     ["Report", "report"]
@@ -1424,12 +1454,13 @@ var init_render = __esm(() => {
     "account:read",
     "activity:write",
     "swap:write",
+    "lp:write",
     "transfer:write",
     "transfer:bound",
     "perps:write",
     "telegram:notify"
   ];
-  DEFAULT_AGENT_SCOPES = ALL_AGENT_SCOPES.filter((scope) => scope !== "swap:write" && scope !== "transfer:write" && scope !== "transfer:bound" && scope !== "perps:write" && scope !== "telegram:notify");
+  DEFAULT_AGENT_SCOPES = ALL_AGENT_SCOPES.filter((scope) => scope !== "swap:write" && scope !== "lp:write" && scope !== "transfer:write" && scope !== "transfer:bound" && scope !== "perps:write" && scope !== "telegram:notify");
   NUMERIC_CELL = /^[+\-−]?(?:<|>|~)?[$]?[\d,]*\.?\d+(?:[%xKMBT]|\/h)?$/;
   MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 });
@@ -57474,6 +57505,11 @@ function labelCell(label) {
   return cleaned.replace(/\s+/g, " ").trim();
 }
 function accessCell(scopes, missing = "–") {
+  const level = agentKeyLevel(scopes);
+  if (level) {
+    const label = AGENT_KEY_PRESET_LABELS[level];
+    return AGENT_KEY_TOKEN_PAGE_SCOPES.some((scope) => scopes.includes(scope)) ? `${label}, plus token pages` : label;
+  }
   const access4 = agentKeyAccess(scopes);
   if (access4.kind === "preset")
     return access4.label;
@@ -86431,12 +86467,14 @@ var DEFAULT_COMPLETE_TIMEOUT_SECONDS = 15;
 var MIN_COMPLETE_TIMEOUT_SECONDS = 1;
 var MAX_COMPLETE_TIMEOUT_SECONDS = 600;
 var READ_ONLY_SCOPES = ["account:read", "launch:read"];
-var SINGLE_CONSENT_BASE_SCOPES = [
+var SINGLE_CONSENT_SCOPES = [
   "launch:write",
   "launch:read",
   "account:read",
   "activity:write",
-  "swap:write"
+  "swap:write",
+  "lp:write",
+  "perps:write"
 ];
 var DEVICE_LOGIN_DEFAULT_SCOPES = ["launch:write", "launch:read", "account:read", "activity:write"];
 var MAX_CLIENT_NAME_LENGTH = 64;
@@ -87235,7 +87273,7 @@ Run: candle keys update ${body.apiKey.keyPrefix} --embedded-wallet ${requested.e
 Name it in the key manager: ${portalOrigin}/dev/agent` : ""}`);
     }
   } else if (body.apiKeyError) {
-    const authorizedScopes = requested.scopes ?? (requested.singleConsent ? [...SINGLE_CONSENT_BASE_SCOPES, ...requested.perps ? ["perps:write"] : []] : DEVICE_LOGIN_DEFAULT_SCOPES);
+    const authorizedScopes = requested.scopes ?? (requested.singleConsent ? SINGLE_CONSENT_SCOPES : DEVICE_LOGIN_DEFAULT_SCOPES);
     deps.stdout.write(scopeSummary(authorizedScopes, style, "Authorized scopes (no key issued yet)"));
     notice(deps, "stdout", "warning", `${body.apiKeyError}
 Run: candle keys create`);
@@ -89365,7 +89403,7 @@ var HELP = {
     group: "Trade",
     intro: "Meteora DAMM v2 liquidity from a TEE wallet",
     summary: "Meteora DAMM v2 liquidity from a TEE or the embedded wallet: pools, add, positions, remove, claim, status",
-    description: "Provide liquidity on any Meteora DAMM v2 pool from a TEE wallet, through its bound key (scope lp:write, opt-in). Every write is quoted, shown with the pool's Token-2022 warnings, confirmed, signed by Candle's relay and broadcast over your RPC; no Candle fee. Only configured raw caps and USD limits apply to deposits; unset means unlimited and zero still binds. A sweep closes open positions itself (tee sweep). With --wallet embedded, Candle builds, signs and broadcasts from the account's embedded wallet in one call; an outcome that may still land exits 3 with its signature, and candle lp status reads it.",
+    description: "Provide liquidity on any Meteora DAMM v2 pool from a TEE wallet, through its bound key (scope lp:write, in Write and Withdraw). Every write is quoted, shown with the pool's Token-2022 warnings, confirmed, signed by Candle's relay and broadcast over your RPC; no Candle fee. Only configured raw caps and USD limits apply to deposits; unset means unlimited and zero still binds. A sweep closes open positions itself (tee sweep). With --wallet embedded, Candle builds, signs and broadcasts from the account's embedded wallet in one call; an outcome that may still land exits 3 with its signature, and candle lp status reads it.",
     usage: ["candle lp <subcommand> [flags]"],
     rows: [
       {
@@ -106851,7 +106889,7 @@ async function keysAccess(args, ctx) {
     return writeAccessFailure(ctx, committed, failureContext);
   const result2 = committed.body;
   if (fields2.keyPrefix !== undefined && fields2.keyPrefix === result2.keyPrefix && result2.direction !== "unchanged") {
-    const scopes = scopesForPreset(result2.to.access);
+    const scopes = result2.to.scopes;
     if (ctx.profile)
       await deps.updateProfile(ctx.profile, { scopes });
     else

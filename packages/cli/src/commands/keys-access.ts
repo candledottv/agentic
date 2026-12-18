@@ -18,7 +18,7 @@
  * scripted or mistaken widening on an owner's machine.
  */
 
-import { AGENT_KEY_PRESET_LABELS, type AgentKeyPreset, presetForScopes, scopesForPreset } from "../agent-key-access"
+import { AGENT_KEY_PRESET_LABELS, type AgentKeyPreset, presetForScopes } from "../agent-key-access"
 import { parseArgs } from "../args"
 import { type ApiResult, apiRequest } from "../client"
 import type { CommandContext } from "../deps"
@@ -419,7 +419,7 @@ export async function keysAccess(args: string[], ctx: CommandContext): Promise<n
   // The profile records its own key's scopes (`keys create` writes them); keep them true, so
   // `candle doctor` and the help do not describe the old level.
   if (fields.keyPrefix !== undefined && fields.keyPrefix === result.keyPrefix && result.direction !== "unchanged") {
-    const scopes = scopesForPreset(result.to.access)
+    const scopes = result.to.scopes
     if (ctx.profile) await deps.updateProfile(ctx.profile, { scopes })
     else await deps.writeConfig({ scopes })
   }

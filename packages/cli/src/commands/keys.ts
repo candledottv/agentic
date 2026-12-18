@@ -5,9 +5,12 @@
  */
 
 import {
+  AGENT_KEY_PRESET_LABELS,
+  AGENT_KEY_TOKEN_PAGE_SCOPES,
   type AgentKeyPreset,
   agentKeyAccess,
   agentKeyAccessWords,
+  agentKeyLevel,
   presetForScopes,
   scopesForPreset,
   sortAgentKeyScopes,
@@ -123,13 +126,19 @@ export function labelCell(label: string | undefined): string {
 }
 
 /**
- * What a key IS, in one cell: `Read`, `Write` or `Withdraw` when its stored scopes are exactly one of the
- * web's three presets, otherwise the web key manager's chip words for what it holds followed by any
- * scope no chip names, or `–` (the web's own "cannot" glyph) when it holds nothing. The same shared
- * classification the web reads, so the two surfaces describe a key the same way (keys list Access
- * and Name spec, 2026-09-23, D3).
+ * What a key IS, in one cell: its level (`Read`, `Write`, `Withdraw`, `Trade perps`) when its stored
+ * scopes are one of the levels, any version, with `, plus token pages` when it also holds token page
+ * access; otherwise the web key manager's chip words for what it holds followed by any scope no chip
+ * names, or `–` (the web's own "cannot" glyph) when it holds nothing. The same shared classification
+ * the web reads, so the two surfaces describe a key the same way (keys list Access and Name spec,
+ * 2026-09-23, D3).
  */
 export function accessCell(scopes: readonly string[], missing = "–"): string {
+  const level = agentKeyLevel(scopes)
+  if (level) {
+    const label = AGENT_KEY_PRESET_LABELS[level]
+    return AGENT_KEY_TOKEN_PAGE_SCOPES.some((scope) => scopes.includes(scope)) ? `${label}, plus token pages` : label
+  }
   const access = agentKeyAccess(scopes)
   if (access.kind === "preset") return access.label
   const words = agentKeyAccessWords(access)

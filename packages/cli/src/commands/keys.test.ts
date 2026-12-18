@@ -1119,7 +1119,10 @@ describe("keys create: a storage failure never swallows the key", () => {
 describe("keys create --access (R17)", () => {
   const LEVELS: Array<[string, string[]]> = [
     ["read", ["account:read"]],
-    ["read-write", ["launch:write", "launch:read", "activity:write", "swap:write", "account:read"]],
+    [
+      "read-write",
+      ["launch:write", "launch:read", "activity:write", "swap:write", "lp:write", "perps:write", "account:read"],
+    ],
     [
       "read-write-transfer",
       [
@@ -1127,6 +1130,8 @@ describe("keys create --access (R17)", () => {
         "launch:read",
         "activity:write",
         "swap:write",
+        "lp:write",
+        "perps:write",
         "transfer:write",
         "account:read",
         "transfer:bound",

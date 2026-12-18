@@ -553,7 +553,7 @@ somewhere else. `--image-url` takes only an `https://` URL.
 
 `candle lp` (Meteora DAMM v2) follows the same shape: the server builds and quotes, you confirm,
 the relay signs, and this machine broadcasts over `--rpc-url` before `/confirm` writes the ledger.
-The bound key needs the opt-in `lp:write` scope. An open
+The bound key needs the `lp:write` scope, which Write and Withdraw hold. An open
 position is swept by `candle tee sweep`: the CLI discovers the position NFT locally (Token-2022,
 amount 1, decimals 0), fetches one unsigned close per position, verifies every close (ordered
 keys, program allowlist, simulation, writable-account classification) before signing any, and
