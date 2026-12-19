@@ -1,6 +1,6 @@
 # Candle Agentic
 
-[CLI](https://github.com/candledottv/cli) · **Agentic** · [TUI](https://github.com/candledottv/tui) · [Homebrew](https://github.com/candledottv/homebrew-tap)
+[CLI](https://github.com/candledottv/cli) · **Agentic** · [Homebrew](https://github.com/candledottv/homebrew-tap)
 
 Candle is the onchain terminal and launchpad your coding agent can drive. Give an agent a wallet,
 launch a token on Solana or Hood (Robinhood Chain), trade it from live market state, and earn
