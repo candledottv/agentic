@@ -36,6 +36,8 @@ import {
   HACC_NAME_MAX,
   HACC_PIT_ADDRESS_MAX,
   HACC_PIT_ADDRESS_MIN,
+  HACC_RUNNER_HOURS_MAX,
+  HACC_RUNNER_HOURS_WEEKS_DEFAULT,
   HACC_RUNNER_MAX_DAYS,
   HACC_RUNNER_RECALL_SETS,
   HACC_SCALE_OUT_MAX_STEPS,
@@ -1990,10 +1992,11 @@ export const HELP: Record<string, Topic> = {
   },
   runners: {
     group: "Account",
-    intro: "Candle Data ranks wallets by early entries",
-    summary: "A day's runner ranking, one wallet's daily rank, recall of low-start runners, and the weekly re-rank",
-    description: `Reads Candle Data's runner scores (Pro and Max, Solana) with this profile's production agent key. top is one day's ranking (default the newest), eligible wallets by rank with the day's book; each wallet's score, signals, 5x hits and their lift over the book, early buys and early wins. wallet is one wallet's daily scores over a window. recall is how many low-start runners (launches under $50k at 60 s that ended the hour at $100k or more, at 1x, 5x and 10x) Candle Data flagged by 60 s, 5 minutes and 1 hour, pooled and by day: it counts launches, where candle flow recall measures SOL. rerank is the stored weekly re-rank: what following each ranked list paid against the book, pooled by list, with the stored score-basis decision. A rank is a stored measurement, not a measured edge on the newest data: rerank reads how each ranked list did the following week, so read it before reading anything into a rank. Every human answer ends with "Measured record, not a forecast." Windows are UTC days, at most ${HACC_RUNNER_MAX_DAYS} long. Read-only. --json preserves Candle Data's body. A device token or test key cannot read them.`,
-    usage: ["candle runners <top|wallet|recall|rerank> [args] [flags]"],
+    intro: "Candle Data's runner ranks and runner hours",
+    summary:
+      "A day's runner ranking, one wallet's daily rank, recall of low-start runners, the weekly re-rank, and runner hours",
+    description: `Reads Candle Data's runner scores (Pro and Max, Solana) with this profile's production agent key. top is one day's ranking (default the newest), eligible wallets by rank with the day's book; each wallet's score, signals, 5x hits and their lift over the book, early buys and early wins. wallet is one wallet's daily scores over a window. recall is how many low-start runners (launches under $50k at 60 s that ended the hour at $100k or more, at 1x, 5x and 10x) Candle Data flagged by 60 s, 5 minutes and 1 hour, pooled and by day: it counts launches, where candle flow recall measures SOL. rerank is the stored weekly re-rank: what following each ranked list paid against the book, pooled by list, with the stored score-basis decision. A rank is a stored measurement, not a measured edge on the newest data: rerank reads how each ranked list did the following week, so read it before reading anything into a rank. Every human answer ends with "Measured record, not a forecast." Windows are UTC days, at most ${HACC_RUNNER_MAX_DAYS} long. hours reads Candle Data's runner hours, measured on every trade of its flow tape, not only on tokens Candle Data followed: a Solana launchpad token (pump, raydium-launchpad, meteora-launchpad and the pools they migrate to, quoted in SOL) is eligible in the first minute it trades at least 20 times at a market cap of at least 30 SOL (close times one billion) and at least half its highest close of the hour before, and again no sooner than 24 hours later; it held kx when 3 minutes in a row within the next 120 each closed above k times the qualifying close. An hour is published once the tape covers it from an hour before to two hours after; an hour it does not cover is absent, never zero. With no hour, hours prints the latest settled hour against the same hour on the 28 days before it and against the 7 days before it, then the hours of the day in --tz (default pt) over --weeks (default ${HACC_RUNNER_HOURS_WEEKS_DEFAULT}): covered hours, eligible tokens, 2x and 10x runners per hour, and the share of eligible tokens that held 2x; each rate pools only the hours covered. With hours named (UTC hour starts such as 2026-12-17T20:00:00Z, up to ${HACC_RUNNER_HOURS_MAX}, or latest for the newest published), it lists every eligible token of those hours, runners and failures alike, best held multiple first: the market cap it qualified at, its best held multiple, minutes to 2x, worst and last close. Price paths before costs, not fills. Read-only. --json preserves Candle Data's body. A device token or test key cannot read them.`,
+    usage: ["candle runners <top|wallet|recall|rerank|hours> [args] [flags]"],
     rows: [
       {
         invocation: `top [--as-of <YYYY-MM-DD>] [--limit n]`,
@@ -2012,10 +2015,35 @@ export const HELP: Record<string, Topic> = {
         invocation: "rerank [--list <name>] [--from <d>] [--to <d>]",
         description: "What following each ranked list paid, pooled, with the score-basis decision",
       },
+      {
+        invocation: "hours [--weeks n] [--tz pt|utc]",
+        description:
+          "Runner hours: the latest settled hour against its baseline, and runners by hour of day (default 8 weeks, PT)",
+      },
+      {
+        invocation: "  hours <hour|latest> [<hour> ...] [--limit n] [--offset n]",
+        description:
+          "Every eligible token of those UTC hours, runners and failures alike, best first, a page at a time",
+      },
     ],
     flags: [
       { invocation: "--as-of <YYYY-MM-DD>", description: "top: the ranking day (default the newest)" },
-      { invocation: "--limit <n>", description: `top: wallets to return, ${haccFlagRanges("runners", "--limit")}` },
+      {
+        invocation: "--limit <n>",
+        description: `Rows to return: wallets for top, tokens a page for hours (default 100), ${haccFlagRanges("runners", "--limit")}`,
+      },
+      {
+        invocation: "--offset <n>",
+        description: `hours: tokens to skip, ${haccFlagRanges("runners", "--offset")} (default 0); a page that has a next names it`,
+      },
+      {
+        invocation: "--weeks <n>",
+        description: `hours: weeks of hours ending at the newest published, ${haccFlagRanges("runners", "--weeks")} (default ${HACC_RUNNER_HOURS_WEEKS_DEFAULT})`,
+      },
+      {
+        invocation: "--tz <pt|utc>",
+        description: "hours: the zone of the hour-of-day table and the latest hour (default pt)",
+      },
       { invocation: "--from <YYYY-MM-DD>", description: "Window start, a UTC day" },
       { invocation: "--to <YYYY-MM-DD>", description: "Window end, a UTC day (default the newest)" },
       { invocation: `--set <${HACC_RUNNER_RECALL_SETS.join("|")}>`, description: "recall: one runner set" },
@@ -2029,6 +2057,9 @@ export const HELP: Record<string, Topic> = {
       "candle runners wallet <address> --from 2026-11-09",
       "candle runners recall --set low_start_5x",
       "candle runners rerank --list top_100 --json",
+      "candle runners hours --weeks 4 --tz utc",
+      "candle runners hours latest --limit 20",
+      "candle runners hours 2026-12-17T20:00:00Z 2026-12-17T21:00:00Z --json",
     ],
     env: [...ENV_API, "CANDLE_HACC_URL"],
   },

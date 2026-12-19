@@ -213,7 +213,7 @@ var init_api_key_file2 = __esm(() => {
 });
 
 // src/version.ts
-var CLI_VERSION = "0.13.100";
+var CLI_VERSION = "0.13.101";
 
 // src/client.ts
 function withCliClientSurface(doFetch) {
@@ -12787,7 +12787,7 @@ var init_redirect_guard = __esm(() => {
 });
 
 // ../mcp/src/version.ts
-var SERVER_VERSION = "0.10.83";
+var SERVER_VERSION = "0.10.84";
 
 // ../mcp/src/client.ts
 function isLoopbackHost2(hostname) {
@@ -16384,6 +16384,12 @@ function createHaccClient(options) {
       holderQuality(mint) {
         const cleanMint = assertNonEmptyString(mint, "INVALID_MINT", "mint");
         return callJson("GET", `/v1/tokens/${encodeURIComponent(cleanMint)}/holder-quality`);
+      },
+      runnerHours(params = {}) {
+        return callJson("GET", `/v1/market/runner-hours${buildSearch({ weeks: params.weeks })}`);
+      },
+      runnerHourTokens(params) {
+        return callJson("GET", `/v1/market/runner-hours/tokens${buildSearch({ hours: params.hours, limit: params.limit, offset: params.offset })}`);
       }
     },
     hood: {
@@ -16760,7 +16766,7 @@ function createHaccClient(options) {
     }
   };
 }
-var CANDLE_DATA_DEFAULT_URL = "https://data.candle.tv", HACC_CALL_TIMEOUT_MS = 15000, HACC_BATCH_MAX = 50, HACC_SIGNALS_LIMIT_MAX = 200, HACC_LEDGER_EXPORT_LIMIT_MAX = 500, HACC_EXPORT_MAX_DAYS = 90, HACC_LEDGER_EXPORT_WALLETS_MAX = 50, HACC_LEDGER_EXPORT_MAX_X_MAX = 1e6, HACC_PAY_HEADER = "X-Hacc-Pay", HACC_PAY_X402 = "x402", HACC_CHAINS, HACC_RISK_PATTERNS, HACC_SCORECARD_VETOES, HACC_SMART_MONEY_PATTERNS, HACC_SIGNAL_PATTERNS, HACC_CATALOG_PATTERNS, HACC_RISK_SEVERITIES, HACC_SIGNAL_FLAGS, HACC_STREAM_EXCLUDE_FLAGS, HACC_SIGNAL_EVENT_KINDS, HACC_SIGNAL_QUALITIES, HACC_SIGNAL_ORDERS, HACC_SIGNAL_AGES, HACC_SIGNAL_COLLAPSES, HACC_RUNNER_RECALL_SETS, HACC_RUNNER_CHAINS, HACC_RUNNER_TOP_LIMIT_MAX = 1000, HACC_RUNNER_MAX_DAYS = 120, HACC_RUNNER_LIST_NAME_MAX = 40, HACC_FLOW_CHAINS, HACC_FLOW_PERIODS, HACC_FLOW_LIMIT_MAX = 1000, HACC_FLOW_TOKEN_MAX_DAYS = 35, HACC_FLOW_RECALL_MAX_DAYS = 120, HACC_STREAM_MAX_RECONNECTS = 10, HACC_SCALE_OUT_MAX_STEPS = 4, SCALE_OUT_SUM_EPSILON = 0.000000001, HACC_META_CLUSTER_WINDOWS, HACC_LAUNCH_MARK_OFFSETS, HACC_PAYER_BURST_STATES, HACC_HOOD_VENUES, HACC_LEADERBOARD_WINDOWS, HACC_LEADERBOARD_SORTS, HACC_TRADE_SIGNAL_STATUSES, HACC_TRADE_SIGNAL_SIDES, HACC_ALPHA_EXPORT_FORMATS, HACC_SCORECARD_STATUSES, HACC_SCORECARD_HORIZONS, HACC_SCORECARD_ENTRIES, HACC_SCORECARD_ENGINE4_MEASURES, HACC_SCORECARD_MEASURES, HACC_SCORECARD_HIT_MEASURES, HACC_SCORECARD_RUNNER_MULTIPLES, HACC_SCORECARD_TRAIL_FROM = "2026-12-09T12:27:00Z", HACC_SCORECARD_AFTER_2X_FROM = "2026-12-08T21:50:00Z", HACC_CUSTOMER_ROWS_MAX = 200, HACC_SCORECARD_LIMIT_MAX, HACC_SLICE_WALLET_CAP = 1000, HACC_SLICE_COVERAGE_MAX_DAYS = 90, HACC_GROUPS_LIMIT_MAX, HACC_GROUP_SORTS, HACC_REGIME_HISTORY_LIMIT_MAX, HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX, HACC_ALPHA_EXPORT_LIMIT_MAX, HACC_INTEL_LIMIT_MAX, HACC_INTEL_SHORT_LIMIT_MAX = 100, HACC_CLUSTER_MIN_SIZE_MAX = 1000, HACC_META_CLUSTER_SIZE_MIN = 2, HACC_META_CLUSTER_SIZE_MAX = 50, HACC_HOOD_HOURS_MAX = 168, HACC_HOOD_VENUE_HOURS_MAX = 720, HACC_NAME_MAX = 80, HACC_PIT_ADDRESS_MIN = 20, HACC_PIT_ADDRESS_MAX = 80, HACC_FIRST_BUYERS_LIMIT_MAX = 500, HACC_HOUR_DATASETS, HACC_DATASETS, DATASET_NAME, HACC_DATASET_MAX_DAYS = 90, HACC_DATASET_MAX_HOURS, SHA256_HEX, UTC_HOUR, SOLANA_MINT, PaymentRequiredError, HaccApiError, HaccValidationError, LIST_PARAMS, HACC_SIGNALS_LIST_PARAMS, STREAM_FILTERS, STREAM_CONTROLS, STREAM_HOOKS, STREAM_OPTIONS, HACC_SIGNALS_STREAM_FILTERS, HACC_ME_SIGNALS_LIMIT_MAX = 200, isDatasetFile = (f, period) => isRecord2(f) && isHaccChain(f.chain) && typeof f[period] === "string" && (period === "day" || typeof f.reducer_version === "string") && typeof f.schema_version === "string" && typeof f.sha256 === "string" && SHA256_HEX.test(f.sha256) && Number.isSafeInteger(f.rows) && Number.isSafeInteger(f.bytes) && typeof f.url === "string", REDIRECTS, STREAM_SEEN_IDS = 20000, STREAM_BACKOFF_MAX_MS = 30000, STREAM_HEALTHY_MS = 60000, LEDGER_ADDRESS;
+var CANDLE_DATA_DEFAULT_URL = "https://data.candle.tv", HACC_CALL_TIMEOUT_MS = 15000, HACC_BATCH_MAX = 50, HACC_SIGNALS_LIMIT_MAX = 200, HACC_LEDGER_EXPORT_LIMIT_MAX = 500, HACC_EXPORT_MAX_DAYS = 90, HACC_LEDGER_EXPORT_WALLETS_MAX = 50, HACC_LEDGER_EXPORT_MAX_X_MAX = 1e6, HACC_PAY_HEADER = "X-Hacc-Pay", HACC_PAY_X402 = "x402", HACC_CHAINS, HACC_RISK_PATTERNS, HACC_SCORECARD_VETOES, HACC_SMART_MONEY_PATTERNS, HACC_SIGNAL_PATTERNS, HACC_CATALOG_PATTERNS, HACC_RISK_SEVERITIES, HACC_SIGNAL_FLAGS, HACC_STREAM_EXCLUDE_FLAGS, HACC_SIGNAL_EVENT_KINDS, HACC_SIGNAL_QUALITIES, HACC_SIGNAL_ORDERS, HACC_SIGNAL_AGES, HACC_SIGNAL_COLLAPSES, HACC_RUNNER_RECALL_SETS, HACC_RUNNER_CHAINS, HACC_RUNNER_TOP_LIMIT_MAX = 1000, HACC_RUNNER_MAX_DAYS = 120, HACC_RUNNER_LIST_NAME_MAX = 40, HACC_RUNNER_HOURS_WEEKS_MAX = 12, HACC_RUNNER_HOURS_WEEKS_DEFAULT = 8, HACC_RUNNER_HOURS_MAX = 64, HACC_FLOW_CHAINS, HACC_FLOW_PERIODS, HACC_FLOW_LIMIT_MAX = 1000, HACC_FLOW_TOKEN_MAX_DAYS = 35, HACC_FLOW_RECALL_MAX_DAYS = 120, HACC_STREAM_MAX_RECONNECTS = 10, HACC_SCALE_OUT_MAX_STEPS = 4, SCALE_OUT_SUM_EPSILON = 0.000000001, HACC_META_CLUSTER_WINDOWS, HACC_LAUNCH_MARK_OFFSETS, HACC_PAYER_BURST_STATES, HACC_HOOD_VENUES, HACC_LEADERBOARD_WINDOWS, HACC_LEADERBOARD_SORTS, HACC_TRADE_SIGNAL_STATUSES, HACC_TRADE_SIGNAL_SIDES, HACC_ALPHA_EXPORT_FORMATS, HACC_SCORECARD_STATUSES, HACC_SCORECARD_HORIZONS, HACC_SCORECARD_ENTRIES, HACC_SCORECARD_ENGINE4_MEASURES, HACC_SCORECARD_MEASURES, HACC_SCORECARD_HIT_MEASURES, HACC_SCORECARD_RUNNER_MULTIPLES, HACC_SCORECARD_TRAIL_FROM = "2026-12-09T12:27:00Z", HACC_SCORECARD_AFTER_2X_FROM = "2026-12-08T21:50:00Z", HACC_CUSTOMER_ROWS_MAX = 200, HACC_RUNNER_HOUR_TOKENS_LIMIT_MAX, HACC_SCORECARD_LIMIT_MAX, HACC_SLICE_WALLET_CAP = 1000, HACC_SLICE_COVERAGE_MAX_DAYS = 90, HACC_GROUPS_LIMIT_MAX, HACC_GROUP_SORTS, HACC_REGIME_HISTORY_LIMIT_MAX, HACC_LAUNCH_MARKS_EXPORT_LIMIT_MAX, HACC_ALPHA_EXPORT_LIMIT_MAX, HACC_INTEL_LIMIT_MAX, HACC_INTEL_SHORT_LIMIT_MAX = 100, HACC_CLUSTER_MIN_SIZE_MAX = 1000, HACC_META_CLUSTER_SIZE_MIN = 2, HACC_META_CLUSTER_SIZE_MAX = 50, HACC_HOOD_HOURS_MAX = 168, HACC_HOOD_VENUE_HOURS_MAX = 720, HACC_NAME_MAX = 80, HACC_PIT_ADDRESS_MIN = 20, HACC_PIT_ADDRESS_MAX = 80, HACC_FIRST_BUYERS_LIMIT_MAX = 500, HACC_HOUR_DATASETS, HACC_DATASETS, DATASET_NAME, HACC_DATASET_MAX_DAYS = 90, HACC_DATASET_MAX_HOURS, SHA256_HEX, UTC_HOUR, SOLANA_MINT, PaymentRequiredError, HaccApiError, HaccValidationError, LIST_PARAMS, HACC_SIGNALS_LIST_PARAMS, STREAM_FILTERS, STREAM_CONTROLS, STREAM_HOOKS, STREAM_OPTIONS, HACC_SIGNALS_STREAM_FILTERS, HACC_ME_SIGNALS_LIMIT_MAX = 200, isDatasetFile = (f, period) => isRecord2(f) && isHaccChain(f.chain) && typeof f[period] === "string" && (period === "day" || typeof f.reducer_version === "string") && typeof f.schema_version === "string" && typeof f.sha256 === "string" && SHA256_HEX.test(f.sha256) && Number.isSafeInteger(f.rows) && Number.isSafeInteger(f.bytes) && typeof f.url === "string", REDIRECTS, STREAM_SEEN_IDS = 20000, STREAM_BACKOFF_MAX_MS = 30000, STREAM_HEALTHY_MS = 60000, LEDGER_ADDRESS;
 var init_hacc = __esm(() => {
   HACC_CHAINS = ["solana", "hood"];
   HACC_RISK_PATTERNS = [
@@ -16847,6 +16853,7 @@ var init_hacc = __esm(() => {
   HACC_SCORECARD_MEASURES = ["lift", "avoided_loss", ...HACC_SCORECARD_ENGINE4_MEASURES];
   HACC_SCORECARD_HIT_MEASURES = ["hit_5x", "hit_20x"];
   HACC_SCORECARD_RUNNER_MULTIPLES = [2, 5, 10, 20, 50, 100];
+  HACC_RUNNER_HOUR_TOKENS_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX;
   HACC_SCORECARD_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX;
   HACC_GROUPS_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX;
   HACC_GROUP_SORTS = ["name", "recent"];
@@ -18598,6 +18605,16 @@ async function executeHaccTool(name, args, cfg, env, doFetch) {
             const body = await hacc.runners.rerank({ from: a.from_day, to: a.to_day, list: a.list });
             return { text: JSON.stringify(body), isError: false };
           }
+          case "runner_hours": {
+            const body = await hacc.market.runnerHours({ weeks: a.weeks });
+            return { text: JSON.stringify(body), isError: false };
+          }
+          case "runner_hour_tokens": {
+            if (!a.hour_starts)
+              return refusal3("INVALID_ARGUMENTS", "kind=runner_hour_tokens requires hour_starts (UTC hour starts).");
+            const body = await hacc.market.runnerHourTokens({ hours: a.hour_starts, limit: a.limit, offset: a.offset });
+            return { text: JSON.stringify(body), isError: false };
+          }
         }
         return refusal3("INVALID_ARGUMENTS", `Unknown kind: ${String(a.kind)}`);
       }
@@ -18793,6 +18810,8 @@ var init_hacc_tools = __esm(() => {
     "runner_wallet",
     "runner_recall",
     "runner_rerank",
+    "runner_hours",
+    "runner_hour_tokens",
     "flow_census",
     "flow_token",
     "flow_recall"
@@ -18871,7 +18890,7 @@ var init_hacc_tools = __esm(() => {
       })).min(1).max(HACC_BATCH_MAX).optional().describe("Batch preflight list (1 to 50 items); mutually exclusive with chain + mint")
     },
     candle_market_intel: {
-      kind: exports_external.enum(HACC_MARKET_INTEL_KINDS).describe("Dataset to query: prices, tokens_batch, developer_trades, risk_report, trade_fee, clusters, leaderboard_pnl, token_pnl, regime, meta_clusters, hood_equities, hood_flows, hood_venues, hood_payer_bursts, launch_marks, holder_quality, regime_history, groups, group, my_groups, pit_attributes, pit_wallet, first_buyers, wallet_clusters (one day's wallet clusters, largest first, or the one holding wallet; a signal's cluster_id names one), runner_scores (one day's runner ranking, Pro and Max), runner_wallet (one wallet's daily runner scores), runner_recall (launch-count recall: low-start runners flagged in time), runner_rerank (what following each ranked list paid, with the score-basis decision), flow_census (Solana tokens by broad SOL over one period: taken in and kept, less the top wallet's part), flow_token (one token's SOL in and out by the hour, with its census places) or flow_recall (SOL recall: the share of broad SOL that came in after Candle Data's first signal, not runner_recall's launch count)"),
+      kind: exports_external.enum(HACC_MARKET_INTEL_KINDS).describe("Dataset to query: prices, tokens_batch, developer_trades, risk_report, trade_fee, clusters, leaderboard_pnl, token_pnl, regime, meta_clusters, hood_equities, hood_flows, hood_venues, hood_payer_bursts, launch_marks, holder_quality, regime_history, groups, group, my_groups, pit_attributes, pit_wallet, first_buyers, wallet_clusters (one day's wallet clusters, largest first, or the one holding wallet; a signal's cluster_id names one), runner_scores (one day's runner ranking, Pro and Max), runner_wallet (one wallet's daily runner scores), runner_recall (launch-count recall: low-start runners flagged in time), runner_rerank (what following each ranked list paid, with the score-basis decision), runner_hours (per published UTC hour, Solana launchpad tokens that became eligible and how many held 2x, 5x and 10x), runner_hour_tokens (every eligible token of the hour_starts named, runners and failures alike, best first), flow_census (Solana tokens by broad SOL over one period: taken in and kept, less the top wallet's part), flow_token (one token's SOL in and out by the hour, with its census places) or flow_recall (SOL recall: the share of broad SOL that came in after Candle Data's first signal, not runner_recall's launch count)"),
       chain: chainEnum.optional().describe("Chain: solana or hood (required for prices and tokens_batch)"),
       mint: exports_external.string().min(1).optional().describe("Token mint/address (required for developer_trades, risk_report, trade_fee, token_pnl, holder_quality, flow_token; optional for launch_marks, hood_flows, hood_venues, hood_payer_bursts; first_buyers: the launch whose first 20 buyers to read, instead of wallet)"),
       addresses: exports_external.array(exports_external.string().min(1)).min(1).max(HACC_BATCH_MAX).optional().describe("1 to 50 token addresses (required for prices and tokens_batch; optional filter for leaderboard_pnl)"),
@@ -18904,8 +18923,10 @@ var init_hacc_tools = __esm(() => {
       q: exports_external.string().min(1).max(80).optional().describe("Group name search (groups)"),
       group_sort: enumOf(HACC_GROUP_SORTS).optional().describe("Group order: name or recent (groups)"),
       group_id: exports_external.number().int().positive().optional().describe("Group id (group)"),
-      offset: exports_external.number().int().min(0).optional().describe("Rows to skip (groups, wallet_clusters)"),
-      limit: exports_external.number().int().min(1).max(HACC_RUNNER_TOP_LIMIT_MAX).optional().describe(`Maximum rows to return, 1 to 200 (groups default 50; first_buyers with wallet default 100); runner_scores and flow_census 1 to ${HACC_RUNNER_TOP_LIMIT_MAX}, default 100`),
+      offset: exports_external.number().int().min(0).optional().describe("Rows to skip (groups, wallet_clusters, runner_hour_tokens: pass back next_offset)"),
+      weeks: exports_external.number().int().min(1).max(HACC_RUNNER_HOURS_WEEKS_MAX).optional().describe(`runner_hours: weeks of hours ending at the newest published hour, 1 to ${HACC_RUNNER_HOURS_WEEKS_MAX} (default ${HACC_RUNNER_HOURS_WEEKS_DEFAULT})`),
+      hour_starts: exports_external.array(exports_external.string().min(1)).min(1).max(HACC_RUNNER_HOURS_MAX).optional().describe(`runner_hour_tokens (required): UTC hour starts as runner_hours names them, such as 2026-12-17T20:00:00Z, 1 to ${HACC_RUNNER_HOURS_MAX}`),
+      limit: exports_external.number().int().min(1).max(HACC_RUNNER_TOP_LIMIT_MAX).optional().describe(`Maximum rows to return, 1 to 200 (groups default 50; first_buyers with wallet default 100; runner_hour_tokens 1 to ${HACC_RUNNER_HOUR_TOKENS_LIMIT_MAX}, default 100); runner_scores and flow_census 1 to ${HACC_RUNNER_TOP_LIMIT_MAX}, default 100`),
       cursor: exports_external.string().min(1).max(1024).optional().describe("first_buyers with wallet: the next_cursor of the previous page"),
       fresh: exports_external.boolean().optional().describe("Request fresh risk report when permitted (risk_report)")
     },
@@ -18966,7 +18987,7 @@ var init_hacc_tools = __esm(() => {
     candle_signals: "Query Candle Data signals on Solana and Hood Chain: list (every pattern, with exclude_flags, after_id, market cap and token age at the signal, a slice or user group of your own, venues, event kinds, collapse cluster for the first signal per token per wallet cluster, and rank_by wallets_effective for tokens ranked by effective wallets; every row names its wallet's cluster_id and cluster_size, and for Pro and Max carries context: mcap_usd, liquidity_usd, born_at, born_source, age_minutes, flags known true at the signal, unknown naming what could not be known then (never read as safe) and the wallet's runner rank, a stored measurement, not a measured edge on the newest data), risk (negative/abstain risk signals), scores (calibrated ML scores with 14d percentiles/quintiles), trade_signals (curated analyst calls), health (each pattern's rows, mints, tradeable and scored shares, and the red invariants), and scorecard (the cube: each pattern's lift by wallet group, age and market-cap band, chain, horizon and entry, selected on a discovery week over every counted trial and proven only when the next week confirms it; risk and exit cells score only tokens priced when the signal fired that have a trade to sell into by the entry, counting the rest per window in excluded, and a cell under the row floors is listed in suppressed with its n per week, suppressed_count in all, never dropped; engine 4 adds hit_5x and hit_20x cells, differences of the shares of rows whose 24 h peak reached 5x or 20x with runners tails shown and never tested, trail cells on signals emitted from 2026-12-09 12:27 UTC, and veto cells with both arms, each stored and shown untested until run.measures_tested, with run.by_measure counting trials per measure). Facts about what wallets did, not advice." + KEY_NOTE2,
     candle_signal_catalog: "What each Candle Data signal pattern means and how it measures: status (measured from data, with its reasons), proven_by (the measures whose confirmed cell proved it, and the rule where the cell is one rule's), and on a risk pattern its role (veto or exit only while a cell it cites in role_cells was confirmed, else context, which still fires), definition, inputs, delay, coverage and what its record shows. Read it before choosing a pattern to follow, backtest or explain." + KEY_NOTE2,
     candle_preflight: "Single-call (chain + mint) or batch (items, up to 50) execution and safety preflight on hacc: two-sided executable quote and round-trip impact, trade fees, launch forensics, holder quality and freshness." + KEY_NOTE2,
-    candle_market_intel: "Query Candle Data market, Hood alpha and wallet intelligence datasets: batch token prices (<= 50), batch token summaries (<= 50), developer trades, cached RugCheck risk reports, multi-DEX trade fees, funding clusters, snapshot leaderboard PnL (/v1/leaderboard/pnl), per-token wallet PnL (<= 50 wallets), rolling market regime, launch meta-clusters, Hood tokenized equity spreads, Solana/Hood cross-chain bridge flows, Hood launchpad venue mix and v4 hook safety, Hood payer-burst days, Solana launch marks, token holder quality, stored market regime history, wallet groups (groups lists Candle Data's shared groups, group reads one by id, my_groups lists your own user groups with their wallets, a live slice's among them), and point-in-time wallet data (pit_attributes: the attribute catalogue a slice predicate is written against, among them first20_hit_rate_2x_30d and first20_hit_rate_5x_30d, Wilson 95% lower bounds on the share of a wallet's first-20 entries that reached 2x or 5x, the quantile slice settings and how far back each history reaches; pit_wallet: one wallet's attributes and quantile slices as of a moment, from the latest daily cut at or before it; first_buyers: the first-buyer tape as of a moment, a launch's first 20 buyers by mint or a trader's first-20 entries by wallet, paged by cursor, each with its entry, 2x and 5x times and, once the launch settles, its 24-hour peak; a launch live before 2026-12-08 01:33 UTC has no peak, by design), wallet_clusters (one day's clusters of wallets that share a first funder, co-buy within 60 s or share an entity, largest first, or the one holding wallet), and runner scores (runner_scores: one day's ranking of who is early to launches that ran (a rank is a stored measurement, not a measured edge on the newest data; runner_rerank reads how each ranked list did the following week); runner_wallet: one wallet's daily rank, early buys and early wins; runner_recall: how many low-start runners Candle Data flagged by 60 s, 5 minutes and 1 hour, counted in launches; runner_rerank: what following each ranked list paid against the book, with the stored score-basis decision), and the SOL census on Solana, measured on every pool trade Candle Data's feed carried (flow_census: an hour's, a UTC day's or any seven days' tokens ranked by broad_sol, which is accumulated_sol (the smaller of buys minus sells and the rise in the token's pool reserves) less top_wallet_sol (the largest net buy of any one wallet), with totals over every stored rank whatever limit is and gaining over the whole market; flow_token: one mint's hourly rows over at most 35 days and its census places; flow_recall: SOL recall, share_after_signal, the share of broad SOL that came in after Candle Data's first live signal on the token, by age, venue and day; the _all shares count every wallet). In a day's or a week's census buyers is a floor, the distinct buyers of the token's busiest hour; age_s null is an age Candle Data does not know; excluded counts the tokens left out (pegged: priced outside their pools; unpriced: an impossible size); provisional true means the numbers can still move and a broad figure or SOL recall that is null is not known yet: read the accumulated ones there and say so. my_groups, pit_attributes, pit_wallet, first_buyers and the runner and flow kinds need Pro or Max; each returns the route's body unchanged." + KEY_NOTE2,
+    candle_market_intel: "Query Candle Data market, Hood alpha and wallet intelligence datasets: batch token prices (<= 50), batch token summaries (<= 50), developer trades, cached RugCheck risk reports, multi-DEX trade fees, funding clusters, snapshot leaderboard PnL (/v1/leaderboard/pnl), per-token wallet PnL (<= 50 wallets), rolling market regime, launch meta-clusters, Hood tokenized equity spreads, Solana/Hood cross-chain bridge flows, Hood launchpad venue mix and v4 hook safety, Hood payer-burst days, Solana launch marks, token holder quality, stored market regime history, wallet groups (groups lists Candle Data's shared groups, group reads one by id, my_groups lists your own user groups with their wallets, a live slice's among them), and point-in-time wallet data (pit_attributes: the attribute catalogue a slice predicate is written against, among them first20_hit_rate_2x_30d and first20_hit_rate_5x_30d, Wilson 95% lower bounds on the share of a wallet's first-20 entries that reached 2x or 5x, the quantile slice settings and how far back each history reaches; pit_wallet: one wallet's attributes and quantile slices as of a moment, from the latest daily cut at or before it; first_buyers: the first-buyer tape as of a moment, a launch's first 20 buyers by mint or a trader's first-20 entries by wallet, paged by cursor, each with its entry, 2x and 5x times and, once the launch settles, its 24-hour peak; a launch live before 2026-12-08 01:33 UTC has no peak, by design), wallet_clusters (one day's clusters of wallets that share a first funder, co-buy within 60 s or share an entity, largest first, or the one holding wallet), and runner scores (runner_scores: one day's ranking of who is early to launches that ran (a rank is a stored measurement, not a measured edge on the newest data; runner_rerank reads how each ranked list did the following week); runner_wallet: one wallet's daily rank, early buys and early wins; runner_recall: how many low-start runners Candle Data flagged by 60 s, 5 minutes and 1 hour, counted in launches; runner_rerank: what following each ranked list paid against the book, with the stored score-basis decision), runner hours on every trade of the flow tape (runner_hours: per published UTC hour over weeks, the Solana launchpad tokens that became eligible, from 20 trades in a minute at a market cap of 30 SOL or more, and how many held 2x, 5x and 10x for 3 minutes in a row within 120 minutes; an hour the tape did not cover is absent, never zero, so pool rates over the hours present; runner_hour_tokens: every eligible token of the hour_starts named, best held multiple first, failures included, with the market cap it qualified at as ref_price_sol times 1e9, minutes to 2x, 5x and 10x, worst and last multiple; page with offset while next_offset is set; price paths before costs, not fills), and the SOL census on Solana, measured on every pool trade Candle Data's feed carried (flow_census: an hour's, a UTC day's or any seven days' tokens ranked by broad_sol, which is accumulated_sol (the smaller of buys minus sells and the rise in the token's pool reserves) less top_wallet_sol (the largest net buy of any one wallet), with totals over every stored rank whatever limit is and gaining over the whole market; flow_token: one mint's hourly rows over at most 35 days and its census places; flow_recall: SOL recall, share_after_signal, the share of broad SOL that came in after Candle Data's first live signal on the token, by age, venue and day; the _all shares count every wallet). In a day's or a week's census buyers is a floor, the distinct buyers of the token's busiest hour; age_s null is an age Candle Data does not know; excluded counts the tokens left out (pegged: priced outside their pools; unpriced: an impossible size); provisional true means the numbers can still move and a broad figure or SOL recall that is null is not known yet: read the accumulated ones there and say so. my_groups, pit_attributes, pit_wallet, first_buyers and the runner and flow kinds need Pro or Max; each returns the route's body unchanged." + KEY_NOTE2,
     candle_lab_export: "Export filtered strategy lab datasets from hacc: paged forward-return ledger rows (mode: ledger, default), 90-day point-in-time alpha-mining feature rows (mode: alpha, NDJSON bounded by limit), launch marks with outcomes (mode: launch_marks, paged by after_at + after_mint), or the datasets manifest (mode: datasets): Candle Data's settled history as one Parquet file per dataset (ledger, alpha, launch_marks on Solana, first_buyers), chain and UTC day, Max 90 days and Pro 30, day D published at D+2 00:40 UTC or later and never rewritten, each file listed with its rows, sha256, download route and every column's known_at; period hour lists the flow tape instead (flow_trades, flow_liquidity, flow_transfers, flow_pools: every Solana pool trade, liquidity move, transfer and pool, Max only), one file per UTC hour, listed from yesterday unless from_day says otherwise, where an hour Candle Data's reducer writes again is listed again with a new sha256. This tool never returns a file's bytes: download and verify the files with `candle data pull`, which spends no export pages, and split train and test by time, never at random. Ledger rows name their wallet_address and filter by wallet_ids, addresses, group, slice_id or min_max_x. Export pages have their own daily allowance, the size of the replay one (candle_lab_status shows both); past it Candle Data answers 429 lab_quota with resets_at, and nothing is charged. Backtests and historical datasets model the past and never trade." + KEY_NOTE2,
     candle_slices: "Custom wallet slices on Candle Data: a list of up to 1,000 addresses or a typed predicate over point-in-time wallet attributes. create (returns members now and how many Candle Data does not track), count (the same members as a dry run, optionally as of a moment, against the 1,000-member cap; stores nothing, counts no trial), list, get (members, optionally as of a moment), coverage (per-day ingest share, so no signals can be told from no data), scorecard (the slice on the scorecard cube with the trial count it adds), backtest (the slice's entry rule as a lab replay, sized by sizing, its exit optionally scaling out in up to 4 partial sells; returns a job_id for candle_lab_replay_result, whose result carries the slice coverage and each trade's held and 24-hour peaks), live (saves the slice as your user group and follows its members, listing in refused each member not followed and why: known_infra, exchange or plumbing; its signals then arrive on candle_signals with group set to that name) and delete. Never trades." + KEY_NOTE2.replace("read-only and ", "")
   };
@@ -81128,7 +81149,7 @@ STRATEGY LAB (a production key, cndl_live_): candle_lab_status first, then candl
 
 SIGNAL RECORDS (a production key, cndl_live_; read-only): candle_signal_scorecard reads Candle Data's daily scorecard, candle_signal_records a page of per-signal measured records (page with before = next_before), candle_signal_record one signal's record. Every result carries measure: "Measured record, not a forecast." Quote that line with any figure from it; never say a signal will win.
 
-CANDLE DATA SIGNALS, PREFLIGHT, INTEL & EXPORT (a production key, cndl_live_; read-only): candle_signals lists filtered tracked-wallet signals (mode health reads each pattern's health, mode scorecard the scorecard cube with its trial counts), candle_signal_catalog explains each pattern's measured status, definition and coverage, candle_preflight runs single-call or batch (<= 50) execution and safety preflight, candle_market_intel queries batch prices/tokens, dev trades, risk reports, trade fees, funding clusters, leaderboard PnL, per-token wallet PnL, regime history, wallet groups (my_groups: your own user groups) point-in-time wallet data (pit_attributes, pit_wallet as of a moment, first_buyers: the first-buyer tape by launch or trader), runner scores and the SOL census (flow_census, flow_token, flow_recall: broad SOL by token, taken in and kept less the top wallet's part, and the share of it that came after Candle Data's first signal), candle_lab_export pulls filtered ledger (by wallet, group, slice or min_max_x; each row names its wallet_address), 90-day alpha-mining or launch-marks dataset rows, or the datasets manifest of settled Parquet day files or the flow tape's hour files (download them with \`candle data pull\`; split train and test by time, never at random), and candle_slices builds custom wallet slices (a list or a typed predicate), counts one as a dry run, and reads their coverage, scorecard, sized backtest (a replay job for candle_lab_replay_result) and live group with its refusals. Past a daily lab allowance Candle Data answers 429 lab_quota with resets_at; nothing here ever pays.
+CANDLE DATA SIGNALS, PREFLIGHT, INTEL & EXPORT (a production key, cndl_live_; read-only): candle_signals lists filtered tracked-wallet signals (mode health reads each pattern's health, mode scorecard the scorecard cube with its trial counts), candle_signal_catalog explains each pattern's measured status, definition and coverage, candle_preflight runs single-call or batch (<= 50) execution and safety preflight, candle_market_intel queries batch prices/tokens, dev trades, risk reports, trade fees, funding clusters, leaderboard PnL, per-token wallet PnL, regime history, wallet groups (my_groups: your own user groups) point-in-time wallet data (pit_attributes, pit_wallet as of a moment, first_buyers: the first-buyer tape by launch or trader), runner scores, runner hours (runner_hours: eligible launchpad tokens and runners per UTC hour; runner_hour_tokens: every token behind those counts) and the SOL census (flow_census, flow_token, flow_recall: broad SOL by token, taken in and kept less the top wallet's part, and the share of it that came after Candle Data's first signal), candle_lab_export pulls filtered ledger (by wallet, group, slice or min_max_x; each row names its wallet_address), 90-day alpha-mining or launch-marks dataset rows, or the datasets manifest of settled Parquet day files or the flow tape's hour files (download them with \`candle data pull\`; split train and test by time, never at random), and candle_slices builds custom wallet slices (a list or a typed predicate), counts one as a dry run, and reads their coverage, scorecard, sized backtest (a replay job for candle_lab_replay_result) and live group with its refusals. Past a daily lab allowance Candle Data answers 429 lab_quota with resets_at; nothing here ever pays.
 
 WRITING (trade, launch, lp, perps, transfer, sweep, swap) needs a key. If a call returns an auth error, the fix is on the human's side: connect the zero-install hosted MCP at https://mcp.candle.tv/mcp/account, or run \`candle auth login\` and use \`candle mcp\` (CLI keychain, full local toolset). Do not ask them to paste a key into a config file, and do not retry the call until they confirm.
 
@@ -82991,17 +83012,17 @@ var require_stream = __commonJS(function(exports) {
       this.view[this.start] = char;
       this.start += 1;
     }
-    appendUint16(num2) {
+    appendUint16(num3) {
       this.ensureCapacity(2);
-      const value = new Uint16Array([num2]);
+      const value = new Uint16Array([num3]);
       const view = new Uint8Array(value.buffer);
       this.view[this.start] = view[1];
       this.view[this.start + 1] = view[0];
       this.start += 2;
     }
-    appendUint24(num2) {
+    appendUint24(num3) {
       this.ensureCapacity(3);
-      const value = new Uint32Array([num2]);
+      const value = new Uint32Array([num3]);
       const view = new Uint8Array(value.buffer);
       this.view[this.start] = view[2];
       this.view[this.start + 1] = view[1];
@@ -83246,9 +83267,9 @@ var require_tag = __commonJS(function(exports) {
     isUniversal() {
       return this.class === TAG_CLASS.UNIVERSAL;
     }
-    isContextSpecific(num2) {
+    isContextSpecific(num3) {
       const res = this.class === TAG_CLASS.CONTEXT_SPECIFIC;
-      return num2 !== undefined ? res && this.number === num2 : res;
+      return num3 !== undefined ? res && this.number === num3 : res;
     }
     isBoolean() {
       return this.isUniversal() && this.number === UNIVERSAL_TAG.BOOLEAN;
@@ -85710,8 +85731,8 @@ var require_merkle = __commonJS(function(exports) {
   function innerProofSize(index, size2) {
     return bitLength(index ^ size2 - BigInt(1));
   }
-  function onesCount(num2) {
-    return num2.toString(2).split("1").length - 1;
+  function onesCount(num3) {
+    return num3.toString(2).split("1").length - 1;
   }
   function bitLength(n) {
     if (n === 0n) {
@@ -88277,6 +88298,9 @@ var HACC_FLAGS = {
   "signals stream --min-age": real(0, ANY),
   "signals stream --max-age": real(0, ANY),
   "runners top --limit": int(1, HACC_RUNNER_TOP_LIMIT_MAX),
+  "runners hours --weeks": int(1, HACC_RUNNER_HOURS_WEEKS_MAX),
+  "runners hours --limit": int(1, HACC_RUNNER_HOUR_TOKENS_LIMIT_MAX),
+  "runners hours --offset": int(0, ANY),
   "intel wallet-clusters --min-size": int(1, ANY),
   "intel wallet-clusters --limit": int(1, HACC_INTEL_LIMIT_MAX),
   "intel wallet-clusters --offset": int(0, ANY),
@@ -91584,10 +91608,10 @@ var HELP = {
   },
   runners: {
     group: "Account",
-    intro: "Candle Data ranks wallets by early entries",
-    summary: "A day's runner ranking, one wallet's daily rank, recall of low-start runners, and the weekly re-rank",
-    description: `Reads Candle Data's runner scores (Pro and Max, Solana) with this profile's production agent key. top is one day's ranking (default the newest), eligible wallets by rank with the day's book; each wallet's score, signals, 5x hits and their lift over the book, early buys and early wins. wallet is one wallet's daily scores over a window. recall is how many low-start runners (launches under $50k at 60 s that ended the hour at $100k or more, at 1x, 5x and 10x) Candle Data flagged by 60 s, 5 minutes and 1 hour, pooled and by day: it counts launches, where candle flow recall measures SOL. rerank is the stored weekly re-rank: what following each ranked list paid against the book, pooled by list, with the stored score-basis decision. A rank is a stored measurement, not a measured edge on the newest data: rerank reads how each ranked list did the following week, so read it before reading anything into a rank. Every human answer ends with "Measured record, not a forecast." Windows are UTC days, at most ${HACC_RUNNER_MAX_DAYS} long. Read-only. --json preserves Candle Data's body. A device token or test key cannot read them.`,
-    usage: ["candle runners <top|wallet|recall|rerank> [args] [flags]"],
+    intro: "Candle Data's runner ranks and runner hours",
+    summary: "A day's runner ranking, one wallet's daily rank, recall of low-start runners, the weekly re-rank, and runner hours",
+    description: `Reads Candle Data's runner scores (Pro and Max, Solana) with this profile's production agent key. top is one day's ranking (default the newest), eligible wallets by rank with the day's book; each wallet's score, signals, 5x hits and their lift over the book, early buys and early wins. wallet is one wallet's daily scores over a window. recall is how many low-start runners (launches under $50k at 60 s that ended the hour at $100k or more, at 1x, 5x and 10x) Candle Data flagged by 60 s, 5 minutes and 1 hour, pooled and by day: it counts launches, where candle flow recall measures SOL. rerank is the stored weekly re-rank: what following each ranked list paid against the book, pooled by list, with the stored score-basis decision. A rank is a stored measurement, not a measured edge on the newest data: rerank reads how each ranked list did the following week, so read it before reading anything into a rank. Every human answer ends with "Measured record, not a forecast." Windows are UTC days, at most ${HACC_RUNNER_MAX_DAYS} long. hours reads Candle Data's runner hours, measured on every trade of its flow tape, not only on tokens Candle Data followed: a Solana launchpad token (pump, raydium-launchpad, meteora-launchpad and the pools they migrate to, quoted in SOL) is eligible in the first minute it trades at least 20 times at a market cap of at least 30 SOL (close times one billion) and at least half its highest close of the hour before, and again no sooner than 24 hours later; it held kx when 3 minutes in a row within the next 120 each closed above k times the qualifying close. An hour is published once the tape covers it from an hour before to two hours after; an hour it does not cover is absent, never zero. With no hour, hours prints the latest settled hour against the same hour on the 28 days before it and against the 7 days before it, then the hours of the day in --tz (default pt) over --weeks (default ${HACC_RUNNER_HOURS_WEEKS_DEFAULT}): covered hours, eligible tokens, 2x and 10x runners per hour, and the share of eligible tokens that held 2x; each rate pools only the hours covered. With hours named (UTC hour starts such as 2026-12-17T20:00:00Z, up to ${HACC_RUNNER_HOURS_MAX}, or latest for the newest published), it lists every eligible token of those hours, runners and failures alike, best held multiple first: the market cap it qualified at, its best held multiple, minutes to 2x, worst and last close. Price paths before costs, not fills. Read-only. --json preserves Candle Data's body. A device token or test key cannot read them.`,
+    usage: ["candle runners <top|wallet|recall|rerank|hours> [args] [flags]"],
     rows: [
       {
         invocation: `top [--as-of <YYYY-MM-DD>] [--limit n]`,
@@ -91604,11 +91628,34 @@ var HELP = {
       {
         invocation: "rerank [--list <name>] [--from <d>] [--to <d>]",
         description: "What following each ranked list paid, pooled, with the score-basis decision"
+      },
+      {
+        invocation: "hours [--weeks n] [--tz pt|utc]",
+        description: "Runner hours: the latest settled hour against its baseline, and runners by hour of day (default 8 weeks, PT)"
+      },
+      {
+        invocation: "  hours <hour|latest> [<hour> ...] [--limit n] [--offset n]",
+        description: "Every eligible token of those UTC hours, runners and failures alike, best first, a page at a time"
       }
     ],
     flags: [
       { invocation: "--as-of <YYYY-MM-DD>", description: "top: the ranking day (default the newest)" },
-      { invocation: "--limit <n>", description: `top: wallets to return, ${haccFlagRanges("runners", "--limit")}` },
+      {
+        invocation: "--limit <n>",
+        description: `Rows to return: wallets for top, tokens a page for hours (default 100), ${haccFlagRanges("runners", "--limit")}`
+      },
+      {
+        invocation: "--offset <n>",
+        description: `hours: tokens to skip, ${haccFlagRanges("runners", "--offset")} (default 0); a page that has a next names it`
+      },
+      {
+        invocation: "--weeks <n>",
+        description: `hours: weeks of hours ending at the newest published, ${haccFlagRanges("runners", "--weeks")} (default ${HACC_RUNNER_HOURS_WEEKS_DEFAULT})`
+      },
+      {
+        invocation: "--tz <pt|utc>",
+        description: "hours: the zone of the hour-of-day table and the latest hour (default pt)"
+      },
       { invocation: "--from <YYYY-MM-DD>", description: "Window start, a UTC day" },
       { invocation: "--to <YYYY-MM-DD>", description: "Window end, a UTC day (default the newest)" },
       { invocation: `--set <${HACC_RUNNER_RECALL_SETS.join("|")}>`, description: "recall: one runner set" },
@@ -91621,7 +91668,10 @@ var HELP = {
       "candle runners top --limit 20",
       "candle runners wallet <address> --from 2026-11-09",
       "candle runners recall --set low_start_5x",
-      "candle runners rerank --list top_100 --json"
+      "candle runners rerank --list top_100 --json",
+      "candle runners hours --weeks 4 --tz utc",
+      "candle runners hours latest --limit 20",
+      "candle runners hours 2026-12-17T20:00:00Z 2026-12-17T21:00:00Z --json"
     ],
     env: [...ENV_API, "CANDLE_HACC_URL"]
   },
@@ -125523,6 +125573,284 @@ async function quantTerms(args, ctx) {
   return 1;
 }
 
+// src/commands/runner-hours.ts
+init_hacc();
+init_args();
+init_human_output();
+init_presentation();
+init_render();
+var ZONES = { pt: { zone: "America/Los_Angeles", label: "PT" }, utc: { zone: "UTC", label: "UTC" } };
+var SERIES_USAGE = "candle runners hours [--weeks n] [--tz pt|utc]";
+var TOKENS_USAGE2 = "candle runners hours <hour|latest> [<hour> ...] [--limit n] [--offset n]";
+var USAGE20 = `Usage: ${SERIES_USAGE}
+       ${TOKENS_USAGE2}
+An hour is a UTC hour start such as 2026-12-17T20:00:00Z; latest names the newest published hour.`;
+var FOOTER = "Price paths before costs, not fills.";
+var HOUR_MS2 = 3600000;
+var DAY_MS2 = 24 * HOUR_MS2;
+var BASELINE_DAYS = 28;
+var RECENT_HOURS = 168;
+var MONTHS2 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+function usage19(ctx, message) {
+  writeUsageFailure(ctx.deps, message ? `${message}
+${USAGE20}` : USAGE20, ctx.json);
+  return 2;
+}
+var num = (value) => typeof value === "number" && Number.isFinite(value) ? value : 0;
+var count4 = (n) => n.toLocaleString("en-US");
+var pct4 = (part, whole) => whole > 0 ? `${(part / whole * 100).toFixed(2)}%` : "-";
+var rate = (part, hours, digits = 1) => hours > 0 ? (part / hours).toFixed(digits) : "-";
+var clocks = new Map;
+function local(ms, zone) {
+  const name2 = ZONES[zone].zone;
+  let clock = clocks.get(name2);
+  if (!clock) {
+    clock = new Intl.DateTimeFormat("en-US", {
+      timeZone: name2,
+      year: "numeric",
+      month: "numeric",
+      day: "numeric",
+      hour: "numeric",
+      hourCycle: "h23"
+    });
+    clocks.set(name2, clock);
+  }
+  const parts = Object.fromEntries(clock.formatToParts(ms).map((p) => [p.type, p.value]));
+  const year = Number(parts.year);
+  const month = Number(parts.month);
+  const date4 = Number(parts.day);
+  return { day: Date.UTC(year, month - 1, date4) / DAY_MS2, hour: Number(parts.hour) % 24, month, date: date4 };
+}
+function clockText(hour, zone) {
+  if (zone === "utc")
+    return `${String(hour).padStart(2, "0")}:00`;
+  if (hour === 0)
+    return "midnight";
+  if (hour === 12)
+    return "noon";
+  return hour < 12 ? `${hour} am` : `${hour - 12} pm`;
+}
+var dayText = (at3) => `${MONTHS2[at3.month - 1]} ${at3.date}`;
+function hourText(startMs, settledMs, zone) {
+  const start = local(startMs, zone);
+  const end = local(startMs + HOUR_MS2, zone);
+  const head = `${dayText(start)}, ${clockText(start.hour, zone)} to ${clockText(end.hour, zone)} ${ZONES[zone].label}`;
+  if (settledMs === null)
+    return head;
+  const settled = local(settledMs, zone);
+  return `${head}, settled through ${settled.day === start.day ? "" : `${dayText(settled)}, `}${clockText(settled.hour, zone)}`;
+}
+function momentText(ms, zone) {
+  const at3 = local(ms, zone);
+  return `${dayText(at3)}, ${clockText(at3.hour, zone)} ${ZONES[zone].label}`;
+}
+function seriesRows(body) {
+  const hours = Array.isArray(body.hours) ? body.hours : [];
+  return hours.flatMap((raw2) => {
+    const h = haccObject(raw2);
+    const ms = typeof h.hour === "string" ? Date.parse(h.hour) : Number.NaN;
+    return Number.isFinite(ms) ? [{ ms, eligible: num(h.eligible), held2: num(h.held_2x), held10: num(h.held_10x) }] : [];
+  });
+}
+var sum = (rows, pick2) => rows.reduce((total, r) => total + pick2(r), 0);
+function latestHourLine(rows, settledThrough, weeks, zone) {
+  const latest = rows.at(-1);
+  if (!latest)
+    return "Candle Data has published no runner hour yet.";
+  const settled = settledThrough === null ? null : Date.parse(settledThrough);
+  const at3 = local(latest.ms, zone);
+  const parts = [
+    `${hourText(latest.ms, Number.isFinite(settled) ? settled : null, zone)}.`,
+    `${count4(latest.held2)} of ${count4(latest.eligible)} held 2x${latest.eligible > 0 ? ` (${pct4(latest.held2, latest.eligible)})` : ""}.`
+  ];
+  const sameHour = (ms) => {
+    const l = local(ms, zone);
+    return l.hour === at3.hour && l.day >= at3.day - BASELINE_DAYS && l.day < at3.day;
+  };
+  const windowStart = latest.ms - (weeks * RECENT_HOURS - 1) * HOUR_MS2;
+  const sameDays = new Set;
+  for (let ms = windowStart;ms < latest.ms; ms += HOUR_MS2)
+    if (sameHour(ms))
+      sameDays.add(local(ms, zone).day);
+  const baseline = sameDays.size;
+  const same = rows.filter((r) => r.ms < latest.ms && sameHour(r.ms));
+  const days2 = new Set(same.map((r) => local(r.ms, zone).day)).size;
+  parts.push(same.length === 0 ? `Same hour, prior ${baseline} days: no hour covered.` : `Same hour, prior ${baseline} days: ${rate(sum(same, (r) => r.held2), same.length)} runners, ` + `${pct4(sum(same, (r) => r.held2), sum(same, (r) => r.eligible))}${days2 < baseline ? ` (${days2} of ${baseline} days covered)` : ""}.`);
+  const prior = Math.min(RECENT_HOURS, Math.round((latest.ms - windowStart) / HOUR_MS2));
+  const label = prior === RECENT_HOURS ? "Prior 7 days" : `Prior ${prior} hours`;
+  const recent = rows.filter((r) => r.ms < latest.ms && r.ms >= latest.ms - prior * HOUR_MS2);
+  parts.push(recent.length === 0 ? `${label}: no hour covered.` : `${label}: ${pct4(sum(recent, (r) => r.held2), sum(recent, (r) => r.eligible))} (${recent.length} of ${prior} hours).`);
+  return parts.join(" ");
+}
+function hourOfDayRows(rows, weeks, zone) {
+  const newest = rows.at(-1)?.ms;
+  const elapsed = Array(24).fill(0);
+  if (newest !== undefined)
+    for (let ms = newest - (weeks * RECENT_HOURS - 1) * HOUR_MS2;ms <= newest; ms += HOUR_MS2)
+      elapsed[local(ms, zone).hour] = (elapsed[local(ms, zone).hour] ?? 0) + 1;
+  const buckets = Array.from({ length: 24 }, () => []);
+  for (const r of rows)
+    buckets[local(r.ms, zone).hour]?.push(r);
+  return buckets.map((bucket, hour) => {
+    const eligible = sum(bucket, (r) => r.eligible);
+    const held2 = sum(bucket, (r) => r.held2);
+    return [
+      `${String(hour).padStart(2, "0")}:00`,
+      `${bucket.length} of ${elapsed[hour]}`,
+      rate(eligible, bucket.length),
+      rate(held2, bucket.length),
+      rate(sum(bucket, (r) => r.held10), bucket.length, 2),
+      bucket.length > 0 ? pct4(held2, eligible) : "-"
+    ];
+  });
+}
+function definitionLine(body) {
+  const d = haccObject(body.definition);
+  return `Definition ${haccCell(d.version)}: a Solana launchpad token is eligible from ${haccCell(d.min_trades)} trades in a minute ` + `at a market cap of ${haccCell(d.min_mcap_sol)} SOL or more, at most once in ${haccCell(d.requalify_after_h)} hours; it held kx ` + `when ${haccCell(d.hold_min)} minutes in a row within ${haccCell(d.horizon_min)} minutes each closed above k times the qualifying ` + "close. candle runners --help gives the whole rule.";
+}
+async function series(ctx, weeks, zone) {
+  const hacc = await resolveHaccClient(ctx);
+  if (!hacc)
+    return 1;
+  try {
+    const body = await hacc.market.runnerHours(weeks !== undefined ? { weeks } : {});
+    if (ctx.json) {
+      ctx.deps.stdout.write(`${JSON.stringify(body)}
+`);
+      return 0;
+    }
+    const rows = seriesRows(body);
+    const out = ctx.deps.stdout;
+    const span2 = weeks ?? HACC_RUNNER_HOURS_WEEKS_DEFAULT;
+    out.write(`${latestHourLine(rows, typeof body.settled_through === "string" ? body.settled_through : null, span2, zone)}
+`);
+    const newest = rows.at(-1);
+    if (newest) {
+      const label = ZONES[zone].label;
+      out.write(`
+By hour of day (${label}), over the ${span2} week${span2 === 1 ? "" : "s"} ending ${momentText(newest.ms + HOUR_MS2, zone)}: ` + `${count4(rows.length)} of ${count4(span2 * RECENT_HOURS)} hours covered.
+
+`);
+      writeTable(ctx.deps, "stdout", [`Hour (${label})`, "Covered", "Eligible per hour", "2x per hour", "10x per hour", "2x per token"], hourOfDayRows(rows, span2, zone), [{}, {}, {}, {}, { priority: 1 }, {}]);
+    }
+    notice(ctx.deps, "stdout", "note", `An hour Candle Data did not publish is uncovered, never zero: each rate pools the hours covered. ${definitionLine(body)}`);
+    out.write(`${FOOTER}
+`);
+    return 0;
+  } catch (err) {
+    return handleHaccFailure(ctx, err);
+  }
+}
+var minute2 = (value) => typeof value === "string" && Number.isFinite(Date.parse(value)) ? new Date(Date.parse(value)).toISOString().slice(0, 16).replace("T", " ") : "-";
+var multiple2 = (value) => {
+  if (typeof value !== "number" || !Number.isFinite(value))
+    return "-";
+  return `${value >= 0.1 || value === 0 ? value.toFixed(2) : String(Number(value.toPrecision(2)))}x`;
+};
+function capSol(refPriceSol) {
+  if (typeof refPriceSol !== "number" || !Number.isFinite(refPriceSol))
+    return "-";
+  const cap = refPriceSol * 1e9;
+  return cap >= 100 ? count4(Math.round(cap)) : cap.toFixed(1);
+}
+async function tokens(ctx, named, limit, offset) {
+  const hacc = await resolveHaccClient(ctx);
+  if (!hacc)
+    return 1;
+  try {
+    let hours = [...named];
+    if (hours.includes("latest")) {
+      const newest = seriesRows(await hacc.market.runnerHours({ weeks: 1 })).at(-1);
+      if (!newest) {
+        writeLocalFailure(ctx.deps, {
+          code: "RUNNER_HOURS_EMPTY",
+          message: "Candle Data has published no runner hour yet, so latest names none."
+        }, ctx.json);
+        return 1;
+      }
+      const iso = new Date(newest.ms).toISOString().replace(".000Z", "Z");
+      hours = hours.map((h) => h === "latest" ? iso : h);
+    }
+    const body = await hacc.market.runnerHourTokens({
+      hours,
+      ...limit !== undefined ? { limit } : {},
+      ...offset !== undefined ? { offset } : {}
+    });
+    if (ctx.json) {
+      ctx.deps.stdout.write(`${JSON.stringify(body)}
+`);
+      return 0;
+    }
+    const out = ctx.deps.stdout;
+    const total = num(body.total);
+    const list = Array.isArray(body.tokens) ? body.tokens : [];
+    out.write(`Tokens that qualified in ${[...new Set(hours)].map(minute2).join(", ")} UTC.
+`);
+    out.write(`${count4(num(body.held_2x))} of ${count4(total)} held 2x, ${count4(num(body.held_5x))} held 5x, ${count4(num(body.held_10x))} held 10x.
+`);
+    if (list.length > 0) {
+      out.write(`
+`);
+      writeDataTable(ctx.deps, "stdout", ["Mint", "Qualified (UTC)", "Venue", "Cap (SOL)", "Best", "To 2x", "Worst", "Last", "Last at (UTC)"], list.map((raw2) => {
+        const t = haccObject(raw2);
+        return [
+          haccCell(t.mint),
+          minute2(t.qualified_at),
+          haccCell(t.venue),
+          capSol(t.ref_price_sol),
+          multiple2(t.best_multiple),
+          typeof t.minutes_to_2x === "number" ? `${t.minutes_to_2x} min` : "-",
+          multiple2(t.worst_multiple),
+          multiple2(t.last_multiple),
+          minute2(t.last_trade_at)
+        ];
+      }), [{ id: true }, {}, { priority: 2 }, {}, {}, {}, { priority: 1 }, {}, { priority: 3 }]);
+      const first = (offset ?? 0) + 1;
+      out.write(`
+Rows ${count4(first)} to ${count4(first + list.length - 1)} of ${count4(total)}, best held multiple first, failures included.
+`);
+    } else if (total === 0)
+      out.write(`No token qualified in those hours.
+`);
+    else
+      out.write(`No rows at offset ${count4(offset ?? 0)}: there are ${count4(total)}.
+`);
+    const next = body.next_offset;
+    if (typeof next === "number")
+      out.write(`Next page: candle runners hours ${hours.join(" ")} --offset ${next}${limit !== undefined ? ` --limit ${limit}` : ""}
+`);
+    if (list.length > 0)
+      notice(ctx.deps, "stdout", "note", "Multiples are of the qualifying close. Best is the highest one held (- when no window traded every minute); worst and last are minute closes (- with no later trade).");
+    out.write(`${FOOTER}
+`);
+    return 0;
+  } catch (err) {
+    return handleHaccFailure(ctx, err);
+  }
+}
+async function runnersHours(args, ctx) {
+  const parsed = parseArgs(args, { valueFlags: ["--weeks", "--tz", "--limit", "--offset"] });
+  if ("error" in parsed)
+    return usage19(ctx, parsed.error);
+  const { values, positionals } = parsed;
+  if (positionals.length === 0) {
+    if (values["--limit"] !== undefined || values["--offset"] !== undefined)
+      return usage19(ctx, "--limit and --offset page the tokens of named hours.");
+    const weeks = haccFlag("runners hours --weeks", values["--weeks"]);
+    const zone = values["--tz"] ?? "pt";
+    if (weeks === null || !Object.hasOwn(ZONES, zone))
+      return usage19(ctx);
+    return series(ctx, weeks, zone);
+  }
+  if (values["--weeks"] !== undefined || values["--tz"] !== undefined)
+    return usage19(ctx, "--weeks and --tz read the hourly series: name no hour.");
+  const limit = haccFlag("runners hours --limit", values["--limit"]);
+  const offset = haccFlag("runners hours --offset", values["--offset"]);
+  if (limit === null || offset === null)
+    return usage19(ctx);
+  return tokens(ctx, positionals, limit, offset);
+}
+
 // src/commands/runners.ts
 init_hacc();
 init_signal_records();
@@ -125540,7 +125868,7 @@ var TOP_USAGE2 = `Usage: candle runners top [--as-of <YYYY-MM-DD>] [--limit 1-${
 var WALLET_USAGE = `Usage: candle runners wallet <address> ${WINDOW}`;
 var RECALL_USAGE2 = `Usage: candle runners recall [--set ${HACC_RUNNER_RECALL_SETS.join("|")}] ${WINDOW}`;
 var RERANK_USAGE = `Usage: candle runners rerank [--list <name>] ${WINDOW}`;
-function usage19(ctx, message) {
+function usage20(ctx, message) {
   writeUsageFailure(ctx.deps, message, ctx.json);
   return 2;
 }
@@ -125553,7 +125881,7 @@ function fixed3(value, digits = 2) {
 function share2(value) {
   return typeof value === "number" && Number.isFinite(value) ? `${(value * 100).toFixed(1)}%` : "-";
 }
-function count4(value) {
+function count5(value) {
   return typeof value === "number" && Number.isFinite(value) ? value.toLocaleString("en-US") : "-";
 }
 function window(values) {
@@ -125565,11 +125893,11 @@ function window(values) {
 async function runnersTop(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--as-of", "--limit"] });
   if ("error" in parsed)
-    return usage19(ctx, `${parsed.error}
+    return usage20(ctx, `${parsed.error}
 ${TOP_USAGE2}`);
   const limit = haccFlag("runners top --limit", parsed.values["--limit"]);
   if (parsed.positionals.length > 0 || limit === null)
-    return usage19(ctx, TOP_USAGE2);
+    return usage20(ctx, TOP_USAGE2);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
     return 1;
@@ -125584,7 +125912,7 @@ ${TOP_USAGE2}`);
       return 0;
     }
     const book = haccObject(body.book);
-    ctx.deps.stdout.write(`Runner scores for ${haccCell(body.as_of)} (${haccCell(body.window_days)}-day window, basis ${haccCell(body.score_basis)}): ` + `${count4(book.eligible)} eligible of ${count4(book.wallets)} wallets.
+    ctx.deps.stdout.write(`Runner scores for ${haccCell(body.as_of)} (${haccCell(body.window_days)}-day window, basis ${haccCell(body.score_basis)}): ` + `${count5(book.eligible)} eligible of ${count5(book.wallets)} wallets.
 `);
     const wallets2 = rows(body.wallets);
     if (wallets2.length === 0)
@@ -125595,11 +125923,11 @@ ${TOP_USAGE2}`);
         haccCell(w.rank),
         haccCell(w.wallet),
         fixed3(w.score),
-        count4(w.n_signals),
-        count4(w.hits_5x),
+        count5(w.n_signals),
+        count5(w.hits_5x),
         fixed3(w.lift_5x),
-        count4(w.early_buys),
-        count4(w.early_wins),
+        count5(w.early_buys),
+        count5(w.early_wins),
         fixed3(w.payoff_mean)
       ]), [{}, { id: true }, {}, { priority: 3 }, { priority: 2 }, {}, {}, {}, { priority: 1 }]);
     rankNote(ctx);
@@ -125611,11 +125939,11 @@ ${TOP_USAGE2}`);
 async function runnersWallet(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--from", "--to"] });
   if ("error" in parsed)
-    return usage19(ctx, `${parsed.error}
+    return usage20(ctx, `${parsed.error}
 ${WALLET_USAGE}`);
   const address3 = parsed.positionals[0];
   if (address3 === undefined || parsed.positionals.length > 1)
-    return usage19(ctx, WALLET_USAGE);
+    return usage20(ctx, WALLET_USAGE);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
     return 1;
@@ -125635,11 +125963,11 @@ ${WALLET_USAGE}`);
         haccCell(d.rank),
         d.eligible === true ? "yes" : "no",
         fixed3(d.score),
-        count4(d.n_signals),
-        count4(d.hits_5x),
+        count5(d.n_signals),
+        count5(d.hits_5x),
         fixed3(d.lift_5x),
-        count4(d.early_buys),
-        count4(d.early_wins)
+        count5(d.early_buys),
+        count5(d.early_wins)
       ]), [{}, {}, { priority: 2 }, {}, { priority: 3 }, { priority: 1 }, {}, {}, {}]);
     rankNote(ctx);
     return 0;
@@ -125650,11 +125978,11 @@ ${WALLET_USAGE}`);
 async function runnersRecall(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--set", "--from", "--to"] });
   if ("error" in parsed)
-    return usage19(ctx, `${parsed.error}
+    return usage20(ctx, `${parsed.error}
 ${RECALL_USAGE2}`);
   const set2 = parsed.values["--set"];
   if (parsed.positionals.length > 0 || set2 !== undefined && !isHaccRunnerRecallSet(set2))
-    return usage19(ctx, RECALL_USAGE2);
+    return usage20(ctx, RECALL_USAGE2);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
     return 1;
@@ -125676,8 +126004,8 @@ ${RECALL_USAGE2}`);
         const s = haccObject(raw2);
         return [
           name2,
-          count4(s.days),
-          count4(s.runners),
+          count5(s.days),
+          count5(s.runners),
           share2(s.share_flagged_60s),
           share2(s.share_flagged_5m),
           share2(s.share_flagged_1h),
@@ -125693,10 +126021,10 @@ ${RECALL_USAGE2}`);
 async function runnersRerank(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--list", "--from", "--to"] });
   if ("error" in parsed)
-    return usage19(ctx, `${parsed.error}
+    return usage20(ctx, `${parsed.error}
 ${RERANK_USAGE}`);
   if (parsed.positionals.length > 0)
-    return usage19(ctx, RERANK_USAGE);
+    return usage20(ctx, RERANK_USAGE);
   const list = parsed.values["--list"];
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
@@ -125717,8 +126045,8 @@ ${RERANK_USAGE}`);
     else
       writeTable(ctx.deps, "stdout", ["List", "Weeks", "Tokens", "Lift 5x", "Lift 20x", "Payoff", "Ladder"], pooled.map((p) => [
         haccCell(p.list),
-        count4(p.as_ofs),
-        count4(p.tokens),
+        count5(p.as_ofs),
+        count5(p.tokens),
         fixed3(p.lift_5x),
         fixed3(p.lift_20x),
         fixed3(p.payoff_mean),
@@ -125759,7 +126087,7 @@ function requestAddressChain2(address3, chain2) {
 
 // src/commands/scan.ts
 init_usd();
-var usage20 = () => `Usage: candle scan <contract address> [--chain ${listChains2({ enabledOnly: true }).map((c) => c.slug).join("|")}] [--json]`;
+var usage21 = () => `Usage: candle scan <contract address> [--chain ${listChains2({ enabledOnly: true }).map((c) => c.slug).join("|")}] [--json]`;
 var OTHER_CHAIN = "Candle trades Solana and Hood today; that is not a Solana or Hood contract address.";
 function chainOfAddress(address3, chain2) {
   return requestAddressChain2(address3, chain2);
@@ -125776,13 +126104,13 @@ function readCard(body) {
     return null;
   return card2;
 }
-var num = (value) => typeof value === "number" && Number.isFinite(value) ? value : null;
+var num2 = (value) => typeof value === "number" && Number.isFinite(value) ? value : null;
 function usd2(value) {
-  const n = num(value);
+  const n = num2(value);
   return n === null ? null : formatUsd(n, { compact: true });
 }
 function percentChange(value) {
-  const n = num(value);
+  const n = num2(value);
   if (n === null)
     return null;
   const rounded = Number(n.toFixed(1));
@@ -125841,7 +126169,7 @@ function forensicsLine(card2, missing) {
 }
 function athLine(card2) {
   const ath = card2.ath;
-  if (!ath || num(ath.marketCapUsd) === null)
+  if (!ath || num2(ath.marketCapUsd) === null)
     return null;
   return `${formatUsd(ath.marketCapUsd, { compact: true })} on ${formatTime(ath.at, { date: true, now: card2.generatedAt })} (daily high, FDV)`;
 }
@@ -125853,7 +126181,7 @@ async function scan(args, ctx) {
   }
   const named = parsed.values["--chain"];
   if (parsed.positionals.length !== 1) {
-    writeUsageFailure(ctx.deps, usage20(), ctx.json);
+    writeUsageFailure(ctx.deps, usage21(), ctx.json);
     return 2;
   }
   const address3 = parsed.positionals[0].trim();
@@ -125862,12 +126190,12 @@ async function scan(args, ctx) {
     chain2 = chainOfAddress(address3, named);
   } catch (error2) {
     writeUsageFailure(ctx.deps, `${error2 instanceof Error ? error2.message : String(error2)}
-${usage20()}`, ctx.json);
+${usage21()}`, ctx.json);
     return 2;
   }
   if (chain2 === null) {
     writeUsageFailure(ctx.deps, `${OTHER_CHAIN}
-${usage20()}`, ctx.json);
+${usage21()}`, ctx.json);
     return 2;
   }
   const result2 = await apiRequest(`/api/v1/tokens/${chain2}/${encodeURIComponent(address3)}/card`, {
@@ -125899,11 +126227,11 @@ ${usage20()}`, ctx.json);
   }
   const missing = symbols(terminalStyle(ctx.deps, "stdout")).missing;
   const m = card2.market;
-  const buys = num(m.buys5m);
-  const sells = num(m.sells5m);
+  const buys = num2(m.buys5m);
+  const sells = num2(m.sells5m);
   const rows2 = [
     ["Contract", card2.mint],
-    ["Price", num(m.priceUsd) === null ? null : formatPrice(m.priceUsd)],
+    ["Price", num2(m.priceUsd) === null ? null : formatPrice(m.priceUsd)],
     ["Market cap", usd2(m.marketCapUsd)],
     ["All-time high", athLine(card2)],
     ["5m change", percentChange(m.change5mPct)],
@@ -125918,7 +126246,7 @@ ${usage20()}`, ctx.json);
     ["Tracked, 1h", eventsLine(card2, missing)],
     ["Same name", sameNameLine(card2, missing)],
     ["Forensics", forensicsLine(card2, missing)],
-    ["Market as of", num(m.updatedAt) === null ? null : formatTime(m.updatedAt, { now: card2.generatedAt })],
+    ["Market as of", num2(m.updatedAt) === null ? null : formatTime(m.updatedAt, { now: card2.generatedAt })],
     ["Candle page", card2.links.token]
   ];
   writeFields(ctx.deps, "stdout", rows2, title(card2));
@@ -126565,7 +126893,7 @@ function measureLine(ctx, stream) {
 ${MEASURE}
 `);
 }
-function usage21(ctx, message) {
+function usage22(ctx, message) {
   if (ctx.json)
     ctx.deps.stdout.write(`${JSON.stringify({ ok: false, code: "USAGE", message, measure: MEASURE })}
 `);
@@ -127045,7 +127373,7 @@ async function signalsCube(parsed, ctx) {
   const offset = haccFlag("signals scorecard --offset", v["--offset"]);
   const rule = haccFlag("signals scorecard --rule", v["--rule"]);
   if (limit === null || offset === null || rule === null || v["--chain"] !== undefined && !isHaccChain(v["--chain"]) || v["--horizon"] !== undefined && !isHaccScorecardHorizon(v["--horizon"]) || v["--entry"] !== undefined && !isHaccScorecardEntry(v["--entry"]) || v["--status"] !== undefined && !isHaccScorecardStatus(v["--status"]) || v["--measure"] !== undefined && !isHaccScorecardMeasure(v["--measure"]) || v["--veto"] !== undefined && !isHaccScorecardVeto(v["--veto"]))
-    return usage21(ctx, SCORECARD_USAGE);
+    return usage22(ctx, SCORECARD_USAGE);
   const params = {};
   for (const [flag, key] of Object.entries(CUBE_FLAGS))
     if (v[flag] !== undefined)
@@ -127124,20 +127452,20 @@ async function signalsScorecard(args, ctx) {
     booleanFlags: ["--daily"]
   });
   if ("error" in parsed)
-    return usage21(ctx, `${parsed.error}
+    return usage22(ctx, `${parsed.error}
 ${SCORECARD_USAGE}`);
   if (parsed.positionals.length)
-    return usage21(ctx, SCORECARD_USAGE);
+    return usage22(ctx, SCORECARD_USAGE);
   const date4 = parsed.values["--date"];
   const daily = parsed.booleans.has("--daily") || date4 !== undefined;
   const cubeFlags = ["--limit", "--offset", "--rule", ...Object.keys(CUBE_FLAGS)].filter((f) => parsed.values[f] !== undefined);
   if (daily && cubeFlags.length)
-    return usage21(ctx, `--daily takes only --date.
+    return usage22(ctx, `--daily takes only --date.
 ${SCORECARD_USAGE}`);
   if (!daily)
     return signalsCube(parsed, ctx);
   if (date4 !== undefined && !isScorecardDate(date4))
-    return usage21(ctx, SCORECARD_USAGE);
+    return usage22(ctx, SCORECARD_USAGE);
   const hacc = await client(ctx);
   if (!hacc)
     return 1;
@@ -127209,14 +127537,14 @@ ${SCORECARD_USAGE}`);
 async function signalsRecords(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--source", "--before", "--limit"] });
   if ("error" in parsed)
-    return usage21(ctx, `${parsed.error}
+    return usage22(ctx, `${parsed.error}
 ${RECORDS_USAGE}`);
   const v = parsed.values;
   const source2 = v["--source"];
   const before = haccFlag("signals records --before", v["--before"]);
   const limit = haccFlag("signals records --limit", v["--limit"]);
   if (parsed.positionals.length || source2 !== undefined && !isRecordSource(source2) || before === null || limit === null)
-    return usage21(ctx, RECORDS_USAGE);
+    return usage22(ctx, RECORDS_USAGE);
   const hacc = await client(ctx);
   if (!hacc)
     return 1;
@@ -127281,11 +127609,11 @@ Next page: candle signals records --before ${body.next_before}${source2 ? ` --so
 async function signalsRecord(args, ctx) {
   const parsed = parseArgs(args, {});
   if ("error" in parsed)
-    return usage21(ctx, `${parsed.error}
+    return usage22(ctx, `${parsed.error}
 ${RECORD_USAGE}`);
   const [source2, sourceId] = parsed.positionals;
   if (parsed.positionals.length !== 2 || !isRecordSource(source2) || !sourceId || sourceId.length > 128)
-    return usage21(ctx, RECORD_USAGE);
+    return usage22(ctx, RECORD_USAGE);
   const hacc = await client(ctx);
   if (!hacc)
     return 1;
@@ -127521,12 +127849,12 @@ ${LIST_USAGE3}`);
       ctx.deps.stdout.write(`${JSON.stringify(body)}
 `);
     } else if (groupBy === "token") {
-      const tokens = Array.isArray(body.tokens) ? body.tokens.map(haccObject) : [];
-      if (tokens.length === 0)
+      const tokens2 = Array.isArray(body.tokens) ? body.tokens.map(haccObject) : [];
+      if (tokens2.length === 0)
         ctx.deps.stdout.write(`No tokens matched.
 `);
       else
-        writeDataTable(ctx.deps, "stdout", ["Rank", "Chain", "Symbol", "Address", "Signals", "Wallets", "Effective", "Patterns", "Last signal"], tokens.map((t, i) => [
+        writeDataTable(ctx.deps, "stdout", ["Rank", "Chain", "Symbol", "Address", "Signals", "Wallets", "Effective", "Patterns", "Last signal"], tokens2.map((t, i) => [
           String(i + 1),
           haccCell(t.chain),
           haccCell(t.symbol),
@@ -127992,7 +128320,7 @@ var SLICES_USAGE = {
 var GROUPS_LIST_USAGE = `Usage: candle groups list [--q <text>] [--sort ${HACC_GROUP_SORTS.join("|")}] [--limit 1-${HACC_GROUPS_LIMIT_MAX}] [--offset n]`;
 var GROUPS_GET_USAGE = "Usage: candle groups get <id>";
 var GROUPS_MINE_USAGE = "Usage: candle groups mine";
-function usage22(ctx, message) {
+function usage23(ctx, message) {
   writeUsageFailure(ctx.deps, message, ctx.json);
   return 2;
 }
@@ -128070,16 +128398,16 @@ async function slicesCreate(args, ctx) {
     pathFlags: ["--wallets-file"]
   });
   if ("error" in parsed)
-    return usage22(ctx, `${parsed.error}
+    return usage23(ctx, `${parsed.error}
 ${SLICES_USAGE.create}`);
   const v = parsed.values;
   const name2 = v["--name"]?.trim();
   const chain2 = v["--chain"];
   if (parsed.positionals.length || !name2 || name2.length > HACC_NAME_MAX || !chain2 || !isHaccChain(chain2))
-    return usage22(ctx, SLICES_USAGE.create);
+    return usage23(ctx, SLICES_USAGE.create);
   const members = await readMembers(ctx, v, SLICES_USAGE.create);
   if (typeof members === "string")
-    return usage22(ctx, members);
+    return usage23(ctx, members);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
     return 1;
@@ -128105,16 +128433,16 @@ ${SLICES_USAGE.create}`);
 async function slicesCount(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--chain", "--at", ...MEMBER_FLAGS], pathFlags: ["--wallets-file"] });
   if ("error" in parsed)
-    return usage22(ctx, `${parsed.error}
+    return usage23(ctx, `${parsed.error}
 ${SLICES_USAGE.count}`);
   const v = parsed.values;
   const chain2 = v["--chain"];
   const at3 = v["--at"];
   if (parsed.positionals.length || !chain2 || !isHaccChain(chain2) || at3 !== undefined && !ISO.test(at3))
-    return usage22(ctx, SLICES_USAGE.count);
+    return usage23(ctx, SLICES_USAGE.count);
   const members = await readMembers(ctx, v, SLICES_USAGE.count);
   if (typeof members === "string")
-    return usage22(ctx, members);
+    return usage23(ctx, members);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
     return 1;
@@ -128128,17 +128456,17 @@ ${SLICES_USAGE.count}`);
     writeJson2(ctx, body);
     return 0;
   }
-  const count5 = (n) => typeof n === "number" ? n.toLocaleString("en-US") : haccCell(n);
+  const count6 = (n) => typeof n === "number" ? n.toLocaleString("en-US") : haccCell(n);
   writeFields(ctx.deps, "stdout", [
     ["Chain", haccCell(body.chain)],
     ["As of", haccCell(body.as_of)],
-    ["Members", count5(body.members)],
-    ["Untracked", count5(body.untracked)],
-    ["Slice cap", count5(body.slice_wallet_cap)],
+    ["Members", count6(body.members)],
+    ["Untracked", count6(body.untracked)],
+    ["Slice cap", count6(body.slice_wallet_cap)],
     ["Population", haccCell(body.population)]
   ], "Slice count (dry run)");
   if (typeof body.members === "number" && typeof body.slice_wallet_cap === "number" && body.members > body.slice_wallet_cap)
-    notice(ctx.deps, "stdout", "warning", `Past the ${count5(body.slice_wallet_cap)}-member cap: a create would be refused. Tighten the predicate first.`);
+    notice(ctx.deps, "stdout", "warning", `Past the ${count6(body.slice_wallet_cap)}-member cap: a create would be refused. Tighten the predicate first.`);
   else
     notice(ctx.deps, "stdout", "note", "A dry run: nothing was stored and no trial was counted.");
   return 0;
@@ -128146,7 +128474,7 @@ ${SLICES_USAGE.count}`);
 async function slicesList(args, ctx) {
   const parsed = parseArgs(args, {});
   if ("error" in parsed || parsed.positionals.length)
-    return usage22(ctx, SLICES_USAGE.list);
+    return usage23(ctx, SLICES_USAGE.list);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
     return 1;
@@ -128180,12 +128508,12 @@ async function slicesList(args, ctx) {
 async function slicesGet(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--at"] });
   if ("error" in parsed)
-    return usage22(ctx, `${parsed.error}
+    return usage23(ctx, `${parsed.error}
 ${SLICES_USAGE.get}`);
   const id = sliceId(parsed.positionals);
   const at3 = parsed.values["--at"];
   if (id === undefined || at3 !== undefined && !ISO.test(at3))
-    return usage22(ctx, SLICES_USAGE.get);
+    return usage23(ctx, SLICES_USAGE.get);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
     return 1;
@@ -128213,12 +128541,12 @@ ${SLICES_USAGE.get}`);
 async function slicesCoverage(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--from", "--to"] });
   if ("error" in parsed)
-    return usage22(ctx, `${parsed.error}
+    return usage23(ctx, `${parsed.error}
 ${SLICES_USAGE.coverage}`);
   const id = sliceId(parsed.positionals);
   const { "--from": from, "--to": to } = parsed.values;
   if (id === undefined || from !== undefined && !ISO.test(from) || to !== undefined && !ISO.test(to))
-    return usage22(ctx, SLICES_USAGE.coverage);
+    return usage23(ctx, SLICES_USAGE.coverage);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
     return 1;
@@ -128237,11 +128565,11 @@ ${SLICES_USAGE.coverage}`);
 async function slicesScore(args, ctx) {
   const parsed = parseArgs(args, {});
   if ("error" in parsed)
-    return usage22(ctx, `${parsed.error}
+    return usage23(ctx, `${parsed.error}
 ${SLICES_USAGE.score}`);
   const id = sliceId(parsed.positionals);
   if (id === undefined)
-    return usage22(ctx, SLICES_USAGE.score);
+    return usage23(ctx, SLICES_USAGE.score);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
     return 1;
@@ -128313,14 +128641,14 @@ async function slicesBacktest(args, ctx) {
     booleanFlags: ["--no-wait"]
   });
   if ("error" in parsed)
-    return usage22(ctx, `${parsed.error}
+    return usage23(ctx, `${parsed.error}
 ${SLICES_USAGE.backtest}`);
   const v = parsed.values;
   const id = sliceId(parsed.positionals);
   const from = v["--from"];
   const to = v["--to"];
   if (id === undefined || !from || !to || !ISO.test(from) || !ISO.test(to) || !(Date.parse(to) > Date.parse(from)))
-    return usage22(ctx, SLICES_USAGE.backtest);
+    return usage23(ctx, SLICES_USAGE.backtest);
   const takeProfit = haccFlag("slices backtest --take-profit-pct", v["--take-profit-pct"]);
   const stopLoss = haccFlag("slices backtest --stop-loss-pct", v["--stop-loss-pct"]);
   const maxHold = haccFlag("slices backtest --max-hold-hours", v["--max-hold-hours"]);
@@ -128330,32 +128658,32 @@ ${SLICES_USAGE.backtest}`);
   const usdPerTrade = haccFlag("slices backtest --usd-per-trade", v["--usd-per-trade"]);
   const pay = payFlag(v["--pay"]);
   if (!pay)
-    return usage22(ctx, `${PAY_USAGE}
+    return usage23(ctx, `${PAY_USAGE}
 ${SLICES_USAGE.backtest}`);
   const exitJson = jsonFlag(v["--exit"]);
   const entry2 = jsonFlag(v["--entry"]);
   const scaleOut = scaleOutFlag(v["--scale-out"]);
   const exitFlags = [takeProfit, stopLoss, maxHold, scaleOut].some((n) => n !== undefined);
   if (scaleOut === null || takeProfit === null || stopLoss === null || maxHold === null || fee === null || slippage3 === null || maxConcurrent === null || usdPerTrade === null)
-    return usage22(ctx, SLICES_USAGE.backtest);
+    return usage23(ctx, SLICES_USAGE.backtest);
   const sizing = {
     ...maxConcurrent !== undefined ? { max_concurrent: maxConcurrent } : {},
     ...usdPerTrade !== undefined ? { usd_per_trade: usdPerTrade } : {}
   };
   if (exitFlags === (v["--exit"] !== undefined))
-    return usage22(ctx, `Give the exit as flags or as --exit '<json>', one of the two.
+    return usage23(ctx, `Give the exit as flags or as --exit '<json>', one of the two.
 ${SLICES_USAGE.backtest}`);
   const record6 = (x) => x !== null && typeof x === "object" && !Array.isArray(x);
   if (v["--exit"] !== undefined && !record6(exitJson) || v["--entry"] !== undefined && !record6(entry2))
-    return usage22(ctx, `--exit and --entry take JSON objects.
+    return usage23(ctx, `--exit and --entry take JSON objects.
 ${SLICES_USAGE.backtest}`);
   if (scaleOut !== undefined) {
     if ([takeProfit, stopLoss, maxHold].every((n) => n === undefined))
-      return usage22(ctx, `${SCALE_OUT_ALONE}
+      return usage23(ctx, `${SCALE_OUT_ALONE}
 ${SLICES_USAGE.backtest}`);
     const problem = haccScaleOutProblem(scaleOut, takeProfit);
     if (problem)
-      return usage22(ctx, `${problem}
+      return usage23(ctx, `${problem}
 ${SLICES_USAGE.backtest}`);
   }
   const exit = exitFlags ? {
@@ -128422,12 +128750,12 @@ ${SLICES_USAGE.backtest}`);
 async function slicesLive(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--group-name"] });
   if ("error" in parsed)
-    return usage22(ctx, `${parsed.error}
+    return usage23(ctx, `${parsed.error}
 ${SLICES_USAGE.live}`);
   const id = sliceId(parsed.positionals);
   const groupName = parsed.values["--group-name"]?.trim();
   if (id === undefined || parsed.values["--group-name"] !== undefined && (!groupName || groupName.length > HACC_NAME_MAX))
-    return usage22(ctx, SLICES_USAGE.live);
+    return usage23(ctx, SLICES_USAGE.live);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
     return 1;
@@ -128470,7 +128798,7 @@ Its signals arrive on candle slices stream ${id}.
 async function slicesStream(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--chain", "--min-score", "--after-id", "--max-events"] });
   if ("error" in parsed)
-    return usage22(ctx, `${parsed.error}
+    return usage23(ctx, `${parsed.error}
 ${SLICES_USAGE.stream}`);
   const v = parsed.values;
   const id = sliceId(parsed.positionals);
@@ -128478,7 +128806,7 @@ ${SLICES_USAGE.stream}`);
   const minScore = haccFlag("slices stream --min-score", v["--min-score"]);
   const maxEvents = haccFlag("slices stream --max-events", v["--max-events"]);
   if (id === undefined || chain2 !== undefined && !isHaccChain(chain2) || minScore === null || maxEvents === null)
-    return usage22(ctx, SLICES_USAGE.stream);
+    return usage23(ctx, SLICES_USAGE.stream);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
     return 1;
@@ -128498,11 +128826,11 @@ ${SLICES_USAGE.stream}`);
 async function slicesDelete(args, ctx) {
   const parsed = parseArgs(args, {});
   if ("error" in parsed)
-    return usage22(ctx, `${parsed.error}
+    return usage23(ctx, `${parsed.error}
 ${SLICES_USAGE.delete}`);
   const id = sliceId(parsed.positionals);
   if (id === undefined)
-    return usage22(ctx, SLICES_USAGE.delete);
+    return usage23(ctx, SLICES_USAGE.delete);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
     return 1;
@@ -128522,7 +128850,7 @@ ${SLICES_USAGE.delete}`);
 async function groupsList(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--q", "--sort", "--limit", "--offset"] });
   if ("error" in parsed)
-    return usage22(ctx, `${parsed.error}
+    return usage23(ctx, `${parsed.error}
 ${GROUPS_LIST_USAGE}`);
   const v = parsed.values;
   const q = v["--q"]?.trim();
@@ -128530,7 +128858,7 @@ ${GROUPS_LIST_USAGE}`);
   const limit = haccFlag("groups list --limit", v["--limit"]);
   const offset = haccFlag("groups list --offset", v["--offset"]);
   if (parsed.positionals.length || v["--q"] !== undefined && (!q || q.length > HACC_NAME_MAX) || sort !== undefined && !isHaccGroupSort(sort) || limit === null || offset === null)
-    return usage22(ctx, GROUPS_LIST_USAGE);
+    return usage23(ctx, GROUPS_LIST_USAGE);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
     return 1;
@@ -128572,10 +128900,10 @@ More may follow: --offset ${(offset ?? 0) + groups.length}.
 async function groupsMine(args, ctx) {
   const parsed = parseArgs(args, {});
   if ("error" in parsed)
-    return usage22(ctx, `${parsed.error}
+    return usage23(ctx, `${parsed.error}
 ${GROUPS_MINE_USAGE}`);
   if (parsed.positionals.length)
-    return usage22(ctx, GROUPS_MINE_USAGE);
+    return usage23(ctx, GROUPS_MINE_USAGE);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
     return 1;
@@ -128607,11 +128935,11 @@ ${GROUPS_MINE_USAGE}`);
 async function groupsGet(args, ctx) {
   const parsed = parseArgs(args, {});
   if ("error" in parsed)
-    return usage22(ctx, `${parsed.error}
+    return usage23(ctx, `${parsed.error}
 ${GROUPS_GET_USAGE}`);
   const id = sliceId(parsed.positionals);
   if (id === undefined)
-    return usage22(ctx, GROUPS_GET_USAGE);
+    return usage23(ctx, GROUPS_GET_USAGE);
   const hacc = await resolveHaccClient(ctx);
   if (!hacc)
     return 1;
@@ -128712,7 +129040,7 @@ async function reconcileUnknown(paths, now, fetchPayments) {
 }
 
 // src/commands/spend.ts
-var DAY_MS2 = 86400000;
+var DAY_MS3 = 86400000;
 function pathsOf(ctx) {
   try {
     return spendPaths(ctx.deps.env, ctx.deps.homedir(), ctx.profile);
@@ -128784,7 +129112,7 @@ async function spendShow(args, ctx) {
   const entries3 = foldSpendLog(await readSpendLog(paths));
   const today = utcDay(now);
   const spentToday = spentOn(entries3, today);
-  const since = now - days2 * DAY_MS2;
+  const since = now - days2 * DAY_MS3;
   const shown = entries3.filter((e) => Date.parse(e.startedAt) >= since).sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
   const credit = await readCredit(ctx, apiKey);
   if (ctx.json) {
@@ -128959,7 +129287,7 @@ async function runStake(action, args, ctx) {
     valueFlags: ["--wallet", "--client-stake-id"],
     booleanFlags: ["--yes", ...action === "claim" ? ["--all"] : []]
   });
-  const usage23 = "Usage: candle stake [add <amount> | remove <amount> | finish [<withdrawal>] | claim <rewardId> | claim --all] [--wallet <main|id|address|label>] [--client-stake-id <id>] [--yes] [--json]";
+  const usage24 = "Usage: candle stake [add <amount> | remove <amount> | finish [<withdrawal>] | claim <rewardId> | claim --all] [--wallet <main|id|address|label>] [--client-stake-id <id>] [--yes] [--json]";
   if ("error" in parsed) {
     writeUsageFailure(ctx.deps, parsed.error, ctx.json);
     return 2;
@@ -128968,7 +129296,7 @@ async function runStake(action, args, ctx) {
   const id = values["--client-stake-id"] ?? `stake-${randomUUID17()}`;
   const all = booleans.has("--all");
   if (!validClientId(id) || id.length > 128 || (action === "positions" ? positionals.length !== 0 : action === "finish" ? positionals.length > 1 : action === "claim" ? all ? positionals.length !== 0 : positionals.length !== 1 : positionals.length !== 1)) {
-    writeUsageFailure(ctx.deps, usage23, ctx.json);
+    writeUsageFailure(ctx.deps, usage24, ctx.json);
     return 2;
   }
   try {
@@ -129825,9 +130153,9 @@ function resolveTarget(index, old, id) {
     throw new VaultError("VAULT_LABEL_NOT_FOUND", id === undefined ? `No key in this vault is called ${old}, and no key has that address or id.` : `No key in this vault has the id ${id}.`, { suggestion: "List them with their labels: `candle vault status --unlock`" });
   }
   const candidates = match.candidates.map((entry2) => `${entry2.address} (${entry2.id})`).join(", ");
-  const count5 = match.candidates.length;
+  const count6 = match.candidates.length;
   const first = match.candidates[0];
-  throw new VaultError("VAULT_LABEL_AMBIGUOUS", match.by === "label" ? `${count5} keys in this vault are called ${old}, so this rename would not say which one it meant. Nothing was written.` : `${count5} keys in this vault have the address ${old}, so this rename would not say which one it meant. Nothing was written.`, {
+  throw new VaultError("VAULT_LABEL_AMBIGUOUS", match.by === "label" ? `${count6} keys in this vault are called ${old}, so this rename would not say which one it meant. Nothing was written.` : `${count6} keys in this vault have the address ${old}, so this rename would not say which one it meant. Nothing was written.`, {
     suggestion: match.by === "label" ? `Name one by address or id. The candidates are ${candidates}.` : `Name one by id. The candidates are ${candidates}. Re-run: \`candle vault rename ${old} <new-label> --id ${first.id}\`.`
   });
 }
@@ -129989,7 +130317,7 @@ async function teeRename(args, ctx) {
     const vault = raw2 === null ? null : hold((await unlockInteractively(promptCtx, vaultPath.path, raw2, {
       acceptOlderCopy: parsed.booleans.has("--accept-older-copy")
     })).vault);
-    const local = [];
+    const local2 = [];
     const findings = [];
     let twice = false;
     if (vault !== null) {
@@ -130003,10 +130331,10 @@ async function teeRename(args, ctx) {
             problem: `The vault holds ${entries3.length} TEE entries for ${row2.address}; a rename would give them one name.`
           });
         } else if (entries3[0] !== undefined)
-          local.push({ row: row2, entry: entries3[0] });
+          local2.push({ row: row2, entry: entries3[0] });
       }
-      const targets = new Set(local.map(({ entry: entry2 }) => entry2.id));
-      for (const { row: row2, entry: entry2 } of local) {
+      const targets = new Set(local2.map(({ entry: entry2 }) => entry2.id));
+      for (const { row: row2, entry: entry2 } of local2) {
         if (entry2.label === row2.label)
           continue;
         if (vault.index.entries.some((other) => other.label === row2.label && !targets.has(other.id))) {
@@ -130027,7 +130355,7 @@ async function teeRename(args, ctx) {
       }, json);
       return 1;
     }
-    const localById = new Map(local.map(({ row: row2, entry: entry2 }) => [row2.id, entry2]));
+    const localById = new Map(local2.map(({ row: row2, entry: entry2 }) => [row2.id, entry2]));
     const receipt = rows2.map((row2) => {
       const entry2 = localById.get(row2.id);
       return {
@@ -130041,7 +130369,7 @@ async function teeRename(args, ctx) {
       };
     });
     const onServer = rows2.filter((row2) => row2.from !== row2.label);
-    const inVault = local.filter(({ row: row2, entry: entry2 }) => entry2.label !== row2.label);
+    const inVault = local2.filter(({ row: row2, entry: entry2 }) => entry2.label !== row2.label);
     const print = (headline) => {
       if (json)
         return writeJson(deps, { ok: true, renamed: receipt, ...dryRun ? { dryRun: true } : {} });
@@ -130170,7 +130498,7 @@ init_human_output();
 init_render();
 init_usd();
 var KINDS = ["trade", "signal", "callout"];
-var USAGE20 = "Usage: candle token events <mint> [--chain solana|hood] [--kind trade|signal|callout] [--since <iso-8601>] [--limit <n>] [--before <cursor>] [--json]";
+var USAGE21 = "Usage: candle token events <mint> [--chain solana|hood] [--kind trade|signal|callout] [--since <iso-8601>] [--limit <n>] [--before <cursor>] [--json]";
 function readEventsBody(body) {
   if (body === null || typeof body !== "object" || !Array.isArray(body.events))
     return null;
@@ -130228,11 +130556,11 @@ async function tokenEvents(args, ctx) {
   const since = parsed.values["--since"];
   const before = parsed.values["--before"];
   if (parsed.positionals.length !== 1 || chain2 !== "solana" && !isEvmChainSlug(chain2)) {
-    writeUsageFailure(ctx.deps, USAGE20, ctx.json);
+    writeUsageFailure(ctx.deps, USAGE21, ctx.json);
     return 2;
   }
   if (kind !== undefined && !KINDS.includes(kind)) {
-    writeUsageFailure(ctx.deps, USAGE20, ctx.json);
+    writeUsageFailure(ctx.deps, USAGE21, ctx.json);
     return 2;
   }
   if (limit !== undefined && !/^[1-9][0-9]{0,3}$/.test(limit) || Number(limit) > 1000) {
@@ -130690,27 +131018,27 @@ function mayHaveCommitted(result2) {
   return result2.retryable === true || result2.status >= 500 && result2.retryable !== false;
 }
 async function tokenEdit(args, ctx) {
-  const usage23 = usageFor2(ctx, EDIT_USAGE);
+  const usage24 = usageFor2(ctx, EDIT_USAGE);
   const split2 = splitClears(args);
   if ("error" in split2)
-    return usage23(split2.error);
+    return usage24(split2.error);
   const parsed = parseArgs(split2.rest, {
     valueFlags: ["--chain", "--idempotency-key", ...EDIT_FIELDS.map((field) => field.cli.flag)]
   });
   if ("error" in parsed)
-    return usage23(parsed.error);
+    return usage24(parsed.error);
   const [mint] = parsed.positionals;
   if (parsed.positionals.length !== 1 || !mint)
-    return usage23();
+    return usage24();
   const chain2 = chainFor(mint, parsed.values["--chain"]);
   if (!chain2)
-    return usage23("--chain must be solana or hood.");
+    return usage24("--chain must be solana or hood.");
   const body = editBodyOf(parsed.values, split2.clears);
   if ("error" in body)
-    return usage23(body.error);
+    return usage24(body.error);
   const given2 = parsed.values["--idempotency-key"];
   if (given2 !== undefined && (given2.length < 1 || given2.length > 128)) {
-    return usage23("--idempotency-key must be 1 to 128 characters.");
+    return usage24("--idempotency-key must be 1 to 128 characters.");
   }
   const idempotencyKey = given2 ?? randomUUID18();
   const apiKey = await resolveApiKey(ctx.deps, ctx.profile);
@@ -130781,14 +131109,14 @@ async function tokenHistory2(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--chain", "--limit", "--cursor"] });
   if ("error" in parsed || parsed.positionals.length !== 1)
     return tokenHistory(args, ctx);
-  const usage23 = usageFor2(ctx, HISTORY_USAGE);
+  const usage24 = usageFor2(ctx, HISTORY_USAGE);
   const mint = parsed.positionals[0];
   const chain2 = chainFor(mint, parsed.values["--chain"]);
   if (!chain2)
-    return usage23("--chain must be solana or hood.");
+    return usage24("--chain must be solana or hood.");
   const limit = parsed.values["--limit"];
   if (limit !== undefined && (!/^[1-9]\d?$/.test(limit) || Number(limit) > 50)) {
-    return usage23("--limit is a whole number from 1 to 50.");
+    return usage24("--limit is a whole number from 1 to 50.");
   }
   const query3 = new URLSearchParams({
     ...limit !== undefined ? { limit } : {},
@@ -130850,7 +131178,7 @@ init_solana_verify();
 init_trading();
 init_swap();
 import { randomUUID as randomUUID19 } from "node:crypto";
-var USAGE21 = `Usage: candle transfer --to <address|wallet name|allowlist label|vault> --asset <SOL|USDC|CNDL|ETH|USDG>|--mint <mint>|--token <0x...> --amount <decimal|max> [--wallet <tee>|embedded] [--client-id <id>] [--rpc-url <url>] [--yes] [--json]
+var USAGE22 = `Usage: candle transfer --to <address|wallet name|allowlist label|vault> --asset <SOL|USDC|CNDL|ETH|USDG>|--mint <mint>|--token <0x...> --amount <decimal|max> [--wallet <tee>|embedded] [--client-id <id>] [--rpc-url <url>] [--yes] [--json]
        candle transfer status <transfer id|client id> [--json]`;
 var CLIENT_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 var TRANSFER_ASSETS = [...Object.keys(BASES), ...Object.keys(HOOD_BASES)];
@@ -131104,7 +131432,7 @@ async function transfer(args, ctx) {
   const flags2 = parsed.values;
   const asset = flags2["--asset"]?.toUpperCase();
   if (parsed.positionals.length !== 0 || !flags2["--to"] || !flags2["--amount"] || [flags2["--asset"], flags2["--mint"], flags2["--token"]].filter(Boolean).length !== 1 || asset !== undefined && !TRANSFER_ASSETS.includes(asset) || flags2["--mint"] !== undefined && !BASE58_ADDRESS3.test(flags2["--mint"]) || flags2["--token"] !== undefined && !checkEvmAddress(flags2["--token"]).ok || flags2["--client-id"] !== undefined && !CLIENT_ID.test(flags2["--client-id"])) {
-    writeUsageFailure(ctx.deps, USAGE21, ctx.json);
+    writeUsageFailure(ctx.deps, USAGE22, ctx.json);
     return 2;
   }
   const to = flags2["--to"];
@@ -132175,7 +132503,7 @@ function filterUpdates(entries3, opts) {
 
 // src/commands/updates.ts
 init_key_output();
-var USAGE22 = `Usage: candle updates [--limit <n>] [--surface ${VALID_SURFACE_FILTERS.join("|")}] [--json]`;
+var USAGE23 = `Usage: candle updates [--limit <n>] [--surface ${VALID_SURFACE_FILTERS.join("|")}] [--json]`;
 var DEFAULT_LIMIT = 10;
 var MAX_LIMIT = 50;
 function formatShortDate(iso) {
@@ -132188,7 +132516,7 @@ async function updates(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--limit", "--surface"] });
   if ("error" in parsed || parsed.positionals.length > 0) {
     writeScreenUsageFailure(ctx.deps, "error" in parsed ? `${parsed.error}
-${USAGE22}` : USAGE22, ctx.json);
+${USAGE23}` : USAGE23, ctx.json);
     return 2;
   }
   let limit = DEFAULT_LIMIT;
@@ -132196,13 +132524,13 @@ ${USAGE22}` : USAGE22, ctx.json);
   if (rawLimit !== undefined) {
     if (!/^\d+$/.test(rawLimit)) {
       writeScreenUsageFailure(ctx.deps, `--limit must be a positive integer between 1 and ${MAX_LIMIT}
-${USAGE22}`, ctx.json);
+${USAGE23}`, ctx.json);
       return 2;
     }
     limit = Number(rawLimit);
     if (limit < 1 || limit > MAX_LIMIT) {
       writeScreenUsageFailure(ctx.deps, `--limit must be between 1 and ${MAX_LIMIT}
-${USAGE22}`, ctx.json);
+${USAGE23}`, ctx.json);
       return 2;
     }
   }
@@ -132212,7 +132540,7 @@ ${USAGE22}`, ctx.json);
     const normalized = rawSurface.trim().toLowerCase();
     if (!isValidSurfaceFilter(normalized)) {
       writeScreenUsageFailure(ctx.deps, `--surface must be one of ${VALID_SURFACE_FILTERS.join(", ")} (got ${rawSurface})
-${USAGE22}`, ctx.json);
+${USAGE23}`, ctx.json);
       return 2;
     }
     surface = normalized;
@@ -133169,13 +133497,13 @@ async function vaultDemoteBatch(args, ctx) {
       if (!ctx.json)
         writeResultLine(ctx.deps, outcome);
     }
-    const count5 = (status) => outcomes.filter((o) => o.status === status).length;
+    const count6 = (status) => outcomes.filter((o) => o.status === status).length;
     const summary = {
       total: outcomes.length,
-      done: count5("done"),
-      incomplete: count5("incomplete"),
-      failed: count5("failed"),
-      skipped: count5("skipped")
+      done: count6("done"),
+      incomplete: count6("incomplete"),
+      failed: count6("failed"),
+      skipped: count6("skipped")
     };
     const exit = summary.failed > 0 ? 1 : summary.incomplete > 0 ? 3 : 0;
     if (ctx.json) {
@@ -134490,11 +134818,11 @@ Anyone who reads them can move every derived key's funds.
 `.trim());
   return 0;
 }
-function randomPositions(count5, of = PHRASE_WORDS) {
+function randomPositions(count6, of = PHRASE_WORDS) {
   const chosen = new Set;
   const scratch = new Uint32Array(1);
   const limit = Math.floor(4294967296 / of) * of;
-  while (chosen.size < count5) {
+  while (chosen.size < count6) {
     crypto.getRandomValues(scratch);
     const draw = scratch[0] ?? 0;
     if (draw >= limit)
@@ -135719,8 +136047,8 @@ async function readEvmBalances(addresses, rpcUrl, fetchFn) {
   }
   return read4;
 }
-function evmRequestsPlanned(count5) {
-  return `${1 + count5} to ${1 + 2 * count5}`;
+function evmRequestsPlanned(count6) {
+  return `${1 + count6} to ${1 + 2 * count6}`;
 }
 async function vaultList(args, ctx) {
   const parsed = parseArgs(args, {
@@ -135788,7 +136116,7 @@ async function vaultList(args, ctx) {
       failure3 = outcome.failure;
     }
     const solanaComplete = unavailable6.length === 0;
-    const totalLamports = [...lamports.values()].reduce((sum, value) => sum + value, 0n);
+    const totalLamports = [...lamports.values()].reduce((sum2, value) => sum2 + value, 0n);
     if (!solanaComplete) {
       notice(deps, "stderr", "warning", `${unavailable6.length} ${unavailable6.length === 1 ? "address" : "addresses"} could not be read: ${failure3 ?? "the RPC did not answer"}. Narrow with a filter, or use your own endpoint with --rpc-url.
 `.trim());
@@ -135897,13 +136225,13 @@ total  ${formatSol3(totalLamports)} SOL across ${solana.length - unavailable6.le
 `).trim());
     }
     if (evmRead2 !== undefined) {
-      const totalWei = [...evmRead2.wei.values()].reduce((sum, value) => sum + value, 0n);
+      const totalWei = [...evmRead2.wei.values()].reduce((sum2, value) => sum2 + value, 0n);
       const readCount = evm.length - evmRead2.unavailable.length;
       const chain2 = evmRead2.chainId === undefined ? "an unread chain" : hood ? "Hood" : `chain id ${evmRead2.chainId}`;
       notice(deps, "stdout", "note", `total  ${formatUnits(totalWei, NATIVE_DECIMALS)} ${nativeHeader} across ${readCount}${readCount === evm.length ? "" : ` of ${evm.length}`} EVM keys${readCount === evm.length ? "" : " read"} on ${chain2}
 `.trim());
       if (hood) {
-        const totalUsdg = [...evmRead2.usdg.values()].reduce((sum, value) => sum + value, 0n);
+        const totalUsdg = [...evmRead2.usdg.values()].reduce((sum2, value) => sum2 + value, 0n);
         notice(deps, "stdout", "note", `total  ${formatUnits(totalUsdg, HOOD_USDG_DECIMALS)} USDG across those keys
 `.trim());
       }
@@ -136938,7 +137266,7 @@ async function resumePromote(ctx, vault, entry2, reopen, path, hold, confirmatio
 async function displayHoldings(ctx, rpc, address3) {
   const observedAt = new Date(ctx.deps.now()).toISOString();
   const lamports = await rpc.getBalance(address3);
-  const tokens = [
+  const tokens2 = [
     ...await rpc.getTokenAccountsByOwner(address3, TOKEN_PROGRAM_ID),
     ...await rpc.getTokenAccountsByOwner(address3, TOKEN_2022_PROGRAM_ID)
   ];
@@ -136947,7 +137275,7 @@ async function displayHoldings(ctx, rpc, address3) {
     ["Observed at", formatTime(observedAt)]
   ], "Holdings");
   writeFields(ctx.deps, "stdout", [["SOL (lamports)", lamports.toString()]]);
-  for (const t of tokens) {
+  for (const t of tokens2) {
     const program = t.programId === TOKEN_PROGRAM_ID ? "token" : "token-2022";
     writeFields(ctx.deps, "stdout", [
       ["Mint", t.mint],
@@ -136956,7 +137284,7 @@ async function displayHoldings(ctx, rpc, address3) {
       ["Program", program]
     ]);
   }
-  if (tokens.length === 0)
+  if (tokens2.length === 0)
     notice(ctx.deps, "stdout", "note", `  (no token accounts under either program)
 `.trim());
 }
@@ -137003,14 +137331,14 @@ async function runTeeImport(ctx, opts) {
         }
       };
     }
-    const local = {
+    const local2 = {
       code: failure3.kind === "signer-store" ? "SIGNER_STORE_FAILED" : "SIGNER_COMMIT_FAILED",
       message: `${opts.address}: ${failure3.error instanceof Error ? failure3.error.message : String(failure3.error)}`,
       suggestion: "The vault entry is import-pending. Fix the error and re-run promote to resume."
     };
     if (report2 === "write")
-      writeLocalFailure(ctx.deps, local, ctx.json);
-    return { exit: 1, ...report2 === "return" ? { failure: local } : {} };
+      writeLocalFailure(ctx.deps, local2, ctx.json);
+    return { exit: 1, ...report2 === "return" ? { failure: local2 } : {} };
   }
   const submitted = flow.submitted;
   const config2 = await ctx.deps.readConfig();
@@ -138402,7 +138730,7 @@ async function discardIncompleteRestore(ctx, path, sidecarExisted) {
   }
 }
 var RESTORED_BRANCHES = ["solanaVault", "solanaTee", "solanaExternal"];
-function parseCounts(count5, teeCount, externalCount, rpcUrl, evmCount, evmTeeCount) {
+function parseCounts(count6, teeCount, externalCount, rpcUrl, evmCount, evmTeeCount) {
   const parse6 = (raw2, flag) => {
     if (raw2 === undefined)
       return;
@@ -138411,7 +138739,7 @@ function parseCounts(count5, teeCount, externalCount, rpcUrl, evmCount, evmTeeCo
       return { error: `${flag} must be a whole number, zero or greater.` };
     return value;
   };
-  const vaultCount = parse6(count5, "--count");
+  const vaultCount = parse6(count6, "--count");
   if (typeof vaultCount === "object" && vaultCount !== null)
     return vaultCount;
   const teeParsed = parse6(teeCount, "--tee-count");
@@ -139508,7 +139836,7 @@ init_human_output();
 init_release();
 import { dirname as dirname16, join as join19 } from "node:path";
 init_key_output();
-var USAGE23 = "Usage: candle verify <file> --bundle <path> [--identity <uri>] [--issuer <url>]";
+var USAGE24 = "Usage: candle verify <file> --bundle <path> [--identity <uri>] [--issuer <url>]";
 async function resolveIdentity(deps, bundlePath, flag) {
   if (flag)
     return { kind: "ok", uri: flag, provenance: "identity from --identity" };
@@ -139540,19 +139868,19 @@ async function verify(args, ctx) {
   });
   if ("error" in parsed) {
     writeScreenUsageFailure(deps, `${parsed.error}
-${USAGE23}`, json);
+${USAGE24}`, json);
     return 2;
   }
   const file = parsed.positionals[0];
   if (parsed.positionals.length !== 1 || file === undefined) {
     writeScreenUsageFailure(deps, `verify takes exactly one file.
-${USAGE23}`, json);
+${USAGE24}`, json);
     return 2;
   }
   const bundlePath = parsed.values["--bundle"];
   if (!bundlePath) {
     writeScreenUsageFailure(deps, `--bundle is required.
-${USAGE23}`, json);
+${USAGE24}`, json);
     return 2;
   }
   const resolved = await resolveIdentity(deps, bundlePath, parsed.values["--identity"]);
@@ -139566,7 +139894,7 @@ ${USAGE23}`, json);
   }
   if (resolved.kind === "absent") {
     writeScreenUsageFailure(deps, `--identity is required: there is no latest.json beside ${bundlePath} to take the release version from.
-${USAGE23}`, json);
+${USAGE24}`, json);
     return 2;
   }
   const identity4 = resolved.uri;
@@ -139695,7 +140023,7 @@ function writeFailure2(ctx, result2) {
 }
 async function setAllowLaunch(args, ctx, enabled) {
   const { deps, apiUrl, json } = ctx;
-  const usage23 = enabled ? USAGE_ALLOW : USAGE_DISALLOW;
+  const usage24 = enabled ? USAGE_ALLOW : USAGE_DISALLOW;
   const command = enabled ? "wallets allow-launch" : "wallets disallow-launch";
   const parsed = parseArgs(args, enabled ? {} : { booleanFlags: ["--yes"] });
   if ("error" in parsed) {
@@ -139703,7 +140031,7 @@ async function setAllowLaunch(args, ctx, enabled) {
     return 2;
   }
   if (parsed.positionals.length === 0) {
-    writeScreenUsageFailure(deps, `Name at least one wallet. ${usage23}`, json);
+    writeScreenUsageFailure(deps, `Name at least one wallet. ${usage24}`, json);
     return 2;
   }
   const skipConfirm = !enabled && parsed.booleans.has("--yes");
@@ -139920,7 +140248,7 @@ init_presentation();
 init_profiles();
 init_render();
 init_key_output();
-var USAGE24 = "Usage: candle wallets authorize [--no-browser] [--no-wait] [--timeout <seconds>] [--json]";
+var USAGE25 = "Usage: candle wallets authorize [--no-browser] [--no-wait] [--timeout <seconds>] [--json]";
 var AUTHORIZE_WAIT_DEFAULT_SECONDS = 600;
 var AUTHORIZE_POLL_MS = 3000;
 function authorizeUrl(apiUrl, portalOrigin) {
@@ -139943,12 +140271,12 @@ async function walletsAuthorize(args, ctx) {
   const parsed = parseArgs(args, { booleanFlags: ["--no-browser", "--no-wait"], valueFlags: ["--timeout"] });
   if ("error" in parsed) {
     writeScreenUsageFailure(deps, `${parsed.error}
-${USAGE24}`, json);
+${USAGE25}`, json);
     return 2;
   }
   if (parsed.positionals.length > 0) {
     writeScreenUsageFailure(deps, `Unexpected argument: ${parsed.positionals[0]}
-${USAGE24}`, json);
+${USAGE25}`, json);
     return 2;
   }
   let timeoutSeconds = AUTHORIZE_WAIT_DEFAULT_SECONDS;
@@ -139957,7 +140285,7 @@ ${USAGE24}`, json);
     const n = Number(rawTimeout);
     if (!Number.isInteger(n) || n <= 0) {
       writeScreenUsageFailure(deps, `--timeout must be a whole number of seconds above 0, got ${rawTimeout}
-${USAGE24}`, json);
+${USAGE25}`, json);
       return 2;
     }
     timeoutSeconds = n;
@@ -140064,7 +140392,7 @@ init_solana_lite();
 init_trading();
 init_swap();
 import { randomUUID as randomUUID20 } from "node:crypto";
-var USAGE25 = "Usage: candle wallet close-empty [--wallet embedded|<tee address|label>] [--keep <mint>]... [--client-trade-id <id>] [--preview] [--yes] [--json]";
+var USAGE26 = "Usage: candle wallet close-empty [--wallet embedded|<tee address|label>] [--keep <mint>]... [--client-trade-id <id>] [--preview] [--yes] [--json]";
 var BASE58_ADDRESS4 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 var LISTED_ROWS = 50;
 var TOKEN_IX_CLOSE_ACCOUNT3 = 9;
@@ -140339,7 +140667,7 @@ async function closeTee(ctx, key, wallet3, name2, run2) {
 async function walletsCloseEmpty(args, ctx) {
   const lifted = splitKeep(args);
   if ("error" in lifted) {
-    writeUsageFailure(ctx.deps, `${lifted.error}. ${USAGE25}`, ctx.json);
+    writeUsageFailure(ctx.deps, `${lifted.error}. ${USAGE26}`, ctx.json);
     return 2;
   }
   const parsed = parseArgs(lifted.rest, {
@@ -140353,7 +140681,7 @@ async function walletsCloseEmpty(args, ctx) {
   const named = parsed.values["--client-trade-id"];
   const id = named ?? `close-${randomUUID20()}`;
   if (parsed.positionals.length !== 0 || !validClientId(id) || !lifted.keep.every((m) => BASE58_ADDRESS4.test(m))) {
-    writeUsageFailure(ctx.deps, USAGE25, ctx.json);
+    writeUsageFailure(ctx.deps, USAGE26, ctx.json);
     return 2;
   }
   const run2 = {
@@ -140460,7 +140788,7 @@ function trustTable(rows2, style) {
 }
 async function setTrust(args, ctx, trusted) {
   const { deps, apiUrl, json } = ctx;
-  const usage23 = trusted ? USAGE_TRUST : USAGE_UNTRUST;
+  const usage24 = trusted ? USAGE_TRUST : USAGE_UNTRUST;
   const command = trusted ? "wallets trust" : "wallets untrust";
   const parsed = parseArgs(args, trusted ? {} : { booleanFlags: ["--yes"] });
   if ("error" in parsed) {
@@ -140468,7 +140796,7 @@ async function setTrust(args, ctx, trusted) {
     return 2;
   }
   if (parsed.positionals.length === 0) {
-    writeScreenUsageFailure(deps, `Name at least one wallet. ${usage23}`, json);
+    writeScreenUsageFailure(deps, `Name at least one wallet. ${usage24}`, json);
     return 2;
   }
   const skipConfirm = !trusted && parsed.booleans.has("--yes");
@@ -140935,19 +141263,19 @@ function fdTransport(fd) {
           return overlong;
         }
         const chunk = Buffer.alloc(4096);
-        let count5;
+        let count6;
         try {
-          count5 = await readOnce2(fd, chunk);
+          count6 = await readOnce2(fd, chunk);
         } catch {
-          count5 = 0;
+          count6 = 0;
         }
-        if (count5 === 0) {
+        if (count6 === 0) {
           chunk.fill(0);
           pending.fill(0);
           pending = Buffer.alloc(0);
           return null;
         }
-        const merged = Buffer.concat([pending, chunk.subarray(0, count5)]);
+        const merged = Buffer.concat([pending, chunk.subarray(0, count6)]);
         chunk.fill(0);
         pending.fill(0);
         pending = merged;
@@ -140978,7 +141306,7 @@ init_trading_checks();
 init_client();
 init_presentation();
 init_release();
-var DAY_MS3 = 24 * 60 * 60 * 1000;
+var DAY_MS4 = 24 * 60 * 60 * 1000;
 async function maybeWriteUpdateNotice(deps, opts = {}) {
   try {
     if (deps.env.CANDLE_NO_UPDATE_NOTIFIER)
@@ -141010,7 +141338,7 @@ async function maybeWriteUpdateNotice(deps, opts = {}) {
     }
     const config2 = await deps.readConfig();
     const prior = config2.updateNotice;
-    if (prior && prior.version === latest && deps.now() - prior.shownAt < DAY_MS3)
+    if (prior && prior.version === latest && deps.now() - prior.shownAt < DAY_MS4)
       return;
     const line = `Update available: candle ${CLI_VERSION} -> ${latest}. ${action2}`;
     const tty = terminalStyle(deps, "stderr", opts.json).color !== 0;
@@ -141205,7 +141533,15 @@ var COMMANDS2 = {
   },
   pit: { subcommands: { attributes: pitAttributes, wallet: pitWallet, "first-buyers": pitFirstBuyers } },
   data: { subcommands: { list: dataList, pull: dataPull } },
-  runners: { subcommands: { top: runnersTop, wallet: runnersWallet, recall: runnersRecall, rerank: runnersRerank } },
+  runners: {
+    subcommands: {
+      top: runnersTop,
+      wallet: runnersWallet,
+      recall: runnersRecall,
+      rerank: runnersRerank,
+      hours: runnersHours
+    }
+  },
   flow: { subcommands: { top: flowTop, token: flowToken, recall: flowRecall } },
   preflight: { bare: preflight },
   intel: {
@@ -141428,14 +141764,14 @@ var HACC_COMMANDS = new Set([
   "runners",
   "flow"
 ]);
-function routedHandler(tokens) {
-  const [word3, sub, ...rest] = tokens;
+function routedHandler(tokens2) {
+  const [word3, sub, ...rest] = tokens2;
   const route = word3 !== undefined && Object.hasOwn(COMMANDS2, word3) ? COMMANDS2[word3] : undefined;
   const subcommands = route?.subcommands;
   if (sub !== undefined && subcommands && Object.hasOwn(subcommands, sub)) {
     return { handler: subcommands[sub], args: rest };
   }
-  return route?.bare ? { handler: route.bare, args: tokens.slice(1) } : undefined;
+  return route?.bare ? { handler: route.bare, args: tokens2.slice(1) } : undefined;
 }
 function haccSkipsAccountCheck(word3, sub) {
   if (!HACC_COMMANDS.has(word3))
@@ -141560,9 +141896,9 @@ async function runCommand2(argv, deps) {
       vaultDevice: pluginFlags.vaultDevice
     });
   }
-  const tokens = rest[0] === "candle" ? rest.slice(1) : rest;
+  const tokens2 = rest[0] === "candle" ? rest.slice(1) : rest;
   if (flags2.version) {
-    const versionWord = canonicalCommand(tokens[0]);
+    const versionWord = canonicalCommand(tokens2[0]);
     if (versionWord !== undefined && ROUTED_COMMANDS.has(versionWord)) {
       const fix = "--version prints the CLI version; to pin a release use: candle update --to <tag>";
       writeUsageFailure(deps, fix, flags2.json);
@@ -141574,17 +141910,17 @@ async function runCommand2(argv, deps) {
   }
   if (flags2.help) {
     const style = terminalStyle(deps, "stdout", flags2.json);
-    deps.stdout.write(renderTopic(canonicalCommand(tokens[0]) ?? "", style, tokens.includes("--more")) ?? renderTopLevel(style));
+    deps.stdout.write(renderTopic(canonicalCommand(tokens2[0]) ?? "", style, tokens2.includes("--more")) ?? renderTopLevel(style));
     return 0;
   }
-  if (tokens.length === 0) {
+  if (tokens2.length === 0) {
     deps.stderr.write(renderTopLevel(terminalStyle(deps, "stderr", flags2.json)));
     return 1;
   }
-  const [rawCmd, sub, ...cmdArgs] = tokens;
+  const [rawCmd, sub, ...cmdArgs] = tokens2;
   const cmd = canonicalCommand(rawCmd);
   if (cmd === "help" || cmd === "completion") {
-    return dispatch(cmd, sub, cmdArgs, tokens, {
+    return dispatch(cmd, sub, cmdArgs, tokens2, {
       deps,
       json: flags2.json,
       apiUrl: flags2.apiUrl ?? resolveApiUrl(undefined, deps.env),
@@ -141596,7 +141932,7 @@ async function runCommand2(argv, deps) {
       vaultDevice: flags2.vaultDevice
     });
   }
-  const keylessMcp = cmd === "mcp" && tokens.includes("--read-only");
+  const keylessMcp = cmd === "mcp" && tokens2.includes("--read-only");
   const config2 = cmd === "doctor" || keylessMcp ? await deps.readConfig() : await migrateProfiles(deps);
   const isAuthLogin = cmd === "auth" && sub === "login";
   const isProfileCommand = cmd === "profile";
@@ -141633,7 +141969,7 @@ async function runCommand2(argv, deps) {
       if (!await isCoreOwned(deps, config2, name2))
         continue;
       const isSubcommand = subHandlerFor(routeFor(cmd), sub) !== undefined;
-      const allowed = profile !== undefined ? coreOwnedAllows({ cmd: word4, sub, isSubcommand, args: isSubcommand ? cmdArgs : tokens.slice(1) }) : false;
+      const allowed = profile !== undefined ? coreOwnedAllows({ cmd: word4, sub, isSubcommand, args: isSubcommand ? cmdArgs : tokens2.slice(1) }) : false;
       if (!allowed) {
         writeLocalFailure(deps, { code: PROFILE_CORE_OWNED, message: coreOwnedMessage(name2), suggestion: CORE_OWNED_SUGGESTION }, flags2.json);
         return 1;
@@ -141644,8 +141980,8 @@ async function runCommand2(argv, deps) {
   const publicPerpsRead = word3 === "perps" && ["markets", "market", "book", "candles"].includes(sub ?? "");
   const coreFace = word3 === "core" && sub === "mcp";
   const haccRead = haccSkipsAccountCheck(word3, sub);
-  const actsAsIdentity = !publicPerpsRead && !coreFace && !haccRead && (word3 !== "mcp" || mcpActsAsIdentity(tokens.slice(1)));
-  const tokenPageActs = word3 === "token" && (["claim", "section", "flag", "edit"].includes(sub ?? "") || sub === "about" && tokens.includes("--capabilities") || sub === "exit" && ["--recover", "--enter-recovery", "--claim-team"].some((flag) => tokens.includes(flag)));
+  const actsAsIdentity = !publicPerpsRead && !coreFace && !haccRead && (word3 !== "mcp" || mcpActsAsIdentity(tokens2.slice(1)));
+  const tokenPageActs = word3 === "token" && (["claim", "section", "flag", "edit"].includes(sub ?? "") || sub === "about" && tokens2.includes("--capabilities") || sub === "exit" && ["--recover", "--enter-recovery", "--claim-team"].some((flag) => tokens2.includes(flag)));
   if (ROUTED_COMMANDS.has(word3) && (!NEVER_GUARDED.has(word3) || tokenPageActs) && routesToCommand(cmd, sub) && actsAsIdentity) {
     const verdict = await verifyProfileAccount(ctx, config2);
     if (!verdict.ok) {
@@ -141658,15 +141994,15 @@ async function runCommand2(argv, deps) {
   }
   if (ROUTED_COMMANDS.has(word3) && routesToCommand(cmd, sub))
     await maybeAutoRenew(word3, ctx);
-  return dispatch(cmd, sub, cmdArgs, tokens, ctx);
+  return dispatch(cmd, sub, cmdArgs, tokens2, ctx);
 }
-async function dispatch(cmd, sub, cmdArgs, tokens, ctx) {
+async function dispatch(cmd, sub, cmdArgs, tokens2, ctx) {
   const route = routeFor(cmd);
   const handler = subHandlerFor(route, sub);
   if (handler)
     return handler(cmdArgs, ctx);
   if (route?.bare)
-    return route.bare(tokens.slice(1), ctx);
+    return route.bare(tokens2.slice(1), ctx);
   if (route)
     return unknownCommand(ctx.deps, sub === undefined ? undefined : `${cmd} ${sub}`, cmd);
   return unknownCommand(ctx.deps, cmd);

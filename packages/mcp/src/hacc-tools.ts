@@ -7,8 +7,9 @@
  * - `candle_market_intel` (prices, tokens_batch, developer_trades, risk_report, trade_fee,
  *   clusters, leaderboard_pnl, token_pnl, regime, meta_clusters, hood_equities, hood_flows,
  *   hood_venues, hood_payer_bursts, launch_marks, holder_quality, regime_history, groups, group,
- *   my_groups, pit_attributes, pit_wallet, first_buyers, wallet_clusters, the runner kinds and the
- *   flow kinds: `GET /v1/flow/census`, `/v1/flow/token/:mint`, `/v1/flow/recall`)
+ *   my_groups, pit_attributes, pit_wallet, first_buyers, wallet_clusters, the runner kinds, runner
+ *   hours (`GET /v1/market/runner-hours` and `/v1/market/runner-hours/tokens`) and the flow kinds:
+ *   `GET /v1/flow/census`, `/v1/flow/token/:mint`, `/v1/flow/recall`)
  * - `candle_lab_export` (`GET /v1/strategy-lab/ledger-export`, `/alpha-export`, `/launch-marks-export`,
  *   or `/v1/datasets`, the manifest of day files or of the flow tape's hour files: their download
  *   routes, never a file's bytes)
@@ -43,6 +44,10 @@ import {
   HACC_PIT_ADDRESS_MAX,
   HACC_PIT_ADDRESS_MIN,
   HACC_RISK_SEVERITIES,
+  HACC_RUNNER_HOUR_TOKENS_LIMIT_MAX,
+  HACC_RUNNER_HOURS_MAX,
+  HACC_RUNNER_HOURS_WEEKS_DEFAULT,
+  HACC_RUNNER_HOURS_WEEKS_MAX,
   HACC_RUNNER_LIST_NAME_MAX,
   HACC_RUNNER_RECALL_SETS,
   HACC_RUNNER_TOP_LIMIT_MAX,
@@ -163,6 +168,8 @@ export const HACC_MARKET_INTEL_KINDS = [
   "runner_wallet",
   "runner_recall",
   "runner_rerank",
+  "runner_hours",
+  "runner_hour_tokens",
   "flow_census",
   "flow_token",
   "flow_recall",
@@ -334,7 +341,7 @@ export const haccShapes = {
     kind: z
       .enum(HACC_MARKET_INTEL_KINDS as unknown as [HaccMarketIntelKind, ...HaccMarketIntelKind[]])
       .describe(
-        "Dataset to query: prices, tokens_batch, developer_trades, risk_report, trade_fee, clusters, leaderboard_pnl, token_pnl, regime, meta_clusters, hood_equities, hood_flows, hood_venues, hood_payer_bursts, launch_marks, holder_quality, regime_history, groups, group, my_groups, pit_attributes, pit_wallet, first_buyers, wallet_clusters (one day's wallet clusters, largest first, or the one holding wallet; a signal's cluster_id names one), runner_scores (one day's runner ranking, Pro and Max), runner_wallet (one wallet's daily runner scores), runner_recall (launch-count recall: low-start runners flagged in time), runner_rerank (what following each ranked list paid, with the score-basis decision), flow_census (Solana tokens by broad SOL over one period: taken in and kept, less the top wallet's part), flow_token (one token's SOL in and out by the hour, with its census places) or flow_recall (SOL recall: the share of broad SOL that came in after Candle Data's first signal, not runner_recall's launch count)",
+        "Dataset to query: prices, tokens_batch, developer_trades, risk_report, trade_fee, clusters, leaderboard_pnl, token_pnl, regime, meta_clusters, hood_equities, hood_flows, hood_venues, hood_payer_bursts, launch_marks, holder_quality, regime_history, groups, group, my_groups, pit_attributes, pit_wallet, first_buyers, wallet_clusters (one day's wallet clusters, largest first, or the one holding wallet; a signal's cluster_id names one), runner_scores (one day's runner ranking, Pro and Max), runner_wallet (one wallet's daily runner scores), runner_recall (launch-count recall: low-start runners flagged in time), runner_rerank (what following each ranked list paid, with the score-basis decision), runner_hours (per published UTC hour, Solana launchpad tokens that became eligible and how many held 2x, 5x and 10x), runner_hour_tokens (every eligible token of the hour_starts named, runners and failures alike, best first), flow_census (Solana tokens by broad SOL over one period: taken in and kept, less the top wallet's part), flow_token (one token's SOL in and out by the hour, with its census places) or flow_recall (SOL recall: the share of broad SOL that came in after Candle Data's first signal, not runner_recall's launch count)",
       ),
     chain: chainEnum.optional().describe("Chain: solana or hood (required for prices and tokens_batch)"),
     mint: z
@@ -461,7 +468,29 @@ export const haccShapes = {
     q: z.string().min(1).max(80).optional().describe("Group name search (groups)"),
     group_sort: enumOf(HACC_GROUP_SORTS).optional().describe("Group order: name or recent (groups)"),
     group_id: z.number().int().positive().optional().describe("Group id (group)"),
-    offset: z.number().int().min(0).optional().describe("Rows to skip (groups, wallet_clusters)"),
+    offset: z
+      .number()
+      .int()
+      .min(0)
+      .optional()
+      .describe("Rows to skip (groups, wallet_clusters, runner_hour_tokens: pass back next_offset)"),
+    weeks: z
+      .number()
+      .int()
+      .min(1)
+      .max(HACC_RUNNER_HOURS_WEEKS_MAX)
+      .optional()
+      .describe(
+        `runner_hours: weeks of hours ending at the newest published hour, 1 to ${HACC_RUNNER_HOURS_WEEKS_MAX} (default ${HACC_RUNNER_HOURS_WEEKS_DEFAULT})`,
+      ),
+    hour_starts: z
+      .array(z.string().min(1))
+      .min(1)
+      .max(HACC_RUNNER_HOURS_MAX)
+      .optional()
+      .describe(
+        `runner_hour_tokens (required): UTC hour starts as runner_hours names them, such as 2026-12-17T20:00:00Z, 1 to ${HACC_RUNNER_HOURS_MAX}`,
+      ),
     limit: z
       .number()
       .int()
@@ -469,7 +498,7 @@ export const haccShapes = {
       .max(HACC_RUNNER_TOP_LIMIT_MAX)
       .optional()
       .describe(
-        `Maximum rows to return, 1 to 200 (groups default 50; first_buyers with wallet default 100); runner_scores and flow_census 1 to ${HACC_RUNNER_TOP_LIMIT_MAX}, default 100`,
+        `Maximum rows to return, 1 to 200 (groups default 50; first_buyers with wallet default 100; runner_hour_tokens 1 to ${HACC_RUNNER_HOUR_TOKENS_LIMIT_MAX}, default 100); runner_scores and flow_census 1 to ${HACC_RUNNER_TOP_LIMIT_MAX}, default 100`,
       ),
     cursor: z
       .string()
@@ -624,7 +653,7 @@ export const HACC_TOOL_DESCRIPTIONS: Record<HaccToolName, string> = {
     "Single-call (chain + mint) or batch (items, up to 50) execution and safety preflight on hacc: two-sided executable quote and round-trip impact, trade fees, launch forensics, holder quality and freshness." +
     KEY_NOTE,
   candle_market_intel:
-    "Query Candle Data market, Hood alpha and wallet intelligence datasets: batch token prices (<= 50), batch token summaries (<= 50), developer trades, cached RugCheck risk reports, multi-DEX trade fees, funding clusters, snapshot leaderboard PnL (/v1/leaderboard/pnl), per-token wallet PnL (<= 50 wallets), rolling market regime, launch meta-clusters, Hood tokenized equity spreads, Solana/Hood cross-chain bridge flows, Hood launchpad venue mix and v4 hook safety, Hood payer-burst days, Solana launch marks, token holder quality, stored market regime history, wallet groups (groups lists Candle Data's shared groups, group reads one by id, my_groups lists your own user groups with their wallets, a live slice's among them), and point-in-time wallet data (pit_attributes: the attribute catalogue a slice predicate is written against, among them first20_hit_rate_2x_30d and first20_hit_rate_5x_30d, Wilson 95% lower bounds on the share of a wallet's first-20 entries that reached 2x or 5x, the quantile slice settings and how far back each history reaches; pit_wallet: one wallet's attributes and quantile slices as of a moment, from the latest daily cut at or before it; first_buyers: the first-buyer tape as of a moment, a launch's first 20 buyers by mint or a trader's first-20 entries by wallet, paged by cursor, each with its entry, 2x and 5x times and, once the launch settles, its 24-hour peak; a launch live before 2026-12-08 01:33 UTC has no peak, by design), wallet_clusters (one day's clusters of wallets that share a first funder, co-buy within 60 s or share an entity, largest first, or the one holding wallet), and runner scores (runner_scores: one day's ranking of who is early to launches that ran (a rank is a stored measurement, not a measured edge on the newest data; runner_rerank reads how each ranked list did the following week); runner_wallet: one wallet's daily rank, early buys and early wins; runner_recall: how many low-start runners Candle Data flagged by 60 s, 5 minutes and 1 hour, counted in launches; runner_rerank: what following each ranked list paid against the book, with the stored score-basis decision), and the SOL census on Solana, measured on every pool trade Candle Data's feed carried (flow_census: an hour's, a UTC day's or any seven days' tokens ranked by broad_sol, which is accumulated_sol (the smaller of buys minus sells and the rise in the token's pool reserves) less top_wallet_sol (the largest net buy of any one wallet), with totals over every stored rank whatever limit is and gaining over the whole market; flow_token: one mint's hourly rows over at most 35 days and its census places; flow_recall: SOL recall, share_after_signal, the share of broad SOL that came in after Candle Data's first live signal on the token, by age, venue and day; the _all shares count every wallet). In a day's or a week's census buyers is a floor, the distinct buyers of the token's busiest hour; age_s null is an age Candle Data does not know; excluded counts the tokens left out (pegged: priced outside their pools; unpriced: an impossible size); provisional true means the numbers can still move and a broad figure or SOL recall that is null is not known yet: read the accumulated ones there and say so. my_groups, pit_attributes, pit_wallet, first_buyers and the runner and flow kinds need Pro or Max; each returns the route's body unchanged." +
+    "Query Candle Data market, Hood alpha and wallet intelligence datasets: batch token prices (<= 50), batch token summaries (<= 50), developer trades, cached RugCheck risk reports, multi-DEX trade fees, funding clusters, snapshot leaderboard PnL (/v1/leaderboard/pnl), per-token wallet PnL (<= 50 wallets), rolling market regime, launch meta-clusters, Hood tokenized equity spreads, Solana/Hood cross-chain bridge flows, Hood launchpad venue mix and v4 hook safety, Hood payer-burst days, Solana launch marks, token holder quality, stored market regime history, wallet groups (groups lists Candle Data's shared groups, group reads one by id, my_groups lists your own user groups with their wallets, a live slice's among them), and point-in-time wallet data (pit_attributes: the attribute catalogue a slice predicate is written against, among them first20_hit_rate_2x_30d and first20_hit_rate_5x_30d, Wilson 95% lower bounds on the share of a wallet's first-20 entries that reached 2x or 5x, the quantile slice settings and how far back each history reaches; pit_wallet: one wallet's attributes and quantile slices as of a moment, from the latest daily cut at or before it; first_buyers: the first-buyer tape as of a moment, a launch's first 20 buyers by mint or a trader's first-20 entries by wallet, paged by cursor, each with its entry, 2x and 5x times and, once the launch settles, its 24-hour peak; a launch live before 2026-12-08 01:33 UTC has no peak, by design), wallet_clusters (one day's clusters of wallets that share a first funder, co-buy within 60 s or share an entity, largest first, or the one holding wallet), and runner scores (runner_scores: one day's ranking of who is early to launches that ran (a rank is a stored measurement, not a measured edge on the newest data; runner_rerank reads how each ranked list did the following week); runner_wallet: one wallet's daily rank, early buys and early wins; runner_recall: how many low-start runners Candle Data flagged by 60 s, 5 minutes and 1 hour, counted in launches; runner_rerank: what following each ranked list paid against the book, with the stored score-basis decision), runner hours on every trade of the flow tape (runner_hours: per published UTC hour over weeks, the Solana launchpad tokens that became eligible, from 20 trades in a minute at a market cap of 30 SOL or more, and how many held 2x, 5x and 10x for 3 minutes in a row within 120 minutes; an hour the tape did not cover is absent, never zero, so pool rates over the hours present; runner_hour_tokens: every eligible token of the hour_starts named, best held multiple first, failures included, with the market cap it qualified at as ref_price_sol times 1e9, minutes to 2x, 5x and 10x, worst and last multiple; page with offset while next_offset is set; price paths before costs, not fills), and the SOL census on Solana, measured on every pool trade Candle Data's feed carried (flow_census: an hour's, a UTC day's or any seven days' tokens ranked by broad_sol, which is accumulated_sol (the smaller of buys minus sells and the rise in the token's pool reserves) less top_wallet_sol (the largest net buy of any one wallet), with totals over every stored rank whatever limit is and gaining over the whole market; flow_token: one mint's hourly rows over at most 35 days and its census places; flow_recall: SOL recall, share_after_signal, the share of broad SOL that came in after Candle Data's first live signal on the token, by age, venue and day; the _all shares count every wallet). In a day's or a week's census buyers is a floor, the distinct buyers of the token's busiest hour; age_s null is an age Candle Data does not know; excluded counts the tokens left out (pegged: priced outside their pools; unpriced: an impossible size); provisional true means the numbers can still move and a broad figure or SOL recall that is null is not known yet: read the accumulated ones there and say so. my_groups, pit_attributes, pit_wallet, first_buyers and the runner and flow kinds need Pro or Max; each returns the route's body unchanged." +
     KEY_NOTE,
   candle_lab_export:
     "Export filtered strategy lab datasets from hacc: paged forward-return ledger rows (mode: ledger, default), 90-day point-in-time alpha-mining feature rows (mode: alpha, NDJSON bounded by limit), launch marks with outcomes (mode: launch_marks, paged by after_at + after_mint), or the datasets manifest (mode: datasets): Candle Data's settled history as one Parquet file per dataset (ledger, alpha, launch_marks on Solana, first_buyers), chain and UTC day, Max 90 days and Pro 30, day D published at D+2 00:40 UTC or later and never rewritten, each file listed with its rows, sha256, download route and every column's known_at; period hour lists the flow tape instead (flow_trades, flow_liquidity, flow_transfers, flow_pools: every Solana pool trade, liquidity move, transfer and pool, Max only), one file per UTC hour, listed from yesterday unless from_day says otherwise, where an hour Candle Data's reducer writes again is listed again with a new sha256. This tool never returns a file's bytes: download and verify the files with `candle data pull`, which spends no export pages, and split train and test by time, never at random. Ledger rows name their wallet_address and filter by wallet_ids, addresses, group, slice_id or min_max_x. Export pages have their own daily allowance, the size of the replay one (candle_lab_status shows both); past it Candle Data answers 429 lab_quota with resets_at, and nothing is charged. Backtests and historical datasets model the past and never trade." +
@@ -1022,6 +1051,16 @@ export async function executeHaccTool(
           }
           case "runner_rerank": {
             const body = await hacc.runners.rerank({ from: a.from_day, to: a.to_day, list: a.list })
+            return { text: JSON.stringify(body), isError: false }
+          }
+          case "runner_hours": {
+            const body = await hacc.market.runnerHours({ weeks: a.weeks })
+            return { text: JSON.stringify(body), isError: false }
+          }
+          case "runner_hour_tokens": {
+            if (!a.hour_starts)
+              return refusal("INVALID_ARGUMENTS", "kind=runner_hour_tokens requires hour_starts (UTC hour starts).")
+            const body = await hacc.market.runnerHourTokens({ hours: a.hour_starts, limit: a.limit, offset: a.offset })
             return { text: JSON.stringify(body), isError: false }
           }
         }

@@ -699,6 +699,50 @@ describe("MCP hacc tools: runner scores, wallet clusters, list filters and scale
   })
 })
 
+describe("MCP hacc tools: runner hours", () => {
+  test("runner_hours and runner_hour_tokens map to their routes, send the hours joined, and return the body unchanged", async () => {
+    const BODY = `{"total":577,"held_2x":36,"held_5x":15,"held_10x":4,"next_offset":null,"tokens":[{"best_multiple":null}]}`
+    const sent: string[] = []
+    const t = await connect({
+      fetch: async (url) => {
+        const u = new URL(url)
+        sent.push(decodeURIComponent(`${u.pathname}${u.search}`))
+        return new Response(BODY, { status: 200 })
+      },
+    })
+    const calls: Array<[Record<string, unknown>, string]> = [
+      [{ kind: "runner_hours" }, "/v1/market/runner-hours"],
+      [{ kind: "runner_hours", weeks: 12 }, "/v1/market/runner-hours?weeks=12"],
+      [
+        { kind: "runner_hour_tokens", hour_starts: ["2026-12-02T21:00:00Z", "2026-12-02T22:00:00Z"] },
+        "/v1/market/runner-hours/tokens?hours=2026-12-02T21:00:00Z,2026-12-02T22:00:00Z",
+      ],
+      [
+        { kind: "runner_hour_tokens", hour_starts: ["2026-12-02T22:00:00Z"], limit: 200, offset: 400 },
+        "/v1/market/runner-hours/tokens?hours=2026-12-02T22:00:00Z&limit=200&offset=400",
+      ],
+    ]
+    for (const [args] of calls) {
+      const result = await t.call("candle_market_intel", args)
+      expect([args, result.isError, result.text]).toEqual([args, false, BODY])
+    }
+    expect(sent).toEqual(calls.map(([, route]) => route))
+  })
+
+  test("runner_hour_tokens without hour_starts is refused, and Candle Data's own refusal comes back as its text", async () => {
+    const t = await connect({
+      fetch: async () =>
+        Response.json({ error: "each hour is a UTC hour start such as 2026-12-17T20:00:00Z" }, { status: 400 }),
+    })
+    expect((await t.call("candle_market_intel", { kind: "runner_hour_tokens" })).body.code).toBe("INVALID_ARGUMENTS")
+    const refused = await t.call("candle_market_intel", {
+      kind: "runner_hour_tokens",
+      hour_starts: ["2026-12-02T22:30:00Z"],
+    })
+    expect([refused.isError, refused.text]).toEqual([true, expect.stringContaining("each hour is a UTC hour start")])
+  })
+})
+
 describe("MCP hacc tools: the SOL census and the flow tape's hour files", () => {
   test("each flow kind and the hour listing map to their routes and return the body unchanged", async () => {
     const BODY = `{"provisional":true,"rows":[{"age_s":null}],"datasets":[{"dataset":"flow_pools","files":[]}]}`

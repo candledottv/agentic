@@ -247,6 +247,8 @@ export function createCandleDataClient(options: CandleDataClientOptions = {}): C
       launchMarks: guardAsync(checkKey, hacc.market.launchMarks),
       tokenLaunchMarks: guardAsync(checkKey, hacc.market.tokenLaunchMarks),
       holderQuality: guardAsync(checkKey, hacc.market.holderQuality),
+      runnerHours: guardAsync(checkKey, hacc.market.runnerHours),
+      runnerHourTokens: guardAsync(checkKey, hacc.market.runnerHourTokens),
     },
     hood: {
       equitySpreads: guardAsync(checkKey, hacc.hood.equitySpreads),

@@ -121,6 +121,7 @@ import { preflight } from "./commands/preflight"
 import { profileAdd, profileList, profileRemove, profileRename, profileSet, profileUse } from "./commands/profile"
 import { quantAsk } from "./commands/quant-ask"
 import { quantTerms } from "./commands/quant-terms"
+import { runnersHours } from "./commands/runner-hours"
 import { runnersRecall, runnersRerank, runnersTop, runnersWallet } from "./commands/runners"
 import { scan } from "./commands/scan"
 import { secretsList, secretsRemove, secretsSet } from "./commands/secrets"
@@ -476,7 +477,15 @@ const COMMANDS: Record<string, CommandRoute> = {
   // hacc's history as Parquet files, per settled day or per tape hour: the manifest, and a pull that resumes by sha256.
   data: { subcommands: { list: dataList, pull: dataPull } },
   // hacc's runner scores: a day's ranking, one wallet's days, recall and the weekly re-rank. Read-only.
-  runners: { subcommands: { top: runnersTop, wallet: runnersWallet, recall: runnersRecall, rerank: runnersRerank } },
+  runners: {
+    subcommands: {
+      top: runnersTop,
+      wallet: runnersWallet,
+      recall: runnersRecall,
+      rerank: runnersRerank,
+      hours: runnersHours,
+    },
+  },
   // hacc's SOL census over the flow tape: tokens by SOL kept, one token's hours, SOL recall. Read-only.
   flow: { subcommands: { top: flowTop, token: flowToken, recall: flowRecall } },
   // Wave 2 PR 4: single-call and batch execution & safety preflight on hacc. Read-only.

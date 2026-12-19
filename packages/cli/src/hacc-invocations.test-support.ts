@@ -2,6 +2,7 @@
  * The arguments that take each hacc invocation to its first request, shared by the hacc drift and
  * DST suites. Every routed hacc subcommand has at least one; a mode flag that changes which ranges
  * apply (`lab export --alpha`), or that another mode refuses (`data pull --hours`), is its own.
+ * `runners hours` pages tokens only once an hour is named, so its page flags start from `latest`.
  */
 
 export const FROM = "2026-12-01T00:00:00Z"
@@ -81,6 +82,9 @@ export const BASE: Record<string, string[]> = {
   "runners wallet": [MINT],
   "runners recall": [],
   "runners rerank": [],
+  "runners hours": [],
+  "runners hours --limit": ["latest", "--limit", "100", "--offset", "0"],
+  "runners hours --offset": ["latest", "--offset", "0", "--limit", "100"],
   "flow top": [],
   "flow token": [MINT],
   "flow recall": [],

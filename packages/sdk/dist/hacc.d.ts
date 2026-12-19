@@ -44,6 +44,9 @@
  *   (`GET /v1/datasets/:dataset/:chain/:day`). Downloads spend no export pages. The flow tape
  *   (every pool trade, liquidity move, transfer and pool on Solana) is one file per UTC hour, listed
  *   with `period=hour` and fetched by the same route.
+ * - Runner hours: eligible Solana launchpad tokens and runners per published UTC hour
+ *   (`GET /v1/market/runner-hours`) and every token behind those counts
+ *   (`GET /v1/market/runner-hours/tokens`).
  * - Flow: the SOL census (`GET /v1/flow/census`: tokens ranked by the SOL they took in and kept, per
  *   hour, day or week), one token's hours (`GET /v1/flow/token/:mint`) and SOL recall
  *   (`GET /v1/flow/recall`: the share of that SOL that came in after Candle Data's first live signal).
@@ -171,6 +174,12 @@ export declare const HACC_RUNNER_TOP_LIMIT_MAX = 1000;
 /** The longest `from`..`to` span a runner read accepts, in days. */
 export declare const HACC_RUNNER_MAX_DAYS = 120;
 export declare const HACC_RUNNER_LIST_NAME_MAX = 40;
+/** Weeks of hours one `GET /v1/market/runner-hours` read may span, ending at the newest published hour. */
+export declare const HACC_RUNNER_HOURS_WEEKS_MAX = 12;
+/** The weeks Candle Data reads when `weeks` is absent. */
+export declare const HACC_RUNNER_HOURS_WEEKS_DEFAULT = 8;
+/** UTC hour starts one `GET /v1/market/runner-hours/tokens` read may name. */
+export declare const HACC_RUNNER_HOURS_MAX = 64;
 export declare const HACC_FLOW_CHAINS: readonly ["solana"];
 export type HaccFlowChain = (typeof HACC_FLOW_CHAINS)[number];
 /** A census period: one UTC hour, one UTC day, or any seven UTC days in a row, named by the first. */
@@ -237,6 +246,11 @@ export declare const HACC_RISK_ROLES: readonly ["veto", "exit", "context"];
 export type HaccRiskRole = (typeof HACC_RISK_ROLES)[number];
 /** Candle Data refuses a customer `limit` above 200 outside its lab routes (ledger export, replays, slices). */
 export declare const HACC_CUSTOMER_ROWS_MAX = 200;
+/**
+ * Tokens a customer key reads in one runner-hours tokens page (default 100). The route takes up to
+ * 500; Candle Data refuses a Candle key past 200 ("Customer results are limited to 200 rows").
+ */
+export declare const HACC_RUNNER_HOUR_TOKENS_LIMIT_MAX = 200;
 export declare const HACC_SCORECARD_LIMIT_MAX = 200;
 export declare const HACC_SLICE_WALLET_CAP = 1000;
 export declare const HACC_SLICE_COVERAGE_MAX_DAYS = 90;
@@ -921,6 +935,90 @@ export interface HaccRunnerRerankResponse extends HaccRecord {
     measured: HaccRecord[];
     /** The stored score-basis decision (`winner`, `qualified`, `effective_from`, its pooled lists), null before one is made. */
     basis_decision: HaccRecord | null;
+}
+/** `GET /v1/market/runner-hours`: the published hours of the last `weeks` weeks (1 to 12, default 8), ending at the newest. */
+export interface HaccRunnerHoursParams {
+    weeks?: number;
+}
+/** `GET /v1/market/runner-hours/tokens`: every eligible token of the hours named, one page at a time. */
+export interface HaccRunnerHourTokensParams {
+    /** UTC hour starts as the series names them, such as `2026-12-17T20:00:00Z`, up to 64; sent joined with commas. */
+    hours: readonly string[];
+    /** Tokens returned (default 100): the route takes up to 500, a Candle key up to 200. */
+    limit?: number;
+    /** Tokens skipped, in the list order (default 0). */
+    offset?: number;
+}
+/** What counts as eligible and as a runner. Changing any of it is a new `version`, computed beside the old. */
+export interface HaccRunnerHoursDefinition {
+    version: number;
+    /** Minutes after the qualifying minute in which an outcome counts. */
+    horizon_min: number;
+    /** Consecutive clock minutes a close must stay above a multiple for the token to have held it. */
+    hold_min: number;
+    /** The multiples of the qualifying close counted as held_2x, held_5x and held_10x. */
+    thresholds: number[];
+    /** Trades in the qualifying minute, over all of the token's launchpad pools quoted in SOL. */
+    min_trades: number;
+    /** Qualifying close times one billion tokens, in SOL. */
+    min_mcap_sol: number;
+    /** Hours after its last qualifying minute before a token can qualify again. */
+    requalify_after_h: number;
+}
+/** One published UTC hour: the tokens that first qualified in it, and how many of them held 2x, 5x and 10x. */
+export interface HaccRunnerHour {
+    /** UTC start of the hour. */
+    hour: string;
+    eligible: number;
+    held_2x: number;
+    held_5x: number;
+    held_10x: number;
+}
+/** The hourly series. An hour the tape does not cover is absent, never zero; a covered hour with no eligible token is a real zero. */
+export interface HaccRunnerHours {
+    definition: HaccRunnerHoursDefinition;
+    /** End of the tape the newest published hour read: its start plus three hours. Null before any hour is published. */
+    settled_through: string | null;
+    /** Published hours, oldest first. */
+    hours: HaccRunnerHour[];
+}
+/** One eligible token and how far it went inside the horizon. Multiples are of the qualifying close: price paths before costs, not fills. */
+export interface HaccRunnerHourToken {
+    mint: string;
+    /** UTC start of the qualifying minute. */
+    qualified_at: string;
+    /** Kind of the pool that traded most in the qualifying minute. */
+    venue: string;
+    /** That pool; its close is the reference price. */
+    pool: string;
+    /** The qualifying close, SOL per token; times 1e9 it is the market cap the token qualified at, in SOL. */
+    ref_price_sol: number;
+    /** Trades in the qualifying minute. */
+    trades: number;
+    /** Highest low of any held window inside the horizon. Null when no window had a trade every minute. */
+    best_multiple: number | null;
+    /** Minutes from the qualifying minute's close to the close of the first window held above 2x. Null: not held. */
+    minutes_to_2x: number | null;
+    minutes_to_5x: number | null;
+    minutes_to_10x: number | null;
+    /** Lowest minute close inside the horizon. Null with no later trade. */
+    worst_multiple: number | null;
+    /** Last minute close inside the horizon. Null with no later trade. */
+    last_multiple: number | null;
+    /** UTC start of that last minute. */
+    last_trade_at: string | null;
+}
+/** One page of tokens, with the counts over all of them. */
+export interface HaccRunnerHourTokens {
+    /** Eligible tokens over the hours named. */
+    total: number;
+    held_2x: number;
+    held_5x: number;
+    held_10x: number;
+    /** Offset of the next page. Null on the last. */
+    next_offset: number | null;
+    /** By best_multiple, highest first and nulls last, then by qualified_at and mint. Failures included. */
+    tokens: HaccRunnerHourToken[];
 }
 /** `GET /v1/flow/census`: one period of the SOL census, the newest written by default. */
 export interface HaccFlowCensusParams {
@@ -1614,6 +1712,14 @@ export interface HaccClient {
         launchMarks(params?: HaccLaunchMarksParams): Promise<HaccRecord>;
         tokenLaunchMarks(mint: string): Promise<HaccRecord>;
         holderQuality(mint: string): Promise<HaccRecord>;
+        /**
+         * Runner hours (Pro and Max, Solana): how many launchpad tokens became eligible in each published
+         * UTC hour and how many of them held 2x, 5x and 10x, over `weeks` weeks ending at the newest
+         * hour. Candle Data checks the parameters; its refusal comes back as a `HaccApiError` carrying its `error` text.
+         */
+        runnerHours(params?: HaccRunnerHoursParams): Promise<HaccRunnerHours>;
+        /** Every eligible token of the hours named, runners and failures alike, best first; pass `next_offset` back as `offset`. */
+        runnerHourTokens(params: HaccRunnerHourTokensParams): Promise<HaccRunnerHourTokens>;
     };
     hood: {
         equitySpreads(params?: HaccHoodEquitySpreadsParams): Promise<HaccRecord>;

@@ -336,7 +336,7 @@ function findTokenRequest(text, limit) {
 init_api_key_file();
 
 // src/version.ts
-var SDK_VERSION = "0.6.71";
+var SDK_VERSION = "0.6.72";
 
 // src/auth.ts
 var AUTH_DEFAULT_API_URL = "https://api.alpha.candle.tv";
@@ -966,6 +966,9 @@ var HACC_RUNNER_CHAINS = ["solana"];
 var HACC_RUNNER_TOP_LIMIT_MAX = 1000;
 var HACC_RUNNER_MAX_DAYS = 120;
 var HACC_RUNNER_LIST_NAME_MAX = 40;
+var HACC_RUNNER_HOURS_WEEKS_MAX = 12;
+var HACC_RUNNER_HOURS_WEEKS_DEFAULT = 8;
+var HACC_RUNNER_HOURS_MAX = 64;
 var HACC_FLOW_CHAINS = ["solana"];
 var HACC_FLOW_PERIODS = ["hour", "day", "week"];
 var HACC_FLOW_LIMIT_MAX = 1000;
@@ -1003,6 +1006,7 @@ var HACC_SCORECARD_TRAIL_FROM = "2026-12-09T12:27:00Z";
 var HACC_SCORECARD_AFTER_2X_FROM = "2026-12-08T21:50:00Z";
 var HACC_RISK_ROLES = ["veto", "exit", "context"];
 var HACC_CUSTOMER_ROWS_MAX = 200;
+var HACC_RUNNER_HOUR_TOKENS_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX;
 var HACC_SCORECARD_LIMIT_MAX = HACC_CUSTOMER_ROWS_MAX;
 var HACC_SLICE_WALLET_CAP = 1000;
 var HACC_SLICE_COVERAGE_MAX_DAYS = 90;
@@ -2746,6 +2750,12 @@ function createHaccClient(options) {
       holderQuality(mint) {
         const cleanMint = assertNonEmptyString(mint, "INVALID_MINT", "mint");
         return callJson("GET", `/v1/tokens/${encodeURIComponent(cleanMint)}/holder-quality`);
+      },
+      runnerHours(params = {}) {
+        return callJson("GET", `/v1/market/runner-hours${buildSearch({ weeks: params.weeks })}`);
+      },
+      runnerHourTokens(params) {
+        return callJson("GET", `/v1/market/runner-hours/tokens${buildSearch({ hours: params.hours, limit: params.limit, offset: params.offset })}`);
       }
     },
     hood: {
@@ -4836,7 +4846,9 @@ function createCandleDataClient(options = {}) {
       metaClusters: guardAsync(checkKey, hacc.market.metaClusters),
       launchMarks: guardAsync(checkKey, hacc.market.launchMarks),
       tokenLaunchMarks: guardAsync(checkKey, hacc.market.tokenLaunchMarks),
-      holderQuality: guardAsync(checkKey, hacc.market.holderQuality)
+      holderQuality: guardAsync(checkKey, hacc.market.holderQuality),
+      runnerHours: guardAsync(checkKey, hacc.market.runnerHours),
+      runnerHourTokens: guardAsync(checkKey, hacc.market.runnerHourTokens)
     },
     hood: {
       equitySpreads: guardAsync(checkKey, hacc.hood.equitySpreads),
@@ -15674,6 +15686,10 @@ export {
   HACC_RISK_ROLES,
   HACC_RISK_SEVERITIES,
   HACC_RUNNER_CHAINS,
+  HACC_RUNNER_HOURS_MAX,
+  HACC_RUNNER_HOURS_WEEKS_DEFAULT,
+  HACC_RUNNER_HOURS_WEEKS_MAX,
+  HACC_RUNNER_HOUR_TOKENS_LIMIT_MAX,
   HACC_RUNNER_LIST_NAME_MAX,
   HACC_RUNNER_MAX_DAYS,
   HACC_RUNNER_RECALL_SETS,

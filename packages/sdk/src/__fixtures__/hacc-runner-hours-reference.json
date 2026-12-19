@@ -1,0 +1,275 @@
+{
+  "source": "wallet-track abd8ee219cf3e9cea7a36194f88c2973b5777681: docs/openapi.yaml, the two GET /v1/market/runner-hours operations' parameters with their descriptions, and 200 schemas without theirs",
+  "series": {
+    "params": {
+      "weeks": {
+        "default": 8,
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 12,
+        "description": "Weeks of hours, ending at the newest published hour (1 to 12)."
+      }
+    },
+    "schema": {
+      "type": "object",
+      "properties": {
+        "definition": {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "horizon_min": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "hold_min": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "thresholds": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              }
+            },
+            "min_trades": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "min_mcap_sol": {
+              "type": "number"
+            },
+            "requalify_after_h": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "version",
+            "horizon_min",
+            "hold_min",
+            "thresholds",
+            "min_trades",
+            "min_mcap_sol",
+            "requalify_after_h"
+          ]
+        },
+        "settled_through": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hours": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "hour": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "eligible": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "held_2x": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "held_5x": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "held_10x": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": ["hour", "eligible", "held_2x", "held_5x", "held_10x"]
+          }
+        }
+      },
+      "required": ["definition", "settled_through", "hours"]
+    }
+  },
+  "tokens": {
+    "params": {
+      "hours": {
+        "type": "string",
+        "required": true,
+        "description": "Comma-separated UTC hour starts, as the series names them, up to 64."
+      },
+      "limit": {
+        "default": 100,
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 500,
+        "description": "Tokens returned (1 to 500)."
+      },
+      "offset": {
+        "default": 0,
+        "type": "integer",
+        "minimum": 0,
+        "description": "Tokens skipped, in the list order."
+      }
+    },
+    "schema": {
+      "type": "object",
+      "properties": {
+        "total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "held_2x": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "held_5x": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "held_10x": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "next_offset": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tokens": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "mint": {
+                "type": "string"
+              },
+              "qualified_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "venue": {
+                "type": "string"
+              },
+              "pool": {
+                "type": "string"
+              },
+              "ref_price_sol": {
+                "type": "number"
+              },
+              "trades": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "best_multiple": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "minutes_to_2x": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 3
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "minutes_to_5x": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 3
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "minutes_to_10x": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 3
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "worst_multiple": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "last_multiple": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "last_trade_at": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "mint",
+              "qualified_at",
+              "venue",
+              "pool",
+              "ref_price_sol",
+              "trades",
+              "best_multiple",
+              "minutes_to_2x",
+              "minutes_to_5x",
+              "minutes_to_10x",
+              "worst_multiple",
+              "last_multiple",
+              "last_trade_at"
+            ]
+          }
+        }
+      },
+      "required": ["total", "held_2x", "held_5x", "held_10x", "next_offset", "tokens"]
+    }
+  }
+}

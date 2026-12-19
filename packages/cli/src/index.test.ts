@@ -113,7 +113,7 @@ describe("dispatch", () => {
     expect(ROUTED_COMMANDS.has("preflight")).toBe(true)
     expect(ROUTED_COMMANDS.has("intel")).toBe(true)
     expect(ROUTED_COMMANDS.has("runners")).toBe(true)
-    expect(ROUTED_SUBCOMMANDS.runners).toEqual(["top", "wallet", "recall", "rerank"])
+    expect(ROUTED_SUBCOMMANDS.runners).toEqual(["top", "wallet", "recall", "rerank", "hours"])
     expect(ROUTED_SUBCOMMANDS.intel).toEqual([
       "prices",
       "tokens",
