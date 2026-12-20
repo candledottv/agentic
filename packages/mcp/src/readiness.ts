@@ -266,7 +266,110 @@ export interface Funding {
   shortfall?: string
   includes: string
   fundUrl?: string
+  caps?: QuoteCaps
   checkedAt: number
+}
+
+type CapVerdict = "within" | "over" | "none" | "unknown"
+
+/** What the connection's own limits say about a buy: the per-trade cap and the USD spending limit. Balance never changes with it. */
+export interface QuoteCaps {
+  verdict: "within" | "refused" | "unknown"
+  perTrade: { state: CapVerdict; capRaw?: string; cap?: string; overRaw?: string; over?: string }
+  spendLimit: { state: CapVerdict; remainingUsd?: string; neededUsd?: string; overUsd?: string }
+  note: string
+}
+
+const STABLE_USD = new Set(["usdc", "usdg"])
+
+function microsToUsd(micros: bigint): string {
+  return rawToDecimal(micros.toString(), 6)
+}
+
+/**
+ * The quote's amount against the key's own limits (`/keys/self/limits` body, undefined when it could
+ * not be read). A cap that could not be read is unknown, never within. The USD value is known only
+ * for a USD stablecoin quote asset; a spending limit with another asset reads unknown. Buys only.
+ */
+export function capsFor(args: { limits: unknown; asset: string; amountRaw: string }): QuoteCaps {
+  const decimals = QUOTE_DECIMALS[args.asset] as number
+  const amount = BigInt(args.amountRaw)
+  const body = args.limits && typeof args.limits === "object" ? (args.limits as Record<string, unknown>) : undefined
+  const perTrade: QuoteCaps["perTrade"] = { state: "unknown" }
+  const spendLimit: QuoteCaps["spendLimit"] = { state: "unknown" }
+  if (body) {
+    const caps = (Array.isArray(body.keyLimits) ? body.keyLimits : []) as Array<{
+      asset?: unknown
+      maxPerTxRaw?: unknown
+    }>
+    let lowest: bigint | undefined
+    let unreadable = false
+    for (const cap of caps) {
+      if (quoteAssetId(cap.asset) !== args.asset) continue
+      if (typeof cap.maxPerTxRaw !== "string" || !/^\d+$/.test(cap.maxPerTxRaw)) {
+        unreadable = true
+        continue
+      }
+      const value = BigInt(cap.maxPerTxRaw)
+      if (lowest === undefined || value < lowest) lowest = value
+    }
+    if (lowest !== undefined) {
+      const capRaw = lowest.toString()
+      Object.assign(perTrade, { capRaw, cap: rawToDecimal(capRaw, decimals) })
+      if (amount > lowest) {
+        const overRaw = (amount - lowest).toString()
+        Object.assign(perTrade, { state: "over", overRaw, over: rawToDecimal(overRaw, decimals) })
+      } else perTrade.state = "within"
+    } else perTrade.state = unreadable ? "unknown" : "none"
+
+    if (body.txLimit === null || body.txLimit === undefined) {
+      if ("txLimit" in body) spendLimit.state = "none"
+    } else {
+      const use = body.txLimitUse as { remainingUsdMicros?: unknown } | null | undefined
+      const remaining = use?.remainingUsdMicros
+      if (typeof remaining === "string" || typeof remaining === "number") {
+        let remainingMicros: bigint | undefined
+        try {
+          remainingMicros = BigInt(remaining)
+        } catch {
+          remainingMicros = undefined
+        }
+        if (remainingMicros !== undefined) {
+          spendLimit.remainingUsd = microsToUsd(remainingMicros)
+          if (STABLE_USD.has(args.asset)) {
+            const neededMicros = amount
+            spendLimit.neededUsd = microsToUsd(neededMicros)
+            if (neededMicros > remainingMicros) {
+              spendLimit.state = "over"
+              spendLimit.overUsd = microsToUsd(neededMicros - remainingMicros)
+            } else spendLimit.state = "within"
+          }
+        }
+      }
+    }
+  }
+  const over = perTrade.state === "over" || spendLimit.state === "over"
+  const unknown = perTrade.state === "unknown" || spendLimit.state === "unknown"
+  const verdict = over ? "refused" : unknown ? "unknown" : "within"
+  const parts: string[] = []
+  if (perTrade.state === "over") {
+    parts.push(
+      `The per-trade cap is ${perTrade.cap} ${args.asset.toUpperCase()} and this buy is ${perTrade.over} over it; the API would refuse it.`,
+    )
+  }
+  if (spendLimit.state === "over") {
+    parts.push(
+      `The spending limit has ${spendLimit.remainingUsd} USD left and this buy is about ${spendLimit.neededUsd} USD, ${spendLimit.overUsd} over; the API would refuse it.`,
+    )
+  }
+  if (!parts.length) {
+    parts.push(
+      verdict === "unknown"
+        ? "The connection's limits could not be fully checked against this buy; do not assume it is within them."
+        : "This buy is within the connection's per-trade cap and spending limit.",
+    )
+  }
+  return { verdict, perTrade, spendLimit, note: parts.join(" ") }
 }
 
 /**

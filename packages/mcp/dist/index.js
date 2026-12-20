@@ -205,7 +205,7 @@ function keyedRedirectGuard(doFetch) {
 }
 
 // src/version.ts
-var SERVER_VERSION = "0.10.85";
+var SERVER_VERSION = "0.10.86";
 
 // src/client.ts
 var DEFAULT_API_URL = "https://api.alpha.candle.tv";
@@ -7865,6 +7865,84 @@ function blockersFor(args) {
   }
   return out;
 }
+var STABLE_USD = new Set(["usdc", "usdg"]);
+function microsToUsd(micros) {
+  return rawToDecimal(micros.toString(), 6);
+}
+function capsFor(args) {
+  const decimals = QUOTE_DECIMALS[args.asset];
+  const amount = BigInt(args.amountRaw);
+  const body = args.limits && typeof args.limits === "object" ? args.limits : undefined;
+  const perTrade = { state: "unknown" };
+  const spendLimit = { state: "unknown" };
+  if (body) {
+    const caps = Array.isArray(body.keyLimits) ? body.keyLimits : [];
+    let lowest;
+    let unreadable = false;
+    for (const cap of caps) {
+      if (quoteAssetId(cap.asset) !== args.asset)
+        continue;
+      if (typeof cap.maxPerTxRaw !== "string" || !/^\d+$/.test(cap.maxPerTxRaw)) {
+        unreadable = true;
+        continue;
+      }
+      const value = BigInt(cap.maxPerTxRaw);
+      if (lowest === undefined || value < lowest)
+        lowest = value;
+    }
+    if (lowest !== undefined) {
+      const capRaw = lowest.toString();
+      Object.assign(perTrade, { capRaw, cap: rawToDecimal(capRaw, decimals) });
+      if (amount > lowest) {
+        const overRaw = (amount - lowest).toString();
+        Object.assign(perTrade, { state: "over", overRaw, over: rawToDecimal(overRaw, decimals) });
+      } else
+        perTrade.state = "within";
+    } else
+      perTrade.state = unreadable ? "unknown" : "none";
+    if (body.txLimit === null || body.txLimit === undefined) {
+      if ("txLimit" in body)
+        spendLimit.state = "none";
+    } else {
+      const use = body.txLimitUse;
+      const remaining = use?.remainingUsdMicros;
+      if (typeof remaining === "string" || typeof remaining === "number") {
+        let remainingMicros;
+        try {
+          remainingMicros = BigInt(remaining);
+        } catch {
+          remainingMicros = undefined;
+        }
+        if (remainingMicros !== undefined) {
+          spendLimit.remainingUsd = microsToUsd(remainingMicros);
+          if (STABLE_USD.has(args.asset)) {
+            const neededMicros = amount;
+            spendLimit.neededUsd = microsToUsd(neededMicros);
+            if (neededMicros > remainingMicros) {
+              spendLimit.state = "over";
+              spendLimit.overUsd = microsToUsd(neededMicros - remainingMicros);
+            } else
+              spendLimit.state = "within";
+          }
+        }
+      }
+    }
+  }
+  const over = perTrade.state === "over" || spendLimit.state === "over";
+  const unknown = perTrade.state === "unknown" || spendLimit.state === "unknown";
+  const verdict = over ? "refused" : unknown ? "unknown" : "within";
+  const parts = [];
+  if (perTrade.state === "over") {
+    parts.push(`The per-trade cap is ${perTrade.cap} ${args.asset.toUpperCase()} and this buy is ${perTrade.over} over it; the API would refuse it.`);
+  }
+  if (spendLimit.state === "over") {
+    parts.push(`The spending limit has ${spendLimit.remainingUsd} USD left and this buy is about ${spendLimit.neededUsd} USD, ${spendLimit.overUsd} over; the API would refuse it.`);
+  }
+  if (!parts.length) {
+    parts.push(verdict === "unknown" ? "The connection's limits could not be fully checked against this buy; do not assume it is within them." : "This buy is within the connection's per-trade cap and spending limit.");
+  }
+  return { verdict, perTrade, spendLimit, note: parts.join(" ") };
+}
 async function fundingFor(args) {
   const chain = fundingChainOf(args.asset);
   const decimals = QUOTE_DECIMALS[args.asset];
@@ -8114,20 +8192,37 @@ async function executeQuote(args, cfg, doFetch, quoteRequest) {
   const asset = quoteAssetId(quote.quoteAsset);
   if (args.side === "buy" && asset) {
     const feeInAsset = quoteAssetId(quote.fee?.asset) === asset && typeof quote.fee?.feeRaw === "string";
-    funding = await fundingFor({
-      cfg,
-      doFetch,
-      embedded: await readEmbedded(cfg, doFetch, apiKey),
-      asset,
-      amountRaw: resolved.amountRaw,
-      feeRaw: feeInAsset ? quote.fee?.feeRaw : null,
-      now: Date.now
-    });
+    const [balanceFunding, limits] = await Promise.all([
+      fundingFor({
+        cfg,
+        doFetch,
+        embedded: await readEmbedded(cfg, doFetch, apiKey),
+        asset,
+        amountRaw: resolved.amountRaw,
+        feeRaw: feeInAsset ? quote.fee?.feeRaw : null,
+        now: Date.now
+      }),
+      readLimits(cfg, doFetch, apiKey)
+    ]);
+    funding = balanceFunding && {
+      ...balanceFunding,
+      caps: capsFor({ limits, asset, amountRaw: resolved.amountRaw })
+    };
   }
   return { text: JSON.stringify({ resolved, ...funding ? { funding } : {}, api }) };
 }
 function apiErrorCode(body) {
   return body?.error?.code;
+}
+async function readLimits(cfg, doFetch, apiKey) {
+  try {
+    const res = await doFetch(`${base(cfg)}/api/v1/agent/keys/self/limits`, { method: "GET", headers: headers(apiKey) });
+    if (!res.ok)
+      return;
+    return JSON.parse(await res.text());
+  } catch {
+    return;
+  }
 }
 async function readEmbedded(cfg, doFetch, apiKey) {
   try {
