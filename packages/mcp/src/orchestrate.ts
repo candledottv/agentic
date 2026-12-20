@@ -1124,7 +1124,7 @@ const ACTION_TOOLS: ReadonlyArray<[string, string]> = [
   ["transfer", "candle_transfer"],
 ]
 
-const RESEARCH_TOOLS = [
+export const RESEARCH_TOOLS = [
   "candle_get_feed",
   "candle_resolve_token",
   "candle_get_market",
@@ -1135,6 +1135,11 @@ const RESEARCH_TOOLS = [
   "candle_signals",
   "candle_signal_catalog",
   "candle_preflight",
+  "candle_signal_records",
+  "candle_signal_record",
+  "candle_signal_scorecard",
+  "candle_recent_swaps",
+  "candle_live_flow",
 ]
 
 /** The actions the key's caps gate on the API (trade, launch, LP, perps and transfer routes). A swap is never capped. */

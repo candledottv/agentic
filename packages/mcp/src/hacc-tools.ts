@@ -15,9 +15,8 @@
  *   routes, never a file's bytes)
  * - `candle_slices` (`/v1/slices`: create, list, get, coverage, scorecard, backtest, live, delete)
  *
- * Local only, like the strategy lab and signal record tools: the hosted server never registers
- * these handlers, which send the member's own key. A hosted Candle Data read goes through Candle's
- * own delegate key instead (`apps/api/src/mcp/candle-data.ts`), never through a member's key.
+ * Stdio sends the member's own key. The hosted server reuses these handlers through Candle's
+ * delegate to hacc (`apps/api/src/mcp/candle-data.ts`); the member's key never leaves.
  * Uses `../../sdk/src/hacc`, the shared dependency-free Candle Data leaf module.
  */
 import { z } from "zod"

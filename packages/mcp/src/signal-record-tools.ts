@@ -8,8 +8,8 @@
  * Read with the configured production key through `../../sdk/src/signal-records`, the shared
  * dependency-free client that `candle signals` also uses. Three GETs; nothing written, traded or moved.
  *
- * Stdio only, as the strategy lab tools are: the hosted server never registers these, since it
- * would make Candle's API call hacc for the member (apps/api/src/mcp/hosted.ts).
+ * Stdio sends the member's own key. The hosted server reuses these handlers through Candle's
+ * delegate to hacc (`apps/api/src/mcp/candle-data.ts`); the member's key never leaves.
  *
  * Every result, success or error, is one JSON text carrying `measure: "Measured record, not a
  * forecast."`: hacc's body as sent (the fixed line set if it was missing) on success; on a refusal

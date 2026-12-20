@@ -205,7 +205,7 @@ function keyedRedirectGuard(doFetch) {
 }
 
 // src/version.ts
-var SERVER_VERSION = "0.10.84";
+var SERVER_VERSION = "0.10.85";
 
 // src/client.ts
 var DEFAULT_API_URL = "https://api.alpha.candle.tv";
@@ -8551,7 +8551,12 @@ var RESEARCH_TOOLS = [
   "candle_token_forensics",
   "candle_signals",
   "candle_signal_catalog",
-  "candle_preflight"
+  "candle_preflight",
+  "candle_signal_records",
+  "candle_signal_record",
+  "candle_signal_scorecard",
+  "candle_recent_swaps",
+  "candle_live_flow"
 ];
 var CAPPED_ACTIONS = ["trade", "launch", "lp", "perps", "transfer"];
 function limitFacts(limits, risk, actions) {

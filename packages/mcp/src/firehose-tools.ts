@@ -7,7 +7,8 @@
  * Imports the shared dependency-free leaf module `../../sdk/src/firehose-stream` directly so
  * `packages/mcp/dist/index.js` keeps zero workspace imports and zero added dependencies.
  *
- * Local stdio only: never registered on the hosted MCP server (`apps/api/src/mcp/hosted.ts`).
+ * Stdio sends the member's own key. The hosted server reuses these handlers through Candle's
+ * delegate to hacc (`apps/api/src/mcp/candle-data.ts`); the member's key never leaves.
  */
 
 import { z } from "zod"
