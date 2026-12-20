@@ -213,7 +213,7 @@ var init_api_key_file2 = __esm(() => {
 });
 
 // src/version.ts
-var CLI_VERSION = "0.13.101";
+var CLI_VERSION = "0.13.102";
 
 // src/client.ts
 function withCliClientSurface(doFetch) {
@@ -12787,7 +12787,7 @@ var init_redirect_guard = __esm(() => {
 });
 
 // ../mcp/src/version.ts
-var SERVER_VERSION = "0.10.84";
+var SERVER_VERSION = "0.10.86";
 
 // ../mcp/src/client.ts
 function isLoopbackHost2(hostname) {
@@ -13777,6 +13777,83 @@ function blockersFor(args) {
   }
   return out;
 }
+function microsToUsd(micros) {
+  return rawToDecimal(micros.toString(), 6);
+}
+function capsFor(args) {
+  const decimals = QUOTE_DECIMALS[args.asset];
+  const amount = BigInt(args.amountRaw);
+  const body = args.limits && typeof args.limits === "object" ? args.limits : undefined;
+  const perTrade = { state: "unknown" };
+  const spendLimit = { state: "unknown" };
+  if (body) {
+    const caps = Array.isArray(body.keyLimits) ? body.keyLimits : [];
+    let lowest;
+    let unreadable = false;
+    for (const cap of caps) {
+      if (quoteAssetId(cap.asset) !== args.asset)
+        continue;
+      if (typeof cap.maxPerTxRaw !== "string" || !/^\d+$/.test(cap.maxPerTxRaw)) {
+        unreadable = true;
+        continue;
+      }
+      const value = BigInt(cap.maxPerTxRaw);
+      if (lowest === undefined || value < lowest)
+        lowest = value;
+    }
+    if (lowest !== undefined) {
+      const capRaw = lowest.toString();
+      Object.assign(perTrade, { capRaw, cap: rawToDecimal(capRaw, decimals) });
+      if (amount > lowest) {
+        const overRaw = (amount - lowest).toString();
+        Object.assign(perTrade, { state: "over", overRaw, over: rawToDecimal(overRaw, decimals) });
+      } else
+        perTrade.state = "within";
+    } else
+      perTrade.state = unreadable ? "unknown" : "none";
+    if (body.txLimit === null || body.txLimit === undefined) {
+      if ("txLimit" in body)
+        spendLimit.state = "none";
+    } else {
+      const use = body.txLimitUse;
+      const remaining = use?.remainingUsdMicros;
+      if (typeof remaining === "string" || typeof remaining === "number") {
+        let remainingMicros;
+        try {
+          remainingMicros = BigInt(remaining);
+        } catch {
+          remainingMicros = undefined;
+        }
+        if (remainingMicros !== undefined) {
+          spendLimit.remainingUsd = microsToUsd(remainingMicros);
+          if (STABLE_USD.has(args.asset)) {
+            const neededMicros = amount;
+            spendLimit.neededUsd = microsToUsd(neededMicros);
+            if (neededMicros > remainingMicros) {
+              spendLimit.state = "over";
+              spendLimit.overUsd = microsToUsd(neededMicros - remainingMicros);
+            } else
+              spendLimit.state = "within";
+          }
+        }
+      }
+    }
+  }
+  const over = perTrade.state === "over" || spendLimit.state === "over";
+  const unknown = perTrade.state === "unknown" || spendLimit.state === "unknown";
+  const verdict = over ? "refused" : unknown ? "unknown" : "within";
+  const parts = [];
+  if (perTrade.state === "over") {
+    parts.push(`The per-trade cap is ${perTrade.cap} ${args.asset.toUpperCase()} and this buy is ${perTrade.over} over it; the API would refuse it.`);
+  }
+  if (spendLimit.state === "over") {
+    parts.push(`The spending limit has ${spendLimit.remainingUsd} USD left and this buy is about ${spendLimit.neededUsd} USD, ${spendLimit.overUsd} over; the API would refuse it.`);
+  }
+  if (!parts.length) {
+    parts.push(verdict === "unknown" ? "The connection's limits could not be fully checked against this buy; do not assume it is within them." : "This buy is within the connection's per-trade cap and spending limit.");
+  }
+  return { verdict, perTrade, spendLimit, note: parts.join(" ") };
+}
 async function fundingFor(args) {
   const chain = fundingChainOf(args.asset);
   const decimals = QUOTE_DECIMALS[args.asset];
@@ -13810,7 +13887,7 @@ async function fundingFor(args) {
     checkedAt
   };
 }
-var FUNDING_CHAINS, SPEND_ASSETS, MOVING_ACTIONS, WRAPPED_NATIVE;
+var FUNDING_CHAINS, SPEND_ASSETS, MOVING_ACTIONS, WRAPPED_NATIVE, STABLE_USD;
 var init_readiness = __esm(() => {
   init_convert();
   FUNDING_CHAINS = ["solana", "hood"];
@@ -13823,6 +13900,7 @@ var init_readiness = __esm(() => {
     so11111111111111111111111111111111111111112: "sol",
     "0x0bd7d308f8e1639fab988df18a8011f41eacad73": "eth"
   };
+  STABLE_USD = new Set(["usdc", "usdg"]);
 });
 
 // ../mcp/src/request-chain.ts
@@ -14044,20 +14122,37 @@ async function executeQuote(args, cfg, doFetch, quoteRequest) {
   const asset = quoteAssetId(quote.quoteAsset);
   if (args.side === "buy" && asset) {
     const feeInAsset = quoteAssetId(quote.fee?.asset) === asset && typeof quote.fee?.feeRaw === "string";
-    funding = await fundingFor({
-      cfg,
-      doFetch,
-      embedded: await readEmbedded(cfg, doFetch, apiKey),
-      asset,
-      amountRaw: resolved.amountRaw,
-      feeRaw: feeInAsset ? quote.fee?.feeRaw : null,
-      now: Date.now
-    });
+    const [balanceFunding, limits] = await Promise.all([
+      fundingFor({
+        cfg,
+        doFetch,
+        embedded: await readEmbedded(cfg, doFetch, apiKey),
+        asset,
+        amountRaw: resolved.amountRaw,
+        feeRaw: feeInAsset ? quote.fee?.feeRaw : null,
+        now: Date.now
+      }),
+      readLimits(cfg, doFetch, apiKey)
+    ]);
+    funding = balanceFunding && {
+      ...balanceFunding,
+      caps: capsFor({ limits, asset, amountRaw: resolved.amountRaw })
+    };
   }
   return { text: JSON.stringify({ resolved, ...funding ? { funding } : {}, api }) };
 }
 function apiErrorCode(body) {
   return body?.error?.code;
+}
+async function readLimits(cfg, doFetch, apiKey) {
+  try {
+    const res = await doFetch(`${base(cfg)}/api/v1/agent/keys/self/limits`, { method: "GET", headers: headers(apiKey) });
+    if (!res.ok)
+      return;
+    return JSON.parse(await res.text());
+  } catch {
+    return;
+  }
 }
 async function readEmbedded(cfg, doFetch, apiKey) {
   try {
@@ -14605,7 +14700,12 @@ var init_orchestrate = __esm(() => {
     "candle_token_forensics",
     "candle_signals",
     "candle_signal_catalog",
-    "candle_preflight"
+    "candle_preflight",
+    "candle_signal_records",
+    "candle_signal_record",
+    "candle_signal_scorecard",
+    "candle_recent_swaps",
+    "candle_live_flow"
   ];
   CAPPED_ACTIONS = ["trade", "launch", "lp", "perps", "transfer"];
 });
@@ -35693,9 +35793,10 @@ function walletRecordCheck(row, trading, records) {
     differences
   } : pass("record");
 }
-async function inspectReport(ctx, key, row, listing, records, payable, name, chain2) {
+async function inspectReport(ctx, key, row, listing, records, payable, name, chain2, perpsTakesEvm = false) {
   const checks = [pass("key"), payable ? failure2("payable", payable) : pass("payable")];
-  checks.push(listing.scopes.includes("swap:write") ? pass("scope") : failure2("scope", new TradingError("SCOPE_MISSING", "The bound key needs swap:write.")));
+  const perpsWallet = perpsTakesEvm && row?.chain === "evm";
+  checks.push(listing.scopes.includes("swap:write") || perpsWallet && listing.scopes.includes("perps:write") ? pass("scope") : failure2("scope", new TradingError("SCOPE_MISSING", perpsWallet ? "The bound key needs swap:write or perps:write." : "The bound key needs swap:write.")));
   const report = {
     ...row ? { id: row.id, address: row.address, label: row.label } : { name },
     ok: false,
@@ -35942,7 +36043,7 @@ async function teeCheck(args, ctx) {
     for (const name of targets) {
       const matches = listing.rows.filter((row) => matchesName(row, name));
       const payable = matches.length === 1 ? undefined : new TradingError("TEE_WALLET_REQUIRED", `"${safeText(name)}" matches ${matches.length} TEE wallets. Bound to this key: ${listing.rows.map(describeWallet).join("; ") || "no TEE wallets bound to this key"}.`);
-      const { report, wallet: wallet3 } = await inspectReport(ctx, key, matches.length === 1 ? matches[0] : undefined, listing, records, payable, name, chainFlag);
+      const { report, wallet: wallet3 } = await inspectReport(ctx, key, matches.length === 1 ? matches[0] : undefined, listing, records, payable, name, chainFlag, true);
       if (sign5 && wallet3?.chain === "evm")
         report.checks.push({
           ...skipped("sign", "hood"),
@@ -90223,7 +90324,7 @@ var HELP = {
     group: "Trade",
     intro: "Trade Hyperliquid perps from this key's EVM TEE wallet",
     summary: "Trade Hyperliquid perpetuals from this key's EVM TEE wallet",
-    description: "markets, market, book and candles read directly from Hyperliquid with any Candle agent key and no signer or wallet. Candle supplies only the OI gate config; its build gate is not an execution promise. Trade perpetuals on Hyperliquid's main perp exchange from the EVM TEE wallet bound to this key (scope perps:write, opt-in). A key gets an EVM TEE wallet by promoting one from the vault: candle vault new-key --chain evm, then candle vault promote --from <cold> --to-key <prefix>, and candle tee signer new --key <prefix> on the machine that trades it; candle tee new is Solana only. Candle builds each action within the key's limits; this machine recomputes its hash and checks the action type and Candle's builder before anything is signed, then Candle's relay signs and this machine submits to Hyperliquid. Every plan is eligible for perps, once the deployment has perps enabled. Every plan except Max pays Candle a builder fee on each order (0.1% today); Max pays none. candle plans shows the rate in force. Deposits move SOL, USDC, ETH or USDG onto the Hyperliquid account through Relay; withdrawals move USDC back through Relay to the key's own Solana or Hood TEE wallet (scope perps:withdraw, opt-in, after one vault unlock and a typed confirm). candle pnl --profile <name> shows the profile's Hyperliquid P&L under its own heading, over every EVM TEE wallet bound to the profile: realized, funding, fees, unrealized and the net, which is also counted in the profile's Total. Live positions and risk are shown by candle perps positions and candle portfolio. Account-wide candle pnl and its By agent table cover ledger trades only; a key with only perps activity has no row there. account, positions, risk and watch read Hyperliquid's public API directly from this machine and sign nothing: risk and watch exit 0 (ok), 10 (warn) or 11 (critical), and 1 with a PERPS_* code when no level could be read (unknown), so a script never mistakes \"could not tell\" for ok. A position is warn under its key's warn distance from liquidation (default 15%) or when the cross margin ratio is above the warn ratio (default 0.6); critical under 7% or above 0.8; a position with no Hyperliquid mark is at least warn. risk is one stateless read; watch adds hysteresis (a level clears only past its threshold by the clear band, default 2 points). One watcher at the default 10 s interval spends about 136 of the 1,200 request weight per minute Hyperliquid allows per IP; a unified-account watcher spends more: per poll the spot state and one account read per builder dex, plus the marks of each dex it holds a position on, with the dex list read once every five minutes (about 250 with 8 dexes and no positions, about 490 with positions on 2 of them), so two or three unified watchers on one IP reach the limit. Funding paid since open is Hyperliquid's sign: positive is paid. Until Candle's server-side monitor exists, nothing warns you unless you poll candle perps risk or run candle perps watch. Candle's server may also watch this wallet; GET /perps/risk reports whether it does. Candle trades a unified account: setup switches a standard wallet to unified once its signing policy allows it, and a unified wallet is read through the unified path (balances and holds from its spot state, positions from every dex, and Hyperliquid's unified account ratio as the margin ratio). A standard wallet setup has not switched yet is read per dex as before. modify, margin, tpsl, schedule-cancel, flatten and close --pct are built, checked against this machine's own read of Hyperliquid, signed and submitted like every other write; tpsl and flatten are plans of several such steps, confirmed once (or --yes), and a plan that does not finish says so and exits 1 (3 when a signed step's submit did not answer). A key that is reduce-only (reduce-only on) can close, cancel, protect, schedule a cancel and add isolated margin, and nothing that opens or grows exposure; only the owner's device token turns it off, and it cancels no resting order and revokes no signed action.",
+    description: "markets, market, book and candles read directly from Hyperliquid with any Candle agent key and no signer or wallet. Candle supplies only the OI gate config; its build gate is not an execution promise. Trade perpetuals on Hyperliquid's main perp exchange from the EVM TEE wallet bound to this key (scope perps:write, which Write and Withdraw keys hold; a trade-perps key holds only it and account:read). A key gets an EVM TEE wallet by promoting one from the vault: candle vault new-key --chain evm, then candle vault promote --from <cold> --to-key <prefix>, or by candle tee rebind <wallet> --to-key <prefix>, and candle tee signer new --key <prefix> on the machine that trades it; candle tee new is Solana only. Candle builds each action within the key's limits; this machine recomputes its hash and checks the action type and Candle's builder before anything is signed, then Candle's relay signs and this machine submits to Hyperliquid. Every plan is eligible for perps, once the deployment has perps enabled. Every plan except Max pays Candle a builder fee on each order (0.1% today); Max pays none. candle plans shows the rate in force. Deposits move SOL, USDC, ETH or USDG onto the Hyperliquid account through Relay; withdrawals move USDC back through Relay to the key's own Solana or Hood TEE wallet (scope perps:withdraw, opt-in, after one vault unlock and a typed confirm). candle pnl --profile <name> shows the profile's Hyperliquid P&L under its own heading, over every EVM TEE wallet bound to the profile: realized, funding, fees, unrealized and the net, which is also counted in the profile's Total. Live positions and risk are shown by candle perps positions and candle portfolio. Account-wide candle pnl and its By agent table cover ledger trades only; a key with only perps activity has no row there. account, positions, risk and watch read Hyperliquid's public API directly from this machine and sign nothing: risk and watch exit 0 (ok), 10 (warn) or 11 (critical), and 1 with a PERPS_* code when no level could be read (unknown), so a script never mistakes \"could not tell\" for ok. A position is warn under its key's warn distance from liquidation (default 15%) or when the cross margin ratio is above the warn ratio (default 0.6); critical under 7% or above 0.8; a position with no Hyperliquid mark is at least warn. risk is one stateless read; watch adds hysteresis (a level clears only past its threshold by the clear band, default 2 points). One watcher at the default 10 s interval spends about 136 of the 1,200 request weight per minute Hyperliquid allows per IP; a unified-account watcher spends more: per poll the spot state and one account read per builder dex, plus the marks of each dex it holds a position on, with the dex list read once every five minutes (about 250 with 8 dexes and no positions, about 490 with positions on 2 of them), so two or three unified watchers on one IP reach the limit. Funding paid since open is Hyperliquid's sign: positive is paid. Until Candle's server-side monitor exists, nothing warns you unless you poll candle perps risk or run candle perps watch. Candle's server may also watch this wallet; GET /perps/risk reports whether it does. Candle trades a unified account: setup switches a standard wallet to unified once its signing policy allows it, and a unified wallet is read through the unified path (balances and holds from its spot state, positions from every dex, and Hyperliquid's unified account ratio as the margin ratio). A standard wallet setup has not switched yet is read per dex as before. modify, margin, tpsl, schedule-cancel, flatten and close --pct are built, checked against this machine's own read of Hyperliquid, signed and submitted like every other write; tpsl and flatten are plans of several such steps, confirmed once (or --yes), and a plan that does not finish says so and exits 1 (3 when a signed step's submit did not answer). A key that is reduce-only (reduce-only on) can close, cancel, protect, schedule a cancel and add isolated margin, and nothing that opens or grows exposure; only the owner's device token turns it off, and it cancels no resting order and revokes no signed action.",
     usage: ["candle perps <subcommand> [flags]"],
     rows: [
       {
@@ -91914,7 +92015,7 @@ var HELP = {
       },
       {
         invocation: "create [--access read|write|withdraw|trade-perps | --scopes <a,b,c>] [--label <name>] [--expires-in <days>] [--tx-limit <usd> [--reset daily|weekly|monthly|never]] [--embedded-wallet deny|allow] [--no-store]",
-        description: "Create an API key; --no-store prints it without saving it as the profile's working key (default: store only if no working key exists). --access mints one of the levels (write trades and launches; only withdraw can move funds; trade-perps is exactly account:read and perps:write, for Hyperliquid perps setup and orders, and it cannot fund its own Hyperliquid account: a Relay deposit needs swap:write and a withdrawal needs perps:withdraw, each a separate grant through --scopes). A trade-perps key trades from an EVM TEE wallet promoted onto it (candle vault new-key --chain evm, then candle vault promote --from <cold> --to-key <prefix>; candle tee new is Solana only) and a signer on the trading machine (candle tee signer new --key <prefix>). --embedded-wallet defaults to deny; allow lets the key spend the account's embedded wallet and is confirmed at a terminal"
+        description: "Create an API key; --no-store prints it without saving it as the profile's working key (default: store only if no working key exists). --access mints one of the levels (write trades and launches; only withdraw can move funds; trade-perps is exactly account:read and perps:write, for Hyperliquid perps setup and orders, and it cannot fund its own Hyperliquid account: a Relay deposit needs swap:write and a withdrawal needs perps:withdraw, each a separate grant through --scopes). A trade-perps key can take an EVM TEE wallet, never a Solana one: promote one onto it (candle vault new-key --chain evm, then candle vault promote --from <cold> --to-key <prefix>; candle tee new is Solana only) or move one with candle tee rebind <wallet> --to-key <prefix>, and give it a signer on the trading machine (candle tee signer new --key <prefix>). --embedded-wallet defaults to deny; allow lets the key spend the account's embedded wallet and is confirmed at a terminal"
       },
       {
         invocation: "access <prefix|label|self> (--access read|write|withdraw [--yes] | --history)",
@@ -100626,6 +100727,9 @@ init_profiles();
 init_render();
 var REBIND_CHUNK = 200;
 var SELECTED_SCOPE_LIMIT = 1000;
+function keyTakesTeeWallet(scopes, chain2) {
+  return scopes.includes("swap:write") || chain2 === "evm" && scopes.includes("perps:write");
+}
 function targetKeyRefusal(row2, keyPrefix, now) {
   const written = "Nothing was written.";
   if (row2 === undefined) {
@@ -100656,14 +100760,23 @@ function targetKeyRefusal(row2, keyPrefix, now) {
       suggestion: "Pick a production key: candle keys list"
     };
   }
-  if (!row2.scopes.includes("swap:write")) {
+  if (!keyTakesTeeWallet(row2.scopes, "evm")) {
     return {
       code: "REBIND_TARGET_INVALID",
-      message: `The target key ${keyPrefix} lacks swap:write, which a TEE wallet needs to trade. ${written}`,
-      suggestion: "Pick a key with swap:write, or mint one: candle keys create"
+      message: `The target key ${keyPrefix} lacks swap:write and perps:write; a TEE wallet needs swap:write, or perps:write for an EVM TEE wallet. ${written}`,
+      suggestion: "Pick a key with swap:write (or perps:write, for an EVM key), or mint one: candle keys create"
     };
   }
   return null;
+}
+function targetChainRefusal(target, chain2) {
+  if (chain2 === "evm" || target.takesSolana !== false)
+    return null;
+  return {
+    code: "REBIND_TARGET_INVALID",
+    message: `The target key ${target.keyPrefix} lacks swap:write, which a Solana TEE wallet needs to trade (perps:write takes only an EVM TEE wallet). Nothing was written.`,
+    suggestion: "Pick a key with swap:write for a Solana key: candle keys list"
+  };
 }
 function tradeReadinessOf(row2) {
   const limits = row2.spendLimits ?? [];
@@ -100846,6 +100959,7 @@ async function preflightToKey(ctx, raw2, opts) {
       walletScope,
       paused: target.pausedAt !== undefined && target.pausedAt !== null,
       launchScope: target.scopes.includes("launch:write"),
+      ...keyTakesTeeWallet(target.scopes, "solana") ? {} : { takesSolana: false },
       ...readiness
     }
   };
@@ -102626,9 +102740,11 @@ async function doctor(args, ctx) {
     role: role === "bot" ? "bot" : "owner"
   });
   const wallets2 = trading?.page ?? [];
-  const reachable = wallets2.filter((w) => w.active && signerReport.reachableWalletIds.includes(w.id)).length;
+  const reachableRows = wallets2.filter((w) => w.active && signerReport.reachableWalletIds.includes(w.id));
+  const reachable = reachableRows.length;
   const activeTee = wallets2.some((w) => w.active);
   let embeddedUsable = false;
+  let embeddedEvmUsable = false;
   if (!apiKey) {
     rows.push({ check: "Plan", state: "SKIP", detail: "no API key to check" });
   } else {
@@ -102677,6 +102793,7 @@ async function doctor(args, ctx) {
       const delegated = Boolean(body.wallets?.solana?.delegated || body.wallets?.evm?.delegated);
       const denied = body.embeddedWalletPermission === "denied";
       embeddedUsable = delegated && !denied;
+      embeddedEvmUsable = Boolean(body.wallets?.evm?.delegated) && !denied;
       const allowHint = `the owner can allow it: candle keys update ${apiKeyPrefix(apiKey) ?? "<prefix>"} --embedded-wallet allow`;
       rows.push(delegated && denied ? {
         check: embeddedLabel,
@@ -102755,11 +102872,14 @@ async function doctor(args, ctx) {
     }
   }
   if (role === "bot" || signerReport.hasSigners || trading?.paused === true) {
-    const canTrade = scopes?.includes("swap:write") && (reachable > 0 || embeddedUsable);
+    const swaps = scopes?.includes("swap:write") === true;
+    const perpsOnly = !swaps && scopes?.includes("perps:write") === true;
+    const payer2 = perpsOnly ? reachableRows.some((w) => w.chain === "evm") || embeddedEvmUsable : reachable > 0 || embeddedUsable;
+    const canTrade = (swaps || perpsOnly) && payer2;
     rows.push({
       check: "Trade path",
       state: trading?.paused === true ? "FAIL" : canTrade ? "PASS" : "WARN",
-      detail: trading?.paused === true ? "The owner paused this profile; every trade is refused with PROFILE_PAUSED." : `${reachable} of ${wallets2.length} wallets on this key trade from this machine${embeddedUsable ? "; embedded wallet delegated and permitted" : ""}${!scopes?.includes("swap:write") ? "; missing swap:write" : ""}${reachable === 0 && !embeddedUsable ? "; no reachable payer" : ""}`
+      detail: trading?.paused === true ? "The owner paused this profile; every trade is refused with PROFILE_PAUSED." : `${reachable} of ${wallets2.length} wallets on this key trade from this machine${embeddedUsable ? "; embedded wallet delegated and permitted" : ""}${perpsOnly ? "; Hyperliquid perps only (perps:write, no swap:write)" : !swaps ? "; missing swap:write" : ""}${!payer2 ? perpsOnly ? "; no reachable EVM payer" : "; no reachable payer" : ""}`
     });
   }
   if (apiKey && wallets2.length > 0)
@@ -121197,7 +121317,7 @@ async function readIfPresent2(path) {
   }
 }
 var micros = (value, fallback) => typeof value === "string" && /^[0-9]{1,15}$/.test(value) ? BigInt(value) : fallback;
-async function readLimits(paths) {
+async function readLimits2(paths) {
   const text5 = await readIfPresent2(paths.limits);
   let raw2 = {};
   if (text5 !== null) {
@@ -121498,7 +121618,7 @@ async function assess(required2, config2, paths, now) {
     return { ok: false, refusal: { code: "X402_NOT_PAYABLE", message: selection.reason } };
   const { selected } = selection;
   const priceUsdc = usdcText(selected.amountRaw);
-  const limits = await readLimits(paths);
+  const limits = await readLimits2(paths);
   if (limits.paused) {
     return {
       ok: false,
@@ -121655,7 +121775,7 @@ async function paidRequest(input) {
     });
     const transaction = serializePartiallySigned(transfer, signer.sign(transfer.message));
     const id = input.newId();
-    const limits = await readLimits(input.paths);
+    const limits = await readLimits2(input.paths);
     const method = (input.request.method ?? "GET").toUpperCase();
     const reservation = await reserveSpend(input.paths, limits.dailyLimitUsdMicros, {
       v: 1,
@@ -122310,7 +122430,7 @@ async function runPlanPayment(ctx, run2) {
     }
     const isSignup = signup !== null && (quoted ? quoted.signup : true);
     if (run2.mode === "auto") {
-      const limits = await readLimits(paths);
+      const limits = await readLimits2(paths);
       if (limits.paused) {
         notice(deps, "stderr", "note", "Auto-renew did not pay: payments are paused (candle spend resume).");
         return 1;
@@ -129108,7 +129228,7 @@ async function spendShow(args, ctx) {
       return result2.ok ? readServerPayments(result2.body) : null;
     });
   }
-  const limits = await readLimits(paths);
+  const limits = await readLimits2(paths);
   const entries3 = foldSpendLog(await readSpendLog(paths));
   const today = utcDay(now);
   const spentToday = spentOn(entries3, today);
@@ -129172,7 +129292,7 @@ async function showOrSet(args, ctx, field, word3) {
   const paths = pathsOf(ctx);
   if (!paths)
     return 2;
-  const limits = await readLimits(paths);
+  const limits = await readLimits2(paths);
   const raw2 = parsed.positionals[0];
   if (raw2 !== undefined) {
     const value = parseUsd(raw2);
@@ -129207,7 +129327,7 @@ async function setPaused(args, ctx, paused) {
   if (!paths)
     return 2;
   try {
-    const limits = await readLimits(paths);
+    const limits = await readLimits2(paths);
     limits.paused = paused;
     await writeLimits(paths, limits);
     if (ctx.json)
@@ -136798,6 +136918,11 @@ async function promoteFresh(ctx, parsed, fromLabel, toKey) {
     if (namesEvmEntry(vault.index.entries, fromLabel)) {
       return promoteEvmFresh({ ctx, parsed, opened, hold, resolvedVault, toKey }, fromLabel);
     }
+    const chainRefused = toKey && targetChainRefusal(toKey.target, "solana");
+    if (chainRefused) {
+      writeLocalFailure(ctx.deps, chainRefused, ctx.json);
+      return 1;
+    }
     assertRecoverableFactorExists(vault.file.envelopes);
     if (vault.index.hd.discovery !== undefined) {
       throw new VaultError("VAULT_ALLOCATION_BOUNDARY_UNKNOWN", "This vault was built by `vault restore --phrase`, so deriving a fresh TEE key is refused.", {
@@ -136964,6 +137089,11 @@ async function promoteInPlace(ctx, parsed, subjectLabel, toKey) {
       throw new VaultError("PROMOTE_NOT_VAULT_KEY", `No entry matches ${subjectLabel}.`, {
         suggestion: "Nothing was written. Run: candle vault status (which lists every label and address this vault holds)"
       });
+    }
+    const chainRefused = toKey && targetChainRefusal(toKey.target, existing.chain === "evm" ? "evm" : "solana");
+    if (chainRefused) {
+      writeLocalFailure(ctx.deps, chainRefused, ctx.json);
+      return 1;
     }
     if (existing.role === "tee-wallet" && (existing.tee?.lifecycle === "import-pending" || existing.tee?.lifecycle === "local-candidate")) {
       if (sweepTo !== undefined) {
@@ -137409,6 +137539,7 @@ init_deps();
 init_evm_lite();
 init_human_output();
 init_presentation();
+init_render();
 init_solana_endpoint();
 init_solana_lite();
 init_ed255192();
@@ -137882,6 +138013,11 @@ async function vaultPromoteBatch(args, ctx) {
     const chain2 = batchChain(current.index, rows2);
     if (chain2 === "mixed") {
       throw new VaultError("SOLANA_COMMAND_EVM_KEY", `${pairsFile} names both Solana and EVM keys; a promote-batch run is one chain.`, { suggestion: "Nothing was written. Split the file into a Solana file and an EVM file and run each." });
+    }
+    const chainRefused = toKey && targetChainRefusal(toKey.target, chain2);
+    if (chainRefused) {
+      writeLocalFailure(deps, chainRefused, ctx.json);
+      return 1;
     }
     const hood = chain2 === "evm" ? resolveHoodClient(ctx, parsed.values["--rpc-url"]) : undefined;
     if (hood !== undefined && "error" in hood)

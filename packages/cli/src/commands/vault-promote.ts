@@ -65,6 +65,7 @@ import {
   signerStaysLines,
   type ToKeySigner,
   type ToKeyTarget,
+  targetChainRefusal,
   targetWarnings,
   toKeyPlanLine,
   walletRebindJson,
@@ -286,6 +287,11 @@ async function promoteFresh(
     // Phase 4b (BE-391, D1): a cold EVM vault key named by --from derives a fresh Hood TEE wallet.
     if (namesEvmEntry(vault.index.entries, fromLabel)) {
       return promoteEvmFresh({ ctx, parsed, opened, hold, resolvedVault, toKey }, fromLabel)
+    }
+    const chainRefused = toKey && targetChainRefusal(toKey.target, "solana")
+    if (chainRefused) {
+      writeLocalFailure(ctx.deps, chainRefused, ctx.json)
+      return 1
     }
     assertRecoverableFactorExists(vault.file.envelopes)
 
@@ -522,6 +528,11 @@ async function promoteInPlace(
         suggestion:
           "Nothing was written. Run: candle vault status (which lists every label and address this vault holds)",
       })
+    }
+    const chainRefused = toKey && targetChainRefusal(toKey.target, existing.chain === "evm" ? "evm" : "solana")
+    if (chainRefused) {
+      writeLocalFailure(ctx.deps, chainRefused, ctx.json)
+      return 1
     }
 
     // Resume path: import-pending / local-candidate. Takes no --sweep-to.

@@ -10,8 +10,9 @@
  * signs through Candle's relay with the key's signer; and this machine posts the signed action to
  * Hyperliquid itself. A build that fails the check is refused with nothing signed.
  *
- * The bound key authenticates and must hold `perps:write` (owner-granted, never a default). No
- * vault or TEE private key is opened on any path in this file.
+ * The bound key authenticates and must hold `perps:write` (in Write and Withdraw since 2026-12-17,
+ * and alone with `account:read` in a Trade perps key). No vault or TEE private key is opened on any
+ * path in this file.
  *
  * This release pins Candle's builder independently of the API. `CANDLE_HYPERLIQUID_BUILDER` is an
  * explicit replacement of that trust anchor, shown in the preview and validated before use.

@@ -21,6 +21,7 @@ import {
   type TargetKeyRow,
   type ToKeySigner,
   type ToKeyTarget,
+  targetChainRefusal,
   targetKeyRefusal,
   targetWarnings,
   tradeReadinessOf,
@@ -67,6 +68,38 @@ describe("targetKeyRefusal: the mutation's D2.1 checks, in its order, from the l
   test("a key that expires later, or never, and holds swap:write on production is accepted", () => {
     expect(targetKeyRefusal(good, TO, NOW)).toBeNull()
     expect(targetKeyRefusal({ ...good, expiresAt: NOW + 1 }, TO, NOW)).toBeNull()
+  })
+})
+
+describe("a Trade perps key (perps:write, no swap:write) as the target", () => {
+  const perps: TargetKeyRow = { ...good, scopes: ["account:read", "perps:write"] }
+  const target: ToKeyTarget = {
+    keyPrefix: TO,
+    label: "tr-01",
+    walletScope: "all",
+    paused: false,
+    launchScope: false,
+    ...tradeReadinessOf(perps),
+  }
+
+  test("passes the preflight; a key with neither scope is refused naming both", () => {
+    expect(targetKeyRefusal(perps, TO, NOW)).toBeNull()
+    const refusal = targetKeyRefusal({ ...good, scopes: ["account:read"] }, TO, NOW)
+    expect(refusal?.code).toBe("REBIND_TARGET_INVALID")
+    expect(refusal?.message).toBe(
+      `The target key ${TO} lacks swap:write and perps:write; a TEE wallet needs swap:write, or perps:write for an EVM TEE wallet. Nothing was written.`,
+    )
+  })
+
+  test("takes an EVM key and refuses a Solana one once the chain is known; a swap:write target takes both", () => {
+    const perpsOnly = { ...target, takesSolana: false as const }
+    expect(targetChainRefusal(perpsOnly, "evm")).toBeNull()
+    expect(targetChainRefusal(perpsOnly, "solana")).toEqual({
+      code: "REBIND_TARGET_INVALID",
+      message: `The target key ${TO} lacks swap:write, which a Solana TEE wallet needs to trade (perps:write takes only an EVM TEE wallet). Nothing was written.`,
+      suggestion: "Pick a key with swap:write for a Solana key: candle keys list",
+    })
+    for (const chain of ["evm", "solana"] as const) expect(targetChainRefusal(target, chain)).toBeNull()
   })
 })
 

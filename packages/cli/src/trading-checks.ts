@@ -191,12 +191,21 @@ async function inspectReport(
    * same read-only `inspectTradingWallet` the real payer resolution runs; nothing is built.
    */
   chain?: TradeChain,
+  /** `tee check`: an EVM wallet also trades Hyperliquid perps, which `perps:write` alone signs. */
+  perpsTakesEvm = false,
 ): Promise<{ report: WalletReport; wallet?: TradingWallet }> {
   const checks: WalletCheck[] = [pass("key"), payable ? failure("payable", payable) : pass("payable")]
+  const perpsWallet = perpsTakesEvm && row?.chain === "evm"
   checks.push(
-    listing.scopes.includes("swap:write")
+    listing.scopes.includes("swap:write") || (perpsWallet && listing.scopes.includes("perps:write"))
       ? pass("scope")
-      : failure("scope", new TradingError("SCOPE_MISSING", "The bound key needs swap:write.")),
+      : failure(
+          "scope",
+          new TradingError(
+            "SCOPE_MISSING",
+            perpsWallet ? "The bound key needs swap:write or perps:write." : "The bound key needs swap:write.",
+          ),
+        ),
   )
   const report: WalletReport = {
     ...(row ? { id: row.id, address: row.address, label: row.label } : { name }),
@@ -515,6 +524,7 @@ export async function teeCheck(args: string[], ctx: CommandContext): Promise<num
         payable,
         name,
         chainFlag as TradeChain | undefined,
+        true,
       )
       if (sign && wallet?.chain === "evm")
         // A Hood build opens a guarded sequenced operation that holds the wallet until it expires

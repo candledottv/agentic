@@ -177,6 +177,26 @@ describe("A1 role-aware doctor", () => {
           expect(row(f, "embedded_wallet")?.state).toBe(embedded ? "PASS" : reachable ? "SKIP" : "WARN")
         })
       }
+  describe("a Trade perps key (perps:write, no swap:write)", () => {
+    const scopes = ["account:read", "perps:write"]
+    test("an EVM TEE wallet this machine signs for is its trade path: PASS, Hyperliquid perps only", async () => {
+      const f = fixture({ scopes, chain: "evm" })
+      expect(await run(["doctor", "--json"], f.deps)).toBe(0)
+      expect(row(f, "trade_path")).toMatchObject({
+        state: "PASS",
+        detail:
+          "1 of 1 wallets on this key trade from this machine; Hyperliquid perps only (perps:write, no swap:write)",
+      })
+    })
+    test("a Solana TEE wallet and a delegated Solana embedded wallet are no payer for it: WARN", async () => {
+      const f = fixture({ scopes, chain: "solana", embedded: true })
+      expect(await run(["doctor", "--json"], f.deps)).toBe(0)
+      expect(row(f, "trade_path")?.state).toBe("WARN")
+      expect(row(f, "trade_path")?.detail).toEndWith(
+        "; Hyperliquid perps only (perps:write, no swap:write); no reachable EVM payer",
+      )
+    })
+  })
   describe("the key's embedded-wallet permission (BE-503, R5.13)", () => {
     test("bot, denied, with a reachable TEE wallet: SKIP, and the TEE wallet is the trade path", async () => {
       const f = fixture({ embedded: true, permission: "denied" })

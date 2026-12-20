@@ -17,10 +17,12 @@
  *   route's preview resolves its selectors against the account's EXISTING TEE rows, so it cannot
  *   be asked about wallets that are not imported yet. The preflight therefore makes the target
  *   checks the rebind mutation makes (D2.1: on this account, not revoked, not expired,
- *   `production`, holds `swap:write`) from the same `GET /keys` listing `tee rebind --to-key`
- *   resolves a label against, plus the `selected`-scope room check (D2.3) from the target's wallet
- *   set. A refusal here writes nothing. The route's own preview still runs, once the wallets exist,
- *   immediately before each commit.
+ *   `production`, holds `swap:write` or `perps:write`) from the same `GET /keys` listing `tee rebind
+ *   --to-key` resolves a label against, plus the `selected`-scope room check (D2.3) from the
+ *   target's wallet set. The vault index is sealed until the unlock, so a `perps:write` key without
+ *   `swap:write` passes here and `targetChainRefusal` refuses a Solana key once the unlock shows the
+ *   chain, still before any write. A refusal here writes nothing. The route's own preview still
+ *   runs, once the wallets exist, immediately before each commit.
  * - **The rebind** (`rebindPromoted`), after the import: preview then commit per chunk of at most
  *   200 wallets (`REBIND_TOO_MANY`), the commit sending exactly the preview's ids and bindings.
  *   Only a wallet at `verified-active` can move; anything else is listed with its reason.
@@ -83,6 +85,8 @@ export interface ToKeyTarget {
   walletScope: "all" | "selected"
   paused: boolean
   launchScope: boolean
+  /** Set by the preflight on a `perps:write` key without `swap:write`: it takes only EVM keys. */
+  takesSolana?: false
   /**
    * Solana quote readiness from the key row. A Solana `--json` document replaces it with the
    * rebind preview. An EVM document keeps this snapshot and adds `hoodTradeReady`.
@@ -100,6 +104,14 @@ export interface ToKeyFailure {
   code: string
   message: string
   suggestion?: string
+}
+
+/**
+ * The API's rule (`apps/api/src/lib/tee-target-scope.ts`): `swap:write` takes a TEE wallet on any
+ * chain; `perps:write` takes an EVM one, which it trades on Hyperliquid.
+ */
+export function keyTakesTeeWallet(scopes: readonly string[], chain: PromoteChain): boolean {
+  return scopes.includes("swap:write") || (chain === "evm" && scopes.includes("perps:write"))
 }
 
 /**
@@ -136,14 +148,24 @@ export function targetKeyRefusal(row: TargetKeyRow | undefined, keyPrefix: strin
       suggestion: "Pick a production key: candle keys list",
     }
   }
-  if (!row.scopes.includes("swap:write")) {
+  if (!keyTakesTeeWallet(row.scopes, "evm")) {
     return {
       code: "REBIND_TARGET_INVALID",
-      message: `The target key ${keyPrefix} lacks swap:write, which a TEE wallet needs to trade. ${written}`,
-      suggestion: "Pick a key with swap:write, or mint one: candle keys create",
+      message: `The target key ${keyPrefix} lacks swap:write and perps:write; a TEE wallet needs swap:write, or perps:write for an EVM TEE wallet. ${written}`,
+      suggestion: "Pick a key with swap:write (or perps:write, for an EVM key), or mint one: candle keys create",
     }
   }
   return null
+}
+
+/** After the unlock: a `perps:write` key without `swap:write` takes no Solana TEE wallet. */
+export function targetChainRefusal(target: ToKeyTarget, chain: PromoteChain): ToKeyFailure | null {
+  if (chain === "evm" || target.takesSolana !== false) return null
+  return {
+    code: "REBIND_TARGET_INVALID",
+    message: `The target key ${target.keyPrefix} lacks swap:write, which a Solana TEE wallet needs to trade (perps:write takes only an EVM TEE wallet). Nothing was written.`,
+    suggestion: "Pick a key with swap:write for a Solana key: candle keys list",
+  }
 }
 
 /**
@@ -435,6 +457,7 @@ export async function preflightToKey(
       walletScope,
       paused: target.pausedAt !== undefined && target.pausedAt !== null,
       launchScope: target.scopes.includes("launch:write"),
+      ...(keyTakesTeeWallet(target.scopes, "solana") ? {} : { takesSolana: false as const }),
       ...readiness,
     },
   }

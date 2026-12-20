@@ -497,9 +497,11 @@ export async function doctor(args: string[], ctx: CommandContext): Promise<numbe
     role: role === "bot" ? "bot" : "owner",
   })
   const wallets = trading?.page ?? []
-  const reachable = wallets.filter((w) => w.active && signerReport.reachableWalletIds.includes(w.id)).length
+  const reachableRows = wallets.filter((w) => w.active && signerReport.reachableWalletIds.includes(w.id))
+  const reachable = reachableRows.length
   const activeTee = wallets.some((w) => w.active)
   let embeddedUsable = false
+  let embeddedEvmUsable = false
 
   // The plan row: the one place the CLI says what tier this account is on, and the ONLY place
   // it can say "your Max expired" -- a state doctor previously rendered as ten green rows,
@@ -565,6 +567,7 @@ export async function doctor(args: string[], ctx: CommandContext): Promise<numbe
       // R5.13: the key's own permission. An older API omits it, which means allowed.
       const denied = body.embeddedWalletPermission === "denied"
       embeddedUsable = delegated && !denied
+      embeddedEvmUsable = Boolean(body.wallets?.evm?.delegated) && !denied
       const allowHint = `the owner can allow it: candle keys update ${apiKeyPrefix(apiKey) ?? "<prefix>"} --embedded-wallet allow`
       rows.push(
         delegated && denied
@@ -742,14 +745,20 @@ export async function doctor(args: string[], ctx: CommandContext): Promise<numbe
     }
   }
   if (role === "bot" || signerReport.hasSigners || trading?.paused === true) {
-    const canTrade = scopes?.includes("swap:write") && (reachable > 0 || embeddedUsable)
+    // A Trade perps key (perps:write, no swap:write) trades Hyperliquid from an EVM wallet only.
+    const swaps = scopes?.includes("swap:write") === true
+    const perpsOnly = !swaps && scopes?.includes("perps:write") === true
+    const payer = perpsOnly
+      ? reachableRows.some((w) => w.chain === "evm") || embeddedEvmUsable
+      : reachable > 0 || embeddedUsable
+    const canTrade = (swaps || perpsOnly) && payer
     rows.push({
       check: "Trade path",
       state: trading?.paused === true ? "FAIL" : canTrade ? "PASS" : "WARN",
       detail:
         trading?.paused === true
           ? "The owner paused this profile; every trade is refused with PROFILE_PAUSED."
-          : `${reachable} of ${wallets.length} wallets on this key trade from this machine${embeddedUsable ? "; embedded wallet delegated and permitted" : ""}${!scopes?.includes("swap:write") ? "; missing swap:write" : ""}${reachable === 0 && !embeddedUsable ? "; no reachable payer" : ""}`,
+          : `${reachable} of ${wallets.length} wallets on this key trade from this machine${embeddedUsable ? "; embedded wallet delegated and permitted" : ""}${perpsOnly ? "; Hyperliquid perps only (perps:write, no swap:write)" : !swaps ? "; missing swap:write" : ""}${!payer ? (perpsOnly ? "; no reachable EVM payer" : "; no reachable payer") : ""}`,
     })
   }
   // TEE limits (BE-500, R4.5): which of the key's optional limits are set, for the chains this

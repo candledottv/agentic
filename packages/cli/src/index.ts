@@ -518,7 +518,7 @@ const COMMANDS: Record<string, CommandRoute> = {
     subcommands: { buy: planBuy, status: planStatus, renew: planRenew, "auto-renew": planAutoRenew },
   },
   // Ember Phase 3 PR D (BE-315, R4): Meteora DAMM v2 liquidity from a TEE wallet, on the agent
-  // rail under the bound key's opt-in `lp:write`. Server-built, relay-signed, never a vault key.
+  // rail under the bound key's `lp:write`. Server-built, relay-signed, never a vault key.
   lp: {
     subcommands: {
       pools: lpPools,
@@ -530,7 +530,7 @@ const COMMANDS: Record<string, CommandRoute> = {
     },
   },
   // Hyperliquid perps B (BE-646): perpetuals from the key's EVM TEE wallet under the bound key's
-  // opt-in `perps:write`. Server-built, checked here before signing, relay-signed, submitted here.
+  // `perps:write`. Server-built, checked here before signing, relay-signed, submitted here.
   perps: {
     subcommands: {
       markets: perpsMarkets,

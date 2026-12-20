@@ -483,6 +483,52 @@ describe("promote-batch --to-key: every target refusal is before the unlock, wit
   })
 })
 
+describe("--to-key onto a Trade perps key (perps:write, no swap:write)", () => {
+  const perpsKeys = keysListing({ scopes: ["account:read", "perps:write"] })
+  const solanaRefusal = `The target key ${TO} lacks swap:write, which a Solana TEE wallet needs to trade (perps:write takes only an EVM TEE wallet). Nothing was written.`
+
+  test("promote-batch of Solana keys: refused once the unlock shows the chain, before any import or rebind", async () => {
+    const f = await fixture(["a", "b", "cold"])
+    const before = await readEntries(f)
+    const file = await pairsFile(f.dir, "a cold\nb cold\n")
+    const o = await runBatch(f, {
+      file,
+      json: true,
+      deviceToken: true,
+      args: ["--to-key", TO],
+      api: { keys: perpsKeys },
+    })
+    expect(o.code).toBe(1)
+    expect(o.secretPrompts).toBe(1)
+    expect(o.linePrompts).toEqual([])
+    expect([o.inits.n, o.submits.n, rebindCalls(o).length]).toEqual([0, 0, 0])
+    expect((await readEntries(f)).generation).toBe(before.generation)
+    const body = JSON.parse(jsonDocuments(o.out).at(-1) as string)
+    expect(body).toMatchObject({ ok: false, code: "REBIND_TARGET_INVALID", message: solanaRefusal })
+  })
+
+  test("vault promote --in-place and --from of a Solana key: refused after the unlock, before the import", async () => {
+    for (const [labels, args] of [
+      [
+        ["subject", "cold"],
+        ["--in-place", "subject", "--sweep-to", "cold", "--rpc-url", RPC, "--to-key", TO],
+      ],
+      [["cold"], ["--from", "cold", "--to-key", TO]],
+    ] as Array<[string[], string[]]>) {
+      const f = await fixture(labels)
+      const before = await readEntries(f)
+      const r = await runSingle(f, { args, lines: ["confirm", "confirm"], json: true, keys: perpsKeys })
+      expect([args[0], r.code]).toEqual([args[0], 1])
+      expect(r.secretPrompts).toBe(1)
+      expect(r.linePrompts).toEqual([])
+      expect(r.submits.n).toBe(0)
+      expect(r.calls.some((c) => c.url.includes("/tee-wallets/rebind") || c.url.includes("/import/"))).toBe(false)
+      expect((await readEntries(f)).generation).toBe(before.generation)
+      expect(lastLine(r.out)).toMatchObject({ ok: false, code: "REBIND_TARGET_INVALID", message: solanaRefusal })
+    }
+  })
+})
+
 describe("promote-batch --to-key: partial failure and the re-run", () => {
   test("the rebind fails after both imports: exit 1, both wallets named as on the calling key with the finishing command; the re-run rebinds them", async () => {
     const f = await fixture(["a", "b", "cold"])

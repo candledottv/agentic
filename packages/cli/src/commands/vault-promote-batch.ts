@@ -44,6 +44,7 @@ import {
 } from "../evm-lite"
 import { renderHumanTable, writeFields, writeSuccess } from "../human-output"
 import { notice, type TerminalStyle, terminalStyle } from "../presentation"
+import { writeLocalFailure } from "../render"
 import { describeRpcFailure, openSolanaClient, rpcRateLimitedError, type SolanaClient } from "../solana-endpoint"
 import { isRateLimited, type SolanaRpcError, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "../solana-lite"
 import {
@@ -116,6 +117,7 @@ import {
   signerStaysLines,
   type ToKeySigner,
   type ToKeyTarget,
+  targetChainRefusal,
   targetWarnings,
   walletRebindJson,
 } from "../vault/promote-to-key"
@@ -314,6 +316,11 @@ export async function vaultPromoteBatch(args: string[], ctx: CommandContext): Pr
         `${pairsFile} names both Solana and EVM keys; a promote-batch run is one chain.`,
         { suggestion: "Nothing was written. Split the file into a Solana file and an EVM file and run each." },
       )
+    }
+    const chainRefused = toKey && targetChainRefusal(toKey.target, chain)
+    if (chainRefused) {
+      writeLocalFailure(deps, chainRefused, ctx.json)
+      return 1
     }
     const hood = chain === "evm" ? resolveHoodClient(ctx, parsed.values["--rpc-url"]) : undefined
     if (hood !== undefined && "error" in hood) return usage(ctx, hood.error)

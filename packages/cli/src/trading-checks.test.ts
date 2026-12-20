@@ -640,6 +640,37 @@ describe("tee check on Hood wallets (BE-3359)", () => {
     expect(f.calls.some((c) => c.path.endsWith("/build"))).toBe(false)
   })
 
+  test("a Trade perps key (perps:write, no swap:write) passes a Hood wallet's scope and nothing else", async () => {
+    const perps = await fixture({
+      rows: [row, hood],
+      records: [record, hoodRecord],
+      scopes: ["account:read", "perps:write"],
+    })
+    const { exit, output } = await perps.invoke(["tee", "check", "pool-1", "hood-1"])
+    expect(exit).toBe(1)
+    expect(output.summary).toEqual({ total: 2, pass: 1, fail: 1 })
+    expect(walletChecks(output, "hood-1").scope?.status).toBe("pass")
+    expect(walletChecks(output, "pool-1").scope).toMatchObject({
+      status: "fail",
+      code: "SCOPE_MISSING",
+      message: "The bound key needs swap:write.",
+    })
+    const swap = await fixture({
+      rows: [row, hood],
+      records: [record, hoodRecord],
+      scopes: ["account:read", "perps:write"],
+    })
+    const dryRun = await swap.invoke(["swap", "ETH", "USDG", "--amount", "1", "--wallet", "hood-1", "--dry-run"])
+    expect(dryRun.exit).toBe(1)
+    expect(check(dryRun.output, "scope")).toMatchObject({ status: "fail", code: "SCOPE_MISSING" })
+    const neither = await fixture({ rows: [row, hood], records: [record, hoodRecord], scopes: ["account:read"] })
+    const refused = await neither.invoke(["tee", "check", "hood-1"])
+    expect(walletChecks(refused.output, "hood-1").scope).toMatchObject({
+      status: "fail",
+      message: "The bound key needs swap:write or perps:write.",
+    })
+  })
+
   test("an unknown --chain is a usage error before any read", async () => {
     const f = await both()
     const { exit, output } = await f.invoke(["tee", "check", "hood-1", "--chain", "base"])
