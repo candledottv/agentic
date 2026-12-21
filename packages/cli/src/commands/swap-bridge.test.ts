@@ -23,6 +23,8 @@ import {
   TransactionMessage,
   VersionedTransaction,
 } from "@solana/web3.js"
+import { agentWalletSwapNext } from "../../../mcp/src/agent-wallets"
+import { BUILD_SUBMIT_RECEIPT_NEXT, operationNotFoundNext, swapJobUnreadNext } from "../../../mcp/src/tools"
 import {
   bytesToHex,
   evmAddressFromSecret,
@@ -153,6 +155,8 @@ interface Options {
   built?: boolean
   /** Every job read after the build answers 503, as a transient API failure. */
   jobsDown?: boolean
+  /** The one-shot candle_swap's row under any clientSwapId; absent, that ledger answers 404. */
+  oneShot?: Record<string, unknown>
 }
 
 async function fixture(opts: Options = {}) {
@@ -234,6 +238,16 @@ async function fixture(opts: Options = {}) {
       jobReads += 1
       return ok({ success: true, job: { clientTradeId, kind: "swap", ...job } })
     }
+    if (path.startsWith("/api/v1/agent/swap/by-client-id/"))
+      return opts.oneShot
+        ? ok({ success: true, job: opts.oneShot })
+        : Response.json(
+            {
+              success: false,
+              error: { code: "JOB_NOT_FOUND", message: "No swap with this clientSwapId for this account" },
+            },
+            { status: 404 },
+          )
     if (path === "/api/v1/agent/wallets/trading")
       return ok({
         scopes: ["swap:write"],
@@ -352,7 +366,7 @@ async function fixture(opts: Options = {}) {
     stderr,
     promptLine: async () => opts.prompt ?? "y",
   })
-  return { deps, calls, stdout, stderr }
+  return { deps, calls, stdout, stderr, fetcher }
 }
 
 const lastJson = (text: string): Record<string, unknown> => JSON.parse(text.trimEnd().split("\n").at(-1) ?? "")
@@ -722,8 +736,146 @@ describe("2.3: a bridge from an agent wallet through candle mcp", () => {
       maxSlippageBps: 50,
     })
     expect(answer.isError).toBe(false)
-    expect(answer.body).toEqual({ ...lastJson(byCli.stdout.text), clientSwapId: "b-1" })
+    expect(answer.body).toEqual({
+      ...lastJson(byCli.stdout.text),
+      clientSwapId: "b-1",
+      next: agentWalletSwapNext("b-1"),
+    })
     expect(sent(byMcp.calls)).toEqual(sent(byCli.calls))
     expect(byMcp.calls.find((call) => call.path === "/api/v1/agent/swap/build")?.body?.toWalletId).toBe("hood-tee-2")
+  })
+})
+
+describe("1.1: how an agent-wallet bridge ended, read through candle mcp", () => {
+  const bridge = { from: "SOL", to: "ETH", amount: "1", wallet: "sol", clientSwapId: "b-1", maxSlippageBps: 50 }
+  const settled = {
+    status: "submitted",
+    settlement: {
+      state: "settled",
+      settledOutRaw: "16000000000000000",
+      legs: [{ chain: "solana", hash: "SolDeposit1", status: "confirmed" }],
+    },
+  }
+
+  /** The MCP server's own reads go to the same fake API as the CLI's. */
+  async function throughCandleMcp<T>(f: Awaited<ReturnType<typeof fixture>>, work: () => Promise<T>): Promise<T> {
+    const previous = globalThis.fetch
+    globalThis.fetch = f.fetcher
+    try {
+      return await work()
+    } finally {
+      globalThis.fetch = previous
+    }
+  }
+  const call = (f: Awaited<ReturnType<typeof fixture>>, name: string, args: Record<string, unknown>) =>
+    throughCandleMcp(f, () => callThroughCandleMcp(f.deps, name, args))
+  const pathsAfter = (f: Awaited<ReturnType<typeof fixture>>, from: number) => apiPaths(f.calls.slice(from))
+
+  test("both read tools find an agent-wallet bridge on the build/submit rail, with its fill", async () => {
+    const f = await fixture({ jobs: [settled] })
+    const sent = await call(f, "candle_swap", bridge)
+    expect(sent.isError).toBe(false)
+    expect(sent.body.next).toBe(agentWalletSwapNext("b-1"))
+
+    const before = f.calls.length
+    const operation = await call(f, "candle_get_operation", { clientId: "b-1", kind: "swap" })
+    expect(operation.isError).toBe(false)
+    expect(operation.body).toMatchObject({
+      rail: "build_submit",
+      clientSwapId: "b-1",
+      clientTradeId: "b-1",
+      job: { status: "submitted", settlement: { state: "settled" } },
+      bridgeStatus: { phase: "filled", settledOutRaw: "16000000000000000" },
+    })
+    expect(pathsAfter(f, before)).toEqual(["/api/v1/agent/swap/by-client-id/b-1", "/api/v1/agent/swap/jobs/b-1"])
+
+    const middle = f.calls.length
+    const receipt = await call(f, "candle_get_swap_receipt", { clientSwapId: "b-1" })
+    expect(receipt.isError).toBe(false)
+    expect(receipt.body).toMatchObject({
+      rail: "build_submit",
+      bridgeStatus: { phase: "filled" },
+      next: BUILD_SUBMIT_RECEIPT_NEXT,
+    })
+    expect(pathsAfter(f, middle)).toEqual(["/api/v1/agent/swap/by-client-id/b-1", "/api/v1/agent/swap/jobs/b-1"])
+  })
+
+  test("a one-shot swap's id is read from candle_swap's ledger first, and nothing else is read", async () => {
+    const f = await fixture({ oneShot: { clientSwapId: "one-1", outcome: "in_flight", hashes: [] } })
+    const operation = await call(f, "candle_get_operation", { clientId: "one-1", kind: "swap" })
+    expect(operation).toEqual({
+      isError: false,
+      body: {
+        success: true,
+        job: { clientSwapId: "one-1", outcome: "in_flight", hashes: [] },
+        rail: "one_shot",
+      },
+    })
+    const receipt = await call(f, "candle_get_swap_receipt", { clientSwapId: "one-1" })
+    expect(receipt.body).toMatchObject({
+      clientSwapId: "one-1",
+      outcome: "in_flight",
+      receipt: "no_hash",
+      rail: "one_shot",
+    })
+    expect(apiPaths(f.calls)).toEqual([
+      "/api/v1/agent/swap/by-client-id/one-1",
+      "/api/v1/agent/swap/by-client-id/one-1",
+    ])
+  })
+
+  test("the resend advice comes only when both ledgers answered not found", async () => {
+    const neither = await fixture()
+    for (const [name, args] of [
+      ["candle_get_operation", { clientId: "never-1", kind: "swap" }],
+      ["candle_get_swap_receipt", { clientSwapId: "never-1" }],
+    ] as const) {
+      const answer = await call(neither, name, args)
+      expect(answer.isError).toBe(true)
+      expect(answer.body).toMatchObject({
+        outcome: "unknown",
+        railsRead: ["one_shot", "build_submit"],
+        error: { code: "JOB_NOT_FOUND" },
+        next: operationNotFoundNext("never-1", "swap"),
+      })
+    }
+    expect(apiPaths(neither.calls)).toEqual([
+      "/api/v1/agent/swap/by-client-id/never-1",
+      "/api/v1/agent/swap/jobs/never-1",
+      "/api/v1/agent/swap/by-client-id/never-1",
+      "/api/v1/agent/swap/jobs/never-1",
+    ])
+
+    const unread = await fixture({ built: true, jobsDown: true })
+    for (const [name, args] of [
+      ["candle_get_operation", { clientId: "b-1", kind: "swap" }],
+      ["candle_get_swap_receipt", { clientSwapId: "b-1" }],
+    ] as const) {
+      const answer = await call(unread, name, args)
+      expect(answer.isError).toBe(true)
+      expect(answer.body).toMatchObject({ outcome: "unknown", railsRead: ["one_shot"], next: swapJobUnreadNext("b-1") })
+      expect((answer.body.jobRead as Record<string, unknown>).code).toBeString()
+      expect(JSON.stringify(answer.body)).not.toContain("send the SAME request again")
+    }
+  })
+
+  test("one id, one send: candle_swap again under the same id returns the stored job and sends nothing", async () => {
+    const f = await fixture({ jobs: [settled] })
+    expect((await call(f, "candle_swap", bridge)).isError).toBe(false)
+    const sentOnce = apiPaths(f.calls).filter((path) => !path.includes("/jobs/") && !path.includes("/by-client-id/"))
+    expect(sentOnce.filter((path) => path === "/api/v1/agent/swap/build")).toHaveLength(1)
+    expect(sentOnce.filter((path) => path === "/api/v1/agent/swap/submit")).toHaveLength(1)
+
+    const before = f.calls.length
+    const again = await call(f, "candle_swap", bridge)
+    expect(again.isError).toBe(false)
+    expect(again.body).toMatchObject({
+      clientSwapId: "b-1",
+      clientTradeId: "b-1",
+      kind: "swap",
+      job: { status: "submitted" },
+    })
+    expect(pathsAfter(f, before)).toEqual(["/api/v1/agent/swap/jobs/b-1"])
+    expect(f.calls.slice(before).every((sent) => sent.body === undefined)).toBe(true)
   })
 })

@@ -1,11 +1,18 @@
 import { expect, test } from "bun:test"
 import {
   AGENT_WALLET_NEEDS_CLI,
+  AGENT_WALLET_SWAP_REREAD,
   AGENT_WALLET_TOOLS,
   type AgentWalletCall,
   type AgentWalletOptions,
 } from "./agent-wallets"
-import { registerToolSubset } from "./tools"
+import {
+  AGENT_WALLET_OPERATION_NOTE,
+  AGENT_WALLET_RECEIPT_NOTE,
+  operationNotFoundNext,
+  registerToolSubset,
+  SWAP_RECEIPT_DESCRIPTION,
+} from "./tools"
 
 type Handler = (args: Record<string, unknown>) => Promise<{ content: { text: string }[]; isError?: boolean }>
 type Registered = { config: { inputSchema: Record<string, unknown>; description: string }; handler: Handler }
@@ -130,4 +137,51 @@ test("a runner that prints no JSON is an error that says to read the operation b
   const result = await tool("candle_lp_claim").handler(CALLS.candle_lp_claim)
   expect(result.isError).toBe(true)
   expect(JSON.parse(result.content[0]?.text ?? "").message).toContain("same id")
+})
+
+/** The two swap reads, registered as the hosted server (no agentWallets) or standalone ({}) does. */
+function registerSwapReads(agentWallets?: AgentWalletOptions) {
+  const tools = new Map<string, Registered>()
+  const requests: string[] = []
+  const notFound = { success: false, error: { code: "JOB_NOT_FOUND", message: "No swap with this clientSwapId" } }
+  registerToolSubset(
+    {
+      registerTool(name: string, config: Registered["config"], handler: Handler) {
+        tools.set(name, { config, handler })
+      },
+    } as unknown as Parameters<typeof registerToolSubset>[0],
+    {
+      tools: ["candle_swap", "candle_get_operation", "candle_get_swap_receipt"],
+      getConfig: () => ({ apiUrl: "https://api.test", apiKey: "cndl_live_key" }),
+      fetch: async (url) => {
+        requests.push(new URL(url).pathname)
+        return Response.json(notFound, { status: 404 })
+      },
+      ...(agentWallets ? { agentWallets } : {}),
+    },
+  )
+  return { requests, notFound, tool: (name: string) => tools.get(name) as Registered }
+}
+
+test("1.1, invariant 3: with no reader the swap reads, their answers and the hosted text stay as they were", async () => {
+  for (const agentWallets of [undefined, {}]) {
+    const { tool, requests, notFound } = registerSwapReads(agentWallets)
+    if (!agentWallets) {
+      expect(tool("candle_get_swap_receipt").config.description).toBe(SWAP_RECEIPT_DESCRIPTION)
+      expect(tool("candle_get_operation").config.description).not.toContain(AGENT_WALLET_OPERATION_NOTE)
+      expect(tool("candle_swap").config.description).not.toContain(AGENT_WALLET_SWAP_REREAD)
+    } else {
+      expect(tool("candle_get_swap_receipt").config.description).toBe(
+        SWAP_RECEIPT_DESCRIPTION + AGENT_WALLET_RECEIPT_NOTE,
+      )
+      expect(tool("candle_get_operation").config.description).toEndWith(AGENT_WALLET_OPERATION_NOTE)
+      expect(tool("candle_swap").config.description).toContain(AGENT_WALLET_SWAP_REREAD)
+    }
+    const expected = { ...notFound, outcome: "unknown", next: operationNotFoundNext("x-1", "swap") }
+    const operation = await tool("candle_get_operation").handler({ clientId: "x-1", kind: "swap" })
+    expect([operation.isError, JSON.parse(operation.content[0]?.text ?? "")]).toEqual([true, expected])
+    const receipt = await tool("candle_get_swap_receipt").handler({ clientSwapId: "x-1" })
+    expect([receipt.isError, JSON.parse(receipt.content[0]?.text ?? "")]).toEqual([true, expected])
+    expect(requests).toEqual(["/api/v1/agent/swap/by-client-id/x-1", "/api/v1/agent/swap/by-client-id/x-1"])
+  }
 })

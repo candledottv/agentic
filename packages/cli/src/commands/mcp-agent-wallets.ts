@@ -18,6 +18,7 @@ import type {
   AgentWalletCall,
   AgentWalletOutcome,
   AgentWalletRunner,
+  AgentWalletSwapJobReader,
   AgentWalletTool,
 } from "../../../mcp/src/agent-wallets"
 import { paperIsOff } from "../../../mcp/src/paper-retired"
@@ -27,7 +28,7 @@ import { launchFlagFields } from "../launch-options"
 import { baseAsset, decimalAmount, tradingSolanaClient } from "../trading"
 import { launch } from "./launch"
 import { lpAdd, lpClaim, lpRemove } from "./lp"
-import { decimalsFor, swap } from "./swap"
+import { decimalsFor, swap, swapStatus, validClientId } from "./swap"
 
 /** The slippage the MCP tools document as the server's default, sent explicitly. */
 const MCP_DEFAULT_SLIPPAGE_BPS = 100
@@ -331,6 +332,36 @@ export function agentWalletRunner(ctx: CommandContext, execute: AgentWalletExecu
 }
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+/**
+ * 1.1: the build/submit swap job under an id, read as `candle swap status <id> --kind swap --json`
+ * reads it, with this CLI's key and this machine's bridge record. Not queued behind the runner: a
+ * read sends nothing, and it must answer while a swap is still running. An id `candle swap` refuses
+ * cannot name a swap it sent, so that is answered as no job without a read.
+ */
+export function agentWalletSwapJobReader(ctx: CommandContext, execute: Command = swapStatus): AgentWalletSwapJobReader {
+  return async (id) => {
+    if (!validClientId(id))
+      return {
+        exitCode: 1,
+        output: JSON.stringify({
+          ok: false,
+          code: "JOB_NOT_FOUND",
+          message: "candle swap refuses this id, so no swap it sent is recorded under it.",
+        }),
+      }
+    const stdout: string[] = []
+    const quiet: CommandContext = { ...ctx, json: true, deps: quietDeps(ctx.deps, stdout) }
+    try {
+      return { exitCode: await execute([id, "--kind", "swap"], quiet), output: stdout.join("") }
+    } catch (error) {
+      return {
+        exitCode: 1,
+        output: JSON.stringify({ ok: false, code: "AGENT_WALLET_FAILED", message: messageOf(error) }),
+      }
+    }
+  }
+}
 
 /** The command's last JSON line, naming the id under `field` when the command's own answer does not. */
 function namingId(output: string, field: string, id: string): string | undefined {

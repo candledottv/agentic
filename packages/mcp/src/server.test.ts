@@ -10,8 +10,11 @@
  */
 
 import { describe, expect, test } from "bun:test"
+import { PassThrough, Writable } from "node:stream"
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js"
-import { createCandleMcpServer, runStdioServer } from "./server"
+import type { AgentWalletOptions } from "./agent-wallets"
+import { createCandleMcpServer, paperGuardedStdin, runStdioServer } from "./server"
 import { TOOL_NAMES } from "./tools"
 
 /** The smallest thing `server.connect()` accepts: it starts, accepts sends, and can be closed. */
@@ -60,6 +63,117 @@ describe("runStdioServer", () => {
     expect(typeof transport.onclose).toBe("function")
     transport.closeIt()
     await running
+  })
+})
+
+/**
+ * 1.2: the server on a real stdio transport over in-memory streams, as `candle mcp` runs it. Each
+ * line the server writes is recorded at the write, so "answered before the run ended" is an order
+ * of events, not a race.
+ */
+function stdio(agentWallets: AgentWalletOptions = {}) {
+  const events: string[] = []
+  const answers = new Map<number, Record<string, unknown>>()
+  const stdin = new PassThrough()
+  const stdout = new Writable({
+    write(chunk, _encoding, callback) {
+      for (const line of String(chunk).split("\n").filter(Boolean)) {
+        const message = JSON.parse(line) as Record<string, unknown>
+        if (typeof message.id === "number") {
+          answers.set(message.id, message)
+          events.push(`answer ${message.id}`)
+        }
+      }
+      callback()
+    },
+  })
+  const input = paperGuardedStdin(stdin, stdout)
+  const running = runStdioServer(HTTPS_ENV, new StdioServerTransport(input, stdout), agentWallets, input).then(() => {
+    events.push("ended")
+  })
+  const send = (message: Record<string, unknown>) => stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`)
+  const initialize = () =>
+    send({
+      id: 0,
+      method: "initialize",
+      params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "stdin-end", version: "1" } },
+    })
+  return { stdin, send, initialize, answers, events, running }
+}
+
+/** An agent-wallet runner whose call stays in flight until `release`. */
+function heldRunner() {
+  let release = () => {}
+  let started = () => {}
+  const begun = new Promise<void>((resolve) => {
+    started = resolve
+  })
+  const held = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const finished: string[] = []
+  const options: AgentWalletOptions = {
+    runner: async () => {
+      started()
+      await held
+      finished.push("swap")
+      return { exitCode: 0, output: JSON.stringify({ ok: true, clientSwapId: "held-1" }) }
+    },
+  }
+  return { options, begun, release: () => release(), finished }
+}
+
+const heldSwap = (id: number) => ({
+  id,
+  method: "tools/call",
+  params: {
+    name: "candle_swap",
+    arguments: { from: "SOL", to: "USDC", amount: "1", wallet: "agent-sol", clientSwapId: "held-1" },
+  },
+})
+const settle = () => new Promise((resolve) => setTimeout(resolve, 30))
+
+describe("runStdioServer when stdin ends (1.2)", () => {
+  test("an ended stream answers the request it holds, then closes the transport and resolves", async () => {
+    const io = stdio()
+    io.initialize()
+    io.stdin.end()
+    await io.running
+    expect(io.events).toEqual(["answer 0", "ended"])
+    expect((io.answers.get(0)?.result as { serverInfo?: { name?: string } }).serverInfo?.name).toBe("candle-mcp")
+  })
+
+  test("a tool call in flight when stdin ends returns its answer before the run ends", async () => {
+    const held = heldRunner()
+    const io = stdio(held.options)
+    io.initialize()
+    io.send(heldSwap(1))
+    await held.begun
+    io.stdin.end()
+    await settle()
+    expect(io.events).toEqual(["answer 0"])
+    held.release()
+    await io.running
+    expect(io.events).toEqual(["answer 0", "answer 1", "ended"])
+    const text = (io.answers.get(1)?.result as { content: { text: string }[] }).content[0]?.text ?? ""
+    expect(JSON.parse(text)).toMatchObject({ ok: true, clientSwapId: "held-1" })
+  })
+
+  test("a call the client cancelled still runs to its end before the run ends", async () => {
+    const held = heldRunner()
+    const io = stdio(held.options)
+    io.initialize()
+    io.send(heldSwap(2))
+    await held.begun
+    io.send({ method: "notifications/cancelled", params: { requestId: 2, reason: "host closing" } })
+    io.stdin.end()
+    await settle()
+    expect(io.events).toEqual(["answer 0"])
+    expect(held.finished).toEqual([])
+    held.release()
+    await io.running
+    expect(held.finished).toEqual(["swap"])
+    expect(io.events).toEqual(["answer 0", "ended"])
   })
 })
 

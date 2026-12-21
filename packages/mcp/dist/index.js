@@ -205,7 +205,7 @@ function keyedRedirectGuard(doFetch) {
 }
 
 // src/version.ts
-var SERVER_VERSION = "0.10.87";
+var SERVER_VERSION = "0.10.88";
 
 // src/client.ts
 var DEFAULT_API_URL = "https://api.alpha.candle.tv";
@@ -6728,6 +6728,36 @@ function lastJson(output) {
   }
   return;
 }
+async function readAgentWalletSwapJob(read, clientSwapId) {
+  let outcome;
+  try {
+    outcome = await read(clientSwapId);
+  } catch (error) {
+    return { state: "unread", error: { code: "AGENT_WALLET_FAILED", message: messageOf(error) } };
+  }
+  const parsed = lastJson(outcome.output);
+  if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+    const body = parsed;
+    if (body.job !== null && typeof body.job === "object")
+      return { state: "found", body };
+    if (body.ok === false && body.code === "JOB_NOT_FOUND")
+      return { state: "not_found" };
+    if (body.ok === false && typeof body.code === "string")
+      return {
+        state: "unread",
+        error: { code: body.code, message: typeof body.message === "string" ? body.message : "" }
+      };
+  }
+  return {
+    state: "unread",
+    error: { code: "AGENT_WALLET_FAILED", message: `The Candle CLI answered with no job (exit ${outcome.exitCode}).` }
+  };
+}
+var AGENT_WALLET_SWAP_REREAD = " A swap or bridge from an agent wallet runs on the build/submit rail, which writes no receipt: under " + '`candle mcp`, read how it ended with candle_get_operation (its clientSwapId as clientId, kind "swap"), ' + "which reads that rail too; do not resend it to learn it.";
+function agentWalletSwapNext(clientSwapId) {
+  return `Read how this swap ends with candle_get_operation (clientId "${clientSwapId}", kind "swap"): it reads ` + "this swap's build/submit job, a bridge's fill included. Do not resend it to find out.";
+}
+var messageOf = (error) => error instanceof Error ? error.message : String(error);
 async function runAgentWallet(options, call2) {
   if (!options.runner)
     return refusal("AGENT_WALLET_NEEDS_CLI", AGENT_WALLET_NEEDS_CLI);
@@ -6735,15 +6765,24 @@ async function runAgentWallet(options, call2) {
   try {
     outcome = await options.runner(call2);
   } catch (error) {
-    return refusal("AGENT_WALLET_FAILED", error instanceof Error ? error.message : String(error));
+    return refusal("AGENT_WALLET_FAILED", messageOf(error));
   }
   const parsed = lastJson(outcome.output);
   if (parsed === undefined)
     return refusal("AGENT_WALLET_FAILED", `The Candle CLI answered with no result (exit ${outcome.exitCode}). Read the operation with the same id before trying again.`);
+  const answer = call2.tool === "candle_swap" && outcome.exitCode !== 2 ? withSwapNext(parsed) : parsed;
   return {
-    content: [{ type: "text", text: JSON.stringify(parsed) }],
+    content: [{ type: "text", text: JSON.stringify(answer) }],
     ...outcome.exitCode === 0 ? {} : { isError: true }
   };
+}
+function withSwapNext(answer) {
+  if (answer === null || typeof answer !== "object" || Array.isArray(answer))
+    return answer;
+  const body = answer;
+  if (body.next !== undefined || typeof body.clientSwapId !== "string")
+    return answer;
+  return { ...body, next: agentWalletSwapNext(body.clientSwapId) };
 }
 
 // src/chain-registry.ts
@@ -16400,11 +16439,48 @@ function operationNotFoundNext(clientId2, kind) {
   const others = ["trade", "swap", "launch"].filter((k) => k !== kind).join(" or ");
   return `No ${kind} record under id "${clientId2}" yet. That does not prove the write did not run: a ` + "write that is still starting has no record yet. If a write was sent with this id, send the " + `SAME request again with the SAME id ("${clientId2}"). It returns the stored outcome, or reports ` + "the one still running. It never executes a second time. A refusal of that resend (a conflict " + "or a limit) is an answer about the resend, not about the write: read candle_get_operation " + `again before reporting an outcome. Never send it under a new id: a new id is a second ${kind}. ` + `This read asked kind "${kind}": a ${others} id has no record there.`;
 }
-async function getOperation(args, cfg, doFetch) {
+var BUILD_SUBMIT_RECEIPT_NEXT = "This swap ran on the build/submit rail (candle swap, an agent wallet's swap or bridge), which writes no " + "receipt: this is its job, remeasured on each read. Read it again with candle_get_operation (kind swap). " + "Do not resend it.";
+function swapJobUnreadNext(clientSwapId) {
+  return `No candle_swap record under id "${clientSwapId}", and this key's build/submit swap job under it could ` + "not be read just now (jobRead says why). An agent-wallet swap or bridge under this id would be recorded " + 'there. Read candle_get_operation again (kind "swap") before anything else. Do not resend it.';
+}
+async function swapAfterOneShot(oneShot, clientSwapId, read, foundFields = {}) {
+  const job = await readAgentWalletSwapJob(read, clientSwapId);
+  if (job.state === "found")
+    return {
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({ ...job.body, clientSwapId, rail: "build_submit", ...foundFields })
+        }
+      ]
+    };
+  const answer2 = job.state === "not_found" ? {
+    ...oneShot,
+    outcome: "unknown",
+    railsRead: ["one_shot", "build_submit"],
+    next: operationNotFoundNext(clientSwapId, "swap")
+  } : {
+    ...oneShot,
+    outcome: "unknown",
+    railsRead: ["one_shot"],
+    jobRead: job.error,
+    next: swapJobUnreadNext(clientSwapId)
+  };
+  return { content: [{ type: "text", text: JSON.stringify(answer2) }], isError: true };
+}
+async function getOperation(args, cfg, doFetch, readSwapJob) {
   const { url, init } = buildRequest("candle_get_operation", args, cfg);
   const res = await doFetch(url, init);
   noteVersionHeaders(res);
   let text = await res.text();
+  const swapLedgers = readSwapJob && args.kind === "swap" && args.operationId === undefined ? readSwapJob : undefined;
+  if (swapLedgers && res.ok) {
+    try {
+      const body = JSON.parse(text);
+      if (body !== null && typeof body === "object" && !Array.isArray(body))
+        text = JSON.stringify({ ...body, rail: "one_shot" });
+    } catch {}
+  }
   if (res.status === 404) {
     let body;
     try {
@@ -16417,6 +16493,8 @@ async function getOperation(args, cfg, doFetch) {
         outcome: "unknown",
         next: "Operation lookup unavailable on this server; read the job by its client id. Do not repeat the trade."
       });
+    } else if (code === "JOB_NOT_FOUND" && swapLedgers) {
+      return swapAfterOneShot(body, args.clientId, swapLedgers);
     } else if (code === "JOB_NOT_FOUND") {
       const { clientId: clientId2, kind } = args;
       const next = operationNotFoundNext(clientId2, kind === "launch" || kind === "swap" ? kind : "trade");
@@ -16428,7 +16506,7 @@ async function getOperation(args, cfg, doFetch) {
     ...res.ok ? {} : { isError: true }
   };
 }
-async function getSwapReceipt(args, cfg, doFetch) {
+async function getSwapReceipt(args, cfg, doFetch, readSwapJob) {
   buildRequest("candle_get_swap_receipt", args, cfg);
   const target = swapReceiptTarget(args);
   const base2 = cfg.apiUrl.replace(/\/$/, "");
@@ -16440,12 +16518,24 @@ async function getSwapReceipt(args, cfg, doFetch) {
   };
   try {
     const answer2 = await readSwapReceipt(target, get, operationNotFoundNext);
+    const error = answer2.body?.error;
+    if (readSwapJob && "clientSwapId" in target && answer2.body?.outcome === "unknown" && error !== null && typeof error === "object" && error.code === "JOB_NOT_FOUND")
+      return await swapAfterOneShot(answer2.body, target.clientSwapId, readSwapJob, { next: BUILD_SUBMIT_RECEIPT_NEXT });
+    if (readSwapJob && "clientSwapId" in target && answer2.receipt !== undefined && answer2.body)
+      return {
+        content: [
+          { type: "text", text: JSON.stringify({ ...answer2.body, rail: "one_shot" }) }
+        ],
+        ...answer2.isError ? { isError: true } : {}
+      };
     return { content: [{ type: "text", text: answer2.text }], ...answer2.isError ? { isError: true } : {} };
   } catch (thrown) {
     return { content: [{ type: "text", text: swapReceiptTransportError(target, thrown) }], isError: true };
   }
 }
 var SWAP_RECEIPT_DESCRIPTION = "Read how a one-shot candle_swap settled, remeasured from chain and Relay now. Moves nothing and never " + "resends the swap. Pass exactly one of hash (any hash from that swap's hashes) or clientSwapId. Answers " + "settlement.state: settled with settledOutRaw (what arrived), pending (not filled yet), failed (bridgeStatus " + "says refund, fallback or failure when Relay reported it), or uncertain (reconcile from chain). Only the key " + "that made the swap can read its receipt. Each call reads chain and Relay for up to 8 seconds: poll no faster " + "than every 15 seconds. A swap from candle_trade or a build/submit swap is read with candle_get_operation instead.";
+var AGENT_WALLET_RECEIPT_NOTE = " Under `candle mcp`, a clientSwapId from an agent-wallet swap or bridge, which has no receipt, is answered " + 'from its build/submit job instead, with rail: "build_submit".';
+var AGENT_WALLET_OPERATION_NOTE = "\n\nAgent wallets: under `candle mcp`, kind `swap` reads candle_swap's ledger first and, when it has no " + "record, the build/submit job an agent-wallet swap or bridge writes (as `candle swap status <id> --kind swap` " + "reads it). `rail` names the ledger that answered (`one_shot` or `build_submit`). The 404 advice above " + "applies only when both answered not found (`railsRead` lists both); when the job could not be read, read " + "again and do not resend.";
 var SWAP_SETTLEMENT_REREAD = "When settlement.state is pending or uncertain, read it again with candle_get_swap_receipt (clientSwapId, or " + "any hash from hashes); do not resend the swap to learn it.";
 function recoveryNext(body, clientId2, kind) {
   const error = typeof body.error === "object" && body.error !== null ? body.error : {};
@@ -17171,15 +17261,15 @@ function registerToolSubset(server, options) {
 
 ` + `The answers, and the next move for each:
 ` + "- `confirmed`/`failed`: it is over. `signature` proves the first, `errorCode` explains " + `the second.
-` + "- `built`/`submitted`: still in flight. Wait and ask again.\n" + "- kind `swap` (candle_swap's `clientSwapId`) answers `job.outcome` instead: `in_flight` " + "(ask again), `confirmed` (`job.hashes`), `failed` (refused before any broadcast; the SAME " + "request with the SAME id starts over), `partial` (`hashes[0]` landed, " + "a later leg did not) or `indeterminate` (broadcast, outcome unknown; check " + "`error.message`). `partial` and `indeterminate` are final for that id.\n" + `- 404 (\`JOB_NOT_FOUND\`): unknown, not an outcome. ${OPERATION_NOT_FOUND_RULE} The result ` + 'says the same in `outcome: "unknown"` and `next`.\n\n' + "Amounts come back RAW, deliberately: the answer you need after a timeout is the outcome, " + "and you already know what you asked for.",
+` + "- `built`/`submitted`: still in flight. Wait and ask again.\n" + "- kind `swap` (candle_swap's `clientSwapId`) answers `job.outcome` instead: `in_flight` " + "(ask again), `confirmed` (`job.hashes`), `failed` (refused before any broadcast; the SAME " + "request with the SAME id starts over), `partial` (`hashes[0]` landed, " + "a later leg did not) or `indeterminate` (broadcast, outcome unknown; check " + "`error.message`). `partial` and `indeterminate` are final for that id.\n" + `- 404 (\`JOB_NOT_FOUND\`): unknown, not an outcome. ${OPERATION_NOT_FOUND_RULE} The result ` + 'says the same in `outcome: "unknown"` and `next`.\n\n' + "Amounts come back RAW, deliberately: the answer you need after a timeout is the outcome, " + "and you already know what you asked for." + (agentWallets ? AGENT_WALLET_OPERATION_NOTE : ""),
     inputSchema: getOperationShape
-  }, async (args) => getOperation(args, getConfig(), doFetch));
+  }, async (args) => getOperation(args, getConfig(), doFetch, agentWallets?.readSwapJob));
   register("candle_get_swap_receipt", {
     title: "How a one-shot swap settled",
-    description: SWAP_RECEIPT_DESCRIPTION,
+    description: SWAP_RECEIPT_DESCRIPTION + (agentWallets ? AGENT_WALLET_RECEIPT_NOTE : ""),
     inputSchema: getSwapReceiptShape,
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true }
-  }, async (args) => getSwapReceipt(args, getConfig(), doFetch));
+  }, async (args) => getSwapReceipt(args, getConfig(), doFetch, agentWallets?.readSwapJob));
   register("candle_recover_operation", {
     title: "Recover a Hood TEE leg by proof",
     description: "Read-only chain recovery: verifies a legacy leg's exact historical stamp and receipt. Never signs, sends or collects fees. An optional candidateHash is an untrusted locator. A hold remains until clearingCondition is met; read candle_get_operation with operationId, never repeat the trade.",
@@ -17410,7 +17500,7 @@ function registerToolSubset(server, options) {
 
 ` + 'Amounts are decimal (`amount`, e.g. "0.5"); `amountRaw` still accepts raw base units for ' + "callers that already compute them. Test-environment keys are refused: every leg settles " + `on a live venue.
 
-` + (agentWallets ? "This tool spends the embedded wallets unless `wallet` names an agent wallet. An agent wallet " + "also bridges, from SOL or USDC to ETH or USDG or back, but only into the same key's agent " + "wallet on the other chain (`toWallet`), with no Candle fee.\n\n" : "This tool spends the embedded wallets. A TEE wallet also bridges, from SOL or USDC to ETH " + "or USDG or back, but only into the same key's TEE wallet on the other chain, with no Candle " + "fee: that runs through `candle swap` with the wallet's bound key, not this tool.\n\n") + SWAP_SETTLEMENT_REREAD + agentWalletNote,
+` + (agentWallets ? "This tool spends the embedded wallets unless `wallet` names an agent wallet. An agent wallet " + "also bridges, from SOL or USDC to ETH or USDG or back, but only into the same key's agent " + "wallet on the other chain (`toWallet`), with no Candle fee.\n\n" : "This tool spends the embedded wallets. A TEE wallet also bridges, from SOL or USDC to ETH " + "or USDG or back, but only into the same key's TEE wallet on the other chain, with no Candle " + "fee: that runs through `candle swap` with the wallet's bound key, not this tool.\n\n") + SWAP_SETTLEMENT_REREAD + (agentWallets ? AGENT_WALLET_SWAP_REREAD : "") + agentWalletNote,
     inputSchema: agentWallets ? { ...swapShape, wallet: agentWalletSchema, toWallet: bridgeDestinationSchema } : swapShape
   }, async (args) => {
     const viaAgent = viaAgentWallet("candle_swap", args);
@@ -17937,10 +18027,28 @@ Full reference, error catalogue and end-to-end recipes: https://docs.candle.tv â
 var KEYLESS_INSTRUCTIONS = `
 
 SIGNING IN (keyless session): This MCP session currently has no API key loaded, so only public keyless read tools can succeed. For trading, launches, LP, perps, or account reads, connect the zero-install hosted MCP at https://mcp.candle.tv/mcp/account, or run \`candle auth login\` + \`candle mcp\` (CLI keychain, full local toolset).`;
+var owedBy = new WeakMap;
+function countToolCalls(server, owed) {
+  const register = server.registerTool.bind(server);
+  const counted = (name, config, callback) => register(name, config, (...args) => {
+    const call2 = Promise.resolve().then(() => callback(...args));
+    owed.calls.add(call2);
+    const done = () => {
+      owed.calls.delete(call2);
+      owed.changed?.();
+    };
+    call2.then(done, done);
+    return call2;
+  });
+  server.registerTool = counted;
+}
 function createCandleMcpServer(env = process.env, resolved, agentWallets = {}) {
   const cfg = resolved ?? resolveConfig(env);
   const instructions = cfg.apiKey ? INSTRUCTIONS : `${INSTRUCTIONS}${KEYLESS_INSTRUCTIONS}`;
   const server = new McpServer({ name: "candle-mcp", version: SERVER_VERSION }, { instructions });
+  const owed = { requests: new Set, calls: new Set };
+  owedBy.set(server, owed);
+  countToolCalls(server, owed);
   registerTools(server, env, cfg, agentWallets);
   return server;
 }
@@ -17990,10 +18098,12 @@ function paperGuardedStdin(stdin, stdout) {
   out.on("pause", () => stdin.pause());
   return out;
 }
-async function runStdioServer(env = process.env, transport = new StdioServerTransport(paperGuardedStdin(process.stdin, process.stdout)), agentWallets = {}) {
+async function runStdioServer(env = process.env, given, agentWallets = {}, givenInput) {
   env = { ...env };
   const cfg = resolveConfig(env);
   const server = createCandleMcpServer(env, cfg, agentWallets);
+  const input = given ? givenInput : paperGuardedStdin(process.stdin, process.stdout);
+  const transport = given ?? new StdioServerTransport(input);
   await registerEligibleProfileTool(server, env, undefined, cfg);
   await server.connect(transport);
   refusePaperCalls(transport);
@@ -18004,6 +18114,8 @@ async function runStdioServer(env = process.env, transport = new StdioServerTran
     } else
       dispatch?.(message, extra);
   };
+  if (input)
+    drainOnEnd(transport, input, owedBy.get(server));
   await new Promise((resolve2) => {
     const sdkOnClose = transport.onclose;
     transport.onclose = () => {
@@ -18011,6 +18123,40 @@ async function runStdioServer(env = process.env, transport = new StdioServerTran
       resolve2();
     };
   });
+}
+function drainOnEnd(transport, input, owed) {
+  const dispatch = transport.onmessage;
+  transport.onmessage = (message, extra) => {
+    if ("method" in message && "id" in message)
+      owed.requests.add(message.id);
+    else if ("method" in message && message.method === "notifications/cancelled") {
+      const id = message.params?.requestId;
+      if (id !== undefined && owed.requests.delete(id))
+        owed.changed?.();
+    }
+    dispatch?.(message, extra);
+  };
+  const send2 = transport.send.bind(transport);
+  transport.send = async (message, options) => {
+    await send2(message, options);
+    if (!("method" in message) && "id" in message && message.id !== undefined && owed.requests.delete(message.id))
+      owed.changed?.();
+  };
+  let ended = false;
+  const end = () => {
+    if (ended)
+      return;
+    ended = true;
+    owed.changed = () => {
+      if (owed.requests.size > 0 || owed.calls.size > 0)
+        return;
+      owed.changed = undefined;
+      transport.close();
+    };
+    owed.changed();
+  };
+  input.once("end", end);
+  input.once("close", end);
 }
 
 // src/index.ts

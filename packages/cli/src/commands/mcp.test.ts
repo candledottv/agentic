@@ -9,6 +9,9 @@
  */
 
 import { describe, expect, test } from "bun:test"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join, resolve } from "node:path"
 import { run } from "../index"
 import {
   createCapture,
@@ -320,3 +323,52 @@ describe("profiles", () => {
     expect(stderr.text).not.toContain("Account A")
   })
 })
+
+/**
+ * 1.2: the real `candle mcp` process, keyed and pointed at a local API, sent `initialize`, then its
+ * stdin closed with no signal, as an MCP host closes a server. It used to stay running.
+ */
+test("candle mcp exits 0 within 2 s of its host closing stdin", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "candle-mcp-exit-"))
+  const api = Bun.serve({ port: 0, fetch: () => Response.json({ success: true, canEdit: false }) })
+  try {
+    const child = Bun.spawn([process.execPath, resolve(import.meta.dir, "../index.ts"), "--no-verify-account", "mcp"], {
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+      env: {
+        PATH: process.env.PATH,
+        HOME: dir,
+        CANDLE_CONFIG_DIR: dir,
+        CANDLE_API_URL: `http://127.0.0.1:${api.port}`,
+        CANDLE_ALLOW_INSECURE_HTTP: "1",
+        CANDLE_API_KEY: "local-test-key",
+      },
+    })
+    child.stdin.write(
+      `${JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "exit-test", version: "1" } },
+      })}\n`,
+    )
+    child.stdin.flush()
+    const reader = child.stdout.getReader()
+    let first = ""
+    while (!first.includes("\n")) {
+      const { value, done } = await reader.read()
+      if (done) break
+      first += new TextDecoder().decode(value)
+    }
+    expect(JSON.parse(first.split("\n")[0] ?? "{}").result.serverInfo.name).toBe("candle-mcp")
+    child.stdin.end()
+    const killed = setTimeout(() => child.kill("SIGKILL"), 2000)
+    const code = await child.exited
+    clearTimeout(killed)
+    expect({ code, signal: child.signalCode }).toEqual({ code: 0, signal: null })
+  } finally {
+    api.stop(true)
+    await rm(dir, { recursive: true, force: true })
+  }
+}, 15000)

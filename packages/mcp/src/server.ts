@@ -17,7 +17,7 @@
  * stripped, and reading the ambient environment here would quietly undo that.
  */
 import { PassThrough, type Readable, type Writable } from "node:stream"
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
+import { McpServer, type RegisteredTool } from "@modelcontextprotocol/sdk/server/mcp.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js"
 import type { AgentWalletOptions } from "./agent-wallets"
@@ -140,6 +140,41 @@ const KEYLESS_INSTRUCTIONS = `
 
 SIGNING IN (keyless session): This MCP session currently has no API key loaded, so only public keyless read tools can succeed. For trading, launches, LP, perps, or account reads, connect the zero-install hosted MCP at https://mcp.candle.tv/mcp/account, or run \`candle auth login\` + \`candle mcp\` (CLI keychain, full local toolset).`
 
+/**
+ * 1.2: what a local server still owes its client. `requests` are ids received and not yet answered;
+ * `calls` are tool calls still running. A call the client cancels leaves `requests` (the SDK drops
+ * its answer) but stays in `calls`, because cancelling stops the answer, not the work: a swap that
+ * was signing still submits. `changed` runs whenever either shrinks.
+ */
+interface Owed {
+  requests: Set<string | number>
+  calls: Set<Promise<unknown>>
+  changed?: () => void
+}
+
+const owedBy = new WeakMap<McpServer, Owed>()
+
+/** Every tool registered on `server` from here on is counted in `owed.calls` while it runs. */
+function countToolCalls(server: McpServer, owed: Owed): void {
+  const register = server.registerTool.bind(server) as (
+    name: string,
+    config: unknown,
+    callback: (...args: unknown[]) => unknown,
+  ) => RegisteredTool
+  const counted = (name: string, config: unknown, callback: (...args: unknown[]) => unknown) =>
+    register(name, config, (...args: unknown[]) => {
+      const call = Promise.resolve().then(() => callback(...args))
+      owed.calls.add(call)
+      const done = () => {
+        owed.calls.delete(call)
+        owed.changed?.()
+      }
+      call.then(done, done)
+      return call
+    })
+  server.registerTool = counted as McpServer["registerTool"]
+}
+
 /** The MCP server with the agent-rail tools registered, not yet connected to a transport. */
 export function createCandleMcpServer(
   env: Record<string, string | undefined> = process.env,
@@ -149,6 +184,9 @@ export function createCandleMcpServer(
   const cfg = resolved ?? resolveConfig(env)
   const instructions = cfg.apiKey ? INSTRUCTIONS : `${INSTRUCTIONS}${KEYLESS_INSTRUCTIONS}`
   const server = new McpServer({ name: "candle-mcp", version: SERVER_VERSION }, { instructions })
+  const owed: Owed = { requests: new Set(), calls: new Set() }
+  owedBy.set(server, owed)
+  countToolCalls(server, owed)
   registerTools(server, env, cfg, agentWallets)
   return server
 }
@@ -218,6 +256,13 @@ export function paperGuardedStdin(stdin: Readable, stdout: Writable): Readable {
  * Start the server on the stdio transport and resolve only once that transport CLOSES, which is
  * when the client hangs up its end of stdin.
  *
+ * The SDK's stdio transport never closes on its own when stdin ends: it listens for data and
+ * errors only. So the end (or close) of the stream it reads is watched here (1.2). From then on
+ * nothing new can arrive; every request already received is answered and every tool call still
+ * running returns, cancelled ones included, and only then is the transport closed. Closing it
+ * sooner would drop those answers, and exiting would kill a money call between its sign and its
+ * submit.
+ *
  * Resolving at `connect()` instead is a real bug and was caught by an end-to-end smoke test rather
  * than by any unit test: `connect()` returns as soon as the transport is wired up, so an
  * in-process caller that awaited it would fall straight through to its own exit and kill the
@@ -230,15 +275,19 @@ export function paperGuardedStdin(stdin: Readable, stdout: Writable): Readable {
  */
 export async function runStdioServer(
   env: Record<string, string | undefined> = process.env,
-  // Injectable only so a test can assert the resolve-on-close property above without owning this
-  // process's real stdin. Every caller uses the default.
-  transport: Transport = new StdioServerTransport(paperGuardedStdin(process.stdin, process.stdout)),
+  // Injectable only so a test can assert the lifetime above without owning this process's real
+  // stdin. Every caller uses the default, this process's stdin and stdout.
+  given?: Transport,
   /** Set by `candle mcp` alone: the CLI's runner for agent-wallet calls (2.3). */
   agentWallets: AgentWalletOptions = {},
+  /** The stream `given` reads, whose end or close ends the run as above. */
+  givenInput?: Readable,
 ): Promise<void> {
   env = { ...env }
   const cfg = resolveConfig(env)
   const server = createCandleMcpServer(env, cfg, agentWallets)
+  const input = given ? givenInput : paperGuardedStdin(process.stdin, process.stdout)
+  const transport = given ?? new StdioServerTransport(input)
   await registerEligibleProfileTool(server, env, undefined, cfg)
   await server.connect(transport)
   refusePaperCalls(transport)
@@ -248,6 +297,7 @@ export async function runStdioServer(
       void registerEligibleProfileTool(server, env, undefined, cfg).then(() => dispatch?.(message, extra))
     } else dispatch?.(message, extra)
   }
+  if (input) drainOnEnd(transport, input, owedBy.get(server) as Owed)
   await new Promise<void>((resolve) => {
     const sdkOnClose = transport.onclose
     transport.onclose = () => {
@@ -255,4 +305,36 @@ export async function runStdioServer(
       resolve()
     }
   })
+}
+
+/** Counts what `transport` owes from here on, and closes it once `input` has ended and nothing is owed. */
+function drainOnEnd(transport: Transport, input: Readable, owed: Owed): void {
+  const dispatch = transport.onmessage
+  transport.onmessage = (message, extra) => {
+    if ("method" in message && "id" in message) owed.requests.add(message.id)
+    else if ("method" in message && message.method === "notifications/cancelled") {
+      const id = (message.params as { requestId?: string | number } | undefined)?.requestId
+      if (id !== undefined && owed.requests.delete(id)) owed.changed?.()
+    }
+    dispatch?.(message, extra)
+  }
+  const send = transport.send.bind(transport)
+  transport.send = async (message, options) => {
+    await send(message, options)
+    if (!("method" in message) && "id" in message && message.id !== undefined && owed.requests.delete(message.id))
+      owed.changed?.()
+  }
+  let ended = false
+  const end = () => {
+    if (ended) return
+    ended = true
+    owed.changed = () => {
+      if (owed.requests.size > 0 || owed.calls.size > 0) return
+      owed.changed = undefined
+      void transport.close()
+    }
+    owed.changed()
+  }
+  input.once("end", end)
+  input.once("close", end)
 }

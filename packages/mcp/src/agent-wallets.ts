@@ -34,9 +34,18 @@ export interface AgentWalletOutcome {
 
 export type AgentWalletRunner = (call: AgentWalletCall) => Promise<AgentWalletOutcome>
 
+/**
+ * Reads the build/submit swap job under an id with the CLI's own key, as `candle swap status <id>
+ * --kind swap --json` reads it. An agent-wallet swap or bridge runs on that rail, so its record is
+ * there and not in the one-shot `candle_swap`'s ledger. Reads only; nothing is sent.
+ */
+export type AgentWalletSwapJobReader = (clientSwapId: string) => Promise<AgentWalletOutcome>
+
 /** Set on the local server only. `runner` is absent when the server was not started by the CLI. */
 export interface AgentWalletOptions {
   runner?: AgentWalletRunner
+  /** Set by `candle mcp` with `runner`. */
+  readSwapJob?: AgentWalletSwapJobReader
 }
 
 const EMBEDDED_NAMES: readonly string[] = LAUNCH_DEFINITION.wallet.embeddedNames
@@ -101,9 +110,59 @@ function lastJson(output: string): unknown {
   return undefined
 }
 
+/** What the build/submit ledger answered for an id: the job, no job, or no answer to rely on. */
+export type AgentWalletSwapJob =
+  | { state: "found"; body: Record<string, unknown> }
+  | { state: "not_found" }
+  | { state: "unread"; error: { code: string; message: string } }
+
+export async function readAgentWalletSwapJob(
+  read: AgentWalletSwapJobReader,
+  clientSwapId: string,
+): Promise<AgentWalletSwapJob> {
+  let outcome: AgentWalletOutcome
+  try {
+    outcome = await read(clientSwapId)
+  } catch (error) {
+    return { state: "unread", error: { code: "AGENT_WALLET_FAILED", message: messageOf(error) } }
+  }
+  const parsed = lastJson(outcome.output)
+  if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+    const body = parsed as Record<string, unknown>
+    if (body.job !== null && typeof body.job === "object") return { state: "found", body }
+    if (body.ok === false && body.code === "JOB_NOT_FOUND") return { state: "not_found" }
+    if (body.ok === false && typeof body.code === "string")
+      return {
+        state: "unread",
+        error: { code: body.code, message: typeof body.message === "string" ? body.message : "" },
+      }
+  }
+  return {
+    state: "unread",
+    error: { code: "AGENT_WALLET_FAILED", message: `The Candle CLI answered with no job (exit ${outcome.exitCode}).` },
+  }
+}
+
+/** Under agent wallets, the follow-up read `candle_swap`'s description names beside the receipt. */
+export const AGENT_WALLET_SWAP_REREAD =
+  " A swap or bridge from an agent wallet runs on the build/submit rail, which writes no receipt: under " +
+  '`candle mcp`, read how it ended with candle_get_operation (its clientSwapId as clientId, kind "swap"), ' +
+  "which reads that rail too; do not resend it to learn it."
+
+/** The `next` on an agent-wallet `candle_swap` answer. */
+export function agentWalletSwapNext(clientSwapId: string): string {
+  return (
+    `Read how this swap ends with candle_get_operation (clientId "${clientSwapId}", kind "swap"): it reads ` +
+    "this swap's build/submit job, a bridge's fill included. Do not resend it to find out."
+  )
+}
+
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
 /**
- * Runs one call that names an agent wallet. The result is the CLI's own JSON verbatim. An exit of 3
- * means the operation may be on chain: retry with the SAME id, never a new one.
+ * Runs one call that names an agent wallet. The result is the CLI's own JSON verbatim, except that a
+ * `candle_swap` answer the CLI did not refuse as usage gains a `next` naming its follow-up read. An
+ * exit of 3 means the operation may be on chain: retry with the SAME id, never a new one.
  */
 export async function runAgentWallet(options: AgentWalletOptions, call: AgentWalletCall): Promise<CallToolResult> {
   if (!options.runner) return refusal("AGENT_WALLET_NEEDS_CLI", AGENT_WALLET_NEEDS_CLI)
@@ -111,7 +170,7 @@ export async function runAgentWallet(options: AgentWalletOptions, call: AgentWal
   try {
     outcome = await options.runner(call)
   } catch (error) {
-    return refusal("AGENT_WALLET_FAILED", error instanceof Error ? error.message : String(error))
+    return refusal("AGENT_WALLET_FAILED", messageOf(error))
   }
   const parsed = lastJson(outcome.output)
   if (parsed === undefined)
@@ -119,8 +178,16 @@ export async function runAgentWallet(options: AgentWalletOptions, call: AgentWal
       "AGENT_WALLET_FAILED",
       `The Candle CLI answered with no result (exit ${outcome.exitCode}). Read the operation with the same id before trying again.`,
     )
+  const answer = call.tool === "candle_swap" && outcome.exitCode !== 2 ? withSwapNext(parsed) : parsed
   return {
-    content: [{ type: "text", text: JSON.stringify(parsed) }],
+    content: [{ type: "text", text: JSON.stringify(answer) }],
     ...(outcome.exitCode === 0 ? {} : { isError: true }),
   }
+}
+
+function withSwapNext(answer: unknown): unknown {
+  if (answer === null || typeof answer !== "object" || Array.isArray(answer)) return answer
+  const body = answer as Record<string, unknown>
+  if (body.next !== undefined || typeof body.clientSwapId !== "string") return answer
+  return { ...body, next: agentWalletSwapNext(body.clientSwapId) }
 }

@@ -5,6 +5,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { base58 } from "@scure/base"
+import { agentWalletSwapNext } from "../../../mcp/src/agent-wallets"
 import { canonicalAuthorizationPayloadBytes } from "../../../sdk/src/authorization-signature"
 import { humanText } from "../human-output.test-support"
 import { run } from "../index"
@@ -1750,7 +1751,8 @@ describe("2.3: agent wallets through candle mcp", () => {
       const answer = await viaMcp(byMcp, tool, args)
       expect(answer.isError).toBe(false)
       const idField = { candle_swap: "clientSwapId", candle_trade: "clientTradeId" }[tool] ?? "clientLaunchId"
-      expect(answer.body).toEqual({ ...lastJsonOf(byCli.stdout.text), [idField]: `seed-${seed}` })
+      const next = tool === "candle_swap" ? { next: agentWalletSwapNext(`seed-${seed}`) } : {}
+      expect(answer.body).toEqual({ ...lastJsonOf(byCli.stdout.text), [idField]: `seed-${seed}`, ...next })
       expect(trace(byMcp)).toEqual(trace(byCli))
       expect(builds(byMcp)).toHaveLength(1)
     })

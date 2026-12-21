@@ -66,12 +66,15 @@ import {
 } from "../../sdk/src/agent-requests"
 import { PLAN_CAPABILITY_NOTE, type PlanTable, planPromotionLine, planTableMarkdown } from "../../sdk/src/plans"
 import {
+  AGENT_WALLET_SWAP_REREAD,
   AGENT_WALLET_TOOL_NOTE,
   type AgentWalletOptions,
+  type AgentWalletSwapJobReader,
   type AgentWalletTool,
   agentWalletSchema,
   bridgeDestinationSchema,
   namesAgentWallet,
+  readAgentWalletSwapJob,
   runAgentWallet,
   withoutEmbeddedWallet,
 } from "./agent-wallets"
@@ -1351,16 +1354,91 @@ export function operationNotFoundNext(clientId: string, kind: OperationKind): st
   )
 }
 
+/** The two swap ledgers: one-shot `candle_swap` (`agentSwaps`) and build/submit (`candle swap`). */
+export type SwapRail = "one_shot" | "build_submit"
+
+/** Where `candle_get_swap_receipt` points a build/submit swap, which has a job and no receipt. */
+export const BUILD_SUBMIT_RECEIPT_NEXT =
+  "This swap ran on the build/submit rail (candle swap, an agent wallet's swap or bridge), which writes no " +
+  "receipt: this is its job, remeasured on each read. Read it again with candle_get_operation (kind swap). " +
+  "Do not resend it."
+
+/** The build/submit job could not be read, so nothing proves the id is unused. */
+export function swapJobUnreadNext(clientSwapId: string): string {
+  return (
+    `No candle_swap record under id "${clientSwapId}", and this key's build/submit swap job under it could ` +
+    "not be read just now (jobRead says why). An agent-wallet swap or bridge under this id would be recorded " +
+    'there. Read candle_get_operation again (kind "swap") before anything else. Do not resend it.'
+  )
+}
+
+/**
+ * 1.1: an id the one-shot ledger answered 404 `JOB_NOT_FOUND` for, read again in the build/submit
+ * ledger, where an agent-wallet swap or bridge under `candle mcp` keeps its record. The resend
+ * `next` is given only when that ledger also has no record; a job that could not be read says to
+ * read again. A job found is answered as the CLI read it, with `rail`, the id under `clientSwapId`
+ * and `foundFields`.
+ */
+async function swapAfterOneShot(
+  oneShot: Record<string, unknown>,
+  clientSwapId: string,
+  read: AgentWalletSwapJobReader,
+  foundFields: Record<string, unknown> = {},
+): Promise<CallToolResult> {
+  const job = await readAgentWalletSwapJob(read, clientSwapId)
+  if (job.state === "found")
+    return {
+      content: [
+        {
+          type: "text" as const,
+          text: JSON.stringify({ ...job.body, clientSwapId, rail: "build_submit" satisfies SwapRail, ...foundFields }),
+        },
+      ],
+    }
+  const answer =
+    job.state === "not_found"
+      ? {
+          ...oneShot,
+          outcome: "unknown",
+          railsRead: ["one_shot", "build_submit"] satisfies SwapRail[],
+          next: operationNotFoundNext(clientSwapId, "swap"),
+        }
+      : {
+          ...oneShot,
+          outcome: "unknown",
+          railsRead: ["one_shot"] satisfies SwapRail[],
+          jobRead: job.error,
+          next: swapJobUnreadNext(clientSwapId),
+        }
+  return { content: [{ type: "text" as const, text: JSON.stringify(answer) }], isError: true }
+}
+
 /**
  * candle_get_operation: the API's answer relayed as it is, except a 404 `JOB_NOT_FOUND`, which
  * gains `outcome: "unknown"` and `next` at the top level so a client that never read the tool
- * description still gets the guidance. `error` is untouched and the result stays an error.
+ * description still gets the guidance. `error` is untouched and the result stays an error. Under
+ * `candle mcp` (`readSwapJob`), kind "swap" reads both swap ledgers and names the one that answered.
  */
-async function getOperation(args: Record<string, unknown>, cfg: RequestConfig, doFetch: FetchLike) {
+async function getOperation(
+  args: Record<string, unknown>,
+  cfg: RequestConfig,
+  doFetch: FetchLike,
+  readSwapJob?: AgentWalletSwapJobReader,
+) {
   const { url, init } = buildRequest("candle_get_operation", args, cfg)
   const res = await doFetch(url, init)
   noteVersionHeaders(res)
   let text = await res.text()
+  const swapLedgers = readSwapJob && args.kind === "swap" && args.operationId === undefined ? readSwapJob : undefined
+  if (swapLedgers && res.ok) {
+    try {
+      const body: unknown = JSON.parse(text)
+      if (body !== null && typeof body === "object" && !Array.isArray(body))
+        text = JSON.stringify({ ...body, rail: "one_shot" satisfies SwapRail })
+    } catch {
+      // Not the API's envelope: relayed as it is, below.
+    }
+  }
   if (res.status === 404) {
     let body: unknown
     try {
@@ -1375,6 +1453,8 @@ async function getOperation(args: Record<string, unknown>, cfg: RequestConfig, d
         outcome: "unknown",
         next: "Operation lookup unavailable on this server; read the job by its client id. Do not repeat the trade.",
       })
+    } else if (code === "JOB_NOT_FOUND" && swapLedgers) {
+      return swapAfterOneShot(body as Record<string, unknown>, args.clientId as string, swapLedgers)
     } else if (code === "JOB_NOT_FOUND") {
       const { clientId, kind } = args as { clientId: string; kind?: OperationKind }
       const next = operationNotFoundNext(clientId, kind === "launch" || kind === "swap" ? kind : "trade")
@@ -1392,9 +1472,16 @@ async function getOperation(args: Record<string, unknown>, cfg: RequestConfig, d
  * form relays the receipt route's answer, adding `next` to a 404 `RECEIPT_NOT_FOUND`; the
  * clientSwapId form reads the row and then, for a `confirmed` row only, the receipt of
  * `hashes[0]` (swap-receipt.ts). GET only, to those two routes. A bad input throws before any
- * fetch; a fetch that throws is `MCP_TRANSPORT` worded for a read.
+ * fetch; a fetch that throws is `MCP_TRANSPORT` worded for a read. Under `candle mcp`
+ * (`readSwapJob`), a clientSwapId the one-shot ledger has no row for is read in the build/submit
+ * ledger too, where an agent-wallet swap or bridge keeps its record.
  */
-async function getSwapReceipt(args: Record<string, unknown>, cfg: RequestConfig, doFetch: FetchLike) {
+async function getSwapReceipt(
+  args: Record<string, unknown>,
+  cfg: RequestConfig,
+  doFetch: FetchLike,
+  readSwapJob?: AgentWalletSwapJobReader,
+) {
   // Validates the input and the key before anything is fetched.
   buildRequest("candle_get_swap_receipt", args, cfg)
   const target = swapReceiptTarget(args)
@@ -1407,6 +1494,23 @@ async function getSwapReceipt(args: Record<string, unknown>, cfg: RequestConfig,
   }
   try {
     const answer = await readSwapReceipt(target, get, operationNotFoundNext)
+    const error = answer.body?.error
+    if (
+      readSwapJob &&
+      "clientSwapId" in target &&
+      answer.body?.outcome === "unknown" &&
+      error !== null &&
+      typeof error === "object" &&
+      (error as Record<string, unknown>).code === "JOB_NOT_FOUND"
+    )
+      return await swapAfterOneShot(answer.body, target.clientSwapId, readSwapJob, { next: BUILD_SUBMIT_RECEIPT_NEXT })
+    if (readSwapJob && "clientSwapId" in target && answer.receipt !== undefined && answer.body)
+      return {
+        content: [
+          { type: "text" as const, text: JSON.stringify({ ...answer.body, rail: "one_shot" satisfies SwapRail }) },
+        ],
+        ...(answer.isError ? { isError: true } : {}),
+      }
     return { content: [{ type: "text" as const, text: answer.text }], ...(answer.isError ? { isError: true } : {}) }
   } catch (thrown) {
     return { content: [{ type: "text" as const, text: swapReceiptTransportError(target, thrown) }], isError: true }
@@ -1421,6 +1525,19 @@ export const SWAP_RECEIPT_DESCRIPTION =
   "says refund, fallback or failure when Relay reported it), or uncertain (reconcile from chain). Only the key " +
   "that made the swap can read its receipt. Each call reads chain and Relay for up to 8 seconds: poll no faster " +
   "than every 15 seconds. A swap from candle_trade or a build/submit swap is read with candle_get_operation instead."
+
+/** Under agent wallets, candle_get_swap_receipt's description adds where a build/submit id is read. */
+export const AGENT_WALLET_RECEIPT_NOTE =
+  " Under `candle mcp`, a clientSwapId from an agent-wallet swap or bridge, which has no receipt, is answered " +
+  'from its build/submit job instead, with rail: "build_submit".'
+
+/** Under agent wallets, candle_get_operation's description adds the second swap ledger. */
+export const AGENT_WALLET_OPERATION_NOTE =
+  "\n\nAgent wallets: under `candle mcp`, kind `swap` reads candle_swap's ledger first and, when it has no " +
+  "record, the build/submit job an agent-wallet swap or bridge writes (as `candle swap status <id> --kind swap` " +
+  "reads it). `rail` names the ledger that answered (`one_shot` or `build_submit`). The 404 advice above " +
+  "applies only when both answered not found (`railsRead` lists both); when the job could not be read, read " +
+  "again and do not resend."
 
 /** G3: the sentence both servers' candle_swap descriptions end with. */
 export const SWAP_SETTLEMENT_REREAD =
@@ -3128,21 +3245,22 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
         `- 404 (\`JOB_NOT_FOUND\`): unknown, not an outcome. ${OPERATION_NOT_FOUND_RULE} The result ` +
         'says the same in `outcome: "unknown"` and `next`.\n\n' +
         "Amounts come back RAW, deliberately: the answer you need after a timeout is the outcome, " +
-        "and you already know what you asked for.",
+        "and you already know what you asked for." +
+        (agentWallets ? AGENT_WALLET_OPERATION_NOTE : ""),
       inputSchema: getOperationShape,
     },
-    async (args) => getOperation(args, getConfig(), doFetch),
+    async (args) => getOperation(args, getConfig(), doFetch, agentWallets?.readSwapJob),
   )
 
   register(
     "candle_get_swap_receipt",
     {
       title: "How a one-shot swap settled",
-      description: SWAP_RECEIPT_DESCRIPTION,
+      description: SWAP_RECEIPT_DESCRIPTION + (agentWallets ? AGENT_WALLET_RECEIPT_NOTE : ""),
       inputSchema: getSwapReceiptShape,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     },
-    async (args) => getSwapReceipt(args, getConfig(), doFetch),
+    async (args) => getSwapReceipt(args, getConfig(), doFetch, agentWallets?.readSwapJob),
   )
 
   register(
@@ -3736,6 +3854,7 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
             "or USDG or back, but only into the same key's TEE wallet on the other chain, with no Candle " +
             "fee: that runs through `candle swap` with the wallet's bound key, not this tool.\n\n") +
         SWAP_SETTLEMENT_REREAD +
+        (agentWallets ? AGENT_WALLET_SWAP_REREAD : "") +
         agentWalletNote,
       inputSchema: agentWallets
         ? { ...swapShape, wallet: agentWalletSchema, toWallet: bridgeDestinationSchema }
