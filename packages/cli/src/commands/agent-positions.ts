@@ -58,6 +58,7 @@ interface Positions {
   portfolioUnavailableReason?: string
   tokensValueUsd?: number | null
   perpsValueUsd?: number | null
+  perpsCashUsd?: number | null
   agentCashUsd?: number | null
   cashStale?: boolean
   partialReasons?: string[]
@@ -190,6 +191,9 @@ function render(body: Positions, now: number): string {
       typeof body.agentCashUsd === "number" ? `Cash ${formatUsd(body.agentCashUsd)}` : "",
       `Tokens ${formatUsd(body.tokensValueUsd)}`,
       typeof body.perpsValueUsd === "number" ? `Perps ${formatUsd(body.perpsValueUsd)}` : "",
+      typeof body.perpsCashUsd === "number" && body.perpsCashUsd !== 0
+        ? `Hyperliquid cash ${formatUsd(body.perpsCashUsd)}`
+        : "",
     ].filter(Boolean)
     lines.push(parts.join(" · "))
     if (body.portfolioPartial && body.partialReasons?.length) lines.push(`Partial: ${body.partialReasons.join(", ")}`)

@@ -1572,8 +1572,9 @@ export interface AgentPositions {
   perpsUnavailable?: true
   /**
    * The whole portfolio: the agent's own cash (SOL, wSOL, USDC; Hood ETH, WETH, USDG), every valued token in its own
-   * wallets (including `origin: "held"` rows), Hyperliquid spot, and each open perp's margin and unrealized. Idle USDC
-   * on Hyperliquid is not counted. Never filtered by `kind`. Null when a part cannot be stated.
+   * wallets (including `origin: "held"` rows), Hyperliquid spot, what each open perp holds (`perpsValueUsd`) and the
+   * idle USDC on Hyperliquid in wallets that are the agent's alone (`perpsCashUsd`). Never filtered by `kind`. Null
+   * when a part cannot be stated.
    */
   portfolioValueUsd: number | null
   portfolioPartial: boolean
@@ -1581,8 +1582,20 @@ export interface AgentPositions {
   portfolioUnavailableReason?: string
   /** Every valued spot token (Solana and Hood, held rows and Hyperliquid spot), dust included. Null when not known. */
   tokensValueUsd?: number | null
-  /** Open perps' margin plus unrealized. Present when the profile has perps; null when they are unavailable. */
+  /**
+   * What the open perps hold: a cross position's margin plus unrealized, an isolated position's margin alone (it
+   * already holds its unrealized). Present when the profile has perps; null when they are unavailable.
+   */
   perpsValueUsd?: number | null
+  /**
+   * Idle USDC on Hyperliquid in wallets that are the agent's alone (the rule `agentCashUsd` follows): each such
+   * wallet's account value less what its open perps hold, at `perpsAsOfMs`. Below zero when cross positions use
+   * unrealized gains as margin. Included in `portfolioValueUsd`. Present when the profile has perps; null when they
+   * are unavailable or the figure is not known.
+   */
+  perpsCashUsd?: number | null
+  /** An agent-only wallet's account value is not known: `perpsCashUsd` leaves it out, never counts it as zero. */
+  perpsCashPartial?: true
   /** Why `portfolioPartial` is set, when the reason is one of these. */
   partialReasons?: (
     | "tokens_unpriced"
@@ -1590,6 +1603,7 @@ export interface AgentPositions {
     | "hood_tokens_excluded"
     | "perps_partial"
     | "hl_spot_unpriced"
+    | "hl_cash_unknown"
   )[]
   /** Priced cash in wallets bound only to this agent. Present on builds with cash valuation. */
   cashPolicyVersion?: number
