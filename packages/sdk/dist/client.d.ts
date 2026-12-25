@@ -753,6 +753,8 @@ export interface LimitOrder {
      * or `unknown` when the setting could not be read. Absent once the order has ended.
      */
     filledBy?: "candle" | "agent" | "unknown";
+    /** Placed with `hide`: a trade you place to fill it must pass `hide` too, or that trade is public. */
+    hide?: true;
     [field: string]: unknown;
 }
 export interface TokenMetadataHistory {
@@ -5142,6 +5144,12 @@ export declare class CandleClient {
      * for an embedded-wallet order, `agent` while it is off and for a linked wallet's order (Candle marks it
      * triggered and sends `order.triggered`; trade it and call fillLimitOrder), `unknown` when Candle could
      * not read the setting.
+     *
+     * `hide: true` keeps the order, and the trade Candle places when it fills, out of the public activity
+     * stream (no agent mark, name or handle). The embedded wallet's order only; a linked wallet's is
+     * refused with nothing placed. The API must echo `hide: true`; a response without it throws
+     * `CandleApiError` `HIDE_NOT_CONFIRMED`, because an API that predates `hide` would place the order
+     * publicly: cancel it. The same clientOrderId with another `hide` is IDEMPOTENCY_CONFLICT.
      */
     placeLimitOrder(req: PlaceLimitOrderInput): Promise<LimitOrder>;
     /** The account's orders, newest first, each that has not ended with its `filledBy`. Needs `swap:write`. */
@@ -5158,11 +5166,14 @@ export declare class CandleClient {
     cancelLimitOrder(clientOrderId: string): Promise<void>;
     /**
      * Marks a triggered order filled by the agent's own confirmed trade of the same mint, side and
-     * amount, named by that trade's clientTradeId. For an order whose `filledBy` was `agent`.
+     * amount, named by that trade's clientTradeId. For an order whose `filledBy` was `agent`. When the
+     * order was placed with `hide` and that trade was not, the fill is recorded and `warning` says the
+     * trade is public: pass `hide` on the trade that fills a hidden order.
      */
     fillLimitOrder(clientOrderId: string, clientTradeId: string): Promise<{
         clientOrderId: string;
         clientTradeId: string;
+        warning?: string;
     }>;
     /**
      * MOVES REAL FUNDS. Sends an asset from the embedded wallet. Needs a Withdraw key

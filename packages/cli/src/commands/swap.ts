@@ -665,9 +665,8 @@ async function assertDeferredExecuteSupported(ctx: CommandContext, key: string, 
   throw new TradingError("INVALID_RESPONSE", "The execute route answered for a trade that does not exist.")
 }
 
-/** `--hide` is a trade order's flag; a base-asset swap or bridge is refused by the API, so refused here too. */
-const HIDE_TOKEN_ONLY =
-  "--hide applies to a token buy or sell (a curve trade). A swap between base assets and a bridge cannot be hidden; remove --hide."
+/** A bridge's legs cross two chains and cannot be hidden; the API refuses it, so it is refused here first. */
+const HIDE_NOT_A_BRIDGE = "--hide applies to a swap on one chain. A bridge cannot be hidden; remove --hide."
 
 export async function swap(args: string[], ctx: CommandContext): Promise<number> {
   if (args.includes("--dry-run")) return swapCheck(args, ctx)
@@ -719,7 +718,7 @@ export async function swap(args: string[], ctx: CommandContext): Promise<number>
     ) {
       throw new TradingUsage("--wait-sent requires a Solana TEE token trade and cannot be combined with --wait.")
     }
-    if (hide && (bridge || (fromAsset.base && toAsset.base))) throw new TradingUsage(HIDE_TOKEN_ONLY)
+    if (hide && bridge) throw new TradingUsage(HIDE_NOT_A_BRIDGE)
     if (bridge)
       return await bridgeSwap(ctx, {
         flags,
@@ -828,6 +827,7 @@ export async function swap(args: string[], ctx: CommandContext): Promise<number>
             amountRaw,
             maxSlippageBps: slippage,
             payer,
+            ...(hide ? { hide: true } : {}),
           })
         : await request(ctx, key, "/api/v1/trade/agent/build", {
             clientTradeId: id,
@@ -1147,6 +1147,7 @@ async function hoodSwap(
     amountRaw,
     maxSlippageBps: args.slippage,
     payer: payerBody,
+    ...(args.hide ? { hide: true } : {}),
   }
   const tradeBody: Json = {
     clientTradeId: id,

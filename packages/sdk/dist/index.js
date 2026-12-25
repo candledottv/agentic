@@ -274,7 +274,8 @@ function placeLimitOrderRequest(input) {
       ...input.trailBps !== undefined ? { trailBps: input.trailBps } : {},
       expiresAt: input.expiresAt,
       ...input.maxSlippageBps !== undefined ? { maxSlippageBps: input.maxSlippageBps } : {},
-      ...input.quoteAsset !== undefined ? { quoteAsset: input.quoteAsset } : {}
+      ...input.quoteAsset !== undefined ? { quoteAsset: input.quoteAsset } : {},
+      ...input.hide === true ? { hide: true } : {}
     }
   };
 }
@@ -336,7 +337,7 @@ function findTokenRequest(text, limit) {
 init_api_key_file();
 
 // src/version.ts
-var SDK_VERSION = "0.6.73";
+var SDK_VERSION = "0.6.74";
 
 // src/auth.ts
 var AUTH_DEFAULT_API_URL = "https://api.alpha.candle.tv";
@@ -13168,7 +13169,10 @@ class CandleClient {
   }
   async placeLimitOrder(req) {
     this.requireKey("placeLimitOrder()");
-    return (await this.agentRequest(placeLimitOrderRequest(req))).order;
+    const hide = hideRequested(req.hide);
+    const placed = await this.agentRequest(placeLimitOrderRequest({ ...req, hide }));
+    assertHideEchoed(hide, placed, "placeLimitOrder()");
+    return placed.order;
   }
   async listLimitOrders(opts = {}) {
     this.requireKey("listLimitOrders()");

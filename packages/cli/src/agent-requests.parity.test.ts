@@ -44,7 +44,7 @@ interface Sent {
 
 function server() {
   const sent: Sent[] = []
-  const answer = (url: URL, method: string): Response => {
+  const answer = (url: URL, method: string, body: string | undefined): Response => {
     const path = url.pathname
     const ok = (value: unknown) => Response.json(value)
     if (url.origin === DATA) return ok({ job_id: 42, cancelled: true })
@@ -98,6 +98,8 @@ function server() {
         orders: [],
         clientOrderId: "o-1",
         clientTradeId: "t-1",
+        // The API's hideEcho: a hidden place is answered with `hide: true`.
+        ...(body !== undefined && JSON.parse(body).hide === true ? { hide: true } : {}),
       })
     if (path.endsWith("/forensics")) return ok({ success: true, forensics: { summary: "unknown" } })
     if (path === "/api/v1/markets/vamp-candidates") return ok({ success: true, candidates: [] })
@@ -112,7 +114,7 @@ function server() {
       path: `${url.origin === DATA ? "data:" : ""}${url.pathname}${url.search}`,
       body: init?.body as string,
     })
-    return answer(url, method)
+    return answer(url, method, init?.body as string | undefined)
   }) as typeof globalThis.fetch
   return { sent, fetch }
 }
@@ -455,6 +457,7 @@ describe("limit orders: the SDK and MCP send the same requests (the CLI places n
       name: "a linked wallet's limit sell",
       input: { side: "sell", amountRaw: "9", targetPrice: "2", payer: { type: "linked", linkedWalletId: "lw-1" } },
     },
+    { name: "a hidden limit buy", input: { side: "buy", amountRaw: "1000000", targetPrice: "0.5", hide: true } },
   ]
   for (const place of PLACES)
     test(`place: ${place.name}`, async () => {

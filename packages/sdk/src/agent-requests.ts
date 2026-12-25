@@ -229,6 +229,11 @@ export interface PlaceLimitOrderInput {
   quoteAsset?: string
   /** Who pays when it trades: the embedded wallet (the default) or a linked wallet. */
   payer?: LimitOrderPayer
+  /**
+   * Keep the order and its fill out of the public activity stream, sent only when true. The embedded
+   * wallet's order only: a linked wallet's is refused, since its owner places the trade that fills it.
+   */
+  hide?: boolean
 }
 
 export function placeLimitOrderRequest(input: PlaceLimitOrderInput): AgentRequest {
@@ -248,6 +253,7 @@ export function placeLimitOrderRequest(input: PlaceLimitOrderInput): AgentReques
       expiresAt: input.expiresAt,
       ...(input.maxSlippageBps !== undefined ? { maxSlippageBps: input.maxSlippageBps } : {}),
       ...(input.quoteAsset !== undefined ? { quoteAsset: input.quoteAsset } : {}),
+      ...(input.hide === true ? { hide: true } : {}),
     },
   }
 }

@@ -216,7 +216,7 @@ async function fixture(
               transactionBase64: quote.transactionsBase64[0],
             },
           })
-        : ok({ success: true, payload: quote })
+        : ok({ success: true, payload: quote, ...echo })
     }
     if (path.endsWith("/sign")) return ok({ signedTransaction: signed, encoding: "base64" })
     if (path === "/api/v1/agent/swap/submit" && opts.swapSubmitError)
@@ -458,10 +458,22 @@ describe("TEE CLI trading", () => {
       // the support probe is the only /execute call, and it carries only the id
       expect(f.calls.filter((call) => call.path === "/api/v1/trade/agent/execute")).toHaveLength(1)
     })
-    test("a base-asset swap and a bridge refuse --hide before any request", async () => {
+    test("a base-asset swap sends hide: true on its build only and proceeds on the echo", async () => {
       const f = await fixture()
-      expect(await run([...swapArgs, "--hide"], f.deps)).toBe(2)
-      expect(f.calls.filter((call) => call.path !== "/rpc")).toHaveLength(0)
+      expect(await run([...swapArgs, "--hide"], f.deps)).toBe(0)
+      expect(f.calls.find((call) => call.path === "/api/v1/agent/swap/build")?.body).toMatchObject({ hide: true })
+      const submit = f.calls.find((call) => call.path === "/api/v1/agent/swap/submit")
+      expect(submit).toBeDefined()
+      expect(JSON.stringify(submit?.body ?? {})).not.toContain("hide")
+    })
+    test("a base-asset swap without the echo fails closed: nothing signed or submitted", async () => {
+      const f = await fixture({ noHideEcho: true })
+      expect(await run([...swapArgs, "--hide"], f.deps)).toBe(1)
+      expect(JSON.parse(f.stdout.text).code).toBe("HIDE_NOT_CONFIRMED")
+      expect(f.calls.some((call) => /\/(sign|submit)$/.test(call.path) && call.body !== undefined)).toBe(false)
+    })
+    test("a bridge refuses --hide before any request", async () => {
+      const f = await fixture()
       expect(await run(["swap", "SOL", "ETH", "--amount", "1", "--hide", "--json"], f.deps)).toBe(2)
       expect(f.calls.filter((call) => call.path !== "/rpc")).toHaveLength(0)
     })

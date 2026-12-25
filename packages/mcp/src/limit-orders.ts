@@ -20,6 +20,7 @@ import {
   placeLimitOrderRequest,
 } from "../../sdk/src/agent-requests"
 import type { RequestConfig } from "./client"
+import { hideSchema, isHideFlag, missingHideEcho } from "./hide"
 import { type FetchLike, type ToolText, transportError } from "./orchestrate"
 import { noteVersionHeaders } from "./update-notice"
 
@@ -93,6 +94,7 @@ const placeShape = {
     .describe(
       "The order's identity (1 to 128 chars). Generated when omitted and named in the answer. Resending the same id and input replays the placed order; another input under it is refused.",
     ),
+  hide: hideSchema,
 } as const
 
 const payer = z
@@ -147,7 +149,9 @@ const PLACE_COMMON =
   "Placing moves nothing. The answer's order.whoFills says who trades it once it triggers, read from Candle's executor setting: " +
   "Candle from the embedded wallet while that is on, otherwise you, after order.triggered, with candle_trade and then candle_fill_limit_order. " +
   "A token Candle has no price for is refused with QUOTE_UNAVAILABLE and nothing is placed. " +
-  "Keep the clientOrderId the answer names: resend the same input under it after a lost answer, never a new id."
+  "Keep the clientOrderId the answer names: resend the same input under it after a lost answer, never a new id. " +
+  "hide: true keeps the order and the trade Candle places to fill it out of the public activity stream; a hidden " +
+  "order reads hide: true, and a trade you place to fill one must pass hide too."
 
 export const ORDER_TOOL_DESCRIPTIONS: Record<OrderToolName, string> = {
   candle_place_limit_order: `${PLACE_COMMON} The embedded wallet pays by default; a linked wallet's order is filled by you.`,
@@ -160,10 +164,14 @@ export const ORDER_TOOL_DESCRIPTIONS: Record<OrderToolName, string> = {
     "Candle is trading it now: list it again, it ends filled or failed.",
   candle_fill_limit_order:
     "Marks a triggered order filled by your own confirmed candle_trade of the same mint, side and amount " +
-    "(POST /api/v1/trade/agent/orders/:clientOrderId/fill). For an order whose whoFills says you trade it. Moves nothing.",
+    "(POST /api/v1/trade/agent/orders/:clientOrderId/fill). For an order whose whoFills says you trade it. Moves nothing. " +
+    "A warning in the answer means the order was hidden but your trade was not, so that trade is public.",
 }
 
 export const EMBEDDED_PLACE_DESCRIPTION = `${PLACE_COMMON} Only the embedded wallet places orders through this connection.`
+
+const LINKED_HIDE =
+  "A linked wallet's order is traded by you, so Candle cannot hide it. Nothing was placed: place the order without hide and pass hide on the trade that fills it."
 
 export interface ExecuteOrderOptions {
   /** Hosted MCP: the embedded wallet only, so no payer argument. */
@@ -190,6 +198,8 @@ function withWhoFills(order: unknown): unknown {
 interface BuiltOrderRequest {
   request: AgentRequest
   clientOrderId?: string
+  /** A place that asked for hide: its answer must echo it. */
+  hide?: boolean
 }
 
 function buildOrderRequest(
@@ -201,6 +211,9 @@ function buildOrderRequest(
     case "candle_place_limit_order": {
       if (options.embeddedOnly && (args.payer !== undefined || args.linkedWalletId !== undefined)) {
         throw new OrderValidationError("Only the embedded wallet places orders through this connection; omit payer.")
+      }
+      if (isHideFlag(args.hide) && (args.payer as { type?: unknown } | undefined)?.type === "linked") {
+        throw new OrderValidationError(LINKED_HIDE)
       }
       const id =
         typeof args.clientOrderId === "string" && args.clientOrderId.length > 0 ? args.clientOrderId : newOrderId()
@@ -229,8 +242,10 @@ function buildOrderRequest(
           ...(a.maxSlippageBps !== undefined ? { maxSlippageBps: a.maxSlippageBps } : {}),
           ...(a.quoteAsset !== undefined ? { quoteAsset: a.quoteAsset } : {}),
           ...(a.payer !== undefined ? { payer: a.payer } : {}),
+          ...(isHideFlag(args.hide) ? { hide: true } : {}),
         }),
         clientOrderId: id,
+        hide: isHideFlag(args.hide),
       }
     }
     case "candle_list_limit_orders":
@@ -321,6 +336,12 @@ export async function executeOrderTool(
     }
   }
   noteVersionHeaders(res)
-  const text = answer(name, await res.text(), built.clientOrderId)
+  const raw = await res.text()
+  const unconfirmed = res.ok ? missingHideEcho(built.hide === true, raw, "candle_place_limit_order") : undefined
+  if (unconfirmed !== undefined) {
+    const error = `${unconfirmed} Cancel it with candle_cancel_limit_order if it must not fill publicly.`
+    return { text: JSON.stringify({ clientOrderId: built.clientOrderId, error, api: raw }), isError: true }
+  }
+  const text = answer(name, raw, built.clientOrderId)
   return { text, ...(res.ok ? {} : { isError: true }) }
 }
