@@ -411,6 +411,90 @@ describe("candle_perps_open", () => {
     expect(JSON.parse(result.text).error.code).toBe("SCOPE_MISSING")
   })
 
+  describe("an open that landed with a take-profit or stop-loss leg refused says the open landed, and not to open it again", () => {
+    const leg = (tpsl: "tp" | "sl", px: string, fill: string) => ({
+      a: 0,
+      b: false,
+      p: px,
+      s: "0.01",
+      r: true,
+      t: { trigger: { isMarket: true, triggerPx: px, tpsl } },
+      c: `0x${fill.repeat(32)}`,
+    })
+    const takeProfit = leg("tp", "62000", "2")
+    const stopLoss = leg("sl", "58000", "1")
+    const tooFar = { error: "Trigger price too far" }
+    const tooClose = { error: "Trigger price too close" }
+    const RESTS_ONE =
+      "The open landed: its order rests on the book on Hyperliquid with no stop-loss. Hyperliquid refused its stop-loss (stop-loss: Trigger price too far). Any fill is unprotected until it is attached: attach it with candle perps tpsl (candle_perps_tpsl) once any of the order fills, since tpsl is refused while there is no BTC position, or cancel the order with candle perps cancel (candle_perps_cancel). Do not open it again."
+    const RESTS_BOTH =
+      "The open landed: its order rests on the book on Hyperliquid with no take-profit and stop-loss. Hyperliquid refused its take-profit and stop-loss (take-profit: Trigger price too close; stop-loss: Trigger price too far). Any fill is unprotected until they are attached: attach them with candle perps tpsl (candle_perps_tpsl) once any of the order fills, since tpsl is refused while there is no BTC position, or cancel the order with candle perps cancel (candle_perps_cancel). Do not open it again."
+    const RESTS_TAKE_PROFIT =
+      "The open landed: its order rests on the book on Hyperliquid with no take-profit. Hyperliquid refused its take-profit (take-profit: Trigger price too close). Any fill has no take-profit until it is attached: attach it with candle perps tpsl (candle_perps_tpsl) once any of the order fills, since tpsl is refused while there is no BTC position, or cancel the order with candle perps cancel (candle_perps_cancel). Do not open it again."
+    const FILLED_ONE =
+      "The open landed: its order filled on Hyperliquid. Hyperliquid refused its stop-loss (stop-loss: Trigger price too far), so the BTC position has no stop-loss from this order. Do not open it again; attach the stop-loss with candle perps tpsl (candle_perps_tpsl)."
+    const FILLED_BOTH =
+      "The open landed: its order filled on Hyperliquid. Hyperliquid refused its take-profit and stop-loss (take-profit: Trigger price too close; stop-loss: Trigger price too far), so the BTC position has no take-profit and stop-loss from this order. Do not open it again; attach the take-profit and stop-loss with candle perps tpsl (candle_perps_tpsl)."
+    const resting = { resting: { oid: 1 } }
+    const filled = { filled: { oid: 1, totalSz: "0.01", avgPx: "60000" } }
+    for (const { name, legs, statuses, landed, message } of [
+      {
+        name: "rests, stop-loss refused",
+        legs: [stopLoss],
+        statuses: [resting, tooFar],
+        landed: "resting",
+        message: RESTS_ONE,
+      },
+      {
+        name: "rests, both refused",
+        legs: [takeProfit, stopLoss],
+        statuses: [resting, tooClose, tooFar],
+        landed: "resting",
+        message: RESTS_BOTH,
+      },
+      {
+        name: "rests, take-profit refused",
+        legs: [takeProfit],
+        statuses: [resting, tooClose],
+        landed: "resting",
+        message: RESTS_TAKE_PROFIT,
+      },
+      {
+        name: "filled, stop-loss refused",
+        legs: [stopLoss],
+        statuses: [filled, tooFar],
+        landed: "filled",
+        message: FILLED_ONE,
+      },
+      {
+        name: "filled, both refused",
+        legs: [takeProfit, stopLoss],
+        statuses: [filled, tooClose, tooFar],
+        landed: "filled",
+        message: FILLED_BOTH,
+      },
+    ])
+      test(name, async () => {
+        const opened = order()
+        const f = fake({
+          build: build({ ...opened, orders: [...opened.orders, ...legs], grouping: "normalTpsl" }),
+          exchange: { status: "ok", response: { type: "order", data: { statuses } } },
+        })
+        const args = {
+          ...OPEN,
+          ...(legs.includes(takeProfit) ? { takeProfit: "62000" } : {}),
+          ...(legs.includes(stopLoss) ? { stopLoss: "58000" } : {}),
+        }
+        const result = await executePerps("candle_perps_open", args, cfg, env(), f.fetch)
+        expect(result.isError).toBe(true)
+        const answer = JSON.parse(result.text)
+        expect(answer.error.code).toBe("PERPS_LEG_REFUSED")
+        expect(answer.error.message).toBe(message)
+        expect(answer).toMatchObject({ landed, refusedLegs: legs.map((l) => ({ cloid: l.c })), settled: [] })
+        expect(f.calls.map((c) => c.url)).toContain("https://api.test/api/v1/agent/perps/reconcile")
+      })
+  })
+
   test("Hyperliquid refusing an order is an error result with its answer", async () => {
     const f = fake({ exchange: { status: "ok", response: { data: { statuses: [{ error: "Insufficient margin" }] } } } })
     const result = await executePerps("candle_perps_open", OPEN, cfg, env(), f.fetch)

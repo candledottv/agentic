@@ -205,7 +205,7 @@ function keyedRedirectGuard(doFetch) {
 }
 
 // src/version.ts
-var SERVER_VERSION = "0.10.92";
+var SERVER_VERSION = "0.10.93";
 
 // src/client.ts
 var DEFAULT_API_URL = "https://api.alpha.candle.tv";
@@ -4087,6 +4087,48 @@ async function readPerpsHistoryPage(req) {
   return kind === "fills" ? { ...envelope, fills: page } : { ...envelope, funding: page };
 }
 
+// src/perps-legs.ts
+function hyperliquidLandedWithRefusedLegs(action, outcome) {
+  if (outcome.status !== "rejected")
+    return null;
+  const orders = action?.orders;
+  if (action.type !== "order" || !Array.isArray(orders) || orders.length < 2)
+    return null;
+  if (outcome.legs.length !== orders.length)
+    return null;
+  const first = outcome.legs[0];
+  if (!first || typeof first !== "object")
+    return null;
+  const landed = "filled" in first ? "filled" : ("resting" in first) ? "resting" : null;
+  if (landed === null)
+    return null;
+  const refused = [];
+  for (let i = 1;i < orders.length; i++) {
+    const status = outcome.legs[i];
+    if (!status || typeof status !== "object" || !("error" in status))
+      continue;
+    const order = orders[i];
+    const tpsl = order?.t?.trigger?.tpsl;
+    if (tpsl !== "tp" && tpsl !== "sl")
+      return null;
+    refused.push({
+      leg: tpsl === "tp" ? "take-profit" : "stop-loss",
+      cloid: typeof order?.c === "string" ? order.c : null,
+      error: String(status.error)
+    });
+  }
+  return refused.length > 0 ? { landed, refused } : null;
+}
+function hyperliquidRefusedLegsMessage(coin, partial) {
+  const legs = partial.refused.map((leg) => leg.leg).join(" and ");
+  const reasons = partial.refused.map((leg) => `${leg.leg}: ${leg.error}`).join("; ");
+  if (partial.landed === "filled")
+    return `The open landed: its order filled on Hyperliquid. Hyperliquid refused its ${legs} (${reasons}), so the ${coin} position has no ${legs} from this order. Do not open it again; attach the ${legs} with candle perps tpsl (candle_perps_tpsl).`;
+  const one = partial.refused.length === 1;
+  const unprotected = partial.refused.some((leg) => leg.leg === "stop-loss") ? `Any fill is unprotected until ${one ? "it is" : "they are"} attached` : `Any fill has no take-profit until it is attached`;
+  return `The open landed: its order rests on the book on Hyperliquid with no ${legs}. Hyperliquid refused its ${legs} (${reasons}). ${unprotected}: attach ${one ? "it" : "them"} with candle perps tpsl (candle_perps_tpsl) once any of the order fills, since tpsl is refused while there is no ${coin} position, or cancel the order with candle perps cancel (candle_perps_cancel). Do not open it again.`;
+}
+
 // src/perps-risk.ts
 import { z as z2 } from "zod";
 var wallet = z2.string().optional().describe("embedded, or an EVM TEE wallet by id, address or label. Omitted: the wallet holding positions, else the embedded wallet, else the key's only TEE wallet.");
@@ -4868,6 +4910,18 @@ async function executePerps(tool, args, cfg, env, fetch2, options = {}) {
     }
     if (accepted)
       extra.settled = await settleBack();
+    const partial = method === "open" ? hyperliquidLandedWithRefusedLegs(build.action, outcome) : null;
+    if (partial)
+      return fail("PERPS_LEG_REFUSED", hyperliquidRefusedLegsMessage(String(fields.coin), partial), {
+        landed: partial.landed,
+        refusedLegs: partial.refused,
+        clientId: clientId2 ?? null,
+        cloid: build.cloid ?? null,
+        ...build.childCloids ? { childCloids: build.childCloids } : {},
+        perpOrderId: build.perpOrderId,
+        exchange,
+        settled: await settleBack()
+      });
     if (outcome.status === "rejected" && method === "scheduleCancel")
       return fail("PERPS_SCHEDULE_CANCEL_REJECTED", `Hyperliquid refused the scheduled cancel: ${outcome.error}`, {
         limit: "scheduleCancel",
@@ -6702,11 +6756,16 @@ var LAUNCH_DEFINITION = {
 
 // src/agent-wallets.ts
 var AGENT_WALLET_PERPS_TOOLS = [
+  "candle_perps_open",
   "candle_perps_close",
   "candle_perps_cancel",
+  "candle_perps_modify",
+  "candle_perps_leverage",
   "candle_perps_tpsl",
   "candle_perps_schedule_cancel",
-  "candle_perps_flatten"
+  "candle_perps_flatten",
+  "candle_perps_spot_order",
+  "candle_perps_spot_cancel"
 ];
 var isAgentWalletPerpsTool = (tool) => AGENT_WALLET_PERPS_TOOLS.includes(tool);
 var EMBEDDED_NAMES = LAUNCH_DEFINITION.wallet.embeddedNames;
@@ -17699,7 +17758,9 @@ function registerToolSubset(server, options) {
     });
     return { content: [{ type: "text", text: result2.text }], ...result2.isError ? { isError: true } : {} };
   };
-  const perpsRunnerNote = keychainPerps("candle_perps_close") ? " Under candle mcp, a `wallet` naming a TEE wallet is signed with this machine's keychain, as the CLI's own " + "candle perps command does, and needs no PEM: the answer is that command's --json output." : "";
+  const perpsRunnerNote = keychainPerps("candle_perps_close") ? " Under candle mcp, a `wallet` naming a TEE wallet is signed with this machine's keychain, as the CLI's own " + "candle perps command does, and needs no PEM: the answer is that command's --json output. An open, close or " + "spot order sent without clientId gets one there, named in that answer." : "";
+  const perpsCapsNote = " This key's maximum leverage and maximum position are off unless the owner sets them for the key (PUT " + "/api/v1/agent/keys/<prefix>/perps-limits from a signed-in session; a key may only tighten its own): until then " + "Hyperliquid's own market maximum is the only leverage bound.";
+  const spotCapsNote = " This key's maximum position is off unless the owner sets it for the key (PUT /api/v1/agent/keys/<prefix>/perps-limits " + "from a signed-in session; a key may only tighten its own).";
   const perpsWrite = options.embeddedPerpsOnly ? " MOVES REAL FUNDS on Hyperliquid unless submit is false. Acts only from the account's delegated embedded EVM wallet " + "(no PEM signer required). Candle builds and signs the action within this key's limits (USD window, maximum leverage, " + "maximum position, slippage and price bands, including builder-dex perps), verifies the hash and Candle's builder, " + "and submits it to Hyperliquid. Needs perps:write. Embedded open/close generate client ids; repeat only the same id " + "after an uncertain result. A refusal names the limit that refused it (error.limit)." : " MOVES REAL FUNDS on Hyperliquid unless submit is false. Candle builds the action within this key's limits " + "(USD window, maximum leverage, maximum position, slippage and price bands, including builder-dex perps); this " + "server recomputes its hash and checks the action type and Candle's builder before signing, then submits it to " + "Hyperliquid itself. Needs perps:write on the key and CANDLE_KEY_SIGNER_PEM_FILE for TEE signing. wallet=embedded uses the recorded server signature and requires no PEM; the embedded switch ships off. Embedded open/close generate client ids; repeat only the same id after an uncertain result. A refusal names the limit " + "that refused it (error.limit).";
   register("candle_perps_setup", {
     title: "Set up Hyperliquid perps",
@@ -17708,7 +17769,7 @@ function registerToolSubset(server, options) {
   }, perpsTool("candle_perps_setup"));
   register("candle_perps_open", {
     title: "Open a perps position",
-    description: "Open or add to a perpetual position on Hyperliquid's main perp exchange: a market order (IOC within " + "slippageBps of the mid) without `price`, a limit order with it, and optional reduce-only takeProfit and " + "stopLoss triggers. Every plan except Max pays Candle a builder fee on each order (0.1% today; perpFeeBps in " + "candle_get_plans); Max pays none. Pass clientId to make a retry return the original order instead of placing another." + perpsWrite,
+    description: "Open or add to a perpetual position on Hyperliquid's main perp exchange: a market order (IOC within " + "slippageBps of the mid) without `price`, a limit order with it, and optional reduce-only takeProfit and " + "stopLoss triggers. Every plan except Max pays Candle a builder fee on each order (0.1% today; perpFeeBps in " + "candle_get_plans); Max pays none. Pass clientId to make a retry return the original order instead of placing another." + perpsWrite + perpsCapsNote + perpsRunnerNote,
     inputSchema: perpsShapeFor(perpsShapes.candle_perps_open)
   }, perpsTool("candle_perps_open"));
   register("candle_perps_close", {
@@ -17770,12 +17831,12 @@ function registerToolSubset(server, options) {
   }, perpsTool("candle_perps_funding"));
   register("candle_perps_leverage", {
     title: "Set perps leverage",
-    description: "Set a market's leverage and margin mode (cross or isolated) on the account, within the key's maximum leverage." + perpsWrite,
+    description: "Set a market's leverage and margin mode (cross or isolated) on the account, within the key's maximum leverage. " + "It carries no id: sent again, it sets the same leverage and mode again." + perpsWrite + perpsCapsNote + perpsRunnerNote,
     inputSchema: perpsShapeFor(perpsShapes.candle_perps_leverage)
   }, perpsTool("candle_perps_leverage"));
   register("candle_perps_modify", {
     title: "Modify a perps order",
-    description: "Change a resting order Candle built (by cloid): its price, size or both. Side, time in force and reduce-only " + "are kept from Hyperliquid's own record and checked here; the replacement gets a new cloid. A take-profit or " + "stop-loss leg cannot be modified (use candle_perps_tpsl)." + perpsWrite,
+    description: "Change a resting order Candle built (by cloid): its price, size or both. Side, time in force and reduce-only " + "are kept from Hyperliquid's own record and checked here; the replacement gets a new cloid. A take-profit or " + "stop-loss leg cannot be modified (use candle_perps_tpsl). A modify carries no id: sent again, it finds the " + "order it replaced no longer open (PERPS_ORDER_NOT_OPEN) and nothing is built." + perpsWrite + perpsCapsNote + perpsRunnerNote,
     inputSchema: perpsShapeFor(perpsShapes.candle_perps_modify)
   }, perpsTool("candle_perps_modify"));
   register("candle_perps_margin", {
@@ -17819,12 +17880,12 @@ function registerToolSubset(server, options) {
   }, perpsTool("candle_perps_spot_balances"));
   register("candle_perps_spot_order", {
     title: "Buy or sell Hyperliquid spot",
-    description: "Buy or sell a Hyperliquid spot pair: a market order (IOC within slippageBps of the mid) without price, a " + "limit order with it. size is in the base token (HYPE for HYPE/USDC), price in USDC. The build's preview " + "shows the fee before the order: terms (Hyperliquid's taker and maker fee) and builderFee (Candle's builder " + "fee: none on a buy, on a sell the plan's rate, 0.1% today, none on Max). A buy is refused beyond the " + "wallet's free spot USDC, a sell beyond its free base token. Pass clientId to make a retry return the original " + "order instead of placing another. hide: true keeps the fills out of the public activity stream, and a build " + "without the API's hide confirmation is refused before signing." + spotNote + spotWrite,
+    description: "Buy or sell a Hyperliquid spot pair: a market order (IOC within slippageBps of the mid) without price, a " + "limit order with it. size is in the base token (HYPE for HYPE/USDC), price in USDC. The build's preview " + "shows the fee before the order: terms (Hyperliquid's taker and maker fee) and builderFee (Candle's builder " + "fee: none on a buy, on a sell the plan's rate, 0.1% today, none on Max). A buy is refused beyond the " + "wallet's free spot USDC, a sell beyond its free base token. Pass clientId to make a retry return the original " + "order instead of placing another. hide: true keeps the fills out of the public activity stream, and a build " + "without the API's hide confirmation is refused before signing." + spotNote + spotWrite + spotCapsNote + perpsRunnerNote,
     inputSchema: perpsShapes.candle_perps_spot_order
   }, perpsTool("candle_perps_spot_order"));
   register("candle_perps_spot_cancel", {
     title: "Cancel a Hyperliquid spot order",
-    description: "Cancel a resting spot order Candle built for this wallet, by its cloid (from candle_perps_spot_order). This " + "server checks that the cancel names the order Hyperliquid shows for that cloid on this wallet, on a spot " + "pair, before signing." + spotWrite,
+    description: "Cancel a resting spot order Candle built for this wallet, by its cloid (from candle_perps_spot_order). This " + "server checks that the cancel names the order Hyperliquid shows for that cloid on this wallet, on a spot " + "pair, before signing. A cancel carries no id: sent again, it finds its order no longer open " + "(PERPS_ORDER_NOT_OPEN) and nothing is built." + spotWrite + perpsRunnerNote,
     inputSchema: perpsShapes.candle_perps_spot_cancel
   }, perpsTool("candle_perps_spot_cancel"));
   register("candle_perps_transfer", {

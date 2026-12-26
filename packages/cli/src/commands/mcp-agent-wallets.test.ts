@@ -76,6 +76,10 @@ const STRINGS: Record<string, [string, string]> = {
   toWallet: ["hood", "hood-2"],
   clientTradeId: ["id-a", "id-b"],
   coin: ["BTC", "ETH"],
+  pair: ["HYPE/USDC", "@107"],
+  price: ["90000", "91000"],
+  takeProfit: ["100000", "110000"],
+  stopLoss: ["80000", "70000"],
   clientId: [`0x${"a".repeat(32)}`, `0x${"b".repeat(32)}`],
   cloid: [`0x${"c".repeat(32)}`, `0x${"d".repeat(32)}`],
   targetTp: [`0x${"e".repeat(32)}`, `0x${"f".repeat(32)}`],
@@ -113,14 +117,27 @@ const BASES: Record<AgentWalletTool, Args[]> = {
   candle_lp_remove: [{ position: POSITION, wallet: "tee", clientTradeId: "id-a" }],
   candle_lp_claim: [{ position: POSITION, wallet: "tee", clientTradeId: "id-a" }],
   // submit is true by default and the CLI has no flag for it, so each base builds only (submit: false).
+  candle_perps_open: [
+    { coin: "BTC", side: "long", size: "0.001", clientId: `0x${"a".repeat(32)}`, wallet: "tee", submit: false },
+  ],
   candle_perps_close: [{ coin: "BTC", clientId: `0x${"a".repeat(32)}`, wallet: "tee", submit: false }],
   candle_perps_cancel: [{ cloid: `0x${"c".repeat(32)}`, wallet: "tee", submit: false }],
+  candle_perps_modify: [
+    { cloid: `0x${"c".repeat(32)}`, price: "90000", wallet: "tee", submit: false },
+    { cloid: `0x${"c".repeat(32)}`, size: "0.002", wallet: "tee", submit: false },
+  ],
+  candle_perps_leverage: [{ coin: "BTC", leverage: 3, wallet: "tee", submit: false }],
   candle_perps_tpsl: [{ coin: "BTC", wallet: "tee", submit: false }],
   candle_perps_schedule_cancel: [
     { seconds: 30, wallet: "tee", submit: false },
     { clear: true, wallet: "tee", submit: false },
   ],
   candle_perps_flatten: [{ wallet: "tee", submit: false }],
+  candle_perps_spot_order: [
+    { pair: "HYPE/USDC", side: "buy", size: "1", clientId: `0x${"a".repeat(32)}`, wallet: "tee", submit: false },
+    { pair: "HYPE/USDC", side: "sell", size: "1", clientId: `0x${"a".repeat(32)}`, wallet: "tee", submit: false },
+  ],
+  candle_perps_spot_cancel: [{ cloid: `0x${"c".repeat(32)}`, wallet: "tee", submit: false }],
 }
 /** With CANDLE_IMAGE_DIR set, a launch can name its image by path; the server uploads it first. */
 const IMAGE_DIR_BASES: Args[] = [

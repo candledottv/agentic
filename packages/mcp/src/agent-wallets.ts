@@ -21,14 +21,20 @@ export const AGENT_WALLET_TOOLS = [
 /**
  * Surface roles 3b: the perps writes `candle mcp` runs as the CLI's own `candle perps` commands when
  * `wallet` names a TEE wallet, signed with this machine's keychain. Omitted or `embedded`, and on a
- * server the CLI did not start, they keep their own path.
+ * server the CLI did not start, they keep their own path. Setup, deposits, withdrawals and transfers
+ * are not among them: those stay the owner's, in a terminal.
  */
 export const AGENT_WALLET_PERPS_TOOLS = [
+  "candle_perps_open",
   "candle_perps_close",
   "candle_perps_cancel",
+  "candle_perps_modify",
+  "candle_perps_leverage",
   "candle_perps_tpsl",
   "candle_perps_schedule_cancel",
   "candle_perps_flatten",
+  "candle_perps_spot_order",
+  "candle_perps_spot_cancel",
 ] as const
 export type AgentWalletPerpsTool = (typeof AGENT_WALLET_PERPS_TOOLS)[number]
 export type AgentWalletTool = (typeof AGENT_WALLET_TOOLS)[number] | AgentWalletPerpsTool

@@ -155,11 +155,16 @@ test("no wallet, embedded or main keeps the embedded path, and toWallet alone is
 
 const CLOID = `0x${"a".repeat(32)}`
 const PERPS_CALLS: Record<(typeof AGENT_WALLET_PERPS_TOOLS)[number], Record<string, unknown>> = {
+  candle_perps_open: { coin: "BTC", side: "long", size: "0.001", wallet: "tee" },
   candle_perps_close: { coin: "BTC", pct: "50", wallet: "tee" },
   candle_perps_cancel: { cloid: CLOID, wallet: "tee" },
+  candle_perps_modify: { cloid: CLOID, price: "90000", wallet: "tee" },
+  candle_perps_leverage: { coin: "BTC", leverage: 3, wallet: "tee" },
   candle_perps_tpsl: { coin: "BTC", stopLoss: "90000", wallet: "tee" },
   candle_perps_schedule_cancel: { seconds: 60, wallet: "tee" },
   candle_perps_flatten: { wallet: "tee" },
+  candle_perps_spot_order: { pair: "HYPE/USDC", side: "buy", size: "1", wallet: "tee" },
+  candle_perps_spot_cancel: { cloid: CLOID, wallet: "tee" },
 }
 
 test("3b: under candle mcp a perps write naming a TEE wallet runs on the runner; omitted or embedded does not", async () => {
@@ -215,7 +220,7 @@ function registerPerps(agentWallets: AgentWalletOptions | undefined, env: Record
       },
     } as unknown as Parameters<typeof registerToolSubset>[0],
     {
-      tools: [...AGENT_WALLET_PERPS_TOOLS, "candle_perps_leverage"],
+      tools: [...AGENT_WALLET_PERPS_TOOLS, "candle_perps_margin"],
       getConfig: () => ({ apiUrl: "https://api.test", apiKey: "cndl_live_key" }),
       env,
       fetch: async (url) => {
@@ -279,7 +284,7 @@ test("3b: under candle mcp, a TEE wallet chosen with none named is refused with 
     expect(await answerOf(standalone.tool(name), omitted)).toEqual(refused(PEM_UNSET))
   }
   // A perps write the runner does not take keeps the PEM's text under candle mcp too.
-  expect(await answerOf(keychain.tool("candle_perps_leverage"), { coin: "BTC", leverage: 3 })).toEqual(
+  expect(await answerOf(keychain.tool("candle_perps_margin"), { coin: "BTC", mode: "isolated" })).toEqual(
     refused(PEM_UNSET),
   )
 })

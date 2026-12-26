@@ -24,8 +24,10 @@
  * `ready` included; `open` and `close` take `--client-id`, and a retry under it returns the
  * original operation without signing anything.
  */
+
 import { randomUUID, sign } from "node:crypto"
 import { z } from "zod"
+import { hyperliquidLandedWithRefusedLegs, hyperliquidRefusedLegsMessage } from "../../../mcp/src/perps-legs"
 import { parseArgs } from "../args"
 import {
   BRIDGE_ASSETS,
@@ -550,6 +552,23 @@ export async function runPerpsWrite(
   }
   // Judged per leg (spec D, section 3): HTTP 200 alone is not confirmation.
   const outcome = hyperliquidExchangeOutcome(exchange)
+  // An open that landed is never reported as refused because a take-profit or stop-loss leg was.
+  const partial = method === "open" ? hyperliquidLandedWithRefusedLegs(build.action, outcome) : null
+  if (partial) {
+    const settled = await settleAfterSubmit(ctx, key, wallet.id)
+    throw new TradingError("PERPS_LEG_REFUSED", hyperliquidRefusedLegsMessage(safeText(opts.body.coin), partial), {
+      details: {
+        landed: partial.landed,
+        refusedLegs: partial.refused as unknown as Json[],
+        clientId: clientId ?? null,
+        cloid: build.cloid ?? null,
+        ...(build.childCloids ? { childCloids: build.childCloids } : {}),
+        perpOrderId: build.perpOrderId,
+        exchange,
+        settled,
+      },
+    })
+  }
   if (outcome.status === "rejected")
     throw new TradingError(
       method === "scheduleCancel" ? "PERPS_SCHEDULE_CANCEL_REJECTED" : "PERPS_VENUE_REFUSED",

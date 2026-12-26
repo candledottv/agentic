@@ -43,13 +43,15 @@ import {
   listTradingWallets,
   matchesName,
   SignGate,
+  safeText,
   tradingKey,
   tradingSolanaClient,
 } from "../trading"
 import { launch } from "./launch"
 import { lpAdd, lpClaim, lpRemove } from "./lp"
-import { perpsCancel, perpsClose } from "./perps"
-import { perpsFlatten, perpsScheduleCancel, perpsTpsl } from "./perps-manage"
+import { perpsCancel, perpsClose, perpsLeverage, perpsOpen } from "./perps"
+import { perpsFlatten, perpsModify, perpsScheduleCancel, perpsTpsl } from "./perps-manage"
+import { perpsSpot } from "./perps-spot"
 import { decimalsFor, swap, swapStatus, validClientId } from "./swap"
 
 /** The slippage the MCP tools document as the server's default, sent explicitly. */
@@ -93,8 +95,24 @@ const ACCEPTED: Record<FlagTool, readonly string[]> = {
   candle_lp_add: ["wallet", "pool", "token", "amountRaw", "position", "slippageBps", "clientTradeId"],
   candle_lp_remove: ["wallet", "position", "percent", "slippageBps", "clientTradeId"],
   candle_lp_claim: ["wallet", "position", "clientTradeId"],
+  candle_perps_open: [
+    "wallet",
+    "coin",
+    "side",
+    "size",
+    "price",
+    "tif",
+    "slippageBps",
+    "takeProfit",
+    "stopLoss",
+    "clientId",
+    "hide",
+    "submit",
+  ],
   candle_perps_close: ["wallet", "coin", "size", "pct", "slippageBps", "clientId", "hide", "submit"],
   candle_perps_cancel: ["wallet", "cloid", "submit"],
+  candle_perps_modify: ["wallet", "cloid", "price", "size", "slippageBps", "hide", "submit"],
+  candle_perps_leverage: ["wallet", "coin", "leverage", "mode", "submit"],
   candle_perps_tpsl: [
     "wallet",
     "coin",
@@ -109,15 +127,31 @@ const ACCEPTED: Record<FlagTool, readonly string[]> = {
   ],
   candle_perps_schedule_cancel: ["wallet", "seconds", "clear", "submit"],
   candle_perps_flatten: ["wallet", "submit"],
+  candle_perps_spot_order: [
+    "wallet",
+    "pair",
+    "side",
+    "size",
+    "price",
+    "tif",
+    "slippageBps",
+    "clientId",
+    "hide",
+    "submit",
+  ],
+  candle_perps_spot_cancel: ["wallet", "cloid", "submit"],
 }
 
 const ID_FLAG = "--client-trade-id"
 
 /**
  * The argument a tool takes its operation id in, which every answer names, and the flag that sends
- * it. A perps cancel, tpsl, scheduled cancel or flatten has none, so sending one again is a new
- * request: a cancel finds its order gone and a tpsl its legs in place, but a scheduled cancel
- * restarts its countdown and a flatten also closes whatever was opened since.
+ * it. A perps open, close or spot order carries a client id, given or generated, and a retry under it
+ * returns the order it names and places no other. A perps cancel, modify, leverage, tpsl, scheduled
+ * cancel, flatten or spot cancel has none, so sending one again is a new request: a cancel finds its
+ * order gone, a modify finds the order it replaced no longer open (refused before anything is
+ * signed), a leverage sets the same value again and a tpsl finds its legs in place, but a scheduled
+ * cancel restarts its countdown and a flatten also closes whatever was opened since.
  */
 const ID: Record<AgentWalletTool, { field: string; flag: string } | undefined> = {
   candle_trade: { field: "clientTradeId", flag: ID_FLAG },
@@ -126,11 +160,16 @@ const ID: Record<AgentWalletTool, { field: string; flag: string } | undefined> =
   candle_lp_add: { field: "clientTradeId", flag: ID_FLAG },
   candle_lp_remove: { field: "clientTradeId", flag: ID_FLAG },
   candle_lp_claim: { field: "clientTradeId", flag: ID_FLAG },
+  candle_perps_open: { field: "clientId", flag: "--client-id" },
   candle_perps_close: { field: "clientId", flag: "--client-id" },
   candle_perps_cancel: undefined,
+  candle_perps_modify: undefined,
+  candle_perps_leverage: undefined,
   candle_perps_tpsl: undefined,
   candle_perps_schedule_cancel: undefined,
   candle_perps_flatten: undefined,
+  candle_perps_spot_order: { field: "clientId", flag: "--client-id" },
+  candle_perps_spot_cancel: undefined,
 }
 
 const QUOTE_DECIMALS: Record<string, number> = LAUNCH_DEFINITION.quoteDecimals
@@ -349,19 +388,81 @@ async function lpArgv(tool: FlagTool, args: Args, ctx: CommandContext): Promise<
 }
 
 const PERPS_COMMANDS: Record<AgentWalletPerpsTool, string> = {
+  candle_perps_open: "open",
   candle_perps_close: "close",
   candle_perps_cancel: "cancel",
+  candle_perps_modify: "modify",
+  candle_perps_leverage: "leverage",
   candle_perps_tpsl: "tpsl",
   candle_perps_schedule_cancel: "schedule-cancel",
   candle_perps_flatten: "flatten",
+  candle_perps_spot_order: "spot buy|sell",
+  candle_perps_spot_cancel: "spot cancel",
 }
 
-/** A perps write as its `candle perps` command line. A close without a client id gets one, so its answer names it. */
+/** A fresh Hyperliquid client order id, as `candle perps` takes one: 0x and 32 hex digits. */
+const freshCloid = () => `0x${randomBytes(16).toString("hex")}`
+
+/**
+ * A perps write as its `candle perps` command line. An open, close or spot order without a client id
+ * gets one, so its answer names it and a retry under it never places a second order.
+ */
 function perpsArgv(tool: AgentWalletPerpsTool, args: Args): string[] {
   refuseUnaccepted(tool, args, `candle perps ${PERPS_COMMANDS[tool]}`)
   const flag = (name: string, value: unknown) => (value === true ? [name] : [])
   const shared = ["--wallet", text("wallet", args.wallet), ...(args.submit === false ? ["--no-submit"] : [])]
+  const order = [
+    ...optional("--price", "price", args.price),
+    ...optional("--tif", "tif", args.tif),
+    ...optional("--slippage-bps", "slippageBps", args.slippageBps),
+  ]
   switch (tool) {
+    case "candle_perps_open":
+      return [
+        text("coin", args.coin),
+        text("side", args.side),
+        text("size", args.size),
+        ...order,
+        ...optional("--tp", "takeProfit", args.takeProfit),
+        ...optional("--sl", "stopLoss", args.stopLoss),
+        "--client-id",
+        text("clientId", args.clientId ?? freshCloid()),
+        ...flag("--hide", args.hide),
+        ...shared,
+      ]
+    case "candle_perps_modify":
+      return [
+        "--cloid",
+        text("cloid", args.cloid),
+        ...optional("--price", "price", args.price),
+        ...optional("--size", "size", args.size),
+        ...optional("--slippage-bps", "slippageBps", args.slippageBps),
+        ...flag("--hide", args.hide),
+        ...shared,
+      ]
+    case "candle_perps_leverage":
+      if (args.mode !== undefined && args.mode !== "cross" && args.mode !== "isolated")
+        throw new Unsupported("mode is cross or isolated.")
+      return [
+        text("coin", args.coin),
+        text("leverage", args.leverage),
+        ...(args.mode === "isolated" ? ["--isolated"] : []),
+        ...shared,
+      ]
+    case "candle_perps_spot_order":
+      if (args.side !== "buy" && args.side !== "sell") throw new Unsupported("side is buy or sell.")
+      return [
+        args.side,
+        text("pair", args.pair),
+        text("size", args.size),
+        ...order,
+        "--client-id",
+        text("clientId", args.clientId ?? freshCloid()),
+        ...flag("--hide", args.hide),
+        ...shared,
+      ]
+    case "candle_perps_spot_cancel":
+      return ["cancel", text("cloid", args.cloid), ...shared]
     case "candle_perps_close":
       return [
         text("coin", args.coin),
@@ -369,7 +470,7 @@ function perpsArgv(tool: AgentWalletPerpsTool, args: Args): string[] {
         ...optional("--pct", "pct", args.pct),
         ...optional("--slippage-bps", "slippageBps", args.slippageBps),
         "--client-id",
-        text("clientId", args.clientId ?? `0x${randomBytes(16).toString("hex")}`),
+        text("clientId", args.clientId ?? freshCloid()),
         ...flag("--hide", args.hide),
         ...shared,
       ]
@@ -405,11 +506,16 @@ const COMMANDS: Record<AgentWalletTool, Command> = {
   candle_lp_add: lpAdd,
   candle_lp_remove: lpRemove,
   candle_lp_claim: lpClaim,
+  candle_perps_open: perpsOpen,
   candle_perps_close: perpsClose,
   candle_perps_cancel: perpsCancel,
+  candle_perps_modify: perpsModify,
+  candle_perps_leverage: perpsLeverage,
   candle_perps_tpsl: perpsTpsl,
   candle_perps_schedule_cancel: perpsScheduleCancel,
   candle_perps_flatten: perpsFlatten,
+  candle_perps_spot_order: perpsSpot,
+  candle_perps_spot_cancel: perpsSpot,
 }
 
 /** The command line a call runs as, `--yes` not yet added; a call this runner cannot send throws. */
@@ -589,6 +695,44 @@ function namingId(output: string, naming: { field: string; id: string } | undefi
   return undefined
 }
 
+const SETUP_IN_A_TERMINAL =
+  "candle mcp does not run setup, deposits, withdrawals or transfers: they are the owner's, in a terminal."
+
+/**
+ * A perps write refused because the wallet is not set up on Hyperliquid, answered with the command
+ * that sets it up, for this wallet. The command's own answer names no command (the API's hint is
+ * not carried), and an agent here cannot run one: the owner does, in a terminal.
+ */
+/**
+ * A wallet's name as one word of a command to paste into a terminal: a label may hold a space or a
+ * shell character, so anything but a plain word is single-quoted.
+ */
+function shellWord(value: string): string {
+  return /^[A-Za-z0-9._@%+=:,/-]+$/.test(value) ? value : `'${value.replaceAll("'", `'\\''`)}'`
+}
+
+function withSetupStep(output: string, wallet: unknown): string {
+  const lines = output.trimEnd().split("\n")
+  const last = lines.at(-1) ?? ""
+  let answer: Record<string, unknown>
+  try {
+    answer = JSON.parse(last)
+  } catch {
+    return output
+  }
+  const name = typeof wallet === "string" ? shellWord(safeText(wallet)) : "<wallet>"
+  const setup = `candle perps setup --wallet ${name}`
+  const step: Record<string, string> = {
+    PERPS_SETUP_REQUIRED: `Run ${setup} in a terminal, then try again. ${SETUP_IN_A_TERMINAL}`,
+    PERPS_ACCOUNT_MODE: `After switching the account on Hyperliquid, run ${setup} in a terminal, then try again. ${SETUP_IN_A_TERMINAL}`,
+    PERPS_DEPOSIT_REQUIRED: `Deposit first with candle perps deposit <amount> <SOL|USDC|ETH|USDG> --to ${name}, then run ${setup}, both in a terminal, then try again. ${SETUP_IN_A_TERMINAL}`,
+  }
+  const next = typeof answer.code === "string" ? step[answer.code] : undefined
+  if (!next) return output
+  lines[lines.length - 1] = JSON.stringify({ ...answer, suggestion: next })
+  return `${lines.join("\n")}\n`
+}
+
 /** A call that never ran: cancelled, or its client gone, before it left its wait. */
 function neverRan(field: string | undefined, id: unknown): AgentWalletOutcome {
   return {
@@ -639,7 +783,9 @@ async function runOne(
       code: "AGENT_WALLET_FAILED",
       message:
         field && id
-          ? `${message} Read operation ${id} before trying again; a retry with the same ${field} never sends twice.`
+          ? isAgentWalletPerpsTool(call.tool)
+            ? `${message} Read the wallet's perps orders and positions before trying again, and retry only with the same ${field} ${id}: it returns the order it names and never places a second.`
+            : `${message} Read operation ${id} before trying again; a retry with the same ${field} never sends twice.`
           : `${message} Read the wallet's perps orders and positions before acting again.`,
       ...(field && id ? { [field]: id } : {}),
     }),
@@ -654,5 +800,6 @@ async function runOne(
     release()
   }
   const output = namingId(stdout.join(""), field && id ? { field, id } : undefined)
-  return output === undefined ? lost("The command printed no answer.") : { exitCode, output }
+  if (output === undefined) return lost("The command printed no answer.")
+  return { exitCode, output: isAgentWalletPerpsTool(call.tool) ? withSetupStep(output, call.args.wallet) : output }
 }

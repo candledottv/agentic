@@ -24,6 +24,7 @@
  * Hyperliquid first and checks Candle's answer, `ready` included; open and close take `clientId`,
  * and a retry under it returns the original operation with nothing signed.
  */
+
 import { createPrivateKey, randomBytes, sign } from "node:crypto"
 import { readFile } from "node:fs/promises"
 import { z } from "zod"
@@ -63,6 +64,7 @@ import {
 } from "./hyperliquid-risk"
 import type { FetchLike, ToolText } from "./orchestrate"
 import { PERPS_HISTORY_MAX_LIMIT, PerpsHistoryError, readPerpsHistoryPage } from "./perps-history"
+import { hyperliquidLandedWithRefusedLegs, hyperliquidRefusedLegsMessage } from "./perps-legs"
 
 import { engineInputs, executePerpsRisk, positionsAdditions } from "./perps-risk"
 
@@ -982,6 +984,19 @@ export async function executePerps(
       Object.assign(extra, { requestedMode: fields.mode, confirmedMode })
     }
     if (accepted) extra.settled = await settleBack()
+    // An open that landed is never reported as refused because a take-profit or stop-loss leg was.
+    const partial = method === "open" ? hyperliquidLandedWithRefusedLegs(build.action, outcome) : null
+    if (partial)
+      return fail("PERPS_LEG_REFUSED", hyperliquidRefusedLegsMessage(String(fields.coin), partial), {
+        landed: partial.landed,
+        refusedLegs: partial.refused,
+        clientId: clientId ?? null,
+        cloid: build.cloid ?? null,
+        ...(build.childCloids ? { childCloids: build.childCloids } : {}),
+        perpOrderId: build.perpOrderId,
+        exchange,
+        settled: await settleBack(),
+      })
     if (outcome.status === "rejected" && method === "scheduleCancel")
       return fail("PERPS_SCHEDULE_CANCEL_REJECTED", `Hyperliquid refused the scheduled cancel: ${outcome.error}`, {
         limit: "scheduleCancel",

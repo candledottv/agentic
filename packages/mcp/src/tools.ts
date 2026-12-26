@@ -4159,8 +4159,17 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
   }
   const perpsRunnerNote = keychainPerps("candle_perps_close")
     ? " Under candle mcp, a `wallet` naming a TEE wallet is signed with this machine's keychain, as the CLI's own " +
-      "candle perps command does, and needs no PEM: the answer is that command's --json output."
+      "candle perps command does, and needs no PEM: the answer is that command's --json output. An open, close or " +
+      "spot order sent without clientId gets one there, named in that answer."
     : ""
+  // The key's own bounds on what an order may add, off until the owner sets them.
+  const perpsCapsNote =
+    " This key's maximum leverage and maximum position are off unless the owner sets them for the key (PUT " +
+    "/api/v1/agent/keys/<prefix>/perps-limits from a signed-in session; a key may only tighten its own): until then " +
+    "Hyperliquid's own market maximum is the only leverage bound."
+  const spotCapsNote =
+    " This key's maximum position is off unless the owner sets it for the key (PUT /api/v1/agent/keys/<prefix>/perps-limits " +
+    "from a signed-in session; a key may only tighten its own)."
   const perpsWrite = options.embeddedPerpsOnly
     ? " MOVES REAL FUNDS on Hyperliquid unless submit is false. Acts only from the account's delegated embedded EVM wallet " +
       "(no PEM signer required). Candle builds and signs the action within this key's limits (USD window, maximum leverage, " +
@@ -4196,7 +4205,9 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
         "slippageBps of the mid) without `price`, a limit order with it, and optional reduce-only takeProfit and " +
         "stopLoss triggers. Every plan except Max pays Candle a builder fee on each order (0.1% today; perpFeeBps in " +
         "candle_get_plans); Max pays none. Pass clientId to make a retry return the original order instead of placing another." +
-        perpsWrite,
+        perpsWrite +
+        perpsCapsNote +
+        perpsRunnerNote,
       inputSchema: perpsShapeFor(perpsShapes.candle_perps_open),
     },
     perpsTool("candle_perps_open"),
@@ -4371,8 +4382,11 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
     {
       title: "Set perps leverage",
       description:
-        "Set a market's leverage and margin mode (cross or isolated) on the account, within the key's maximum leverage." +
-        perpsWrite,
+        "Set a market's leverage and margin mode (cross or isolated) on the account, within the key's maximum leverage. " +
+        "It carries no id: sent again, it sets the same leverage and mode again." +
+        perpsWrite +
+        perpsCapsNote +
+        perpsRunnerNote,
       inputSchema: perpsShapeFor(perpsShapes.candle_perps_leverage),
     },
     perpsTool("candle_perps_leverage"),
@@ -4388,8 +4402,11 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
       description:
         "Change a resting order Candle built (by cloid): its price, size or both. Side, time in force and reduce-only " +
         "are kept from Hyperliquid's own record and checked here; the replacement gets a new cloid. A take-profit or " +
-        "stop-loss leg cannot be modified (use candle_perps_tpsl)." +
-        perpsWrite,
+        "stop-loss leg cannot be modified (use candle_perps_tpsl). A modify carries no id: sent again, it finds the " +
+        "order it replaced no longer open (PERPS_ORDER_NOT_OPEN) and nothing is built." +
+        perpsWrite +
+        perpsCapsNote +
+        perpsRunnerNote,
       inputSchema: perpsShapeFor(perpsShapes.candle_perps_modify),
     },
     perpsTool("candle_perps_modify"),
@@ -4530,7 +4547,9 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
         "order instead of placing another. hide: true keeps the fills out of the public activity stream, and a build " +
         "without the API's hide confirmation is refused before signing." +
         spotNote +
-        spotWrite,
+        spotWrite +
+        spotCapsNote +
+        perpsRunnerNote,
       inputSchema: perpsShapes.candle_perps_spot_order,
     },
     perpsTool("candle_perps_spot_order"),
@@ -4542,8 +4561,10 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
       description:
         "Cancel a resting spot order Candle built for this wallet, by its cloid (from candle_perps_spot_order). This " +
         "server checks that the cancel names the order Hyperliquid shows for that cloid on this wallet, on a spot " +
-        "pair, before signing." +
-        spotWrite,
+        "pair, before signing. A cancel carries no id: sent again, it finds its order no longer open " +
+        "(PERPS_ORDER_NOT_OPEN) and nothing is built." +
+        spotWrite +
+        perpsRunnerNote,
       inputSchema: perpsShapes.candle_perps_spot_cancel,
     },
     perpsTool("candle_perps_spot_cancel"),

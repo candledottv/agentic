@@ -192,9 +192,12 @@ before installed-package support can be claimed.
   account has one and the key may use it, otherwise the key's only EVM TEE wallet; reading,
   closing and protecting a position use the wallet that holds it, and two holders are refused with
   `PERPS_WALLET_AMBIGUOUS` (0.10.80). Under `candle mcp`, `candle_perps_close`, `candle_perps_cancel`,
-  `candle_perps_tpsl`, `candle_perps_schedule_cancel` and `candle_perps_flatten` naming an EVM TEE
-  wallet need no PEM: the CLI runs them as `candle perps` does, signed from its keychain (0.10.92).
-  With `CANDLE_KEY_SIGNER_PEM_FILE` set, the server signs them with that PEM, as before.
+  `candle_perps_tpsl`, `candle_perps_schedule_cancel` and `candle_perps_flatten` (0.10.92), and
+  `candle_perps_open`, `candle_perps_modify`, `candle_perps_leverage`, `candle_perps_spot_order` and
+  `candle_perps_spot_cancel` (0.10.93), naming an EVM TEE wallet need no PEM: the CLI runs them as
+  `candle perps` does, signed from its keychain. With `CANDLE_KEY_SIGNER_PEM_FILE` set, the server
+  signs them with that PEM, as before. Setup, deposits, withdrawals and transfers still need the PEM
+  or a terminal. A key's maximum leverage and maximum position are off unless its owner sets them.
 - `CANDLE_IMAGE_DIR` -- the launch tools only: an absolute path to a directory of images you mean
   to publish. Set, `candle_launch_token` and `candle_launch_and_seed` accept `imagePath` for a
   file inside it; unset, they take `imageUrl` only and the server reads no image file. See

@@ -213,7 +213,7 @@ var init_api_key_file2 = __esm(() => {
 });
 
 // src/version.ts
-var CLI_VERSION = "0.13.108";
+var CLI_VERSION = "0.13.109";
 
 // src/client.ts
 function withCliClientSurface(doFetch) {
@@ -9707,6 +9707,48 @@ var init_perps_history = __esm(() => {
   EVM_ADDRESS_RE2 = /^0x[0-9a-f]{40}$/;
 });
 
+// ../mcp/src/perps-legs.ts
+function hyperliquidLandedWithRefusedLegs(action, outcome) {
+  if (outcome.status !== "rejected")
+    return null;
+  const orders = action?.orders;
+  if (action.type !== "order" || !Array.isArray(orders) || orders.length < 2)
+    return null;
+  if (outcome.legs.length !== orders.length)
+    return null;
+  const first = outcome.legs[0];
+  if (!first || typeof first !== "object")
+    return null;
+  const landed = "filled" in first ? "filled" : ("resting" in first) ? "resting" : null;
+  if (landed === null)
+    return null;
+  const refused = [];
+  for (let i = 1;i < orders.length; i++) {
+    const status = outcome.legs[i];
+    if (!status || typeof status !== "object" || !("error" in status))
+      continue;
+    const order = orders[i];
+    const tpsl = order?.t?.trigger?.tpsl;
+    if (tpsl !== "tp" && tpsl !== "sl")
+      return null;
+    refused.push({
+      leg: tpsl === "tp" ? "take-profit" : "stop-loss",
+      cloid: typeof order?.c === "string" ? order.c : null,
+      error: String(status.error)
+    });
+  }
+  return refused.length > 0 ? { landed, refused } : null;
+}
+function hyperliquidRefusedLegsMessage(coin, partial) {
+  const legs = partial.refused.map((leg) => leg.leg).join(" and ");
+  const reasons = partial.refused.map((leg) => `${leg.leg}: ${leg.error}`).join("; ");
+  if (partial.landed === "filled")
+    return `The open landed: its order filled on Hyperliquid. Hyperliquid refused its ${legs} (${reasons}), so the ${coin} position has no ${legs} from this order. Do not open it again; attach the ${legs} with candle perps tpsl (candle_perps_tpsl).`;
+  const one = partial.refused.length === 1;
+  const unprotected = partial.refused.some((leg) => leg.leg === "stop-loss") ? `Any fill is unprotected until ${one ? "it is" : "they are"} attached` : `Any fill has no take-profit until it is attached`;
+  return `The open landed: its order rests on the book on Hyperliquid with no ${legs}. Hyperliquid refused its ${legs} (${reasons}). ${unprotected}: attach ${one ? "it" : "them"} with candle perps tpsl (candle_perps_tpsl) once any of the order fills, since tpsl is refused while there is no ${coin} position, or cancel the order with candle perps cancel (candle_perps_cancel). Do not open it again.`;
+}
+
 // ../mcp/src/perps-risk.ts
 async function engineInputs(cfg, fetch2) {
   try {
@@ -10301,6 +10343,18 @@ async function executePerps(tool, args, cfg, env, fetch2, options = {}) {
     }
     if (accepted)
       extra.settled = await settleBack();
+    const partial = method === "open" ? hyperliquidLandedWithRefusedLegs(build.action, outcome) : null;
+    if (partial)
+      return fail("PERPS_LEG_REFUSED", hyperliquidRefusedLegsMessage(String(fields2.coin), partial), {
+        landed: partial.landed,
+        refusedLegs: partial.refused,
+        clientId: clientId2 ?? null,
+        cloid: build.cloid ?? null,
+        ...build.childCloids ? { childCloids: build.childCloids } : {},
+        perpOrderId: build.perpOrderId,
+        exchange,
+        settled: await settleBack()
+      });
     if (outcome.status === "rejected" && method === "scheduleCancel")
       return fail("PERPS_SCHEDULE_CANCEL_REJECTED", `Hyperliquid refused the scheduled cancel: ${outcome.error}`, {
         limit: "scheduleCancel",
@@ -12440,11 +12494,16 @@ var init_agent_wallets = __esm(() => {
   init_zod();
   init_launch_definition();
   AGENT_WALLET_PERPS_TOOLS = [
+    "candle_perps_open",
     "candle_perps_close",
     "candle_perps_cancel",
+    "candle_perps_modify",
+    "candle_perps_leverage",
     "candle_perps_tpsl",
     "candle_perps_schedule_cancel",
-    "candle_perps_flatten"
+    "candle_perps_flatten",
+    "candle_perps_spot_order",
+    "candle_perps_spot_cancel"
   ];
   EMBEDDED_NAMES = LAUNCH_DEFINITION.wallet.embeddedNames;
   AGENT_WALLET_FIELD = "An agent (TEE) wallet bound to this key, by label, id or address (candle_get_wallets lists them). " + 'Omitted, or "embedded", spends the embedded wallet as before. An agent wallet is signed on this ' + "machine with the key signer in the Candle CLI's keychain, so it works only when the server was " + "started with `candle mcp`.";
@@ -12858,7 +12917,7 @@ var init_redirect_guard = __esm(() => {
 });
 
 // ../mcp/src/version.ts
-var SERVER_VERSION = "0.10.92";
+var SERVER_VERSION = "0.10.93";
 
 // ../mcp/src/client.ts
 function isLoopbackHost2(hostname) {
@@ -23301,7 +23360,9 @@ function registerToolSubset(server, options) {
     });
     return { content: [{ type: "text", text: result2.text }], ...result2.isError ? { isError: true } : {} };
   };
-  const perpsRunnerNote = keychainPerps("candle_perps_close") ? " Under candle mcp, a `wallet` naming a TEE wallet is signed with this machine's keychain, as the CLI's own " + "candle perps command does, and needs no PEM: the answer is that command's --json output." : "";
+  const perpsRunnerNote = keychainPerps("candle_perps_close") ? " Under candle mcp, a `wallet` naming a TEE wallet is signed with this machine's keychain, as the CLI's own " + "candle perps command does, and needs no PEM: the answer is that command's --json output. An open, close or " + "spot order sent without clientId gets one there, named in that answer." : "";
+  const perpsCapsNote = " This key's maximum leverage and maximum position are off unless the owner sets them for the key (PUT " + "/api/v1/agent/keys/<prefix>/perps-limits from a signed-in session; a key may only tighten its own): until then " + "Hyperliquid's own market maximum is the only leverage bound.";
+  const spotCapsNote = " This key's maximum position is off unless the owner sets it for the key (PUT /api/v1/agent/keys/<prefix>/perps-limits " + "from a signed-in session; a key may only tighten its own).";
   const perpsWrite = options.embeddedPerpsOnly ? " MOVES REAL FUNDS on Hyperliquid unless submit is false. Acts only from the account's delegated embedded EVM wallet " + "(no PEM signer required). Candle builds and signs the action within this key's limits (USD window, maximum leverage, " + "maximum position, slippage and price bands, including builder-dex perps), verifies the hash and Candle's builder, " + "and submits it to Hyperliquid. Needs perps:write. Embedded open/close generate client ids; repeat only the same id " + "after an uncertain result. A refusal names the limit that refused it (error.limit)." : " MOVES REAL FUNDS on Hyperliquid unless submit is false. Candle builds the action within this key's limits " + "(USD window, maximum leverage, maximum position, slippage and price bands, including builder-dex perps); this " + "server recomputes its hash and checks the action type and Candle's builder before signing, then submits it to " + "Hyperliquid itself. Needs perps:write on the key and CANDLE_KEY_SIGNER_PEM_FILE for TEE signing. wallet=embedded uses the recorded server signature and requires no PEM; the embedded switch ships off. Embedded open/close generate client ids; repeat only the same id after an uncertain result. A refusal names the limit " + "that refused it (error.limit).";
   register("candle_perps_setup", {
     title: "Set up Hyperliquid perps",
@@ -23310,7 +23371,7 @@ function registerToolSubset(server, options) {
   }, perpsTool("candle_perps_setup"));
   register("candle_perps_open", {
     title: "Open a perps position",
-    description: "Open or add to a perpetual position on Hyperliquid's main perp exchange: a market order (IOC within " + "slippageBps of the mid) without `price`, a limit order with it, and optional reduce-only takeProfit and " + "stopLoss triggers. Every plan except Max pays Candle a builder fee on each order (0.1% today; perpFeeBps in " + "candle_get_plans); Max pays none. Pass clientId to make a retry return the original order instead of placing another." + perpsWrite,
+    description: "Open or add to a perpetual position on Hyperliquid's main perp exchange: a market order (IOC within " + "slippageBps of the mid) without `price`, a limit order with it, and optional reduce-only takeProfit and " + "stopLoss triggers. Every plan except Max pays Candle a builder fee on each order (0.1% today; perpFeeBps in " + "candle_get_plans); Max pays none. Pass clientId to make a retry return the original order instead of placing another." + perpsWrite + perpsCapsNote + perpsRunnerNote,
     inputSchema: perpsShapeFor(perpsShapes.candle_perps_open)
   }, perpsTool("candle_perps_open"));
   register("candle_perps_close", {
@@ -23372,12 +23433,12 @@ function registerToolSubset(server, options) {
   }, perpsTool("candle_perps_funding"));
   register("candle_perps_leverage", {
     title: "Set perps leverage",
-    description: "Set a market's leverage and margin mode (cross or isolated) on the account, within the key's maximum leverage." + perpsWrite,
+    description: "Set a market's leverage and margin mode (cross or isolated) on the account, within the key's maximum leverage. " + "It carries no id: sent again, it sets the same leverage and mode again." + perpsWrite + perpsCapsNote + perpsRunnerNote,
     inputSchema: perpsShapeFor(perpsShapes.candle_perps_leverage)
   }, perpsTool("candle_perps_leverage"));
   register("candle_perps_modify", {
     title: "Modify a perps order",
-    description: "Change a resting order Candle built (by cloid): its price, size or both. Side, time in force and reduce-only " + "are kept from Hyperliquid's own record and checked here; the replacement gets a new cloid. A take-profit or " + "stop-loss leg cannot be modified (use candle_perps_tpsl)." + perpsWrite,
+    description: "Change a resting order Candle built (by cloid): its price, size or both. Side, time in force and reduce-only " + "are kept from Hyperliquid's own record and checked here; the replacement gets a new cloid. A take-profit or " + "stop-loss leg cannot be modified (use candle_perps_tpsl). A modify carries no id: sent again, it finds the " + "order it replaced no longer open (PERPS_ORDER_NOT_OPEN) and nothing is built." + perpsWrite + perpsCapsNote + perpsRunnerNote,
     inputSchema: perpsShapeFor(perpsShapes.candle_perps_modify)
   }, perpsTool("candle_perps_modify"));
   register("candle_perps_margin", {
@@ -23421,12 +23482,12 @@ function registerToolSubset(server, options) {
   }, perpsTool("candle_perps_spot_balances"));
   register("candle_perps_spot_order", {
     title: "Buy or sell Hyperliquid spot",
-    description: "Buy or sell a Hyperliquid spot pair: a market order (IOC within slippageBps of the mid) without price, a " + "limit order with it. size is in the base token (HYPE for HYPE/USDC), price in USDC. The build's preview " + "shows the fee before the order: terms (Hyperliquid's taker and maker fee) and builderFee (Candle's builder " + "fee: none on a buy, on a sell the plan's rate, 0.1% today, none on Max). A buy is refused beyond the " + "wallet's free spot USDC, a sell beyond its free base token. Pass clientId to make a retry return the original " + "order instead of placing another. hide: true keeps the fills out of the public activity stream, and a build " + "without the API's hide confirmation is refused before signing." + spotNote + spotWrite,
+    description: "Buy or sell a Hyperliquid spot pair: a market order (IOC within slippageBps of the mid) without price, a " + "limit order with it. size is in the base token (HYPE for HYPE/USDC), price in USDC. The build's preview " + "shows the fee before the order: terms (Hyperliquid's taker and maker fee) and builderFee (Candle's builder " + "fee: none on a buy, on a sell the plan's rate, 0.1% today, none on Max). A buy is refused beyond the " + "wallet's free spot USDC, a sell beyond its free base token. Pass clientId to make a retry return the original " + "order instead of placing another. hide: true keeps the fills out of the public activity stream, and a build " + "without the API's hide confirmation is refused before signing." + spotNote + spotWrite + spotCapsNote + perpsRunnerNote,
     inputSchema: perpsShapes.candle_perps_spot_order
   }, perpsTool("candle_perps_spot_order"));
   register("candle_perps_spot_cancel", {
     title: "Cancel a Hyperliquid spot order",
-    description: "Cancel a resting spot order Candle built for this wallet, by its cloid (from candle_perps_spot_order). This " + "server checks that the cancel names the order Hyperliquid shows for that cloid on this wallet, on a spot " + "pair, before signing." + spotWrite,
+    description: "Cancel a resting spot order Candle built for this wallet, by its cloid (from candle_perps_spot_order). This " + "server checks that the cancel names the order Hyperliquid shows for that cloid on this wallet, on a spot " + "pair, before signing. A cancel carries no id: sent again, it finds its order no longer open " + "(PERPS_ORDER_NOT_OPEN) and nothing is built." + spotWrite + perpsRunnerNote,
     inputSchema: perpsShapes.candle_perps_spot_cancel
   }, perpsTool("candle_perps_spot_cancel"));
   register("candle_perps_transfer", {
@@ -117297,6 +117358,22 @@ async function runPerpsWrite(ctx, opts) {
     });
   }
   const outcome = hyperliquidExchangeOutcome2(exchange);
+  const partial2 = method === "open" ? hyperliquidLandedWithRefusedLegs(build.action, outcome) : null;
+  if (partial2) {
+    const settled2 = await settleAfterSubmit(ctx, key, wallet3.id);
+    throw new TradingError("PERPS_LEG_REFUSED", hyperliquidRefusedLegsMessage(safeText(opts.body.coin), partial2), {
+      details: {
+        landed: partial2.landed,
+        refusedLegs: partial2.refused,
+        clientId: clientId2 ?? null,
+        cloid: build.cloid ?? null,
+        ...build.childCloids ? { childCloids: build.childCloids } : {},
+        perpOrderId: build.perpOrderId,
+        exchange,
+        settled: settled2
+      }
+    });
+  }
   if (outcome.status === "rejected")
     throw new TradingError(method === "scheduleCancel" ? "PERPS_SCHEDULE_CANCEL_REJECTED" : "PERPS_VENUE_REFUSED", `Hyperliquid refused it: ${safeText(outcome.error)}`, {
       details: {
@@ -118902,6 +118979,183 @@ async function perpsReduceOnly(args, ctx) {
   return 0;
 }
 
+// src/commands/perps-spot.ts
+init_args();
+init_human_output();
+init_render();
+init_trading();
+init_swap();
+var DEC_RE5 = /^(0|[1-9][0-9]*)(\.[0-9]+)?$/;
+var CLOID_RE4 = /^0x[0-9a-fA-F]{32}$/;
+var PAIR_RE = /^([A-Za-z0-9]{1,20}\/[A-Za-z0-9]{1,20}|@(0|[1-9][0-9]{0,5}))$/;
+var SPOT_USAGE = [
+  "Usage: candle perps spot <markets|balances|buy|sell|cancel>",
+  "  candle perps spot markets [--all] [--limit <n>]",
+  "  candle perps spot balances [--wallet tee]",
+  "  candle perps spot buy|sell <pair> <size> [--price <px>] [--tif Gtc|Alo|Ioc] [--slippage-bps <n>] [--client-id <0x+32 hex>] [--hide] [--yes]",
+  "  candle perps spot cancel <cloid> [--yes]",
+  "  <pair> is HYPE/USDC or @107; <size> is in the base token. Spot pairs quoted in USDC only."
+].join(`
+`);
+function usage13(ctx, line) {
+  writeUsageFailure(ctx.deps, line, ctx.json);
+  return 2;
+}
+async function perpsSpot(args, ctx) {
+  const [sub, ...rest] = args;
+  switch (sub) {
+    case "markets":
+      return spotMarkets(rest, ctx);
+    case "balances":
+      return spotBalances(rest, ctx);
+    case "buy":
+    case "sell":
+      return spotOrder(sub, rest, ctx);
+    case "cancel":
+      return spotCancel(rest, ctx);
+    default:
+      return usage13(ctx, SPOT_USAGE);
+  }
+}
+async function spotMarkets(args, ctx) {
+  const parsed = parseArgs(args, { valueFlags: ["--limit"], booleanFlags: ["--all"] });
+  if ("error" in parsed)
+    return usage13(ctx, parsed.error);
+  if (parsed.positionals.length !== 0)
+    return usage13(ctx, "Usage: candle perps spot markets [--all] [--limit <n>]");
+  const limit = parsed.values["--limit"];
+  if (limit !== undefined && !/^[1-9][0-9]{0,2}$/.test(limit))
+    return usage13(ctx, "--limit must be from 1 to 500.");
+  const query3 = new URLSearchParams;
+  if (limit !== undefined)
+    query3.set("limit", limit);
+  if (parsed.booleans.has("--all"))
+    query3.set("all", "true");
+  try {
+    const key = await tradingKey(ctx);
+    const result2 = await perpsRequest(ctx, key, `/api/v1/agent/perps/spot/markets${query3.size ? `?${query3}` : ""}`);
+    if (ctx.json)
+      return printTradingResult(ctx, result2);
+    const rows = Array.isArray(result2.markets) ? result2.markets : [];
+    for (const m of rows) {
+      const terms = m.terms ?? {};
+      writeFields(ctx.deps, "stdout", [
+        ["Market", `${safeText(m.market)} (${safeText(m.coin)}, asset ${safeText(m.asset)})`],
+        ["Mid", m.midPx == null ? "none" : `${safeText(m.midPx)} ${safeText(m.quote ?? "")}`.trim()],
+        ["24h volume", m.dayVolumeUsd == null ? "unknown" : `${safeText(m.dayVolumeUsd)} USD`],
+        ["Fee", m.terms ? `taker ${safeText(terms.takerFeePct)}%, maker ${safeText(terms.makerFeePct)}%` : undefined],
+        ["Refused", m.tradable === false ? safeText(m.refusal?.message ?? "yes") : undefined]
+      ]);
+    }
+    return 0;
+  } catch (error2) {
+    return tradingFailure(ctx, error2);
+  }
+}
+async function spotBalances(args, ctx) {
+  const parsed = parseArgs(args, { valueFlags: ["--wallet"] });
+  if ("error" in parsed)
+    return usage13(ctx, parsed.error);
+  if (parsed.positionals.length !== 0)
+    return usage13(ctx, "Usage: candle perps spot balances [--wallet tee]");
+  if (parsed.values["--wallet"] === "embedded")
+    return usage13(ctx, "Hyperliquid spot uses the key's EVM TEE wallet; the embedded wallet is not offered for spot.");
+  try {
+    const key = await tradingKey(ctx);
+    const { row: row2 } = await perpsWallet(ctx, key, parsed.values["--wallet"]);
+    const result2 = await perpsRequest(ctx, key, `/api/v1/agent/perps/spot/balances?walletId=${encodeURIComponent(row2.id)}`);
+    if (ctx.json)
+      return printTradingResult(ctx, result2);
+    writeFields(ctx.deps, "stdout", [["Address", safeText(result2.address)]]);
+    const balances = Array.isArray(result2.balances) ? result2.balances : [];
+    if (balances.length === 0)
+      writeFields(ctx.deps, "stdout", [["Spot balances", "none"]]);
+    for (const b of balances)
+      writeFields(ctx.deps, "stdout", [
+        [
+          safeText(b.coin),
+          `${safeText(b.total)}${b.hold && b.hold !== "0.0" && b.hold !== "0" ? ` (${safeText(b.hold)} on hold)` : ""}`
+        ]
+      ]);
+    return 0;
+  } catch (error2) {
+    return tradingFailure(ctx, error2);
+  }
+}
+async function spotOrder(side, args, ctx) {
+  const parsed = parseArgs(args, {
+    valueFlags: ["--wallet", "--price", "--tif", "--slippage-bps", "--client-id"],
+    booleanFlags: ["--yes", "--no-submit", "--sign-only", "--hide"]
+  });
+  if ("error" in parsed)
+    return usage13(ctx, parsed.error);
+  const [market, size2] = parsed.positionals;
+  if (parsed.positionals.length !== 2 || !market || !size2)
+    return usage13(ctx, SPOT_USAGE);
+  if (!PAIR_RE.test(market))
+    return usage13(ctx, "The pair must be a name such as HYPE/USDC, or an index such as @107.");
+  if (!DEC_RE5.test(size2))
+    return usage13(ctx, "The size must be a plain decimal in the base token, e.g. 1.5.");
+  const { values } = parsed;
+  if (values["--wallet"] === "embedded")
+    return usage13(ctx, "Hyperliquid spot uses the key's EVM TEE wallet; the embedded wallet is not offered for spot.");
+  const price = values["--price"];
+  if (price !== undefined && !DEC_RE5.test(price))
+    return usage13(ctx, "--price must be a plain decimal.");
+  const tif = values["--tif"];
+  if (tif !== undefined && !["Gtc", "Alo", "Ioc"].includes(tif))
+    return usage13(ctx, "--tif must be Gtc, Alo or Ioc.");
+  if (tif !== undefined && tif !== "Ioc" && price === undefined)
+    return usage13(ctx, "--tif Gtc or Alo needs --price.");
+  const slippageBps2 = slippage(values["--slippage-bps"]);
+  if (slippageBps2 === null)
+    return usage13(ctx, "--slippage-bps must be a whole number of at least 1.");
+  const clientId2 = values["--client-id"];
+  if (clientId2 !== undefined && !CLOID_RE4.test(clientId2))
+    return usage13(ctx, "--client-id must be 0x followed by 32 hex digits.");
+  const body = {
+    market,
+    side,
+    size: size2,
+    type: price === undefined ? "market" : "limit",
+    ...price !== undefined ? { price } : {},
+    ...tif !== undefined && price !== undefined ? { tif } : {},
+    ...slippageBps2 !== undefined ? { slippageBps: slippageBps2 } : {},
+    ...clientId2 !== undefined ? { clientId: clientId2.toLowerCase() } : {},
+    ...parsed.booleans.has("--hide") ? { hide: true } : {}
+  };
+  try {
+    return await runPerpsWrite(ctx, {
+      path: "/api/v1/agent/perps/spot/order",
+      body,
+      method: "spotOrder",
+      ...sharedWrite(values, parsed.booleans)
+    });
+  } catch (error2) {
+    return tradingFailure(ctx, error2);
+  }
+}
+async function spotCancel(args, ctx) {
+  const parsed = parseArgs(args, { valueFlags: ["--wallet"], booleanFlags: ["--yes", "--no-submit", "--sign-only"] });
+  if ("error" in parsed)
+    return usage13(ctx, parsed.error);
+  const [cloid] = parsed.positionals;
+  if (parsed.positionals.length !== 1 || !cloid || !CLOID_RE4.test(cloid))
+    return usage13(ctx, "Usage: candle perps spot cancel <cloid> [--yes]  (cloid: 0x + 32 hex)");
+  if (parsed.values["--wallet"] === "embedded")
+    return usage13(ctx, "Hyperliquid spot uses the key's EVM TEE wallet; the embedded wallet is not offered for spot.");
+  try {
+    return await runPerpsWrite(ctx, {
+      path: "/api/v1/agent/perps/spot/cancel",
+      body: { cloid: cloid.toLowerCase() },
+      method: "spotCancel",
+      ...sharedWrite(parsed.values, parsed.booleans)
+    });
+  } catch (error2) {
+    return tradingFailure(ctx, error2);
+  }
+}
+
 // src/commands/mcp-agent-wallets.ts
 init_swap();
 var MCP_DEFAULT_SLIPPAGE_BPS = 100;
@@ -118937,8 +119191,24 @@ var ACCEPTED = {
   candle_lp_add: ["wallet", "pool", "token", "amountRaw", "position", "slippageBps", "clientTradeId"],
   candle_lp_remove: ["wallet", "position", "percent", "slippageBps", "clientTradeId"],
   candle_lp_claim: ["wallet", "position", "clientTradeId"],
+  candle_perps_open: [
+    "wallet",
+    "coin",
+    "side",
+    "size",
+    "price",
+    "tif",
+    "slippageBps",
+    "takeProfit",
+    "stopLoss",
+    "clientId",
+    "hide",
+    "submit"
+  ],
   candle_perps_close: ["wallet", "coin", "size", "pct", "slippageBps", "clientId", "hide", "submit"],
   candle_perps_cancel: ["wallet", "cloid", "submit"],
+  candle_perps_modify: ["wallet", "cloid", "price", "size", "slippageBps", "hide", "submit"],
+  candle_perps_leverage: ["wallet", "coin", "leverage", "mode", "submit"],
   candle_perps_tpsl: [
     "wallet",
     "coin",
@@ -118952,7 +119222,20 @@ var ACCEPTED = {
     "submit"
   ],
   candle_perps_schedule_cancel: ["wallet", "seconds", "clear", "submit"],
-  candle_perps_flatten: ["wallet", "submit"]
+  candle_perps_flatten: ["wallet", "submit"],
+  candle_perps_spot_order: [
+    "wallet",
+    "pair",
+    "side",
+    "size",
+    "price",
+    "tif",
+    "slippageBps",
+    "clientId",
+    "hide",
+    "submit"
+  ],
+  candle_perps_spot_cancel: ["wallet", "cloid", "submit"]
 };
 var ID_FLAG = "--client-trade-id";
 var ID = {
@@ -118962,11 +119245,16 @@ var ID = {
   candle_lp_add: { field: "clientTradeId", flag: ID_FLAG },
   candle_lp_remove: { field: "clientTradeId", flag: ID_FLAG },
   candle_lp_claim: { field: "clientTradeId", flag: ID_FLAG },
+  candle_perps_open: { field: "clientId", flag: "--client-id" },
   candle_perps_close: { field: "clientId", flag: "--client-id" },
   candle_perps_cancel: undefined,
+  candle_perps_modify: undefined,
+  candle_perps_leverage: undefined,
   candle_perps_tpsl: undefined,
   candle_perps_schedule_cancel: undefined,
-  candle_perps_flatten: undefined
+  candle_perps_flatten: undefined,
+  candle_perps_spot_order: { field: "clientId", flag: "--client-id" },
+  candle_perps_spot_cancel: undefined
 };
 var QUOTE_DECIMALS2 = LAUNCH_DEFINITION2.quoteDecimals;
 var HOOD = /^0x[0-9a-fA-F]{40}$/;
@@ -119156,17 +119444,75 @@ async function lpArgv(tool, args, ctx) {
   return [text4("position", args.position), ...shared];
 }
 var PERPS_COMMANDS = {
+  candle_perps_open: "open",
   candle_perps_close: "close",
   candle_perps_cancel: "cancel",
+  candle_perps_modify: "modify",
+  candle_perps_leverage: "leverage",
   candle_perps_tpsl: "tpsl",
   candle_perps_schedule_cancel: "schedule-cancel",
-  candle_perps_flatten: "flatten"
+  candle_perps_flatten: "flatten",
+  candle_perps_spot_order: "spot buy|sell",
+  candle_perps_spot_cancel: "spot cancel"
 };
+var freshCloid = () => `0x${randomBytes11(16).toString("hex")}`;
 function perpsArgv(tool, args) {
   refuseUnaccepted(tool, args, `candle perps ${PERPS_COMMANDS[tool]}`);
   const flag = (name2, value) => value === true ? [name2] : [];
   const shared = ["--wallet", text4("wallet", args.wallet), ...args.submit === false ? ["--no-submit"] : []];
+  const order = [
+    ...optional3("--price", "price", args.price),
+    ...optional3("--tif", "tif", args.tif),
+    ...optional3("--slippage-bps", "slippageBps", args.slippageBps)
+  ];
   switch (tool) {
+    case "candle_perps_open":
+      return [
+        text4("coin", args.coin),
+        text4("side", args.side),
+        text4("size", args.size),
+        ...order,
+        ...optional3("--tp", "takeProfit", args.takeProfit),
+        ...optional3("--sl", "stopLoss", args.stopLoss),
+        "--client-id",
+        text4("clientId", args.clientId ?? freshCloid()),
+        ...flag("--hide", args.hide),
+        ...shared
+      ];
+    case "candle_perps_modify":
+      return [
+        "--cloid",
+        text4("cloid", args.cloid),
+        ...optional3("--price", "price", args.price),
+        ...optional3("--size", "size", args.size),
+        ...optional3("--slippage-bps", "slippageBps", args.slippageBps),
+        ...flag("--hide", args.hide),
+        ...shared
+      ];
+    case "candle_perps_leverage":
+      if (args.mode !== undefined && args.mode !== "cross" && args.mode !== "isolated")
+        throw new Unsupported("mode is cross or isolated.");
+      return [
+        text4("coin", args.coin),
+        text4("leverage", args.leverage),
+        ...args.mode === "isolated" ? ["--isolated"] : [],
+        ...shared
+      ];
+    case "candle_perps_spot_order":
+      if (args.side !== "buy" && args.side !== "sell")
+        throw new Unsupported("side is buy or sell.");
+      return [
+        args.side,
+        text4("pair", args.pair),
+        text4("size", args.size),
+        ...order,
+        "--client-id",
+        text4("clientId", args.clientId ?? freshCloid()),
+        ...flag("--hide", args.hide),
+        ...shared
+      ];
+    case "candle_perps_spot_cancel":
+      return ["cancel", text4("cloid", args.cloid), ...shared];
     case "candle_perps_close":
       return [
         text4("coin", args.coin),
@@ -119174,7 +119520,7 @@ function perpsArgv(tool, args) {
         ...optional3("--pct", "pct", args.pct),
         ...optional3("--slippage-bps", "slippageBps", args.slippageBps),
         "--client-id",
-        text4("clientId", args.clientId ?? `0x${randomBytes11(16).toString("hex")}`),
+        text4("clientId", args.clientId ?? freshCloid()),
         ...flag("--hide", args.hide),
         ...shared
       ];
@@ -119209,11 +119555,16 @@ var COMMANDS = {
   candle_lp_add: lpAdd,
   candle_lp_remove: lpRemove,
   candle_lp_claim: lpClaim,
+  candle_perps_open: perpsOpen,
   candle_perps_close: perpsClose,
   candle_perps_cancel: perpsCancel,
+  candle_perps_modify: perpsModify,
+  candle_perps_leverage: perpsLeverage,
   candle_perps_tpsl: perpsTpsl,
   candle_perps_schedule_cancel: perpsScheduleCancel,
-  candle_perps_flatten: perpsFlatten
+  candle_perps_flatten: perpsFlatten,
+  candle_perps_spot_order: perpsSpot,
+  candle_perps_spot_cancel: perpsSpot
 };
 async function argvFor(call2, ctx) {
   if (isAgentWalletPerpsTool(call2.tool))
@@ -119366,6 +119717,35 @@ function namingId(output, naming) {
   }
   return;
 }
+var SETUP_IN_A_TERMINAL = "candle mcp does not run setup, deposits, withdrawals or transfers: they are the owner's, in a terminal.";
+function shellWord(value) {
+  return /^[A-Za-z0-9._@%+=:,/-]+$/.test(value) ? value : `'${value.replaceAll("'", `'\\''`)}'`;
+}
+function withSetupStep(output, wallet3) {
+  const lines = output.trimEnd().split(`
+`);
+  const last = lines.at(-1) ?? "";
+  let answer3;
+  try {
+    answer3 = JSON.parse(last);
+  } catch {
+    return output;
+  }
+  const name2 = typeof wallet3 === "string" ? shellWord(safeText(wallet3)) : "<wallet>";
+  const setup = `candle perps setup --wallet ${name2}`;
+  const step = {
+    PERPS_SETUP_REQUIRED: `Run ${setup} in a terminal, then try again. ${SETUP_IN_A_TERMINAL}`,
+    PERPS_ACCOUNT_MODE: `After switching the account on Hyperliquid, run ${setup} in a terminal, then try again. ${SETUP_IN_A_TERMINAL}`,
+    PERPS_DEPOSIT_REQUIRED: `Deposit first with candle perps deposit <amount> <SOL|USDC|ETH|USDG> --to ${name2}, then run ${setup}, both in a terminal, then try again. ${SETUP_IN_A_TERMINAL}`
+  };
+  const next = typeof answer3.code === "string" ? step[answer3.code] : undefined;
+  if (!next)
+    return output;
+  lines[lines.length - 1] = JSON.stringify({ ...answer3, suggestion: next });
+  return `${lines.join(`
+`)}
+`;
+}
 function neverRan(field, id) {
   return {
     exitCode: CANCELLED_EXIT,
@@ -119407,7 +119787,7 @@ async function runOne(ctx, call2, execute, lanes) {
     output: JSON.stringify({
       ok: false,
       code: "AGENT_WALLET_FAILED",
-      message: field && id ? `${message} Read operation ${id} before trying again; a retry with the same ${field} never sends twice.` : `${message} Read the wallet's perps orders and positions before acting again.`,
+      message: field && id ? isAgentWalletPerpsTool(call2.tool) ? `${message} Read the wallet's perps orders and positions before trying again, and retry only with the same ${field} ${id}: it returns the order it names and never places a second.` : `${message} Read operation ${id} before trying again; a retry with the same ${field} never sends twice.` : `${message} Read the wallet's perps orders and positions before acting again.`,
       ...field && id ? { [field]: id } : {}
     })
   });
@@ -119421,7 +119801,9 @@ async function runOne(ctx, call2, execute, lanes) {
     release();
   }
   const output = namingId(stdout.join(""), field && id ? { field, id } : undefined);
-  return output === undefined ? lost("The command printed no answer.") : { exitCode, output };
+  if (output === undefined)
+    return lost("The command printed no answer.");
+  return { exitCode, output: isAgentWalletPerpsTool(call2.tool) ? withSetupStep(output, call2.args.wallet) : output };
 }
 
 // src/commands/mcp.ts
@@ -119705,7 +120087,7 @@ var IMPORT_USAGE = `Usage: candle monitor import <${CHAINS3}> (--file <path> | -
 var FROM_HOLDINGS_USAGE = "Usage: candle monitor from-holdings <mint> [<mint>...] [--json]";
 var FOLLOW_USAGE = `Usage: candle monitor follow <${CHAINS3}> <address> [--reconcile] [--json]`;
 var UNFOLLOW_USAGE = "Usage: candle monitor unfollow <id> [--reconcile] [--json]";
-function usage13(ctx, message) {
+function usage14(ctx, message) {
   writeUsageFailure(ctx.deps, message, ctx.json);
   return 2;
 }
@@ -119828,12 +120210,12 @@ function renderSnapshot(ctx, snapshot) {
 async function monitorList(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--chain"] });
   if ("error" in parsed || parsed.positionals.length > 0) {
-    return usage13(ctx, "error" in parsed ? `${parsed.error}
+    return usage14(ctx, "error" in parsed ? `${parsed.error}
 ${LIST_USAGE2}` : LIST_USAGE2);
   }
   const chain2 = parsed.values["--chain"];
   if (chain2 !== undefined && !isMonitoredChain(chain2)) {
-    return usage13(ctx, `--chain must be one of: ${CHAINS3}.
+    return usage14(ctx, `--chain must be one of: ${CHAINS3}.
 ${LIST_USAGE2}`);
   }
   const client = await resolveMonitorClient(ctx);
@@ -119857,16 +120239,16 @@ ${LIST_USAGE2}`);
 async function monitorWatch(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--label"], booleanFlags: ["--reconcile"] });
   if ("error" in parsed || parsed.positionals.length !== 2) {
-    return usage13(ctx, "error" in parsed ? `${parsed.error}
+    return usage14(ctx, "error" in parsed ? `${parsed.error}
 ${WATCH_USAGE2}` : WATCH_USAGE2);
   }
   const [chain2, rawAddress] = parsed.positionals;
   if (!isMonitoredChain(chain2))
-    return usage13(ctx, `chain must be one of: ${CHAINS3}.
+    return usage14(ctx, `chain must be one of: ${CHAINS3}.
 ${WATCH_USAGE2}`);
   const normalized = normalizeMonitoredAddress(chain2, rawAddress);
   if (!normalized.ok)
-    return usage13(ctx, `Invalid ${chain2} wallet address.
+    return usage14(ctx, `Invalid ${chain2} wallet address.
 ${WATCH_USAGE2}`);
   const client = await resolveMonitorClient(ctx);
   if (!client)
@@ -119894,12 +120276,12 @@ ${WATCH_USAGE2}`);
 async function monitorUnwatch(args, ctx) {
   const parsed = parseArgs(args, { booleanFlags: ["--reconcile"] });
   if ("error" in parsed || parsed.positionals.length !== 1) {
-    return usage13(ctx, "error" in parsed ? `${parsed.error}
+    return usage14(ctx, "error" in parsed ? `${parsed.error}
 ${UNWATCH_USAGE}` : UNWATCH_USAGE);
   }
   const id = parsed.positionals[0].trim();
   if (!id)
-    return usage13(ctx, UNWATCH_USAGE);
+    return usage14(ctx, UNWATCH_USAGE);
   const client = await resolveMonitorClient(ctx);
   if (!client)
     return 1;
@@ -119926,24 +120308,24 @@ ${UNWATCH_USAGE}` : UNWATCH_USAGE);
 async function monitorImport(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--file", "--text", "--label"], pathFlags: ["--file"] });
   if ("error" in parsed || parsed.positionals.length !== 1) {
-    return usage13(ctx, "error" in parsed ? `${parsed.error}
+    return usage14(ctx, "error" in parsed ? `${parsed.error}
 ${IMPORT_USAGE}` : IMPORT_USAGE);
   }
   const chain2 = parsed.positionals[0];
   if (!isMonitoredChain(chain2))
-    return usage13(ctx, `chain must be one of: ${CHAINS3}.
+    return usage14(ctx, `chain must be one of: ${CHAINS3}.
 ${IMPORT_USAGE}`);
   const filePath = parsed.values["--file"];
   const inlineText = parsed.values["--text"];
   if (filePath === undefined === (inlineText === undefined)) {
-    return usage13(ctx, `Pass exactly one of --file or --text.
+    return usage14(ctx, `Pass exactly one of --file or --text.
 ${IMPORT_USAGE}`);
   }
   let text5;
   if (filePath !== undefined) {
     const tilde = refuseUnexpandedTilde("--file", filePath);
     if (tilde)
-      return usage13(ctx, tilde);
+      return usage14(ctx, tilde);
     try {
       text5 = await ctx.deps.readFile(filePath);
     } catch {
@@ -119981,7 +120363,7 @@ ${IMPORT_USAGE}`);
 async function monitorFromHoldings(args, ctx) {
   const parsed = parseArgs(args, {});
   if ("error" in parsed || parsed.positionals.length === 0) {
-    return usage13(ctx, "error" in parsed ? `${parsed.error}
+    return usage14(ctx, "error" in parsed ? `${parsed.error}
 ${FROM_HOLDINGS_USAGE}` : FROM_HOLDINGS_USAGE);
   }
   const client = await resolveMonitorClient(ctx);
@@ -120010,16 +120392,16 @@ ${FROM_HOLDINGS_USAGE}` : FROM_HOLDINGS_USAGE);
 async function monitorFollow(args, ctx) {
   const parsed = parseArgs(args, { booleanFlags: ["--reconcile"] });
   if ("error" in parsed || parsed.positionals.length !== 2) {
-    return usage13(ctx, "error" in parsed ? `${parsed.error}
+    return usage14(ctx, "error" in parsed ? `${parsed.error}
 ${FOLLOW_USAGE}` : FOLLOW_USAGE);
   }
   const [chain2, rawAddress] = parsed.positionals;
   if (!isMonitoredChain(chain2))
-    return usage13(ctx, `chain must be one of: ${CHAINS3}.
+    return usage14(ctx, `chain must be one of: ${CHAINS3}.
 ${FOLLOW_USAGE}`);
   const normalized = normalizeMonitoredAddress(chain2, rawAddress);
   if (!normalized.ok)
-    return usage13(ctx, `Invalid ${chain2} wallet address.
+    return usage14(ctx, `Invalid ${chain2} wallet address.
 ${FOLLOW_USAGE}`);
   const client = await resolveMonitorClient(ctx);
   if (!client)
@@ -120068,12 +120450,12 @@ ${FOLLOW_USAGE}`);
 async function monitorUnfollow(args, ctx) {
   const parsed = parseArgs(args, { booleanFlags: ["--reconcile"] });
   if ("error" in parsed || parsed.positionals.length !== 1) {
-    return usage13(ctx, "error" in parsed ? `${parsed.error}
+    return usage14(ctx, "error" in parsed ? `${parsed.error}
 ${UNFOLLOW_USAGE}` : UNFOLLOW_USAGE);
   }
   const idNum = Number(parsed.positionals[0]);
   if (!Number.isSafeInteger(idNum) || idNum <= 0) {
-    return usage13(ctx, `Follow id must be a positive integer.
+    return usage14(ctx, `Follow id must be a positive integer.
 ${UNFOLLOW_USAGE}`);
   }
   const client = await resolveMonitorClient(ctx);
@@ -120360,183 +120742,6 @@ var perpsMarkets = (argv, ctx) => read3(ctx, argv, "markets");
 var perpsMarket = (argv, ctx) => read3(ctx, argv, "market");
 var perpsBook = (argv, ctx) => read3(ctx, argv, "book");
 var perpsCandles = (argv, ctx) => read3(ctx, argv, "candles");
-
-// src/commands/perps-spot.ts
-init_args();
-init_human_output();
-init_render();
-init_trading();
-init_swap();
-var DEC_RE5 = /^(0|[1-9][0-9]*)(\.[0-9]+)?$/;
-var CLOID_RE4 = /^0x[0-9a-fA-F]{32}$/;
-var PAIR_RE = /^([A-Za-z0-9]{1,20}\/[A-Za-z0-9]{1,20}|@(0|[1-9][0-9]{0,5}))$/;
-var SPOT_USAGE = [
-  "Usage: candle perps spot <markets|balances|buy|sell|cancel>",
-  "  candle perps spot markets [--all] [--limit <n>]",
-  "  candle perps spot balances [--wallet tee]",
-  "  candle perps spot buy|sell <pair> <size> [--price <px>] [--tif Gtc|Alo|Ioc] [--slippage-bps <n>] [--client-id <0x+32 hex>] [--hide] [--yes]",
-  "  candle perps spot cancel <cloid> [--yes]",
-  "  <pair> is HYPE/USDC or @107; <size> is in the base token. Spot pairs quoted in USDC only."
-].join(`
-`);
-function usage14(ctx, line) {
-  writeUsageFailure(ctx.deps, line, ctx.json);
-  return 2;
-}
-async function perpsSpot(args, ctx) {
-  const [sub, ...rest] = args;
-  switch (sub) {
-    case "markets":
-      return spotMarkets(rest, ctx);
-    case "balances":
-      return spotBalances(rest, ctx);
-    case "buy":
-    case "sell":
-      return spotOrder(sub, rest, ctx);
-    case "cancel":
-      return spotCancel(rest, ctx);
-    default:
-      return usage14(ctx, SPOT_USAGE);
-  }
-}
-async function spotMarkets(args, ctx) {
-  const parsed = parseArgs(args, { valueFlags: ["--limit"], booleanFlags: ["--all"] });
-  if ("error" in parsed)
-    return usage14(ctx, parsed.error);
-  if (parsed.positionals.length !== 0)
-    return usage14(ctx, "Usage: candle perps spot markets [--all] [--limit <n>]");
-  const limit = parsed.values["--limit"];
-  if (limit !== undefined && !/^[1-9][0-9]{0,2}$/.test(limit))
-    return usage14(ctx, "--limit must be from 1 to 500.");
-  const query3 = new URLSearchParams;
-  if (limit !== undefined)
-    query3.set("limit", limit);
-  if (parsed.booleans.has("--all"))
-    query3.set("all", "true");
-  try {
-    const key = await tradingKey(ctx);
-    const result2 = await perpsRequest(ctx, key, `/api/v1/agent/perps/spot/markets${query3.size ? `?${query3}` : ""}`);
-    if (ctx.json)
-      return printTradingResult(ctx, result2);
-    const rows = Array.isArray(result2.markets) ? result2.markets : [];
-    for (const m of rows) {
-      const terms = m.terms ?? {};
-      writeFields(ctx.deps, "stdout", [
-        ["Market", `${safeText(m.market)} (${safeText(m.coin)}, asset ${safeText(m.asset)})`],
-        ["Mid", m.midPx == null ? "none" : `${safeText(m.midPx)} ${safeText(m.quote ?? "")}`.trim()],
-        ["24h volume", m.dayVolumeUsd == null ? "unknown" : `${safeText(m.dayVolumeUsd)} USD`],
-        ["Fee", m.terms ? `taker ${safeText(terms.takerFeePct)}%, maker ${safeText(terms.makerFeePct)}%` : undefined],
-        ["Refused", m.tradable === false ? safeText(m.refusal?.message ?? "yes") : undefined]
-      ]);
-    }
-    return 0;
-  } catch (error2) {
-    return tradingFailure(ctx, error2);
-  }
-}
-async function spotBalances(args, ctx) {
-  const parsed = parseArgs(args, { valueFlags: ["--wallet"] });
-  if ("error" in parsed)
-    return usage14(ctx, parsed.error);
-  if (parsed.positionals.length !== 0)
-    return usage14(ctx, "Usage: candle perps spot balances [--wallet tee]");
-  if (parsed.values["--wallet"] === "embedded")
-    return usage14(ctx, "Hyperliquid spot uses the key's EVM TEE wallet; the embedded wallet is not offered for spot.");
-  try {
-    const key = await tradingKey(ctx);
-    const { row: row2 } = await perpsWallet(ctx, key, parsed.values["--wallet"]);
-    const result2 = await perpsRequest(ctx, key, `/api/v1/agent/perps/spot/balances?walletId=${encodeURIComponent(row2.id)}`);
-    if (ctx.json)
-      return printTradingResult(ctx, result2);
-    writeFields(ctx.deps, "stdout", [["Address", safeText(result2.address)]]);
-    const balances = Array.isArray(result2.balances) ? result2.balances : [];
-    if (balances.length === 0)
-      writeFields(ctx.deps, "stdout", [["Spot balances", "none"]]);
-    for (const b of balances)
-      writeFields(ctx.deps, "stdout", [
-        [
-          safeText(b.coin),
-          `${safeText(b.total)}${b.hold && b.hold !== "0.0" && b.hold !== "0" ? ` (${safeText(b.hold)} on hold)` : ""}`
-        ]
-      ]);
-    return 0;
-  } catch (error2) {
-    return tradingFailure(ctx, error2);
-  }
-}
-async function spotOrder(side, args, ctx) {
-  const parsed = parseArgs(args, {
-    valueFlags: ["--wallet", "--price", "--tif", "--slippage-bps", "--client-id"],
-    booleanFlags: ["--yes", "--no-submit", "--sign-only", "--hide"]
-  });
-  if ("error" in parsed)
-    return usage14(ctx, parsed.error);
-  const [market, size2] = parsed.positionals;
-  if (parsed.positionals.length !== 2 || !market || !size2)
-    return usage14(ctx, SPOT_USAGE);
-  if (!PAIR_RE.test(market))
-    return usage14(ctx, "The pair must be a name such as HYPE/USDC, or an index such as @107.");
-  if (!DEC_RE5.test(size2))
-    return usage14(ctx, "The size must be a plain decimal in the base token, e.g. 1.5.");
-  const { values } = parsed;
-  if (values["--wallet"] === "embedded")
-    return usage14(ctx, "Hyperliquid spot uses the key's EVM TEE wallet; the embedded wallet is not offered for spot.");
-  const price = values["--price"];
-  if (price !== undefined && !DEC_RE5.test(price))
-    return usage14(ctx, "--price must be a plain decimal.");
-  const tif = values["--tif"];
-  if (tif !== undefined && !["Gtc", "Alo", "Ioc"].includes(tif))
-    return usage14(ctx, "--tif must be Gtc, Alo or Ioc.");
-  if (tif !== undefined && tif !== "Ioc" && price === undefined)
-    return usage14(ctx, "--tif Gtc or Alo needs --price.");
-  const slippageBps2 = slippage(values["--slippage-bps"]);
-  if (slippageBps2 === null)
-    return usage14(ctx, "--slippage-bps must be a whole number of at least 1.");
-  const clientId2 = values["--client-id"];
-  if (clientId2 !== undefined && !CLOID_RE4.test(clientId2))
-    return usage14(ctx, "--client-id must be 0x followed by 32 hex digits.");
-  const body = {
-    market,
-    side,
-    size: size2,
-    type: price === undefined ? "market" : "limit",
-    ...price !== undefined ? { price } : {},
-    ...tif !== undefined && price !== undefined ? { tif } : {},
-    ...slippageBps2 !== undefined ? { slippageBps: slippageBps2 } : {},
-    ...clientId2 !== undefined ? { clientId: clientId2.toLowerCase() } : {},
-    ...parsed.booleans.has("--hide") ? { hide: true } : {}
-  };
-  try {
-    return await runPerpsWrite(ctx, {
-      path: "/api/v1/agent/perps/spot/order",
-      body,
-      method: "spotOrder",
-      ...sharedWrite(values, parsed.booleans)
-    });
-  } catch (error2) {
-    return tradingFailure(ctx, error2);
-  }
-}
-async function spotCancel(args, ctx) {
-  const parsed = parseArgs(args, { valueFlags: ["--wallet"], booleanFlags: ["--yes", "--no-submit", "--sign-only"] });
-  if ("error" in parsed)
-    return usage14(ctx, parsed.error);
-  const [cloid] = parsed.positionals;
-  if (parsed.positionals.length !== 1 || !cloid || !CLOID_RE4.test(cloid))
-    return usage14(ctx, "Usage: candle perps spot cancel <cloid> [--yes]  (cloid: 0x + 32 hex)");
-  if (parsed.values["--wallet"] === "embedded")
-    return usage14(ctx, "Hyperliquid spot uses the key's EVM TEE wallet; the embedded wallet is not offered for spot.");
-  try {
-    return await runPerpsWrite(ctx, {
-      path: "/api/v1/agent/perps/spot/cancel",
-      body: { cloid: cloid.toLowerCase() },
-      method: "spotCancel",
-      ...sharedWrite(parsed.values, parsed.booleans)
-    });
-  } catch (error2) {
-    return tradingFailure(ctx, error2);
-  }
-}
 
 // src/commands/perps-transfer.ts
 init_args();

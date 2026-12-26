@@ -8,6 +8,7 @@
  */
 import { afterEach, describe, expect, test } from "bun:test"
 import { generateKeyPairSync } from "node:crypto"
+import { readFileSync } from "node:fs"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -20,6 +21,10 @@ import { pemToStoredSigner } from "../secret-store"
 import { createCapture, createFakeStore, createTestDeps } from "../test-support"
 import { agentWalletRunner } from "./mcp-agent-wallets"
 
+const SPOT = JSON.parse(readFileSync(join(import.meta.dir, "../__fixtures__/hyperliquid-spot.json"), "utf8")) as {
+  meta: unknown
+  ctxs: unknown[]
+}
 const pair = generateKeyPairSync("ec", { namedCurve: "P-256" })
 const pem = pair.privateKey.export({ type: "pkcs8", format: "pem" }).toString()
 const ADDRESS = "0x14791697260e4c9a71f18484c9f997b308e59325"
@@ -65,6 +70,10 @@ interface Options {
   tty?: boolean
   /** Runs as the relay's sign request arrives. */
   onSign?: () => void
+  /** The bound key's scopes, as wallet discovery reports them. */
+  scopes?: string[]
+  /** The EVM TEE wallets bound to this key; by default the one at ADDRESS. */
+  wallets?: { id: string; address: string; label: string }[]
 }
 
 async function fixture(opts: Options = {}) {
@@ -111,6 +120,7 @@ async function fixture(opts: Options = {}) {
       if (body.type === "frontendOpenOrders") return ok(venue.orders)
       if (body.type === "orderStatus") return ok({ status: "order", order: { order: venue.resting } })
       if (body.type === "activeAssetData") return ok({ leverage: venue.leverage ?? { type: "cross", value: 10 } })
+      if (body.type === "spotMetaAndAssetCtxs") return ok([SPOT.meta, SPOT.ctxs])
       throw new Error(`unexpected info ${body.type}`)
     }
     if (url.host === "api.hyperliquid.xyz") {
@@ -120,19 +130,15 @@ async function fixture(opts: Options = {}) {
     }
     if (url.pathname === "/api/v1/agent/wallets/trading")
       return ok({
-        scopes: ["perps:write"],
+        scopes: opts.scopes ?? ["perps:write"],
         privyAppId: "app",
-        page: [
-          {
-            id: "wallet",
-            address: ADDRESS,
-            label: "perps",
-            chain: "evm",
-            active: true,
-            allowLaunch: false,
-            privyWalletId: "privy-evm",
-          },
-        ],
+        page: (opts.wallets ?? [{ id: "wallet", address: ADDRESS, label: "perps" }]).map((wallet) => ({
+          ...wallet,
+          chain: "evm",
+          active: true,
+          allowLaunch: false,
+          privyWalletId: "privy-evm",
+        })),
         isDone: true,
       })
     if (url.pathname === "/api/v1/agent/keys/self/perps-reduce-only") {
@@ -535,6 +541,36 @@ describe("reduce-only", () => {
  */
 describe("3b: perps writes on candle mcp's keychain runner", () => {
   const API = "https://api.example.test"
+  const openAction = (legs: Record<string, unknown>[] = []) => ({
+    type: "order",
+    orders: [{ a: 0, b: true, p: "60600", s: "0.01", r: false, t: { limit: { tif: "Ioc" } }, c: CLOID }, ...legs],
+    grouping: legs.length ? "normalTpsl" : "na",
+    builder: { b: BUILDER, f: 100 },
+  })
+  const RESTING = { coin: "BTC", side: "A", limitPx: "61000", sz: "0.2", oid: 77, reduceOnly: true, tif: "Gtc" }
+  const modifyAction = () => ({
+    type: "modify",
+    oid: 77,
+    order: { a: 0, b: false, p: "61500", s: "0.2", r: true, t: { limit: { tif: "Gtc" } }, c: `0x${"2".repeat(32)}` },
+  })
+  const spotBuy = () => ({
+    type: "order",
+    orders: [{ a: 10_107, b: true, p: "69.488", s: "1", r: false, t: { limit: { tif: "Ioc" } }, c: CLOID }],
+    grouping: "na",
+  })
+  const SPOT_STAMP = {
+    kind: "spotOrder",
+    clientId: CLOID,
+    cloid: CLOID,
+    builder: null,
+    preview: {
+      venue: "hyperliquid-spot",
+      market: "HYPE/USDC",
+      coin: "@107",
+      side: "buy",
+      terms: { venue: "hyperliquid-spot", base: "HYPE", quote: "USDC", takerFeePct: "0.07", makerFeePct: "0.04" },
+    },
+  }
   const order = (coin: "BTC" | "SOL", size: string, cloid: string) => ({
     type: "order",
     orders: [
@@ -623,7 +659,57 @@ describe("3b: perps writes on candle mcp's keychain runner", () => {
           }
         },
       },
+      {
+        tool: "candle_perps_open",
+        argv: ["open", "BTC", "long", "0.01", "--client-id", CLOID],
+        args: { coin: "BTC", side: "long", size: "0.01", clientId: CLOID },
+        options: () => ({
+          build: () => stamp(openAction(), { kind: "open", clientId: CLOID, cloid: CLOID }),
+          exchange: filled,
+        }),
+      },
+      {
+        tool: "candle_perps_modify",
+        argv: ["modify", "--cloid", CLOID, "--price", "61500"],
+        args: { cloid: CLOID, price: "61500" },
+        options: () => ({
+          venue: { resting: RESTING },
+          build: () => stamp(modifyAction(), { kind: "modify" }),
+        }),
+      },
+      {
+        tool: "candle_perps_leverage",
+        argv: ["leverage", "SOL", "3", "--isolated"],
+        args: { coin: "SOL", leverage: 3, mode: "isolated" },
+        options: () => ({
+          build: () => stamp({ type: "updateLeverage", asset: 1, isCross: false, leverage: 3 }, { kind: "leverage" }),
+        }),
+      },
+      {
+        tool: "candle_perps_spot_order",
+        argv: ["spot", "buy", "HYPE/USDC", "1", "--client-id", CLOID],
+        args: { pair: "HYPE/USDC", side: "buy", size: "1", clientId: CLOID },
+        options: () => ({
+          build: () => stamp(spotBuy(), SPOT_STAMP),
+          exchange: filled,
+        }),
+      },
+      {
+        tool: "candle_perps_spot_cancel",
+        argv: ["spot", "cancel", CLOID],
+        args: { cloid: CLOID },
+        options: () => ({
+          venue: { resting: { coin: "@107", oid: 77 } },
+          build: () => stamp({ type: "cancel", cancels: [{ a: 10_107, o: 77 }] }, { kind: "spotCancel" }),
+        }),
+      },
     ]
+  /** The tools whose answer names a client id, given or generated: a retry under it never places a second order. */
+  const NAMED: ReadonlySet<AgentWalletPerpsTool> = new Set([
+    "candle_perps_open",
+    "candle_perps_close",
+    "candle_perps_spot_order",
+  ])
 
   /** The requests a run made, masking what is random in each: cloids, the hashes they sign, P-256 signatures, workflow ids. */
   const trace = (f: Awaited<ReturnType<typeof fixture>>) =>
@@ -666,8 +752,8 @@ describe("3b: perps writes on candle mcp's keychain runner", () => {
       const outcome = await viaRunner(mcp, tool, args)
       expect(outcome.exitCode).toBe(code)
       expect(trace(mcp)).toBe(trace(cli))
-      // The runner names the close's client id, as every agent-wallet answer names its id.
-      const named = tool === "candle_perps_close" ? { clientId: "<cloid>" } : {}
+      // The runner names the client id of an open, close or spot order, as every agent-wallet answer names its id.
+      const named = NAMED.has(tool) ? { clientId: "<cloid>" } : {}
       expect(masked(outcome.output)).toEqual({ ...masked(cli.stdout.text), ...named })
       expect(signs(mcp)).toBeGreaterThan(0)
     })
@@ -689,9 +775,9 @@ describe("3b: perps writes on candle mcp's keychain runner", () => {
       const answer = JSON.parse(outcome.output)
       expect(answer.code).toBe("CANCELLED")
       expect(answer.message).toContain(
-        tool === "candle_perps_close" ? "Its id is spent" : "Nothing reached Hyperliquid, so sending it again is safe.",
+        NAMED.has(tool) ? "Its id is spent" : "Nothing reached Hyperliquid, so sending it again is safe.",
       )
-      if (tool === "candle_perps_close") expect(answer.clientId).toBe(CLOID)
+      if (NAMED.has(tool)) expect(answer.clientId).toBe(CLOID)
       if (tool === "candle_perps_flatten") {
         expect(f.calls.filter((c) => c.path.endsWith("/close"))).toHaveLength(1)
         expect(answer.details.steps.map((step: { status: string }) => step.status)).toEqual(["rejected", "rejected"])
@@ -726,5 +812,254 @@ describe("3b: perps writes on candle mcp's keychain runner", () => {
       ["SOL", "unknown"],
     ])
     expect(answer.steps[1].exchangeBody).toBeDefined()
+  })
+
+  const RUNNER_TOOLS = ["open", "modify", "leverage", "spot_order", "spot_cancel"].map(
+    (name) => `candle_perps_${name}` as AgentWalletPerpsTool,
+  )
+  const caseOf = (tool: AgentWalletPerpsTool) => CASES.find((entry) => entry.tool === tool) as (typeof CASES)[number]
+
+  test("a key without perps:write is refused by name, and nothing is built or signed", async () => {
+    for (const tool of RUNNER_TOOLS) {
+      const f = await fixture({ ...caseOf(tool).options(), scopes: ["trade"] })
+      const outcome = await viaRunner(f, tool, caseOf(tool).args)
+      expect([outcome.exitCode, JSON.parse(outcome.output).code]).toEqual([1, "SCOPE_MISSING"])
+      expect(JSON.parse(outcome.output).message).toContain("perps:write")
+      expect(f.calls.filter((c) => c.path.startsWith("/api/v1/agent/perps/") || c.path.endsWith("/sign"))).toEqual([])
+    }
+  })
+
+  test("a wallet bound to another key is refused, and nothing is built or signed", async () => {
+    for (const tool of RUNNER_TOOLS) {
+      const other = { id: "other", address: `0x${"9".repeat(40)}`, label: "mine" }
+      const f = await fixture({ ...caseOf(tool).options(), wallets: [other] })
+      const outcome = await viaRunner(f, tool, caseOf(tool).args)
+      const answer = JSON.parse(outcome.output)
+      expect([outcome.exitCode, answer.code]).toEqual([1, "TEE_WALLET_REQUIRED"])
+      expect(answer.message).toContain(`No EVM TEE wallet on this key is called "${ADDRESS}"`)
+      expect(f.calls.filter((c) => c.path.startsWith("/api/v1/agent/perps/") || c.path.endsWith("/sign"))).toEqual([])
+    }
+  })
+
+  test("under a reduce-only key, a build that would add risk is refused here even when Candle built it", async () => {
+    const reduceOnly = { perpsReduceOnly: true }
+    const raised = { type: "updateLeverage", asset: 0, isCross: true, leverage: 20 }
+    const adding: [AgentWalletPerpsTool, Record<string, unknown>, Options][] = [
+      [
+        "candle_perps_open",
+        caseOf("candle_perps_open").args,
+        { build: () => stamp(openAction(), { kind: "open", clientId: CLOID, cloid: CLOID, ...reduceOnly }) },
+      ],
+      [
+        "candle_perps_modify",
+        caseOf("candle_perps_modify").args,
+        {
+          venue: { resting: { ...RESTING, reduceOnly: false } },
+          build: () =>
+            stamp(
+              { ...modifyAction(), order: { ...modifyAction().order, r: false } },
+              { kind: "modify", ...reduceOnly },
+            ),
+        },
+      ],
+      [
+        "candle_perps_leverage",
+        { coin: "BTC", leverage: 20 },
+        {
+          venue: { positions: [{ coin: "BTC", szi: "0.5" }] },
+          build: () => stamp(raised, { kind: "leverage", ...reduceOnly }),
+        },
+      ],
+      [
+        "candle_perps_spot_order",
+        caseOf("candle_perps_spot_order").args,
+        { build: () => stamp(spotBuy(), { ...SPOT_STAMP, ...reduceOnly }) },
+      ],
+    ]
+    for (const [tool, args, options] of adding) {
+      const f = await fixture(options)
+      const outcome = await viaRunner(f, tool, args)
+      const answer = JSON.parse(outcome.output)
+      expect([tool, outcome.exitCode, answer.code]).toEqual([tool, 1, "PERPS_BUILD_REFUSED"])
+      expect(answer.message).toContain("reduce-only")
+      expect([signs(f), submits(f)]).toEqual([0, 0])
+    }
+  })
+
+  test("an open sent again under its client id returns the first order, and nothing is signed or sent", async () => {
+    for (const tool of ["candle_perps_open", "candle_perps_spot_order"] as const) {
+      const action = tool === "candle_perps_open" ? openAction() : spotBuy()
+      const extra = tool === "candle_perps_open" ? { kind: "open", clientId: CLOID, cloid: CLOID } : SPOT_STAMP
+      const f = await fixture({
+        build: () => ({ ...stamp(action, extra), replayed: true, status: "submitted", venueStatus: "filled" }),
+      })
+      const outcome = await viaRunner(f, tool, caseOf(tool).args)
+      expect(outcome.exitCode).toBe(0)
+      expect(JSON.parse(outcome.output)).toMatchObject({ replayed: true, clientId: CLOID, perpOrderId: "perp-1" })
+      expect([signs(f), submits(f)]).toEqual([0, 0])
+    }
+  })
+
+  test("an open with no client id gets one, named in its answer, and the build is asked for it", async () => {
+    const f = await fixture({
+      build: (_path, body) =>
+        stamp(
+          { ...openAction(), orders: [{ ...openAction().orders[0], c: body.clientId }] },
+          { kind: "open", clientId: body.clientId, cloid: body.clientId },
+        ),
+      exchange: filled,
+    })
+    const { clientId: _given, ...args } = caseOf("candle_perps_open").args
+    const outcome = await viaRunner(f, "candle_perps_open", args)
+    expect(outcome.exitCode).toBe(0)
+    const generated = sent(f, "/perps/open")?.clientId as string
+    expect(generated).toMatch(/^0x[0-9a-f]{32}$/)
+    expect(JSON.parse(outcome.output).clientId).toBe(generated)
+  })
+
+  describe("an open whose order landed but whose take-profit or stop-loss leg was refused says so, and says not to open again", () => {
+    const leg = (tpsl: "tp" | "sl", px: string, fill: string) => ({
+      a: 0,
+      b: false,
+      p: px,
+      s: "0.01",
+      r: true,
+      t: { trigger: { isMarket: true, triggerPx: px, tpsl } },
+      c: `0x${fill.repeat(32)}`,
+    })
+    const takeProfit = leg("tp", "62000", "4")
+    const stopLoss = leg("sl", "58000", "3")
+    for (const { name, legs, first, says } of [
+      {
+        name: "filled, stop-loss refused",
+        legs: [stopLoss],
+        first: { filled: { oid: 1, totalSz: "0.01" } },
+        says: [
+          "The open landed: its order filled on Hyperliquid.",
+          "Hyperliquid refused its stop-loss (stop-loss: Trigger price too far), so the BTC position has no stop-loss from this order.",
+          "Do not open it again; attach the stop-loss with candle perps tpsl (candle_perps_tpsl).",
+        ],
+      },
+      {
+        name: "rests, take-profit and stop-loss refused",
+        legs: [takeProfit, stopLoss],
+        first: { resting: { oid: 1 } },
+        says: [
+          "The open landed: its order rests on the book on Hyperliquid with no take-profit and stop-loss.",
+          "Any fill is unprotected until they are attached: attach them with candle perps tpsl (candle_perps_tpsl) once any of the order fills, since tpsl is refused while there is no BTC position, or cancel the order with candle perps cancel (candle_perps_cancel).",
+          "Do not open it again.",
+        ],
+      },
+    ] as const)
+      test(name, async () => {
+        const statuses = [first, ...legs.map(() => ({ error: "Trigger price too far" }))]
+        const options = (): Options => ({
+          build: () =>
+            stamp(openAction([...legs]), {
+              kind: "open",
+              clientId: CLOID,
+              cloid: CLOID,
+              childCloids: Object.fromEntries(legs.map((l) => [l.t.trigger.tpsl, l.c])),
+            }),
+          exchange: () => Response.json({ status: "ok", response: { type: "order", data: { statuses } } }),
+        })
+        const flags = [
+          ...(legs.includes(takeProfit) ? ["--tp", "62000"] : []),
+          ...(legs.includes(stopLoss) ? ["--sl", "58000"] : []),
+        ]
+        const cli = await fixture(options())
+        const code = await run(
+          [
+            "--api-url",
+            API,
+            "--no-verify-account",
+            "perps",
+            "open",
+            "BTC",
+            "long",
+            "0.01",
+            ...flags,
+            "--client-id",
+            CLOID,
+            "--wallet",
+            ADDRESS,
+            "--yes",
+            "--json",
+          ],
+          cli.deps,
+        )
+        const mcp = await fixture(options())
+        const outcome = await viaRunner(mcp, "candle_perps_open", {
+          ...caseOf("candle_perps_open").args,
+          ...(legs.includes(takeProfit) ? { takeProfit: "62000" } : {}),
+          ...(legs.includes(stopLoss) ? { stopLoss: "58000" } : {}),
+        })
+        const answers = [
+          [code, cli.stdout.text],
+          [outcome.exitCode, outcome.output],
+        ].map(([exitCode, text]) => ({
+          exitCode,
+          answer: JSON.parse(String(text).trim().split("\n").at(-1) as string),
+        }))
+        expect(answers[1]?.answer.message).toBe(answers[0]?.answer.message)
+        for (const { exitCode, answer } of answers) {
+          expect([exitCode, answer.code]).toEqual([1, "PERPS_LEG_REFUSED"])
+          for (const words of says) expect(answer.message).toContain(words)
+          expect(answer.details).toMatchObject({
+            landed: "filled" in first ? "filled" : "resting",
+            clientId: CLOID,
+            refusedLegs: legs.map((l) => ({ cloid: l.c, error: "Trigger price too far" })),
+          })
+        }
+        expect(mcp.calls.map((c) => c.path)).toContain("/api/v1/agent/perps/reconcile")
+      })
+  })
+
+  test("a wallet not set up on Hyperliquid is answered with the setup command, for that wallet", async () => {
+    for (const code of ["PERPS_SETUP_REQUIRED", "PERPS_DEPOSIT_REQUIRED", "PERPS_ACCOUNT_MODE"])
+      for (const tool of RUNNER_TOOLS) {
+        const f = await fixture({
+          ...caseOf(tool).options(),
+          build: () =>
+            Response.json(
+              { success: false, error: { code, message: "Not ready", uiHint: "Run `candle perps setup` once" } },
+              { status: 409 },
+            ),
+        })
+        const outcome = await viaRunner(f, tool, caseOf(tool).args)
+        const answer = JSON.parse(outcome.output)
+        expect([outcome.exitCode, answer.code]).toEqual([1, code])
+        expect(answer.suggestion).toContain(`candle perps setup --wallet ${ADDRESS}`)
+        expect(answer.suggestion).toContain("candle mcp does not run setup, deposits, withdrawals or transfers")
+        expect(signs(f)).toBe(0)
+      }
+  })
+
+  test("a wallet named by a label with a space or a quote is one quoted word in the setup command", async () => {
+    const label = "cm o'sol $HOME"
+    const f = await fixture({
+      ...caseOf("candle_perps_open").options(),
+      wallets: [{ id: "wallet", address: ADDRESS, label }],
+      build: () =>
+        Response.json(
+          { success: false, error: { code: "PERPS_DEPOSIT_REQUIRED", message: "Not ready" } },
+          { status: 409 },
+        ),
+    })
+    const outcome = await agentWalletRunner({ deps: f.deps, json: true, apiUrl: API, verifyAccount: false })({
+      tool: "candle_perps_open",
+      args: { ...caseOf("candle_perps_open").args, wallet: label },
+      signal: new AbortController().signal,
+      hungUp: new AbortController().signal,
+      started: async () => {},
+    })
+    const answer = JSON.parse(outcome.output)
+    expect(answer.code).toBe("PERPS_DEPOSIT_REQUIRED")
+    const quoted = `'cm o'\\''sol $HOME'`
+    expect(answer.suggestion).toContain(
+      `--to ${quoted}, then run candle perps setup --wallet ${quoted}, both in a terminal`,
+    )
+    const shell = Bun.spawnSync(["sh", "-c", `printf '%s\\n' ${quoted}`], { env: {} })
+    expect(shell.stdout.toString()).toBe(`${label}\n`)
   })
 })
