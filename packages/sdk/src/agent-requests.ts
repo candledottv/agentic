@@ -225,8 +225,18 @@ export interface PlaceLimitOrderInput {
   expiresAt: number
   /** Default 100 on the server. */
   maxSlippageBps?: number
-  /** An embedded-wallet order's quote asset id: sol, usdc or cndl on Solana, eth or usdg on Hood. */
+  /**
+   * An embedded-wallet order's quote asset id: sol, usdc or cndl on Solana, eth or usdg on Hood. A CNDL
+   * order in usdc fills in USDC.
+   */
   quoteAsset?: string
+  /**
+   * The decimals `amountRaw` was scaled with: the pay asset's on a buy, the token's on a sell. An
+   * embedded-wallet order is checked against the server's own figure, at placement and again at the
+   * fill; a mismatch places nothing. Required on a CNDL buy in usdc (6). A linked wallet's order is
+   * refused with it: send it on the trade that fills that order.
+   */
+  amountDecimals?: number
   /** Who pays when it trades: the embedded wallet (the default) or a linked wallet. */
   payer?: LimitOrderPayer
   /**
@@ -247,6 +257,7 @@ export function placeLimitOrderRequest(input: PlaceLimitOrderInput): AgentReques
       mint: input.mint,
       side: input.side,
       amountRaw: input.amountRaw,
+      ...(input.amountDecimals !== undefined ? { amountDecimals: input.amountDecimals } : {}),
       ...(input.trigger !== undefined ? { trigger: input.trigger } : {}),
       ...(input.targetPrice !== undefined ? { targetPrice: input.targetPrice } : {}),
       ...(input.trailBps !== undefined ? { trailBps: input.trailBps } : {}),

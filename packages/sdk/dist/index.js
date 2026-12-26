@@ -269,6 +269,7 @@ function placeLimitOrderRequest(input) {
       mint: input.mint,
       side: input.side,
       amountRaw: input.amountRaw,
+      ...input.amountDecimals !== undefined ? { amountDecimals: input.amountDecimals } : {},
       ...input.trigger !== undefined ? { trigger: input.trigger } : {},
       ...input.targetPrice !== undefined ? { targetPrice: input.targetPrice } : {},
       ...input.trailBps !== undefined ? { trailBps: input.trailBps } : {},
@@ -337,7 +338,7 @@ function findTokenRequest(text, limit) {
 init_api_key_file();
 
 // src/version.ts
-var SDK_VERSION = "0.6.74";
+var SDK_VERSION = "0.6.75";
 
 // src/auth.ts
 var AUTH_DEFAULT_API_URL = "https://api.alpha.candle.tv";
@@ -13447,6 +13448,7 @@ class CandleClient {
       mint: req.mint,
       side: req.side,
       amountRaw: req.amountRaw,
+      ...req.amountDecimals !== undefined ? { amountDecimals: req.amountDecimals } : {},
       payer: req.from === "main" ? { type: "main" } : { type: "linked", linkedWalletId: req.from.linkedWalletId },
       ...req.maxSlippageBps !== undefined ? { maxSlippageBps: req.maxSlippageBps } : {},
       ...req.quoteAsset !== undefined ? { quoteAsset: req.quoteAsset } : {},

@@ -88,7 +88,18 @@ const placeShape = {
     .string()
     .min(1)
     .optional()
-    .describe("What a buy spends and a sell receives: sol (default), usdc or cndl on Solana; eth or usdg on Hood"),
+    .describe(
+      "What a buy spends and a sell receives: sol (default), usdc or cndl on Solana; eth or usdg on Hood. A CNDL order in usdc fills in USDC",
+    ),
+  amountDecimals: z
+    .number()
+    .int()
+    .min(0)
+    .max(36)
+    .optional()
+    .describe(
+      "The decimals amountRaw was scaled with: the pay asset's on a buy, the token's on a sell. Checked at placement and at the fill; a mismatch places nothing. Required on a CNDL buy in usdc (6). Refused on a linked wallet's order",
+    ),
   clientOrderId: clientOrderId
     .optional()
     .describe(
@@ -227,6 +238,7 @@ function buildOrderRequest(
         expiresAt: number
         maxSlippageBps?: number
         quoteAsset?: string
+        amountDecimals?: number
         payer?: LimitOrderPayer
       }
       return {
@@ -241,6 +253,7 @@ function buildOrderRequest(
           ...(a.trailBps !== undefined ? { trailBps: a.trailBps } : {}),
           ...(a.maxSlippageBps !== undefined ? { maxSlippageBps: a.maxSlippageBps } : {}),
           ...(a.quoteAsset !== undefined ? { quoteAsset: a.quoteAsset } : {}),
+          ...(a.amountDecimals !== undefined ? { amountDecimals: a.amountDecimals } : {}),
           ...(a.payer !== undefined ? { payer: a.payer } : {}),
           ...(isHideFlag(args.hide) ? { hide: true } : {}),
         }),

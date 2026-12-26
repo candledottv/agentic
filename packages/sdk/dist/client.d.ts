@@ -2619,6 +2619,12 @@ export interface BuildTradeRequest extends ConfirmedQuoteBounds {
     side: TradeSide;
     /** Buy: quote-asset raw units to spend. Sell: base-token raw units to sell. */
     amountRaw: string;
+    /**
+     * The decimals `amountRaw` was scaled with: the quote asset's on a buy, the token's on a sell. The
+     * server refuses a mismatch with its own figure before anything is built. Required on a CNDL buy
+     * with `quoteAsset: "usdc"` (6).
+     */
+    amountDecimals?: number;
     payer: TradePayer;
     /** Bps, 0-10000. Server defaults to 100 (1%) when omitted. */
     maxSlippageBps?: number;
@@ -2638,9 +2644,10 @@ export interface BuildTradeRequest extends ConfirmedQuoteBounds {
      * What the wallet spends on a buy, or receives on a sell. Safe to pass straight through from a
      * `POST /trade/agent/quote` response: the two endpoints take the same ids.
      *
-     * Solana (`sol` | `usdc` | `cndl`): applies only when trading a non-Candle-launched token
-     * (Pro/Max), and is ignored for a Candle token whose curve pair is fixed. A Hood id on a
-     * Solana mint is refused.
+     * Solana (`sol` | `usdc` | `cndl`): applies when trading a non-Candle-launched token, and to
+     * CNDL, which settles in USDC when asked for `usdc`. Any other Candle token settles in its own
+     * pair whatever this says. A CNDL buy in `usdc` must pass `amountDecimals: 6` (USDC's decimals)
+     * or the build is refused with nothing sent. A Hood id on a Solana mint is refused.
      *
      * Hood (`eth` | `usdg`): the settlement asset of a DEX trade. **A USDG buy spends an ERC-20,
      * so the build carries an `approval` leg that an ETH buy does not** -- one extra transaction
@@ -4349,6 +4356,8 @@ export interface TradeRequest<Wait extends TradeWaitMode = "confirmed"> {
     wait?: Wait;
     /** Buy: quote-asset raw units to spend. Sell: base-token raw units to sell. */
     amountRaw: string;
+    /** As on BuildTradeRequest: the decimals `amountRaw` was scaled with. Required on a CNDL buy in `usdc` (6). */
+    amountDecimals?: number;
     /** "main": the account's own delegated wallet, executed inline. A linked wallet: signed and broadcast by the caller via the sign relay. */
     from: "main" | {
         linkedWalletId: string;
@@ -4362,9 +4371,10 @@ export interface TradeRequest<Wait extends TradeWaitMode = "confirmed"> {
      * What the wallet spends on a buy, or receives on a sell. Safe to pass straight through from a
      * `POST /trade/agent/quote` response: the two endpoints take the same ids.
      *
-     * Solana (`sol` | `usdc` | `cndl`): applies only when trading a non-Candle-launched token
-     * (Pro/Max), and is ignored for a Candle token whose curve pair is fixed. A Hood id on a
-     * Solana mint is refused.
+     * Solana (`sol` | `usdc` | `cndl`): applies when trading a non-Candle-launched token, and to
+     * CNDL, which settles in USDC when asked for `usdc`. Any other Candle token settles in its own
+     * pair whatever this says. A CNDL buy in `usdc` must pass `amountDecimals: 6` (USDC's decimals)
+     * or the build is refused with nothing sent. A Hood id on a Solana mint is refused.
      *
      * Hood (`eth` | `usdg`): the settlement asset of a DEX trade. **A USDG buy spends an ERC-20,
      * so the build carries an `approval` leg that an ETH buy does not** -- one extra transaction

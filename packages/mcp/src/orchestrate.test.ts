@@ -82,7 +82,7 @@ describe("executeTrade: buys", () => {
     expect(JSON.parse(result.text).resolved.decimals).toBe(6)
   })
 
-  test("the caller's quoteAsset rides along to the API but never drives a buy's decimals", async () => {
+  test("the caller's quoteAsset rides along to the API but drives no decimals the market does not list", async () => {
     const { calls, fetch } = fakeFetch({
       "https://api.test/api/v1/markets/solana/M1nt1111111111111111111111111111": SOL_MARKET,
       "https://api.test/api/v1/trade/agent/build": { body: EXECUTED },
@@ -102,6 +102,36 @@ describe("executeTrade: buys", () => {
     // The market says SOL (9), so 1000 is 1000 SOL, NOT 1000 USDC at 6 decimals.
     expect(body.amountRaw).toBe("1000000000000")
     expect(body.quoteAsset).toBe("usdc")
+  })
+
+  test("CNDL asked in usdc is sized in USDC, which its market lists after its own SOL pair", async () => {
+    const cndl = "CndL111111111111111111111111111111"
+    const market = {
+      body: {
+        success: true,
+        market: { decimals: 6, quoteDecimals: 9, quoteAsset: "sol", quoteAssets: ["sol", "usdc"] },
+      },
+    }
+    const sizes: Record<string, { amountRaw: string; amountDecimals: number }> = {}
+    for (const quoteAsset of ["usdc", "sol", "cndl"]) {
+      const { calls, fetch } = fakeFetch({
+        [`https://api.test/api/v1/markets/solana/${cndl}`]: market,
+        "https://api.test/api/v1/trade/agent/build": { body: EXECUTED },
+      })
+      await legacyTrade(
+        { mint: cndl, side: "buy", amount: "5", quoteAsset, clientTradeId: `t-${quoteAsset}` },
+        CFG,
+        fetch,
+      )
+      const body = JSON.parse(String(calls[1]?.init?.body))
+      expect(body.quoteAsset).toBe(quoteAsset)
+      sizes[quoteAsset] = { amountRaw: body.amountRaw, amountDecimals: body.amountDecimals }
+    }
+    expect(sizes).toEqual({
+      usdc: { amountRaw: "5000000", amountDecimals: 6 },
+      sol: { amountRaw: "5000000000", amountDecimals: 9 },
+      cndl: { amountRaw: "5000000000", amountDecimals: 9 },
+    })
   })
 
   test("a mint with no Candle market falls back to the caller's quoteAsset, the way the API does", async () => {

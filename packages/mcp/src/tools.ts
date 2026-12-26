@@ -2101,7 +2101,7 @@ const tradeShape = {
     .optional()
     .describe(
       "Decimal amount. Buys: how much of THIS TOKEN'S OWN quote asset to spend (SOL for a " +
-        'SOL-launched token, USDC for a USDC-quoted one, and so on: e.g. "0.5"). Sells: how many ' +
+        'SOL-launched token, USDC for a USDC-quoted one, and so on: e.g. "0.5"; USDC for CNDL with quoteAsset "usdc"). Sells: how many ' +
         "TOKENS to sell. Pass exactly one of amount or percent.",
     ),
   percent: z
@@ -2113,9 +2113,9 @@ const tradeShape = {
     .optional()
     .describe(
       'What the wallet spends on a buy or receives on a sell: "sol", "usdc" or "cndl" on Solana, ' +
-        '"eth" or "usdg" on Hood. Echoing the `quoteAsset` a quote (POST /api/v1/trade/agent/quote) returned is safe. On Solana it applies only ' +
-        "to an arbitrary mint Candle never launched (a buy or sell works on any plan) and is ignored for a Candle token, " +
-        "whose quote comes from the token itself. On Hood it is the settlement asset of a DEX " +
+        '"eth" or "usdg" on Hood. Echoing the `quoteAsset` a quote (POST /api/v1/trade/agent/quote) returned is safe. On Solana it applies ' +
+        "to an arbitrary mint Candle never launched (a buy or sell works on any plan) and to CNDL, which settles in USDC " +
+        'when asked for "usdc"; any other Candle token settles in its own quote whatever this says. On Hood it is the settlement asset of a DEX ' +
         "trade; a USDG buy adds an approval transaction an ETH buy does not. It is not the route: " +
         "the cheapest path to the asset is chosen separately. Defaults to sol / ETH settlement.",
     ),

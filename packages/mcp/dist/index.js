@@ -205,7 +205,7 @@ function keyedRedirectGuard(doFetch) {
 }
 
 // src/version.ts
-var SERVER_VERSION = "0.10.90";
+var SERVER_VERSION = "0.10.91";
 
 // src/client.ts
 var DEFAULT_API_URL = "https://api.alpha.candle.tv";
@@ -5356,6 +5356,7 @@ function placeLimitOrderRequest(input) {
       mint: input.mint,
       side: input.side,
       amountRaw: input.amountRaw,
+      ...input.amountDecimals !== undefined ? { amountDecimals: input.amountDecimals } : {},
       ...input.trigger !== undefined ? { trigger: input.trigger } : {},
       ...input.targetPrice !== undefined ? { targetPrice: input.targetPrice } : {},
       ...input.trailBps !== undefined ? { trailBps: input.trailBps } : {},
@@ -8172,6 +8173,11 @@ async function normalizeTradeAmount(input, cfg, doFetch, extra) {
     }
     decimals = read.market.decimals;
   } else if ("market" in read && (read.market.external === true || read.market.candleLaunched === false || isEvmChain(requireChain(chain)) && read.market.venue === "dex")) {
+    const q = quoteIdDecimals(input.quoteAsset, chain, extra);
+    if ("err" in q)
+      return q;
+    decimals = q.decimals;
+  } else if ("market" in read && input.quoteAsset !== undefined && input.quoteAsset !== read.market.quoteAsset && read.market.quoteAssets?.includes(input.quoteAsset) === true) {
     const q = quoteIdDecimals(input.quoteAsset, chain, extra);
     if ("err" in q)
       return q;
@@ -13470,7 +13476,8 @@ var placeShape = {
   trailBps: z13.number().int().min(1).optional().describe("A trailing stop's retrace from the best price since it was placed, in bps"),
   expiresAt: z13.number().int().positive().describe("When the order lapses, in Unix milliseconds: in the future and at most 30 days out. Keep it for a retry, which must send the same value."),
   maxSlippageBps: z13.number().int().min(0).max(MAX_SLIPPAGE_BPS).optional().describe("Slippage allowed when it trades, in bps (default 100)"),
-  quoteAsset: z13.string().min(1).optional().describe("What a buy spends and a sell receives: sol (default), usdc or cndl on Solana; eth or usdg on Hood"),
+  quoteAsset: z13.string().min(1).optional().describe("What a buy spends and a sell receives: sol (default), usdc or cndl on Solana; eth or usdg on Hood. A CNDL order in usdc fills in USDC"),
+  amountDecimals: z13.number().int().min(0).max(36).optional().describe("The decimals amountRaw was scaled with: the pay asset's on a buy, the token's on a sell. Checked at placement and at the fill; a mismatch places nothing. Required on a CNDL buy in usdc (6). Refused on a linked wallet's order"),
   clientOrderId: clientOrderId.optional().describe("The order's identity (1 to 128 chars). Generated when omitted and named in the answer. Resending the same id and input replays the placed order; another input under it is refused."),
   hide: hideSchema
 };
@@ -13548,6 +13555,7 @@ function buildOrderRequest(name, args, options) {
           ...a.trailBps !== undefined ? { trailBps: a.trailBps } : {},
           ...a.maxSlippageBps !== undefined ? { maxSlippageBps: a.maxSlippageBps } : {},
           ...a.quoteAsset !== undefined ? { quoteAsset: a.quoteAsset } : {},
+          ...a.amountDecimals !== undefined ? { amountDecimals: a.amountDecimals } : {},
           ...a.payer !== undefined ? { payer: a.payer } : {},
           ...isHideFlag(args.hide) ? { hide: true } : {}
         }),
@@ -16832,9 +16840,9 @@ var swapShape = {
 var tradeShape = {
   mint: z21.string().describe("Token mint (solana) or contract address (hood)"),
   side: z21.enum(["buy", "sell"]),
-  amount: z21.string().optional().describe("Decimal amount. Buys: how much of THIS TOKEN'S OWN quote asset to spend (SOL for a " + 'SOL-launched token, USDC for a USDC-quoted one, and so on: e.g. "0.5"). Sells: how many ' + "TOKENS to sell. Pass exactly one of amount or percent."),
+  amount: z21.string().optional().describe("Decimal amount. Buys: how much of THIS TOKEN'S OWN quote asset to spend (SOL for a " + 'SOL-launched token, USDC for a USDC-quoted one, and so on: e.g. "0.5"; USDC for CNDL with quoteAsset "usdc"). Sells: how many ' + "TOKENS to sell. Pass exactly one of amount or percent."),
   percent: z21.number().optional().describe("Sells only: sell this percent (integer 1-100) of the embedded wallet's holding."),
-  quoteAsset: z21.string().optional().describe('What the wallet spends on a buy or receives on a sell: "sol", "usdc" or "cndl" on Solana, ' + '"eth" or "usdg" on Hood. Echoing the `quoteAsset` a quote (POST /api/v1/trade/agent/quote) returned is safe. On Solana it applies only ' + "to an arbitrary mint Candle never launched (a buy or sell works on any plan) and is ignored for a Candle token, " + "whose quote comes from the token itself. On Hood it is the settlement asset of a DEX " + "trade; a USDG buy adds an approval transaction an ETH buy does not. It is not the route: " + "the cheapest path to the asset is chosen separately. Defaults to sol / ETH settlement."),
+  quoteAsset: z21.string().optional().describe('What the wallet spends on a buy or receives on a sell: "sol", "usdc" or "cndl" on Solana, ' + '"eth" or "usdg" on Hood. Echoing the `quoteAsset` a quote (POST /api/v1/trade/agent/quote) returned is safe. On Solana it applies ' + "to an arbitrary mint Candle never launched (a buy or sell works on any plan) and to CNDL, which settles in USDC " + 'when asked for "usdc"; any other Candle token settles in its own quote whatever this says. On Hood it is the settlement asset of a DEX ' + "trade; a USDG buy adds an approval transaction an ETH buy does not. It is not the route: " + "the cheapest path to the asset is chosen separately. Defaults to sol / ETH settlement."),
   maxSlippageBps: z21.number().int().min(0).max(5000).optional().describe("Slippage bound in bps, 0-5000 (50%). Server defaults to 100 (1%)"),
   clientTradeId: z21.string().optional().describe("Idempotency key. Auto-generated when omitted and echoed in the result. Retrying with the " + "SAME id is safe (idempotent replay); a new id is a SECOND trade."),
   paper: z21.unknown().optional().describe("Retired. Paper trading no longer exists, so any value but false is refused with PAPER_RETIRED " + "and nothing is sent. To price a trade without spending, call candle_quote."),

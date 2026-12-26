@@ -12,9 +12,10 @@
  *
  * Two rules about amounts are worth stating once, because getting either wrong moves the wrong
  * amount of money:
- *   - A BUY is denominated in the token's OWN quote asset, read from its market
- *     (`market.quoteDecimals`), never from the caller's `quoteAsset` field: the trade rail infers
- *     a Candle-launched token's quote from the token row and ignores that field there.
+ *   - A BUY is denominated in the asset it pays in. For a Candle-launched token that is its OWN
+ *     quote asset, read from its market (`market.quoteDecimals`), not the caller's `quoteAsset`:
+ *     the trade rail settles such a token in its own pair, unless the market lists the asked id
+ *     among the assets it settles in (`market.quoteAssets`; CNDL takes usdc), which then decides.
  *   - A LAUNCH dev buy is denominated in the quote the caller is choosing for the new token, so
  *     the field is authoritative, defaulted per chain (sol on Solana, eth on Hood).
  *
@@ -197,6 +198,9 @@ async function postJson(
 interface MarketRead {
   external?: boolean
   candleLaunched?: boolean
+  /** The token's own pool pair, and every id a trade on it settles in (default first). */
+  quoteAsset?: string | null
+  quoteAssets?: string[]
   /** "dex" once a Candle token has graduated: it then trades against the asked ETH or USDG. */
   venue?: string
   decimals?: number
@@ -263,11 +267,12 @@ export interface NormalizedAmount {
 /**
  * The one decimal-to-raw conversion candle_quote and candle_trade share, so a quote and the trade
  * built from the same amount carry the same raw figure. A buy is denominated in the TOKEN'S OWN
- * quote asset: for a Candle-launched token the trade rail infers that quote from the token row
- * (token-trade.ts's findLaunchQuotePair on token.quoteMint) and ignores the caller's quoteAsset, so
- * the scale comes from the market read (`market.quoteDecimals`). The caller's quoteAsset decides
- * only where the API honors it: an external market, a non-Candle token, a graduated Hood token
- * (it settles on the DEX in the asset named), and a mint with no Candle market at all (Jupiter,
+ * quote asset: for a Candle-launched token the trade rail settles in the pair on its token row
+ * whatever the caller's quoteAsset says, so the scale comes from the market read
+ * (`market.quoteDecimals`). The caller's quoteAsset decides only where the API honors it: an
+ * external market, a non-Candle token, a graduated Hood token (it settles on the DEX in the asset
+ * named), a Candle market that lists the asked id in `quoteAssets` besides its own pair (CNDL in
+ * usdc settles in USDC), and a mint with no Candle market at all (Jupiter,
  * `req.quoteAsset ?? "sol"`). A sell is denominated in the token's own decimals. `scaleUnknown`
  * marks the one refusal the API can still convert itself: a Candle market that reports no quote
  * scale for a buy.
@@ -299,6 +304,15 @@ export async function normalizeTradeAmount(
     (read.market.external === true ||
       read.market.candleLaunched === false ||
       (isEvmChain(requireChain(chain)) && read.market.venue === "dex"))
+  ) {
+    const q = quoteIdDecimals(input.quoteAsset, chain, extra)
+    if ("err" in q) return q
+    decimals = q.decimals
+  } else if (
+    "market" in read &&
+    input.quoteAsset !== undefined &&
+    input.quoteAsset !== read.market.quoteAsset &&
+    read.market.quoteAssets?.includes(input.quoteAsset) === true
   ) {
     const q = quoteIdDecimals(input.quoteAsset, chain, extra)
     if ("err" in q) return q
