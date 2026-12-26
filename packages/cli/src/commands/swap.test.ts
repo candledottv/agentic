@@ -1780,6 +1780,24 @@ describe("2.3: agent wallets through candle mcp", () => {
 
   const lastJsonOf = (text: string) => JSON.parse(text.trimEnd().split("\n").at(-1) ?? "")
 
+  test("3b: candle_swap with percent sends what candle swap --percent sends", async () => {
+    const shared = ["--wallet", "tee", "--client-trade-id", "pct-1", "--slippage-bps", "50", "--yes", "--json"]
+    const byCli = await fixture()
+    const byMcp = await fixture()
+    expect(await run(["swap", "SOL", "USDC", "--percent", "12.5", ...shared], byCli.deps)).toBe(0)
+    const args = { from: "SOL", to: "USDC", percent: 12.5, wallet: "tee", clientSwapId: "pct-1", maxSlippageBps: 50 }
+    const answer = await viaMcp(byMcp, "candle_swap", args)
+    expect(answer.isError).toBe(false)
+    expect(answer.body).toEqual({
+      ...lastJsonOf(byCli.stdout.text),
+      clientSwapId: "pct-1",
+      next: agentWalletSwapNext("pct-1"),
+    })
+    expect(trace(byMcp)).toEqual(trace(byCli))
+    // 12.5% of the wallet's 2 SOL.
+    expect(builds(byMcp)[0]?.body).toMatchObject({ amountRaw: "250000000" })
+  })
+
   test("an omitted slippage is the 100 bps the MCP tools document, sent explicitly", async () => {
     const f = await fixture()
     const answer = await viaMcp(f, "candle_swap", { from: "SOL", to: "USDC", amount: "0.25", wallet: "tee" })

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import {
   AGENT_WALLET_NEEDS_CLI,
+  AGENT_WALLET_PERPS_TOOLS,
   AGENT_WALLET_SWAP_REREAD,
   AGENT_WALLET_TOOLS,
   type AgentWalletCall,
@@ -17,7 +18,9 @@ import {
 type Handler = (args: Record<string, unknown>) => Promise<{ content: { text: string }[]; isError?: boolean }>
 type Registered = { config: { inputSchema: Record<string, unknown>; description: string }; handler: Handler }
 
-function register(agentWallets?: AgentWalletOptions) {
+type ToolNames = Parameters<typeof registerToolSubset>[1]["tools"]
+
+function register(agentWallets?: AgentWalletOptions, names: ToolNames = AGENT_WALLET_TOOLS) {
   const tools = new Map<string, Registered>()
   const requests: string[] = []
   registerToolSubset(
@@ -27,7 +30,7 @@ function register(agentWallets?: AgentWalletOptions) {
       },
     } as unknown as Parameters<typeof registerToolSubset>[0],
     {
-      tools: AGENT_WALLET_TOOLS,
+      tools: names,
       getConfig: () => ({ apiUrl: "https://api.test", apiKey: "cndl_live_key" }),
       fetch: async (url) => {
         requests.push(url)
@@ -76,6 +79,7 @@ test("the hosted registration offers no wallet and no agent-wallet text", () => 
     expect(tool(name).config.description).not.toContain("Agent wallets:")
   }
   expect(fields(tool("candle_swap"))).not.toHaveProperty("toWallet")
+  expect(fields(tool("candle_swap"))).not.toHaveProperty("percent")
 })
 
 test("standalone, a named agent wallet answers how to start candle mcp and sends nothing", async () => {
@@ -107,7 +111,7 @@ test("under candle mcp each tool hands its checked arguments to the runner and r
     expect(result.isError === true).toBe(name === "candle_swap")
   }
   expect(calls.map((call) => call.tool)).toEqual([...AGENT_WALLET_TOOLS])
-  for (const call of calls) expect(call.args).toMatchObject(CALLS[call.tool])
+  for (const call of calls) expect(call.args).toMatchObject(CALLS[call.tool as keyof typeof CALLS])
   expect(requests).toEqual([])
 })
 
@@ -129,7 +133,155 @@ test("no wallet, embedded or main keeps the embedded path, and toWallet alone is
   const refused = await tool("candle_swap").handler({ from: "SOL", to: "ETH", amount: "1", toWallet: "hood-tee" })
   expect(refused.isError).toBe(true)
   expect(JSON.parse(refused.content[0]?.text ?? "").code).toBe("VALIDATION_FAILED")
+  for (const wallet of [undefined, "embedded"]) {
+    const sized = await tool("candle_swap").handler({
+      from: "SOL",
+      to: "USDC",
+      percent: 50,
+      ...(wallet ? { wallet } : {}),
+    })
+    expect([sized.isError, JSON.parse(sized.content[0]?.text ?? "")]).toEqual([
+      true,
+      {
+        ok: false,
+        code: "VALIDATION_FAILED",
+        message: "percent sizes a swap from an agent wallet's balance; the embedded wallets take amount or amountRaw.",
+      },
+    ])
+  }
+  expect(ran).toBe(0)
   expect(requests).toHaveLength(before)
+})
+
+const CLOID = `0x${"a".repeat(32)}`
+const PERPS_CALLS: Record<(typeof AGENT_WALLET_PERPS_TOOLS)[number], Record<string, unknown>> = {
+  candle_perps_close: { coin: "BTC", pct: "50", wallet: "tee" },
+  candle_perps_cancel: { cloid: CLOID, wallet: "tee" },
+  candle_perps_tpsl: { coin: "BTC", stopLoss: "90000", wallet: "tee" },
+  candle_perps_schedule_cancel: { seconds: 60, wallet: "tee" },
+  candle_perps_flatten: { wallet: "tee" },
+}
+
+test("3b: under candle mcp a perps write naming a TEE wallet runs on the runner; omitted or embedded does not", async () => {
+  const calls: AgentWalletCall[] = []
+  const { tool, requests } = register(
+    {
+      runner: async (call) => {
+        calls.push(call)
+        return { exitCode: 0, output: `{"ok":true,"tool":"${call.tool}"}\n` }
+      },
+    },
+    AGENT_WALLET_PERPS_TOOLS,
+  )
+  for (const name of AGENT_WALLET_PERPS_TOOLS) {
+    expect(tool(name).config.description).toContain("this machine's keychain")
+    const result = await tool(name).handler(PERPS_CALLS[name])
+    expect([result.isError === true, JSON.parse(result.content[0]?.text ?? "")]).toEqual([
+      false,
+      { ok: true, tool: name },
+    ])
+  }
+  expect(calls.map((call) => [call.tool, call.args])).toEqual(
+    AGENT_WALLET_PERPS_TOOLS.map((name) => [name, PERPS_CALLS[name]]),
+  )
+  expect(requests).toEqual([])
+  for (const name of AGENT_WALLET_PERPS_TOOLS)
+    for (const wallet of [undefined, "embedded"]) {
+      const { wallet: _named, ...rest } = PERPS_CALLS[name]
+      await tool(name).handler(wallet ? { ...rest, wallet } : rest)
+    }
+  expect(calls).toHaveLength(AGENT_WALLET_PERPS_TOOLS.length)
+})
+
+test("3b: with no runner a perps write naming a TEE wallet keeps its own path and text", async () => {
+  for (const agentWallets of [undefined, {}]) {
+    const { tool } = register(agentWallets, AGENT_WALLET_PERPS_TOOLS)
+    for (const name of AGENT_WALLET_PERPS_TOOLS) {
+      expect(tool(name).config.description).not.toContain("this machine's keychain")
+      const answer = JSON.parse((await tool(name).handler(PERPS_CALLS[name])).content[0]?.text ?? "")
+      expect(answer.code).not.toBe("AGENT_WALLET_NEEDS_CLI")
+    }
+  }
+})
+
+/** The perps tools over one EVM TEE wallet, `cm-hood`, and no embedded wallet; `requests` are the paths asked. */
+function registerPerps(agentWallets: AgentWalletOptions | undefined, env: Record<string, string> = {}) {
+  const tools = new Map<string, Registered>()
+  const requests: string[] = []
+  registerToolSubset(
+    {
+      registerTool(name: string, config: Registered["config"], handler: Handler) {
+        tools.set(name, { config, handler })
+      },
+    } as unknown as Parameters<typeof registerToolSubset>[0],
+    {
+      tools: [...AGENT_WALLET_PERPS_TOOLS, "candle_perps_leverage"],
+      getConfig: () => ({ apiUrl: "https://api.test", apiKey: "cndl_live_key" }),
+      env,
+      fetch: async (url) => {
+        const path = new URL(url).pathname
+        requests.push(path)
+        if (path === "/api/v1/agent/wallets/trading")
+          return Response.json({
+            scopes: ["perps:write"],
+            privyAppId: "app",
+            page: [{ id: "w1", label: "cm-hood", address: `0x${"b".repeat(40)}`, chain: "evm", privyWalletId: "p1" }],
+          })
+        return Response.json({ success: false, error: { code: "NOT_FOUND", message: "none" } }, { status: 404 })
+      },
+      ...(agentWallets ? { agentWallets } : {}),
+    },
+  )
+  return { requests, tool: (name: string) => tools.get(name) as Registered }
+}
+
+const answerOf = async (registered: Registered, args: Record<string, unknown>) =>
+  JSON.parse((await registered.handler(args)).content[0]?.text ?? "")
+
+const refused = (message: string) => ({ success: false, error: { code: "SIGNER_UNAVAILABLE", message } })
+
+const PEM_UNSET =
+  "Set CANDLE_KEY_SIGNER_PEM_FILE to the key signer PEM (candle tee signer new --out <pem>) to sign perps actions."
+
+test("3b: with CANDLE_KEY_SIGNER_PEM_FILE set, a perps write naming a TEE wallet keeps this server's path and text", async () => {
+  const calls: AgentWalletCall[] = []
+  const runner = async (call: AgentWalletCall) => {
+    calls.push(call)
+    return { exitCode: 0, output: "{}\n" }
+  }
+  const { tool, requests } = registerPerps({ runner }, { CANDLE_KEY_SIGNER_PEM_FILE: "/nonexistent/signer.pem" })
+  const unset = registerPerps(undefined, { CANDLE_KEY_SIGNER_PEM_FILE: "/nonexistent/signer.pem" })
+  for (const name of AGENT_WALLET_PERPS_TOOLS) {
+    expect(tool(name).config.description).toBe(unset.tool(name).config.description)
+    expect(await answerOf(tool(name), { ...PERPS_CALLS[name], wallet: "cm-hood" })).toEqual(
+      refused("CANDLE_KEY_SIGNER_PEM_FILE does not hold a readable private key PEM."),
+    )
+  }
+  expect(calls).toEqual([])
+  expect(requests).toContain("/api/v1/agent/wallets/trading")
+  // Blank is unset: the keychain signs, as with no PEM at all.
+  const blank = registerPerps({ runner }, { CANDLE_KEY_SIGNER_PEM_FILE: "  " })
+  await blank.tool("candle_perps_flatten").handler(PERPS_CALLS.candle_perps_flatten)
+  expect(calls.map((call) => call.tool)).toEqual(["candle_perps_flatten"])
+})
+
+test("3b: under candle mcp, a TEE wallet chosen with none named is refused with naming it as the next step", async () => {
+  const runner = async () => ({ exitCode: 0, output: "{}\n" })
+  const keychain = registerPerps({ runner })
+  const standalone = registerPerps({})
+  for (const name of AGENT_WALLET_PERPS_TOOLS) {
+    const { wallet: _named, ...omitted } = PERPS_CALLS[name]
+    expect(await answerOf(keychain.tool(name), omitted)).toEqual(
+      refused(
+        `Name this wallet in wallet ("cm-hood") and candle mcp signs it with this machine's keychain. Nothing was signed.`,
+      ),
+    )
+    expect(await answerOf(standalone.tool(name), omitted)).toEqual(refused(PEM_UNSET))
+  }
+  // A perps write the runner does not take keeps the PEM's text under candle mcp too.
+  expect(await answerOf(keychain.tool("candle_perps_leverage"), { coin: "BTC", leverage: 3 })).toEqual(
+    refused(PEM_UNSET),
+  )
 })
 
 test("a runner that prints no JSON is an error that says to read the operation before retrying", async () => {

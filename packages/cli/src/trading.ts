@@ -64,11 +64,15 @@ export class TradingError extends Error {
 
 /** A call `candle mcp` ran that its MCP client cancelled before anything was signed (surface roles 3b). */
 export class SignCancelled extends TradingError {
-  constructor() {
+  /** `retry` says what sending it again does; by default, that its id is spent. */
+  constructor(
+    retry = "Its id is spent: a retry with it reads how it was left and sends nothing, so send again under a new id.",
+    details?: Record<string, unknown>,
+  ) {
     super(
       "CANCELLED",
-      "The MCP client cancelled this call before anything was signed; nothing was signed or sent. Its id is spent: a retry with it reads how it was left and sends nothing, so send again under a new id.",
-      { exitCode: CANCELLED_EXIT },
+      `The MCP client cancelled this call before anything was signed; nothing was signed or sent. ${retry}`,
+      { exitCode: CANCELLED_EXIT, ...(details ? { details } : {}) },
     )
   }
 }
@@ -82,16 +86,20 @@ export class SignCancelled extends TradingError {
 export class SignGate {
   #passed = false
   constructor(private readonly cancelled: AbortSignal) {}
-  pass(): void {
+  pass(retry?: string): void {
     if (this.#passed) return
-    if (this.cancelled.aborted) throw new SignCancelled()
+    if (this.cancelled.aborted) throw new SignCancelled(retry)
     this.#passed = true
+  }
+  /** Cancelled with nothing signed yet: a plan of several writes builds no further step. */
+  get stopped(): boolean {
+    return !this.#passed && this.cancelled.aborted
   }
 }
 
 /** Before every request that signs, or has Candle sign and send, for this command's operation. */
-export function beforeSigning(ctx: CommandContext): void {
-  ctx.signGate?.pass()
+export function beforeSigning(ctx: CommandContext, retry?: string): void {
+  ctx.signGate?.pass(retry)
 }
 export type Json = Record<string, unknown>
 const feeSchema = z.object({ bps: z.number().finite().nonnegative(), feeRaw: z.string().regex(/^\d+$/) }).passthrough()

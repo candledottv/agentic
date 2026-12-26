@@ -74,6 +74,7 @@ import { solanaSpendProblem } from "../solana-verify"
 import {
   assertHideEchoed,
   BASES,
+  beforeSigning,
   CANCELLED_EXIT,
   completeTradingWallet,
   decimalAmount,
@@ -341,6 +342,9 @@ export function venueRefusal(exchange: unknown): string | null {
   return null
 }
 
+/** A perps write with no client id that was stopped before its signature: nothing reached Hyperliquid. */
+export const PERPS_RESEND = "Nothing reached Hyperliquid, so sending it again is safe."
+
 /**
  * Build, check, confirm, relay-sign, submit. `submit === false` stops after the check, with nothing
  * signed (`--no-submit`); `signOnly` stops after the relay signs, with nothing submitted.
@@ -483,6 +487,8 @@ export async function runPerpsWrite(
   if (!(await confirm(ctx, build, wallet.address, opts.yes))) {
     throw new TradingError("CANCELLED", "Nothing was signed.", { exitCode: CANCELLED_EXIT })
   }
+  // 3b: an embedded build already carries Candle's signature; a TEE one is signed only here.
+  if (wallet.id !== "embedded") beforeSigning(ctx, clientId === undefined ? PERPS_RESEND : undefined)
   const relay =
     wallet.id === "embedded"
       ? { signature: hyperliquidSignatureHex(build.signature) }

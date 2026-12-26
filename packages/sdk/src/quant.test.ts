@@ -97,6 +97,47 @@ describe("the Quant key client (Q-2)", () => {
     expect(await client.status()).toMatchObject({ ok: false, refusal: { code: "BAD_RESPONSE" } })
   })
 
+  test("terms reads the served terms; acceptTerms sends only the version it is given", async () => {
+    const served = {
+      version: "2026-10-25",
+      termsUrl: "https://docs.candle.tv/terms",
+      privacyUrl: "https://docs.candle.tv/privacy",
+      accept: "Type accept to accept Quant's terms 2026-10-25",
+    }
+    let answer: unknown = served
+    const api = fakeApi((url) =>
+      url.pathname.endsWith("/terms/accept")
+        ? Response.json({ code: "terms_version_mismatch" }, { status: 409 })
+        : Response.json(answer),
+    )
+    const client = createQuantKeyClient({ apiUrl: "https://api.candle.tv", apiKey: KEY, fetch: api.fetch })
+    expect(await client.terms()).toEqual({ ok: true, status: 200, body: served })
+    expect(await client.acceptTerms("2026-10-25")).toMatchObject({
+      ok: false,
+      refusal: { code: "terms_version_mismatch", shape: "relay" },
+    })
+    expect(api.calls.map((call) => [call.method, call.url.pathname, call.key, call.redirect, call.body])).toEqual([
+      ["GET", "/api/v1/agent/quant/terms", KEY, "error", undefined],
+      ["POST", "/api/v1/agent/quant/terms/accept", KEY, "error", { version: "2026-10-25" }],
+    ])
+    for (const garbled of [
+      { ...served, version: "latest" },
+      { ...served, termsUrl: "http://docs.candle.tv/terms" },
+      { ...served, accept: " " },
+      { version: served.version },
+    ]) {
+      answer = garbled
+      expect(await client.terms()).toMatchObject({ ok: false, refusal: { code: "BAD_RESPONSE" } })
+    }
+  })
+
+  test("acceptTerms has no default version: a person accepts a version they were shown", () => {
+    const client = createQuantKeyClient({ apiUrl: "https://api.candle.tv", apiKey: KEY })
+    // @ts-expect-error: the version is required.
+    const unshown = () => client.acceptTerms()
+    expect(typeof unshown).toBe("function")
+  })
+
   test("an http API URL off this machine is refused before any call", () => {
     expect(() => createQuantKeyClient({ apiUrl: "http://api.candle.tv", apiKey: KEY })).toThrow("https")
     expect(() => createQuantKeyClient({ apiUrl: "http://localhost:3001", apiKey: KEY })).not.toThrow()

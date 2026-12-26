@@ -338,7 +338,7 @@ function findTokenRequest(text, limit) {
 init_api_key_file();
 
 // src/version.ts
-var SDK_VERSION = "0.6.75";
+var SDK_VERSION = "0.6.76";
 
 // src/auth.ts
 var AUTH_DEFAULT_API_URL = "https://api.alpha.candle.tv";
@@ -15190,6 +15190,19 @@ function parseEvents(body) {
   }
   return { events, next: b.next, status: b.status };
 }
+var HTTPS = /^https:\/\/\S+$/;
+function parseQuantTerms(body) {
+  const b = asRecord(body);
+  if (typeof b?.version !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(b.version))
+    return;
+  if (typeof b.termsUrl !== "string" || !HTTPS.test(b.termsUrl))
+    return;
+  if (typeof b.privacyUrl !== "string" || !HTTPS.test(b.privacyUrl))
+    return;
+  if (typeof b.accept !== "string" || b.accept.trim().length === 0)
+    return;
+  return { version: b.version, termsUrl: b.termsUrl, privacyUrl: b.privacyUrl, accept: b.accept };
+}
 function parseHistory(body) {
   const b = asRecord(body);
   if (!b || !Array.isArray(b.items))
@@ -15285,7 +15298,9 @@ function createQuantKeyClient(options) {
       const encoded = query3.toString();
       const suffix = encoded ? `?${encoded}` : "";
       return call("GET", `/history${suffix}`, parseHistory, { timeoutMs: callMs });
-    }
+    },
+    terms: () => call("GET", "/terms", parseQuantTerms, { timeoutMs: callMs }),
+    acceptTerms: (version) => call("POST", "/terms/accept", (body) => asRecord(body) ?? {}, { body: { version }, timeoutMs: callMs })
   };
 }
 // src/file-lock.ts

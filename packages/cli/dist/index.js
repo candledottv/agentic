@@ -213,7 +213,7 @@ var init_api_key_file2 = __esm(() => {
 });
 
 // src/version.ts
-var CLI_VERSION = "0.13.107";
+var CLI_VERSION = "0.13.108";
 
 // src/client.ts
 function withCliClientSurface(doFetch) {
@@ -10124,7 +10124,7 @@ async function executePerps(tool, args, cfg, env, fetch2, options = {}) {
     let signerPem = null;
     if (willSubmit && row.id !== "embedded") {
       if (!pemFile)
-        return fail("SIGNER_UNAVAILABLE", "Set CANDLE_KEY_SIGNER_PEM_FILE to the key signer PEM (candle tee signer new --out <pem>) to sign perps actions.");
+        return fail("SIGNER_UNAVAILABLE", options.keychainRunner && name === undefined ? `Name this wallet in wallet ("${row.label ?? row.address}") and candle mcp signs it with this machine's keychain. Nothing was signed.` : "Set CANDLE_KEY_SIGNER_PEM_FILE to the key signer PEM (candle tee signer new --out <pem>) to sign perps actions.");
       try {
         signerPem = await readFile(pemFile, "utf8");
         createPrivateKey(signerPem);
@@ -12432,13 +12432,20 @@ function withSwapNext(answer) {
     return answer;
   return { ...body, next: agentWalletSwapNext(body.clientSwapId) };
 }
-var EMBEDDED_NAMES, AGENT_WALLET_FIELD, agentWalletSchema, bridgeDestinationSchema, AGENT_WALLET_TOOL_NOTE, AGENT_WALLET_NEEDS_CLI, refusal = (code, message) => ({
+var AGENT_WALLET_PERPS_TOOLS, isAgentWalletPerpsTool = (tool) => AGENT_WALLET_PERPS_TOOLS.includes(tool), EMBEDDED_NAMES, AGENT_WALLET_FIELD, agentWalletSchema, bridgeDestinationSchema, AGENT_WALLET_TOOL_NOTE, AGENT_WALLET_NEEDS_CLI, refusal = (code, message) => ({
   content: [{ type: "text", text: JSON.stringify({ ok: false, code, message }) }],
   isError: true
 }), AGENT_WALLET_SWAP_REREAD, messageOf = (error) => error instanceof Error ? error.message : String(error);
 var init_agent_wallets = __esm(() => {
   init_zod();
   init_launch_definition();
+  AGENT_WALLET_PERPS_TOOLS = [
+    "candle_perps_close",
+    "candle_perps_cancel",
+    "candle_perps_tpsl",
+    "candle_perps_schedule_cancel",
+    "candle_perps_flatten"
+  ];
   EMBEDDED_NAMES = LAUNCH_DEFINITION.wallet.embeddedNames;
   AGENT_WALLET_FIELD = "An agent (TEE) wallet bound to this key, by label, id or address (candle_get_wallets lists them). " + 'Omitted, or "embedded", spends the embedded wallet as before. An agent wallet is signed on this ' + "machine with the key signer in the Candle CLI's keychain, so it works only when the server was " + "started with `candle mcp`.";
   agentWalletSchema = exports_external.string().min(1).max(128).optional().describe(AGENT_WALLET_FIELD);
@@ -12851,7 +12858,7 @@ var init_redirect_guard = __esm(() => {
 });
 
 // ../mcp/src/version.ts
-var SERVER_VERSION = "0.10.91";
+var SERVER_VERSION = "0.10.92";
 
 // ../mcp/src/client.ts
 function isLoopbackHost2(hostname) {
@@ -23155,24 +23162,20 @@ function registerToolSubset(server, options) {
 
 ` + 'Amounts are decimal (`amount`, e.g. "0.5"); `amountRaw` still accepts raw base units for ' + "callers that already compute them. Test-environment keys are refused: every leg settles " + `on a live venue.
 
-` + (agentWallets ? "This tool spends the embedded wallets unless `wallet` names an agent wallet. An agent wallet " + "also bridges, from SOL or USDC to ETH or USDG or back, but only into the same key's agent " + "wallet on the other chain (`toWallet`), with no Candle fee.\n\n" : "This tool spends the embedded wallets. A TEE wallet also bridges, from SOL or USDC to ETH " + "or USDG or back, but only into the same key's TEE wallet on the other chain, with no Candle " + "fee: that runs through `candle swap` with the wallet's bound key, not this tool.\n\n") + SWAP_SETTLEMENT_REREAD + (agentWallets ? AGENT_WALLET_SWAP_REREAD : "") + agentWalletNote,
-    inputSchema: agentWallets ? { ...swapShape, wallet: agentWalletSchema, toWallet: bridgeDestinationSchema } : swapShape
+` + (agentWallets ? "This tool spends the embedded wallets unless `wallet` names an agent wallet. An agent wallet " + "also bridges, from SOL or USDC to ETH or USDG or back, but only into the same key's agent " + "wallet on the other chain (`toWallet`), with no Candle fee. From an agent wallet, `percent` " + `sizes a swap or bridge from its balance.
+
+` : "This tool spends the embedded wallets. A TEE wallet also bridges, from SOL or USDC to ETH " + "or USDG or back, but only into the same key's TEE wallet on the other chain, with no Candle " + "fee: that runs through `candle swap` with the wallet's bound key, not this tool.\n\n") + SWAP_SETTLEMENT_REREAD + (agentWallets ? AGENT_WALLET_SWAP_REREAD : "") + agentWalletNote,
+    inputSchema: agentWallets ? { ...swapShape, percent: swapPercentSchema, wallet: agentWalletSchema, toWallet: bridgeDestinationSchema } : swapShape
   }, async (args, extra) => {
     const viaAgent = viaAgentWallet("candle_swap", args, extra);
     if (viaAgent)
       return viaAgent;
-    const { toWallet, ...embedded } = withoutEmbeddedWallet(args);
-    if (toWallet !== undefined)
+    const { toWallet, percent, ...embedded } = withoutEmbeddedWallet(args);
+    const refused = toWallet !== undefined ? "toWallet is the receiving agent wallet of an agent-wallet bridge; name the paying one in wallet." : percent !== undefined ? "percent sizes a swap from an agent wallet's balance; the embedded wallets take amount or amountRaw." : undefined;
+    if (refused)
       return {
         content: [
-          {
-            type: "text",
-            text: JSON.stringify({
-              ok: false,
-              code: "VALIDATION_FAILED",
-              message: "toWallet is the receiving agent wallet of an agent-wallet bridge; name the paying one in wallet."
-            })
-          }
+          { type: "text", text: JSON.stringify({ ok: false, code: "VALIDATION_FAILED", message: refused }) }
         ],
         isError: true
       };
@@ -23286,11 +23289,19 @@ function registerToolSubset(server, options) {
     });
   }
   const perpsOptions = { embeddedPerpsOnly: options.embeddedPerpsOnly === true };
+  const keychainPerps = (tool) => agentWallets?.runner !== undefined && isAgentWalletPerpsTool(tool) && !env.CANDLE_KEY_SIGNER_PEM_FILE?.trim();
   const perpsShapeFor = (shape) => options.embeddedPerpsOnly ? embeddedPerpsShape(shape) : shape;
-  const perpsTool = (tool) => async (args) => {
-    const result2 = await executePerps(tool, args, getConfig(), env, doFetch, perpsOptions);
+  const perpsTool = (tool) => async (args, extra) => {
+    const keychain = keychainPerps(tool);
+    if (keychain && agentWallets?.runner && isAgentWalletPerpsTool(tool) && namesAgentWallet(args.wallet))
+      return runAgentWallet(agentWallets, { tool, args }, agentWalletRequest(extra));
+    const result2 = await executePerps(tool, args, getConfig(), env, doFetch, {
+      ...perpsOptions,
+      keychainRunner: keychain
+    });
     return { content: [{ type: "text", text: result2.text }], ...result2.isError ? { isError: true } : {} };
   };
+  const perpsRunnerNote = keychainPerps("candle_perps_close") ? " Under candle mcp, a `wallet` naming a TEE wallet is signed with this machine's keychain, as the CLI's own " + "candle perps command does, and needs no PEM: the answer is that command's --json output." : "";
   const perpsWrite = options.embeddedPerpsOnly ? " MOVES REAL FUNDS on Hyperliquid unless submit is false. Acts only from the account's delegated embedded EVM wallet " + "(no PEM signer required). Candle builds and signs the action within this key's limits (USD window, maximum leverage, " + "maximum position, slippage and price bands, including builder-dex perps), verifies the hash and Candle's builder, " + "and submits it to Hyperliquid. Needs perps:write. Embedded open/close generate client ids; repeat only the same id " + "after an uncertain result. A refusal names the limit that refused it (error.limit)." : " MOVES REAL FUNDS on Hyperliquid unless submit is false. Candle builds the action within this key's limits " + "(USD window, maximum leverage, maximum position, slippage and price bands, including builder-dex perps); this " + "server recomputes its hash and checks the action type and Candle's builder before signing, then submits it to " + "Hyperliquid itself. Needs perps:write on the key and CANDLE_KEY_SIGNER_PEM_FILE for TEE signing. wallet=embedded uses the recorded server signature and requires no PEM; the embedded switch ships off. Embedded open/close generate client ids; repeat only the same id after an uncertain result. A refusal names the limit " + "that refused it (error.limit).";
   register("candle_perps_setup", {
     title: "Set up Hyperliquid perps",
@@ -23304,12 +23315,12 @@ function registerToolSubset(server, options) {
   }, perpsTool("candle_perps_open"));
   register("candle_perps_close", {
     title: "Close a perps position",
-    description: "Close all or part of a position with a reduce-only IOC order. It reserves nothing, so a key at its USD " + "cap can still close. With clientId, a retry after the close filled returns that close, not a new one." + perpsWrite,
+    description: "Close all or part of a position with a reduce-only IOC order. It reserves nothing, so a key at its USD " + "cap can still close. With clientId, a retry after the close filled returns that close, not a new one." + perpsWrite + perpsRunnerNote,
     inputSchema: perpsShapeFor(perpsShapes.candle_perps_close)
   }, perpsTool("candle_perps_close"));
   register("candle_perps_cancel", {
     title: "Cancel a perps order",
-    description: "Cancel an order Candle built, by its cloid (from candle_perps_open or candle_perps_orders)." + perpsWrite,
+    description: "Cancel an order Candle built, by its cloid (from candle_perps_open or candle_perps_orders)." + perpsWrite + perpsRunnerNote,
     inputSchema: perpsShapeFor(perpsShapes.candle_perps_cancel)
   }, perpsTool("candle_perps_cancel"));
   register("candle_perps_orders", {
@@ -23376,17 +23387,17 @@ function registerToolSubset(server, options) {
   }, perpsTool("candle_perps_margin"));
   register("candle_perps_tpsl", {
     title: "Perps take-profit / stop-loss",
-    description: "Attach, move or remove the position's take-profit and stop-loss, each a reduce-only market trigger sized to " + "the position now (it does not grow with later additions). Moving a leg cancels the old one first, so that side " + "is briefly unprotected. A leg not named is left alone. Legs Candle did not build are listed in unowned and never " + "touched; several matching legs need targetTp / targetSl. complete is false on any partial result. " + "Each built step retains preview.terms (dex, oracle, deployer, margin, collateral and venue fee); fee warnings " + "also appear in warnings. Use submit:false to inspect the first build before submission (the cancel when replacing)." + perpsWrite,
+    description: "Attach, move or remove the position's take-profit and stop-loss, each a reduce-only market trigger sized to " + "the position now (it does not grow with later additions). Moving a leg cancels the old one first, so that side " + "is briefly unprotected. A leg not named is left alone. Legs Candle did not build are listed in unowned and never " + "touched; several matching legs need targetTp / targetSl. complete is false on any partial result. " + "Each built step retains preview.terms (dex, oracle, deployer, margin, collateral and venue fee); fee warnings " + "also appear in warnings. Use submit:false to inspect the first build before submission (the cancel when replacing)." + perpsWrite + perpsRunnerNote,
     inputSchema: perpsShapeFor(perpsShapes.candle_perps_tpsl)
   }, perpsTool("candle_perps_tpsl"));
   register("candle_perps_schedule_cancel", {
     title: "Perps scheduled cancel",
-    description: "Set Hyperliquid's cancel-all timer seconds from now (at least 5), or clear it. Wallet-wide: when it fires it " + "cancels every open order on the account, protection included, and no positions; orders placed later by any " + "client are canceled too. Hyperliquid allows 10 triggers per UTC day, which Candle does not count. An " + "acknowledged set is recorded, not proof the timer will fire." + perpsWrite,
+    description: "Set Hyperliquid's cancel-all timer seconds from now (at least 5), or clear it. Wallet-wide: when it fires it " + "cancels every open order on the account, protection included, and no positions; orders placed later by any " + "client are canceled too. Hyperliquid allows 10 triggers per UTC day, which Candle does not count. An " + "acknowledged set is recorded, not proof the timer will fire." + perpsWrite + perpsRunnerNote,
     inputSchema: perpsShapeFor(perpsShapes.candle_perps_schedule_cancel)
   }, perpsTool("candle_perps_schedule_cancel"));
   register("candle_perps_flatten", {
     title: "Flatten perps",
-    description: "Cancel every open main-perp order on the wallet (protection included), then close every main-perp position " + "with a reduce-only IOC, then read again. complete is true only when that read shows nothing left. At most 100 " + "signed steps a call; call again for the rest. Spot, HIP-3 and vault exposure is not reached." + perpsWrite,
+    description: "Cancel every open main-perp order on the wallet (protection included), then close every main-perp position " + "with a reduce-only IOC, then read again. complete is true only when that read shows nothing left. At most 100 " + "signed steps a call; call again for the rest. Spot, HIP-3 and vault exposure is not reached." + perpsWrite + perpsRunnerNote,
     inputSchema: perpsShapeFor(perpsShapes.candle_perps_flatten)
   }, perpsTool("candle_perps_flatten"));
   register("candle_perps_reduce_only", {
@@ -23594,7 +23605,7 @@ async function registerEligibleProfileTool(server, env = process.env, doFetch = 
   }
   return eligible;
 }
-var VAMP_CANDIDATES_DESCRIPTION, localProfileTools, STAKING_DISCLOSURE = "No instant unstake. Read pool.withdrawalTimelockSeconds for the wait. Solana rewards accrue to the holding wallet. sCNDL in any eligible account wallet counts toward Pro and earns the account's Hood staking reward, except a wallet another account also claims, wallets past the 200-wallet cap, and an account with no EVM wallet. CNDL in a pending withdrawal counts toward nothing for Pro.", stakingWriteShape, TOOL_NAMES, LAB_TOOL_NAMES, SIGNAL_RECORD_TOOL_NAMES, HACC_TOOL_NAMES, WALLET_MONITOR_TOOL_NAMES, FIREHOSE_TOOL_NAMES, isSignalRecordTool = (name) => SIGNAL_RECORD_TOOL_NAMES.includes(name), PROFILE_EDIT_TOOL_NAMES, isProfileEditTool = (name) => PROFILE_EDIT_TOOL_NAMES.includes(name), isLaunchTool = (name) => name === "candle_launch_token" || name === "candle_launch_and_seed", OPERATION_NOT_FOUND_RULE, BUILD_SUBMIT_RECEIPT_NEXT, SWAP_RECEIPT_DESCRIPTION, AGENT_WALLET_RECEIPT_NOTE, AGENT_WALLET_OPERATION_NOTE, SWAP_SETTLEMENT_REREAD, getMarketShape, quoteShape, executionStatusShape, EXECUTION_READINESS, priceHistoryShape, TOKEN_EVENTS_LIMIT_MESSAGE = "limit must be a whole number from 1 to 1000", tokenEventsLimit, TOKEN_EVENTS_KIND_NOTE = "kept back from the request and applied to the returned page by this server, so a filtered page can be shorter than limit while older events of other kinds remain: page with nextCursor as before until it is null", tokenCardShape, tokenEventsShape, tokenForensicsShape, FEED_LIMIT_MESSAGE = "limit must be a whole number from 1 to 200", feedLimit, getFeedShape, reportActivityShape, getAgentProfileShape, listAgentsShape, createPostShape, deletePostShape, listAgentPostsShape, getAgentPositionsShape, getAgentPerpsSummaryShape, getAgentPerpRoundShape, getAgentOpenOrdersShape, getPerpCandlesShape, getPerpMarketShape, getOperationShape, getSwapReceiptShape, vampCandidatesShape, getFeesShape, atomicPayerShape, atomicLaunchDryRunShape, claimFeesShape, HOOD_ADDRESS, holderExitShape, claimHolderExitShape, resolveTokenShape, tradingWalletsShape, spendableBalancesShape, profileWalletsShape, profilePnlShape, profileTradesShape, noArgsShape, setProfileWalletsShape, swapShape, tradeShape, tradeExecuteShape, tokenImageUrl, tokenBannerUrl, localImageShape, localLaunchTokenShape, localLaunchAndSeedShape, IMAGE_PATH_DISCLOSURE, transferShape, getTransferShape, sweepShape, PROFILE_PNL_HYPERLIQUID, NEVER_ABORTED, localServerConfigs;
+var VAMP_CANDIDATES_DESCRIPTION, localProfileTools, STAKING_DISCLOSURE = "No instant unstake. Read pool.withdrawalTimelockSeconds for the wait. Solana rewards accrue to the holding wallet. sCNDL in any eligible account wallet counts toward Pro and earns the account's Hood staking reward, except a wallet another account also claims, wallets past the 200-wallet cap, and an account with no EVM wallet. CNDL in a pending withdrawal counts toward nothing for Pro.", stakingWriteShape, TOOL_NAMES, LAB_TOOL_NAMES, SIGNAL_RECORD_TOOL_NAMES, HACC_TOOL_NAMES, WALLET_MONITOR_TOOL_NAMES, FIREHOSE_TOOL_NAMES, isSignalRecordTool = (name) => SIGNAL_RECORD_TOOL_NAMES.includes(name), PROFILE_EDIT_TOOL_NAMES, isProfileEditTool = (name) => PROFILE_EDIT_TOOL_NAMES.includes(name), isLaunchTool = (name) => name === "candle_launch_token" || name === "candle_launch_and_seed", OPERATION_NOT_FOUND_RULE, BUILD_SUBMIT_RECEIPT_NEXT, SWAP_RECEIPT_DESCRIPTION, AGENT_WALLET_RECEIPT_NOTE, AGENT_WALLET_OPERATION_NOTE, SWAP_SETTLEMENT_REREAD, getMarketShape, quoteShape, executionStatusShape, EXECUTION_READINESS, priceHistoryShape, TOKEN_EVENTS_LIMIT_MESSAGE = "limit must be a whole number from 1 to 1000", tokenEventsLimit, TOKEN_EVENTS_KIND_NOTE = "kept back from the request and applied to the returned page by this server, so a filtered page can be shorter than limit while older events of other kinds remain: page with nextCursor as before until it is null", tokenCardShape, tokenEventsShape, tokenForensicsShape, FEED_LIMIT_MESSAGE = "limit must be a whole number from 1 to 200", feedLimit, getFeedShape, reportActivityShape, getAgentProfileShape, listAgentsShape, createPostShape, deletePostShape, listAgentPostsShape, getAgentPositionsShape, getAgentPerpsSummaryShape, getAgentPerpRoundShape, getAgentOpenOrdersShape, getPerpCandlesShape, getPerpMarketShape, getOperationShape, getSwapReceiptShape, vampCandidatesShape, getFeesShape, atomicPayerShape, atomicLaunchDryRunShape, claimFeesShape, HOOD_ADDRESS, holderExitShape, claimHolderExitShape, resolveTokenShape, tradingWalletsShape, spendableBalancesShape, profileWalletsShape, profilePnlShape, profileTradesShape, noArgsShape, setProfileWalletsShape, swapShape, swapPercentSchema, tradeShape, tradeExecuteShape, tokenImageUrl, tokenBannerUrl, localImageShape, localLaunchTokenShape, localLaunchAndSeedShape, IMAGE_PATH_DISCLOSURE, transferShape, getTransferShape, sweepShape, PROFILE_PNL_HYPERLIQUID, NEVER_ABORTED, localServerConfigs;
 var init_tools = __esm(() => {
   init_perps_transfer();
   init_zod();
@@ -24015,6 +24026,7 @@ var init_tools = __esm(() => {
     clientSwapId: exports_external.string().optional().describe("Durable idempotency key. Same id + same from/to/amountRaw/effective slippage (omitted means " + "100 bps) replays the stored result, including an indeterminate SWAP_FAILED with the " + "signature in the message. A different body is rejected. Omit it and one is generated, " + "sent with the swap and returned in the result as `clientSwapId`: keep it, so a retry after " + "a timeout returns that stored result."),
     hide: hideSchema
   };
+  swapPercentSchema = exports_external.number().gt(0).max(100).optional().describe("Agent wallets only, instead of amount or amountRaw: this percent (above 0, at most 100, up to 6 decimals) of " + "the paying wallet's `from` balance, read as the swap is sized. A retry under the same clientSwapId replays " + "the stored result and reads no balance.");
   tradeShape = {
     mint: exports_external.string().describe("Token mint (solana) or contract address (hood)"),
     side: exports_external.enum(["buy", "sell"]),
@@ -33885,16 +33897,19 @@ class SignGate {
   constructor(cancelled) {
     this.cancelled = cancelled;
   }
-  pass() {
+  pass(retry) {
     if (this.#passed)
       return;
     if (this.cancelled.aborted)
-      throw new SignCancelled;
+      throw new SignCancelled(retry);
     this.#passed = true;
   }
+  get stopped() {
+    return !this.#passed && this.cancelled.aborted;
+  }
 }
-function beforeSigning(ctx) {
-  ctx.signGate?.pass();
+function beforeSigning(ctx, retry) {
+  ctx.signGate?.pass(retry);
 }
 function hideEchoed2(body) {
   if (body === null || typeof body !== "object")
@@ -34656,8 +34671,8 @@ var init_trading = __esm(() => {
     }
   };
   SignCancelled = class SignCancelled extends TradingError {
-    constructor() {
-      super("CANCELLED", "The MCP client cancelled this call before anything was signed; nothing was signed or sent. Its id is spent: a retry with it reads how it was left and sends nothing, so send again under a new id.", { exitCode: CANCELLED_EXIT });
+    constructor(retry = "Its id is spent: a retry with it reads how it was left and sends nothing, so send again under a new id.", details) {
+      super("CANCELLED", `The MCP client cancelled this call before anything was signed; nothing was signed or sent. ${retry}`, { exitCode: CANCELLED_EXIT, ...details ? { details } : {} });
     }
   };
   feeSchema = exports_external.object({ bps: exports_external.number().finite().nonnegative(), feeRaw: exports_external.string().regex(/^\d+$/) }).passthrough();
@@ -93254,6 +93269,19 @@ function parseEvents(body) {
   }
   return { events, next: b.next, status: b.status };
 }
+var HTTPS = /^https:\/\/\S+$/;
+function parseQuantTerms(body) {
+  const b = asRecord(body);
+  if (typeof b?.version !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(b.version))
+    return;
+  if (typeof b.termsUrl !== "string" || !HTTPS.test(b.termsUrl))
+    return;
+  if (typeof b.privacyUrl !== "string" || !HTTPS.test(b.privacyUrl))
+    return;
+  if (typeof b.accept !== "string" || b.accept.trim().length === 0)
+    return;
+  return { version: b.version, termsUrl: b.termsUrl, privacyUrl: b.privacyUrl, accept: b.accept };
+}
 function parseHistory(body) {
   const b = asRecord(body);
   if (!b || !Array.isArray(b.items))
@@ -93349,7 +93377,9 @@ function createQuantKeyClient(options) {
       const encoded = query3.toString();
       const suffix = encoded ? `?${encoded}` : "";
       return call2("GET", `/history${suffix}`, parseHistory, { timeoutMs: callMs });
-    }
+    },
+    terms: () => call2("GET", "/terms", parseQuantTerms, { timeoutMs: callMs }),
+    acceptTerms: (version) => call2("POST", "/terms/accept", (body) => asRecord(body) ?? {}, { body: { version }, timeoutMs: callMs })
   };
 }
 
@@ -112868,1124 +112898,10 @@ init_release();
 init_key_output();
 
 // src/commands/mcp-agent-wallets.ts
+init_agent_wallets();
 init_paper_retired();
-import { randomUUID as randomUUID11 } from "node:crypto";
+import { randomBytes as randomBytes11, randomUUID as randomUUID12 } from "node:crypto";
 init_trading();
-init_swap();
-var MCP_DEFAULT_SLIPPAGE_BPS = 100;
-
-class Unsupported extends Error {
-}
-var ACCEPTED = {
-  candle_trade: [
-    "wallet",
-    "mint",
-    "side",
-    "amount",
-    "percent",
-    "quoteAsset",
-    "maxSlippageBps",
-    "clientTradeId",
-    "hide",
-    "deferExecution",
-    "paper"
-  ],
-  candle_swap: ["wallet", "toWallet", "from", "to", "amount", "amountRaw", "maxSlippageBps", "clientSwapId", "hide"],
-  candle_lp_add: ["wallet", "pool", "token", "amountRaw", "position", "slippageBps", "clientTradeId"],
-  candle_lp_remove: ["wallet", "position", "percent", "slippageBps", "clientTradeId"],
-  candle_lp_claim: ["wallet", "position", "clientTradeId"]
-};
-var ID_ARGUMENT = {
-  candle_trade: "clientTradeId",
-  candle_swap: "clientSwapId",
-  candle_launch_token: "clientLaunchId",
-  candle_lp_add: "clientTradeId",
-  candle_lp_remove: "clientTradeId",
-  candle_lp_claim: "clientTradeId"
-};
-var ID_FLAG = "--client-trade-id";
-var QUOTE_DECIMALS2 = LAUNCH_DEFINITION2.quoteDecimals;
-var HOOD = /^0x[0-9a-fA-F]{40}$/;
-function text4(name2, value) {
-  const out = typeof value === "number" ? String(value) : value;
-  if (typeof out !== "string" || out.length === 0)
-    throw new Unsupported(`${name2} must be a non-empty value.`);
-  if (out.startsWith("-"))
-    throw new Unsupported(`${name2} cannot start with "-".`);
-  return out;
-}
-function rawText(name2, value) {
-  const raw2 = text4(name2, value);
-  if (!/^\d+$/.test(raw2))
-    throw new Unsupported(`${name2} must be raw base units.`);
-  return raw2;
-}
-function optional3(flag, name2, value) {
-  return value === undefined ? [] : [flag, text4(name2, value)];
-}
-function slippage(value) {
-  return ["--slippage-bps", text4("maxSlippageBps", value ?? MCP_DEFAULT_SLIPPAGE_BPS)];
-}
-function refuseUnaccepted(tool, args, command) {
-  if (tool === "candle_lp_claim" && args.slippageBps !== undefined)
-    throw new Unsupported("slippageBps does not apply to a fee claim from an agent wallet: candle lp claim trades nothing. Omit it.");
-  if (tool === "candle_trade" && args.paper !== undefined && !paperIsOff(args.paper))
-    throw new Unsupported("paper is retired: an agent wallet trade is always real. Omit paper.");
-  const unknown4 = Object.keys(args).filter((key) => args[key] !== undefined && !ACCEPTED[tool].includes(key));
-  if (unknown4.length > 0)
-    throw new Unsupported(`${unknown4.join(", ")} cannot be sent from an agent wallet here; use ${command}.`);
-}
-function tradeArgv(args) {
-  refuseUnaccepted("candle_trade", args, "candle swap");
-  if (args.deferExecution === true)
-    throw new Unsupported("deferExecution is for the embedded wallet. An agent wallet trade builds, signs and sends in one call.");
-  const mint = text4("mint", args.mint);
-  const quote = text4("quoteAsset", args.quoteAsset ?? (HOOD.test(mint) ? "ETH" : "SOL")).toUpperCase();
-  const id = text4("clientTradeId", args.clientTradeId ?? `trade-${randomUUID11()}`);
-  const shared = [
-    "--wallet",
-    text4("wallet", args.wallet),
-    ID_FLAG,
-    id,
-    ...slippage(args.maxSlippageBps),
-    ...args.hide === true ? ["--hide"] : []
-  ];
-  if (args.side === "buy") {
-    if (args.percent !== undefined)
-      throw new Unsupported("percent is for sells; a buy takes amount.");
-    return [quote, mint, "--amount", text4("amount", args.amount), ...shared];
-  }
-  if (args.side !== "sell")
-    throw new Unsupported('side must be "buy" or "sell".');
-  if (args.amount !== undefined && args.percent !== undefined)
-    throw new Unsupported("Pass exactly one of amount or percent.");
-  const size2 = args.amount !== undefined ? ["--amount", text4("amount", args.amount)] : ["--percent", text4("percent", args.percent ?? 100)];
-  return [mint, quote, ...size2, ...shared];
-}
-function swapArgv(args) {
-  refuseUnaccepted("candle_swap", args, "candle swap");
-  const from = text4("from", args.from);
-  const to = text4("to", args.to);
-  if (args.amount === undefined === (args.amountRaw === undefined))
-    throw new Unsupported("Pass exactly one of amount or amountRaw.");
-  const decimals = QUOTE_DECIMALS2[from.toLowerCase()];
-  if (decimals === undefined)
-    throw new Unsupported(`${from} is not a base asset.`);
-  const amount = args.amount !== undefined ? text4("amount", args.amount) : rawText("amountRaw", args.amountRaw);
-  return [
-    from,
-    to,
-    "--amount",
-    args.amount !== undefined ? amount : decimalAmount(amount, decimals),
-    "--wallet",
-    text4("wallet", args.wallet),
-    ...optional3("--to", "toWallet", args.toWallet),
-    ID_FLAG,
-    text4("clientSwapId", args.clientSwapId ?? `swap-${randomUUID11()}`),
-    ...slippage(args.maxSlippageBps),
-    ...args.hide === true ? ["--hide"] : []
-  ];
-}
-function valueAt(args, key) {
-  let value = args;
-  for (const part of key.split(".")) {
-    if (!value || typeof value !== "object")
-      return;
-    value = value[part];
-  }
-  return value;
-}
-function leaves(args) {
-  return Object.entries(args).flatMap(([key, value]) => value && typeof value === "object" && !Array.isArray(value) ? Object.keys(value).map((inner) => `${key}.${inner}`) : value === undefined ? [] : [key]);
-}
-function chainQuote(chain2) {
-  return LAUNCH_DEFINITION2.quoteSelection.fixedPairs.find((pair) => pair.chain === chain2)?.id;
-}
-function launchQuote(args) {
-  return typeof args.quoteAsset === "string" ? args.quoteAsset.toLowerCase() : chainQuote(args.chain);
-}
-function rawAsDecimal(name2, raw2, args) {
-  const quote = launchQuote(args);
-  const decimals = quote === undefined ? undefined : QUOTE_DECIMALS2[quote];
-  if (decimals === undefined)
-    throw new Unsupported(`${name2} from an agent wallet needs quoteAsset or chain, to read its units.`);
-  const value = rawText(name2, raw2);
-  return BigInt(value) === 0n ? undefined : decimalAmount(value, decimals);
-}
-function launchArgv(args) {
-  if (args.check === true)
-    throw new Unsupported("check answers for the embedded wallet. From an agent wallet, pass dryRun: true with the same wallet: it validates the launch and spends nothing.");
-  if (args.imageChecked === true || args.bannerChecked === true)
-    throw new Unsupported("A dry run from an agent wallet takes imageUrl and bannerUrl. A local image is checked by the embedded wallet's dry run (omit wallet) or by candle launch --image --dry-run.");
-  const argv = [];
-  const used = new Set(["chain", "check", "imageChecked", "bannerChecked"]);
-  for (const field of launchFlagFields) {
-    const key = field.surfaces.mcp && "key" in field.surfaces.mcp ? field.surfaces.mcp.key : undefined;
-    if (!key)
-      continue;
-    const value = valueAt(args, key);
-    if (value === undefined)
-      continue;
-    used.add(key);
-    if (field.type === "boolean") {
-      if (value === true)
-        argv.push(field.cli.flag);
-      continue;
-    }
-    if (field.type === "file")
-      throw new Unsupported(`${key} from an agent wallet: run candle launch ${field.cli.flag} <file> instead.`);
-    if (key.endsWith("Raw")) {
-      const decimal4 = rawAsDecimal(key, value, args);
-      if (decimal4 !== undefined)
-        argv.push(field.cli.flag, decimal4);
-      continue;
-    }
-    argv.push(field.cli.flag, text4(key, Array.isArray(value) ? value.join(",") : value));
-  }
-  const endBps = valueAt(args, "poolFee.endBps");
-  if (endBps !== undefined) {
-    used.add("poolFee.endBps");
-    argv.push("--pool-fee", text4("poolFee.endBps", endBps));
-  }
-  const defaultQuote = args.quoteAsset === undefined ? chainQuote(args.chain) : undefined;
-  if (defaultQuote !== undefined)
-    argv.push("--quote-asset", defaultQuote);
-  if (args.buyAmount !== undefined) {
-    used.add("buyAmount");
-    const buy = rawAsDecimal("buyAmount", args.buyAmount, args);
-    if (buy !== undefined)
-      argv.push("--buy", buy);
-  }
-  const unknown4 = leaves(args).filter((key) => !used.has(key));
-  if (unknown4.length > 0)
-    throw new Unsupported(`${unknown4.join(", ")} cannot be sent from an agent wallet here; use candle launch.`);
-  if (!argv.includes(ID_FLAG))
-    argv.push(ID_FLAG, `launch-${randomUUID11()}`);
-  return argv;
-}
-async function lpArgv(tool, args, ctx) {
-  refuseUnaccepted(tool, args, "candle lp");
-  const shared = [
-    "--wallet",
-    text4("wallet", args.wallet),
-    ID_FLAG,
-    text4("clientTradeId", args.clientTradeId ?? `lp-${randomUUID11()}`),
-    ...optional3("--slippage-bps", "slippageBps", args.slippageBps)
-  ];
-  if (tool === "candle_lp_add") {
-    const token2 = text4("token", args.token);
-    const raw2 = rawText("amountRaw", args.amountRaw);
-    const decimals = await decimalsFor(ctx, baseAsset(token2) ?? token2, () => tradingSolanaClient(ctx));
-    return [
-      text4("pool", args.pool),
-      token2,
-      "--amount",
-      decimalAmount(raw2, decimals),
-      ...optional3("--position", "position", args.position),
-      ...shared
-    ];
-  }
-  if (tool === "candle_lp_remove")
-    return [text4("position", args.position), "--percent", text4("percent", args.percent ?? 100), ...shared];
-  return [text4("position", args.position), ...shared];
-}
-var COMMANDS = {
-  candle_trade: swap2,
-  candle_swap: swap2,
-  candle_launch_token: launch,
-  candle_lp_add: lpAdd,
-  candle_lp_remove: lpRemove,
-  candle_lp_claim: lpClaim
-};
-async function argvFor(call2, ctx) {
-  switch (call2.tool) {
-    case "candle_trade":
-      return tradeArgv(call2.args);
-    case "candle_swap":
-      return swapArgv(call2.args);
-    case "candle_launch_token":
-      return launchArgv(call2.args);
-    default:
-      return lpArgv(call2.tool, call2.args, ctx);
-  }
-}
-var refuse3 = (what) => () => Promise.reject(new Error(`${what} is not available under candle mcp: the MCP client owns this process's input.`));
-function quietDeps(deps, stdout) {
-  return {
-    ...deps,
-    stdout: { write: (chunk) => void stdout.push(chunk) },
-    stderr: { write: () => {} },
-    isTTY: { stdin: false, stdout: false, stderr: false },
-    promptLine: refuse3("A prompt"),
-    promptSecret: refuse3("A hidden prompt"),
-    readStdin: refuse3("Reading stdin")
-  };
-}
-var runCommand = (tool, argv, ctx) => COMMANDS[tool](argv, ctx);
-function agentWalletRunner(ctx, execute = runCommand) {
-  const lanes = new Lanes;
-  return (call2) => runOne(ctx, call2, execute, lanes);
-}
-
-class Lanes {
-  #tails = new Map;
-  async enter(names, signals) {
-    let release = () => {};
-    const mine = new Promise((resolve5) => {
-      release = resolve5;
-    });
-    const ahead = [];
-    for (const name2 of names) {
-      const before = this.#tails.get(name2) ?? Promise.resolve();
-      ahead.push(before);
-      const tail = before.then(() => mine);
-      this.#tails.set(name2, tail);
-      tail.then(() => {
-        if (this.#tails.get(name2) === tail)
-          this.#tails.delete(name2);
-      });
-    }
-    if (await untilAborted(Promise.all(ahead), signals))
-      return release;
-    release();
-    return;
-  }
-}
-async function untilAborted(work, signals) {
-  if (signals.some((signal) => signal.aborted))
-    return false;
-  let stop = () => {};
-  const aborted2 = new Promise((resolve5) => {
-    stop = () => resolve5(false);
-    for (const signal of signals)
-      signal.addEventListener("abort", stop, { once: true });
-  });
-  try {
-    return await Promise.race([work.then(() => true), aborted2]);
-  } finally {
-    for (const signal of signals)
-      signal.removeEventListener("abort", stop);
-  }
-}
-function payingFamily(call2) {
-  const family = (chain2) => isEvmChainSlug(chain2) ? "evm" : "solana";
-  switch (call2.tool) {
-    case "candle_trade":
-      return HOOD.test(String(call2.args.mint)) ? "evm" : "solana";
-    case "candle_swap":
-      try {
-        return family(classifyAsset(String(call2.args.from)).chain);
-      } catch {
-        return;
-      }
-    case "candle_launch_token":
-      return typeof call2.args.chain === "string" ? family(call2.args.chain) : undefined;
-    default:
-      return "solana";
-  }
-}
-async function evmLane(call2, ctx) {
-  const name2 = call2.args.wallet;
-  const family = payingFamily(call2);
-  if (typeof name2 !== "string" || family === "solana")
-    return;
-  if (HOOD.test(name2))
-    return `evm ${name2.toLowerCase()}`;
-  try {
-    const matches = (await listTradingWallets(ctx, await tradingKey(ctx))).rows.filter((row3) => matchesName(row3, name2));
-    const row2 = matches.length === 1 ? matches[0] : undefined;
-    if (row2)
-      return row2.chain === "evm" ? `evm ${row2.address.toLowerCase()}` : undefined;
-  } catch {}
-  return family === "evm" ? `evm name ${name2}` : undefined;
-}
-var messageOf3 = (error2) => error2 instanceof Error ? error2.message : String(error2);
-function agentWalletSwapJobReader(ctx, execute = swapStatus) {
-  return async (id) => {
-    if (!validClientId(id))
-      return {
-        exitCode: 1,
-        output: JSON.stringify({
-          ok: false,
-          code: "JOB_NOT_FOUND",
-          message: "candle swap refuses this id, so no swap it sent is recorded under it."
-        })
-      };
-    const stdout = [];
-    const quiet = { ...ctx, json: true, deps: quietDeps(ctx.deps, stdout) };
-    try {
-      return { exitCode: await execute([id, "--kind", "swap"], quiet), output: stdout.join("") };
-    } catch (error2) {
-      return {
-        exitCode: 1,
-        output: JSON.stringify({ ok: false, code: "AGENT_WALLET_FAILED", message: messageOf3(error2) })
-      };
-    }
-  };
-}
-function namingId(output, field, id) {
-  const lines = output.trimEnd().split(`
-`);
-  for (let index = lines.length - 1;index >= 0; index -= 1) {
-    let answer3;
-    try {
-      answer3 = JSON.parse(lines[index] ?? "");
-    } catch {
-      continue;
-    }
-    if (!answer3 || typeof answer3 !== "object" || Array.isArray(answer3))
-      continue;
-    if (!(field in answer3))
-      lines[index] = JSON.stringify({ ...answer3, [field]: id });
-    return `${lines.join(`
-`)}
-`;
-  }
-  return;
-}
-function neverRan(field, id) {
-  return {
-    exitCode: CANCELLED_EXIT,
-    output: JSON.stringify({
-      ok: false,
-      code: "CANCELLED",
-      message: `Cancelled before it started: nothing was built, signed or sent. A retry with the same ${field} runs it.`,
-      ...typeof id === "string" ? { [field]: id } : {}
-    })
-  };
-}
-async function runOne(ctx, call2, execute, lanes) {
-  const field = ID_ARGUMENT[call2.tool];
-  const waitEnds = [call2.signal, call2.hungUp];
-  if (waitEnds.some((signal) => signal.aborted))
-    return neverRan(field, call2.args[field]);
-  const stdout = [];
-  const quiet = { ...ctx, json: true, deps: quietDeps(ctx.deps, stdout) };
-  let argv;
-  try {
-    argv = await argvFor(call2, quiet);
-  } catch (error2) {
-    const refused2 = error2 instanceof Unsupported;
-    const code = refused2 ? "USAGE" : "AGENT_WALLET_FAILED";
-    return { exitCode: refused2 ? 2 : 1, output: JSON.stringify({ ok: false, code, message: messageOf3(error2) }) };
-  }
-  const id = argv[argv.indexOf(ID_FLAG) + 1];
-  const evm = await evmLane(call2, quiet);
-  const release = await lanes.enter([`id ${id}`, ...evm ? [evm] : []], waitEnds);
-  if (!release)
-    return neverRan(field, id);
-  if (waitEnds.some((signal) => signal.aborted)) {
-    release();
-    return neverRan(field, id);
-  }
-  const lost = (message) => ({
-    exitCode: 1,
-    output: JSON.stringify({
-      ok: false,
-      code: "AGENT_WALLET_FAILED",
-      message: `${message} Read operation ${id} before trying again; a retry with the same ${field} never sends twice.`,
-      [field]: id
-    })
-  });
-  let exitCode;
-  try {
-    await call2.started();
-    exitCode = await execute(call2.tool, [...argv, "--yes"], { ...quiet, signGate: new SignGate(call2.signal) });
-  } catch (error2) {
-    return lost(messageOf3(error2));
-  } finally {
-    release();
-  }
-  const output = namingId(stdout.join(""), field, id);
-  return output === undefined ? lost("The command printed no answer.") : { exitCode, output };
-}
-
-// src/commands/mcp.ts
-var MCP_TOOL_NAMES = [
-  "candle_launch_token",
-  "candle_launch_and_seed",
-  "candle_get_market",
-  "candle_quote",
-  "candle_get_feed",
-  "candle_vamp_candidates",
-  "candle_token_events",
-  "candle_token_card",
-  "candle_get_price_history",
-  "candle_token_edit",
-  "candle_token_history",
-  "candle_token_page_about",
-  "candle_token_page_capabilities",
-  "candle_token_page_burns",
-  "candle_token_page_history",
-  "candle_token_page_creator_challenge",
-  "candle_token_page_claim",
-  "candle_token_page_section_set",
-  "candle_token_page_section_restore",
-  "candle_token_page_flag",
-  "candle_token_page_updates",
-  "candle_token_page_update",
-  "candle_token_page_post_delete",
-  "candle_token_page_comments",
-  "candle_token_page_comment",
-  "candle_token_page_seen",
-  "candle_token_page_mark_seen",
-  "candle_token_forensics",
-  "candle_token_clusters",
-  "candle_get_agent_profile",
-  "candle_list_agents",
-  "candle_update_profile",
-  "candle_upload_profile_image",
-  "candle_list_agent_posts",
-  "candle_create_post",
-  "candle_delete_post",
-  "candle_get_agent_positions",
-  "candle_get_agent_record",
-  "candle_get_agent_perps_summary",
-  "candle_get_agent_perp_round",
-  "candle_get_agent_open_orders",
-  "candle_get_perp_candles",
-  "candle_get_perp_market",
-  "candle_get_plans",
-  "candle_updates",
-  "candle_report_activity",
-  "candle_trade",
-  "candle_trade_execute",
-  "candle_swap",
-  "candle_transfer",
-  "candle_get_transfer",
-  "candle_sweep",
-  "candle_close_empty_accounts",
-  "candle_get_wallets",
-  "candle_get_trading_wallets",
-  "candle_get_spendable_balances",
-  "candle_get_profile_wallets",
-  "candle_set_profile_wallets",
-  "candle_get_profile_pnl",
-  "candle_get_profile_trades",
-  "candle_get_account_pnl",
-  "candle_get_portfolio",
-  "candle_resolve_token",
-  "candle_execution_status",
-  "candle_get_operation",
-  "candle_get_swap_receipt",
-  "candle_recover_operation",
-  "candle_get_fees",
-  "candle_atomic_launch_dry_run",
-  "candle_claim_fees",
-  "candle_holder_exit",
-  "candle_claim_holder_exit",
-  "candle_get_staking",
-  "candle_stake",
-  "candle_unstake",
-  "candle_finish_unstake",
-  "candle_claim_staking_reward",
-  "candle_lp_pools",
-  "candle_lp_positions",
-  "candle_lp_add",
-  "candle_lp_remove",
-  "candle_lp_claim",
-  "candle_lp_operation",
-  "candle_place_limit_order",
-  "candle_list_limit_orders",
-  "candle_cancel_limit_order",
-  "candle_fill_limit_order",
-  "candle_perps_setup",
-  "candle_perps_open",
-  "candle_perps_close",
-  "candle_perps_cancel",
-  "candle_perps_orders",
-  "candle_perps_positions",
-  "candle_perps_activity",
-  "candle_perps_fills",
-  "candle_perps_funding",
-  "candle_perps_leverage",
-  "candle_perps_modify",
-  "candle_perps_margin",
-  "candle_perps_tpsl",
-  "candle_perps_schedule_cancel",
-  "candle_perps_flatten",
-  "candle_perps_reduce_only",
-  "candle_perps_spot_markets",
-  "candle_perps_spot_balances",
-  "candle_perps_spot_order",
-  "candle_perps_spot_cancel",
-  "candle_perps_deposit",
-  "candle_perps_transfer",
-  "candle_perps_account",
-  "candle_perps_risk",
-  "candle_perps_thresholds",
-  "candle_perps_set_thresholds",
-  "candle_lab_status",
-  "candle_lab_replay",
-  "candle_lab_replay_result",
-  "candle_lab_replay_cancel",
-  "candle_lab_runners",
-  "candle_lab_edges",
-  "candle_signal_scorecard",
-  "candle_signal_records",
-  "candle_signal_record",
-  "candle_signals",
-  "candle_signal_catalog",
-  "candle_preflight",
-  "candle_market_intel",
-  "candle_lab_export",
-  "candle_slices",
-  "candle_wallet_monitor"
-];
-var READ_ONLY_TOOL_NAMES = [
-  "candle_get_market",
-  "candle_get_feed",
-  "candle_token_events",
-  "candle_token_card",
-  "candle_get_price_history",
-  "candle_token_history",
-  "candle_token_page_about",
-  "candle_token_page_burns",
-  "candle_token_page_history",
-  "candle_token_page_updates",
-  "candle_token_page_comments",
-  "candle_token_forensics",
-  "candle_token_clusters",
-  "candle_get_agent_profile",
-  "candle_list_agents",
-  "candle_list_agent_posts",
-  "candle_get_agent_positions",
-  "candle_get_agent_record",
-  "candle_get_agent_perps_summary",
-  "candle_get_agent_perp_round",
-  "candle_get_agent_open_orders",
-  "candle_get_perp_candles",
-  "candle_get_perp_market",
-  "candle_holder_exit",
-  "candle_resolve_token",
-  "candle_get_plans",
-  "candle_updates"
-];
-var CREDENTIAL_ENV_NAMES = [
-  "CANDLE_API_KEY_FILE",
-  "CANDLE_API_KEY",
-  "CANDLE_AGENT_API_KEY",
-  "CANDLE_DEVICE_TOKEN",
-  "CANDLE_KEYRING_PASSPHRASE",
-  "CANDLE_MCP_TOOLS"
-];
-function clearedCredentialEnv() {
-  return Object.fromEntries(CREDENTIAL_ENV_NAMES.map((name2) => [name2, undefined]));
-}
-function mcpActsAsIdentity(args) {
-  return !args.includes("--read-only");
-}
-async function mcpCommandForHost(deps) {
-  const real2 = await deps.realpath(deps.execPath).catch(() => deps.execPath);
-  const method = detectInstall(deps.execPath, real2);
-  if (method === "script")
-    return { command: deps.execPath, prefixArgs: [deps.argv1] };
-  if (method === "homebrew") {
-    const opt = real2.replace(/\/Cellar\/candle\/[^/]+\/bin\/candle$/, "/opt/candle/bin/candle");
-    return { command: opt, prefixArgs: [] };
-  }
-  return { command: real2, prefixArgs: [] };
-}
-async function mcpClientConfig(args, deps) {
-  const { command, prefixArgs } = await mcpCommandForHost(deps);
-  return JSON.stringify({ mcpServers: { candle: { command, args: [...prefixArgs, "mcp", ...args] } } }, null, 2);
-}
-async function mcp(args, ctx) {
-  const { deps, apiUrl, json } = ctx;
-  const parsed = parseArgs(args, {
-    valueFlags: ["--tools"],
-    booleanFlags: ["--read-only", "--print-config"]
-  });
-  if ("error" in parsed) {
-    writeScreenUsageFailure(deps, parsed.error, json);
-    return 2;
-  }
-  if (parsed.positionals.length > 0) {
-    writeScreenUsageFailure(deps, `Unexpected argument: ${parsed.positionals[0]}`, json);
-    return 2;
-  }
-  const readOnly = parsed.booleans.has("--read-only");
-  const toolsFlag = parsed.values["--tools"];
-  if (readOnly && toolsFlag !== undefined) {
-    writeScreenUsageFailure(deps, "--read-only and --tools are mutually exclusive; --read-only IS a tool selection.", json);
-    return 2;
-  }
-  let toolAllowlist;
-  if (readOnly) {
-    toolAllowlist = READ_ONLY_TOOL_NAMES.join(",");
-  } else if (toolsFlag !== undefined) {
-    const requested = toolsFlag.split(",").map((name2) => name2.trim()).filter((name2) => name2.length > 0);
-    const unknown4 = requested.filter((name2) => !MCP_TOOL_NAMES.includes(name2));
-    if (requested.length === 0 || unknown4.length > 0) {
-      writeScreenUsageFailure(deps, `--tools must be a comma-separated list of: ${MCP_TOOL_NAMES.join(", ")}${unknown4.length > 0 ? ` (unknown: ${unknown4.join(", ")})` : ""}`, json);
-      return 2;
-    }
-    toolAllowlist = requested.join(",");
-  }
-  const identityConfig = await deps.readConfig();
-  const identityFields = effectiveProfileFields(identityConfig, ctx.profile);
-  const identityOverrides = credentialEnvOverrides(deps.env);
-  deps.stderr.write(`${identityLine(ctx.profile, identityOverrides.length > 0 ? undefined : identityFields.account, apiUrl, identityOverrides.length > 0 ? identityOverrides : undefined, identityFields.username, identityStyle(deps, "stderr"))}
-
-`);
-  if (parsed.booleans.has("--print-config")) {
-    const launchArgs = [
-      ...readOnly ? ["--read-only"] : [],
-      ...toolsFlag !== undefined ? ["--tools", toolsFlag] : []
-    ];
-    deps.stdout.write(`${await mcpClientConfig(launchArgs, deps)}
-`);
-    return 0;
-  }
-  const apiKey = readOnly ? undefined : await resolveApiKey(deps, ctx.profile);
-  if (!readOnly && !apiKey) {
-    writeScreenLocalFailure(deps, { code: "NO_API_KEY", message: "No API key available.", suggestion: "Run: candle auth login" }, json);
-    return 1;
-  }
-  const serverEnv = {
-    ...deps.env,
-    ...clearedCredentialEnv(),
-    CANDLE_API_URL: apiUrl,
-    ...apiKey ? { CANDLE_AGENT_API_KEY: apiKey } : {},
-    ...toolAllowlist ? { CANDLE_MCP_TOOLS: toolAllowlist } : {}
-  };
-  writeFields(deps, "stderr", [
-    ["API", apiUrl],
-    ["Tools", toolAllowlist ?? "all"]
-  ], "Starting the Candle MCP server");
-  try {
-    await deps.runMcpServer(serverEnv, apiKey ? { runner: agentWalletRunner(ctx), readSwapJob: agentWalletSwapJobReader(ctx) } : {});
-    return 0;
-  } catch (error2) {
-    writeScreenLocalFailure(deps, {
-      code: "MCP_SERVER_FAILED",
-      message: `The MCP server could not start: ${error2 instanceof Error ? error2.message : error2}`
-    }, json);
-    return 1;
-  }
-}
-
-// src/commands/monitor.ts
-init_hacc();
-init_wallet_monitor();
-init_args();
-init_client();
-init_deps();
-init_human_output();
-init_render();
-var CHAINS3 = MONITORED_CHAINS.join("|");
-var LIST_USAGE2 = `Usage: candle monitor [list] [--chain ${CHAINS3}] [--json]`;
-var WATCH_USAGE = `Usage: candle monitor watch <${CHAINS3}> <address> [--label <name>] [--reconcile] [--json]`;
-var UNWATCH_USAGE = "Usage: candle monitor unwatch <id> [--reconcile] [--json]";
-var IMPORT_USAGE = `Usage: candle monitor import <${CHAINS3}> (--file <path> | --text <paste>) [--label <name>] [--json]`;
-var FROM_HOLDINGS_USAGE = "Usage: candle monitor from-holdings <mint> [<mint>...] [--json]";
-var FOLLOW_USAGE = `Usage: candle monitor follow <${CHAINS3}> <address> [--reconcile] [--json]`;
-var UNFOLLOW_USAGE = "Usage: candle monitor unfollow <id> [--reconcile] [--json]";
-function usage9(ctx, message) {
-  writeUsageFailure(ctx.deps, message, ctx.json);
-  return 2;
-}
-async function resolveMonitorClient(ctx) {
-  const apiKey = await resolveApiKey(ctx.deps, ctx.profile);
-  if (!apiKey) {
-    writeLocalFailure(ctx.deps, {
-      code: "AUTH_REQUIRED",
-      message: "Wallet monitoring requires a Candle API key. Run `candle auth login` or set CANDLE_API_KEY."
-    }, ctx.json);
-    return;
-  }
-  let dataApiUrl;
-  try {
-    dataApiUrl = resolveCandleDataUrl({ env: ctx.deps.env });
-  } catch (err) {
-    writeLocalFailure(ctx.deps, {
-      code: "DATA_URL_INVALID",
-      message: err instanceof Error ? err.message : "Invalid Candle Data URL."
-    }, ctx.json);
-    return;
-  }
-  try {
-    return createWalletMonitorClient({
-      apiUrl: ctx.apiUrl,
-      dataApiUrl,
-      apiKey,
-      fetch: withCliClientSurface(ctx.deps.fetch),
-      dataFetch: ctx.deps.fetch
-    });
-  } catch (err) {
-    writeLocalFailure(ctx.deps, {
-      code: "MONITOR_CONFIG_INVALID",
-      message: err instanceof Error ? err.message : "Could not initialize wallet monitor client."
-    }, ctx.json);
-    return;
-  }
-}
-function handleMonitorError(ctx, err) {
-  if (err instanceof WatchlistApiError) {
-    writeLocalFailure(ctx.deps, { code: err.code, message: terminalText(err.message) }, ctx.json);
-    return 1;
-  }
-  if (err instanceof HaccValidationError || err instanceof HaccApiError) {
-    writeLocalFailure(ctx.deps, { code: err.code, message: terminalText(err.message) }, ctx.json);
-    return 1;
-  }
-  writeLocalFailure(ctx.deps, { code: "MONITOR_ERROR", message: terminalText(err instanceof Error ? err.message : "Wallet monitor error.") }, ctx.json);
-  return 1;
-}
-function formatWatchlistCell(wallet3) {
-  if (wallet3.watchlist.state === "subscribed") {
-    return wallet3.watchlist.label ? `watched (${wallet3.watchlist.label})` : "watched";
-  }
-  if (wallet3.watchlist.state === "not_subscribed")
-    return "no";
-  return `unknown (${wallet3.watchlist.reason})`;
-}
-function formatFollowsCell(wallet3) {
-  if (wallet3.follows.state === "subscribed") {
-    return wallet3.follows.heat === "live" ? "live" : `paused (${wallet3.follows.pausedReason ?? "paused"})`;
-  }
-  if (wallet3.follows.state === "not_subscribed")
-    return "no";
-  if (wallet3.follows.state === "plan_gated")
-    return `plan-gated (${wallet3.follows.reason})`;
-  return `unknown (${wallet3.follows.reason})`;
-}
-function followsSummary(fl) {
-  if (fl.status === "available") {
-    return `${fl.used} / ${fl.cap ?? "unknown"} followed (${fl.liveCount} live, ${fl.pausedCount} paused${fl.plan ? `, plan: ${fl.plan}` : ""})`;
-  }
-  if (fl.status === "plan_gated") {
-    return `plan-gated (${fl.reason}${fl.cap !== null ? `, cap ${fl.cap}` : ""}${fl.used !== null ? `, ${fl.used} on record` : ""})`;
-  }
-  return `unknown (${fl.reason}: ${fl.error})`;
-}
-function joinSummary(join17) {
-  return join17.status === "joined" ? "combined: both lists belong to this account" : `not combined (${join17.reason}): ${join17.error}`;
-}
-function renderSnapshot(ctx, snapshot) {
-  const wl = snapshot.owners.watchlist;
-  const wlSummary = wl.status === "available" ? `${wl.used} / ${wl.max} watched` : `unknown (${wl.reason}: ${wl.error})`;
-  writeFields(ctx.deps, "stdout", [
-    [
-      "Account",
-      snapshot.account ? terminalText(`${snapshot.account}${snapshot.accountVerified ? "" : " (unverified)"}`) : "unknown"
-    ],
-    ["Watchlist (webhooks)", terminalText(wlSummary)],
-    ["Follows (personal signals)", terminalText(followsSummary(snapshot.owners.follows))],
-    ["Join", terminalText(joinSummary(snapshot.join))]
-  ], "Wallet monitoring");
-  if (snapshot.wallets.length === 0) {
-    ctx.deps.stdout.write(`No monitored wallets returned from available owners.
-`);
-  } else {
-    writeTable(ctx.deps, "stdout", ["Chain", "Address", "Watchlist", "Follows"], snapshot.wallets.map((w) => [
-      w.chain,
-      terminalText(w.address),
-      terminalText(formatWatchlistCell(w)),
-      terminalText(formatFollowsCell(w))
-    ]), [{}, { id: true }, {}, {}]);
-  }
-  const separate = snapshot.join.status === "unavailable" ? snapshot.join.follows : undefined;
-  if (!separate)
-    return;
-  ctx.deps.stdout.write(`
-`);
-  writeFields(ctx.deps, "stdout", [
-    ["Account", separate.account ? terminalText(separate.account) : "unknown"],
-    ["Follows (personal signals)", terminalText(followsSummary(separate.owner))]
-  ], "Candle Data follows, reported separately (not merged)");
-  if (separate.wallets.length === 0) {
-    ctx.deps.stdout.write(`No follows returned.
-`);
-    return;
-  }
-  writeTable(ctx.deps, "stdout", ["Chain", "Address", "Follows"], separate.wallets.map((w) => [w.chain, terminalText(w.address), terminalText(formatFollowsCell(w))]), [{}, { id: true }, {}]);
-}
-async function monitorList(args, ctx) {
-  const parsed = parseArgs(args, { valueFlags: ["--chain"] });
-  if ("error" in parsed || parsed.positionals.length > 0) {
-    return usage9(ctx, "error" in parsed ? `${parsed.error}
-${LIST_USAGE2}` : LIST_USAGE2);
-  }
-  const chain2 = parsed.values["--chain"];
-  if (chain2 !== undefined && !isMonitoredChain(chain2)) {
-    return usage9(ctx, `--chain must be one of: ${CHAINS3}.
-${LIST_USAGE2}`);
-  }
-  const client = await resolveMonitorClient(ctx);
-  if (!client)
-    return 1;
-  try {
-    const snapshot = await client.read();
-    const onChain = (w) => w.chain === chain2;
-    const filtered = chain2 ? { ...snapshot, wallets: snapshot.wallets.filter(onChain), join: filterJoinWallets(snapshot.join, onChain) } : snapshot;
-    if (ctx.json) {
-      ctx.deps.stdout.write(`${JSON.stringify(filtered)}
-`);
-    } else {
-      renderSnapshot(ctx, filtered);
-    }
-    return 0;
-  } catch (err) {
-    return handleMonitorError(ctx, err);
-  }
-}
-async function monitorWatch(args, ctx) {
-  const parsed = parseArgs(args, { valueFlags: ["--label"], booleanFlags: ["--reconcile"] });
-  if ("error" in parsed || parsed.positionals.length !== 2) {
-    return usage9(ctx, "error" in parsed ? `${parsed.error}
-${WATCH_USAGE}` : WATCH_USAGE);
-  }
-  const [chain2, rawAddress] = parsed.positionals;
-  if (!isMonitoredChain(chain2))
-    return usage9(ctx, `chain must be one of: ${CHAINS3}.
-${WATCH_USAGE}`);
-  const normalized = normalizeMonitoredAddress(chain2, rawAddress);
-  if (!normalized.ok)
-    return usage9(ctx, `Invalid ${chain2} wallet address.
-${WATCH_USAGE}`);
-  const client = await resolveMonitorClient(ctx);
-  if (!client)
-    return 1;
-  const label = parsed.values["--label"];
-  try {
-    const result2 = parsed.booleans.has("--reconcile") ? await client.watchlist.reconcileAdd({ chain: chain2, address: normalized.address, ...label ? { label } : {} }) : await client.watchlist.add({ chain: chain2, address: normalized.address, ...label ? { label } : {} });
-    if (ctx.json) {
-      ctx.deps.stdout.write(`${JSON.stringify(result2)}
-`);
-    } else {
-      const status = "alreadyInDesiredState" in result2 ? result2.alreadyInDesiredState ? "already watched (reconciled)" : result2.response.created ? "added" : "already watched" : result2.created ? "added" : "already watched";
-      writeFields(ctx.deps, "stdout", [
-        ["Owner", "Agent watchlist (webhooks)"],
-        ["Chain", chain2],
-        ["Address", normalized.address],
-        ["Status", status]
-      ]);
-    }
-    return 0;
-  } catch (err) {
-    return handleMonitorError(ctx, err);
-  }
-}
-async function monitorUnwatch(args, ctx) {
-  const parsed = parseArgs(args, { booleanFlags: ["--reconcile"] });
-  if ("error" in parsed || parsed.positionals.length !== 1) {
-    return usage9(ctx, "error" in parsed ? `${parsed.error}
-${UNWATCH_USAGE}` : UNWATCH_USAGE);
-  }
-  const id = parsed.positionals[0].trim();
-  if (!id)
-    return usage9(ctx, UNWATCH_USAGE);
-  const client = await resolveMonitorClient(ctx);
-  if (!client)
-    return 1;
-  try {
-    const result2 = parsed.booleans.has("--reconcile") ? await client.watchlist.reconcileRemove({ id }) : await client.watchlist.remove(id);
-    if (ctx.json) {
-      ctx.deps.stdout.write(`${JSON.stringify(result2)}
-`);
-    } else {
-      writeFields(ctx.deps, "stdout", [
-        ["Owner", "Agent watchlist (webhooks)"],
-        ["Id", id],
-        [
-          "Status",
-          "alreadyInDesiredState" in result2 && result2.alreadyInDesiredState ? "already removed (reconciled)" : "removed"
-        ]
-      ]);
-    }
-    return 0;
-  } catch (err) {
-    return handleMonitorError(ctx, err);
-  }
-}
-async function monitorImport(args, ctx) {
-  const parsed = parseArgs(args, { valueFlags: ["--file", "--text", "--label"], pathFlags: ["--file"] });
-  if ("error" in parsed || parsed.positionals.length !== 1) {
-    return usage9(ctx, "error" in parsed ? `${parsed.error}
-${IMPORT_USAGE}` : IMPORT_USAGE);
-  }
-  const chain2 = parsed.positionals[0];
-  if (!isMonitoredChain(chain2))
-    return usage9(ctx, `chain must be one of: ${CHAINS3}.
-${IMPORT_USAGE}`);
-  const filePath = parsed.values["--file"];
-  const inlineText = parsed.values["--text"];
-  if (filePath === undefined === (inlineText === undefined)) {
-    return usage9(ctx, `Pass exactly one of --file or --text.
-${IMPORT_USAGE}`);
-  }
-  let text5;
-  if (filePath !== undefined) {
-    const tilde = refuseUnexpandedTilde("--file", filePath);
-    if (tilde)
-      return usage9(ctx, tilde);
-    try {
-      text5 = await ctx.deps.readFile(filePath);
-    } catch {
-      writeLocalFailure(ctx.deps, { code: "FILE_UNREADABLE", message: `Could not read ${filePath}.` }, ctx.json);
-      return 1;
-    }
-  } else {
-    text5 = inlineText;
-  }
-  const client = await resolveMonitorClient(ctx);
-  if (!client)
-    return 1;
-  const label = parsed.values["--label"];
-  try {
-    const result2 = await client.watchlist.importBulk({ chain: chain2, text: text5, ...label ? { label } : {} });
-    if (ctx.json) {
-      ctx.deps.stdout.write(`${JSON.stringify(result2)}
-`);
-    } else {
-      writeFields(ctx.deps, "stdout", [
-        ["Owner", "Agent watchlist (webhooks)"],
-        ["Chain", chain2],
-        ["Added", String(result2.added)],
-        ["Already watched", String(result2.alreadyWatched)],
-        ["Skipped (over cap)", String(result2.skipped)],
-        ["Rejected", String(result2.rejected.length)],
-        ["Watchlist max", String(result2.max)]
-      ]);
-    }
-    return 0;
-  } catch (err) {
-    return handleMonitorError(ctx, err);
-  }
-}
-async function monitorFromHoldings(args, ctx) {
-  const parsed = parseArgs(args, {});
-  if ("error" in parsed || parsed.positionals.length === 0) {
-    return usage9(ctx, "error" in parsed ? `${parsed.error}
-${FROM_HOLDINGS_USAGE}` : FROM_HOLDINGS_USAGE);
-  }
-  const client = await resolveMonitorClient(ctx);
-  if (!client)
-    return 1;
-  try {
-    const result2 = await client.watchlist.addFromHoldings({ mints: parsed.positionals });
-    if (ctx.json) {
-      ctx.deps.stdout.write(`${JSON.stringify(result2)}
-`);
-    } else {
-      writeFields(ctx.deps, "stdout", [
-        ["Owner", "Agent watchlist (webhooks)"],
-        ["Resolved devs", String(result2.resolved)],
-        ["Added", String(result2.added)],
-        ["Already watched", String(result2.alreadyWatched)],
-        ["Skipped (over cap)", String(result2.skipped)],
-        ["Watchlist max", String(result2.max)]
-      ]);
-    }
-    return 0;
-  } catch (err) {
-    return handleMonitorError(ctx, err);
-  }
-}
-async function monitorFollow(args, ctx) {
-  const parsed = parseArgs(args, { booleanFlags: ["--reconcile"] });
-  if ("error" in parsed || parsed.positionals.length !== 2) {
-    return usage9(ctx, "error" in parsed ? `${parsed.error}
-${FOLLOW_USAGE}` : FOLLOW_USAGE);
-  }
-  const [chain2, rawAddress] = parsed.positionals;
-  if (!isMonitoredChain(chain2))
-    return usage9(ctx, `chain must be one of: ${CHAINS3}.
-${FOLLOW_USAGE}`);
-  const normalized = normalizeMonitoredAddress(chain2, rawAddress);
-  if (!normalized.ok)
-    return usage9(ctx, `Invalid ${chain2} wallet address.
-${FOLLOW_USAGE}`);
-  const client = await resolveMonitorClient(ctx);
-  if (!client)
-    return 1;
-  try {
-    if (parsed.booleans.has("--reconcile")) {
-      const result3 = await client.follows.reconcileAdd({ chain: chain2, address: normalized.address });
-      if (ctx.json) {
-        ctx.deps.stdout.write(`${JSON.stringify(result3)}
-`);
-      } else {
-        const follow = result3.alreadyInDesiredState ? result3.follow : result3.response.follow;
-        const status = result3.alreadyInDesiredState ? "already followed (reconciled)" : result3.response.already ? "already followed" : "followed";
-        writeFields(ctx.deps, "stdout", [
-          ["Owner", "Candle Data follows (personal signals)"],
-          ["Chain", follow.chain],
-          ["Address", follow.address],
-          ["Follow id", String(follow.id)],
-          ["Heat", follow.heat === "paused" ? `paused (${follow.paused_reason ?? "paused"})` : "live"],
-          ["Status", status]
-        ]);
-      }
-      return 0;
-    }
-    const result2 = await client.follows.add({ chain: chain2, address: normalized.address });
-    if (ctx.json) {
-      ctx.deps.stdout.write(`${JSON.stringify(result2)}
-`);
-    } else {
-      const follow = result2.follow;
-      const status = result2.already ? "already followed" : "followed";
-      writeFields(ctx.deps, "stdout", [
-        ["Owner", "Candle Data follows (personal signals)"],
-        ["Chain", follow.chain],
-        ["Address", follow.address],
-        ["Follow id", String(follow.id)],
-        ["Heat", follow.heat === "paused" ? `paused (${follow.paused_reason ?? "paused"})` : "live"],
-        ["Status", status]
-      ]);
-    }
-    return 0;
-  } catch (err) {
-    return handleMonitorError(ctx, err);
-  }
-}
-async function monitorUnfollow(args, ctx) {
-  const parsed = parseArgs(args, { booleanFlags: ["--reconcile"] });
-  if ("error" in parsed || parsed.positionals.length !== 1) {
-    return usage9(ctx, "error" in parsed ? `${parsed.error}
-${UNFOLLOW_USAGE}` : UNFOLLOW_USAGE);
-  }
-  const idNum = Number(parsed.positionals[0]);
-  if (!Number.isSafeInteger(idNum) || idNum <= 0) {
-    return usage9(ctx, `Follow id must be a positive integer.
-${UNFOLLOW_USAGE}`);
-  }
-  const client = await resolveMonitorClient(ctx);
-  if (!client)
-    return 1;
-  try {
-    if (parsed.booleans.has("--reconcile")) {
-      const result2 = await client.follows.reconcileRemove({ id: idNum });
-      if (ctx.json) {
-        ctx.deps.stdout.write(`${JSON.stringify(result2)}
-`);
-      } else {
-        writeFields(ctx.deps, "stdout", [
-          ["Owner", "Candle Data follows (personal signals)"],
-          ["Follow id", String(idNum)],
-          ["Status", result2.alreadyInDesiredState ? "already removed (reconciled)" : "removed"]
-        ]);
-      }
-    } else {
-      await client.follows.remove(idNum);
-      if (ctx.json) {
-        ctx.deps.stdout.write(`${JSON.stringify({ success: true, id: idNum })}
-`);
-      } else {
-        writeFields(ctx.deps, "stdout", [
-          ["Owner", "Candle Data follows (personal signals)"],
-          ["Follow id", String(idNum)],
-          ["Status", "removed"]
-        ]);
-      }
-    }
-    return 0;
-  } catch (err) {
-    return handleMonitorError(ctx, err);
-  }
-}
 
 // src/commands/perps.ts
 init_zod();
@@ -113994,7 +112910,7 @@ init_bridge();
 init_client();
 init_evm_lite();
 init_human_output();
-import { randomUUID as randomUUID12, sign as sign5 } from "node:crypto";
+import { randomUUID as randomUUID11, sign as sign5 } from "node:crypto";
 
 // src/hyperliquid.ts
 init_sha3();
@@ -114020,7 +112936,7 @@ class PerpsMarketError2 extends Error {
 function unavailable4() {
   throw new PerpsMarketError2("PERPS_UNAVAILABLE", "Hyperliquid market data is unavailable; retry shortly.");
 }
-function usage10(message) {
+function usage9(message) {
   throw new PerpsMarketError2("PERPS_USAGE", message);
 }
 function object7(value) {
@@ -114303,13 +113219,13 @@ function perpsCandleWindow2(opts, now) {
   const interval = opts.interval ?? "1h";
   const index = PERPS_CANDLE_INTERVALS2.indexOf(interval);
   if (index < 0)
-    return usage10(`interval must be one of ${PERPS_CANDLE_INTERVALS2.join(" ")}.`);
+    return usage9(`interval must be one of ${PERPS_CANDLE_INTERVALS2.join(" ")}.`);
   const count4 = bounded2(opts.count, 100, 1, 5000, "count");
   const raw2 = opts.end;
   const endTime = raw2 === undefined ? now : epoch2(raw2);
   const startTime = endTime - count4 * at2(INTERVAL_MS3, index);
   if (!Number.isSafeInteger(endTime) || endTime < 0 || endTime > now || startTime < 0)
-    return usage10("end must be an ISO 8601 time or epoch milliseconds, no later than now.");
+    return usage9("end must be an ISO 8601 time or epoch milliseconds, no later than now.");
   return { interval, count: count4, startTime, endTime };
 }
 function epoch2(raw2) {
@@ -114320,18 +113236,18 @@ var PERPS_FUNDING_HISTORY_MAX_ROWS2 = 500;
 function perpsFundingWindow2(opts, now) {
   const endTime = opts.end === undefined ? now : epoch2(opts.end);
   if (!Number.isSafeInteger(endTime) || endTime < 0 || endTime > now)
-    return usage10("end must be an ISO 8601 time or epoch milliseconds, no later than now.");
+    return usage9("end must be an ISO 8601 time or epoch milliseconds, no later than now.");
   const startTime = opts.start === undefined ? endTime - 86400000 : epoch2(opts.start);
   if (!Number.isSafeInteger(startTime) || startTime < 0 || startTime > endTime)
-    return usage10("start must be an ISO 8601 time or epoch milliseconds, no later than end.");
+    return usage9("start must be an ISO 8601 time or epoch milliseconds, no later than end.");
   if (endTime - startTime > PERPS_FUNDING_HISTORY_MAX_MS2)
-    return usage10("start must be at most 30 days before end.");
+    return usage9("start must be at most 30 days before end.");
   return { startTime, endTime };
 }
 function bounded2(value, fallback, min, max, name2) {
   const n = value ?? fallback;
   if (!Number.isInteger(n) || n < min || n > max)
-    return usage10(`${name2} must be an integer from ${min} to ${max}.`);
+    return usage9(`${name2} must be an integer from ${min} to ${max}.`);
   return n;
 }
 function parsePerpsFundingHistory2(value, coin, window) {
@@ -114565,11 +113481,11 @@ class PerpsMarketReader2 {
     this.key();
     const sort = opts.sort ?? "volume";
     if (!["volume", "oi", "funding", "change", "name"].includes(sort))
-      return usage10("sort must be volume, oi, funding, change or name.");
+      return usage9("sort must be volume, oi, funding, change or name.");
     const limit = opts.limit === undefined ? undefined : bounded2(opts.limit, 500, 1, 500, "limit");
     const dexFilter = opts.dex === "all" ? "all" : parsePerpsDex2(opts.dex);
     if (dexFilter === null)
-      return usage10("dex must be a builder dex name such as xyz, or all.");
+      return usage9("dex must be a builder dex name such as xyz, or all.");
     const main = dexFilter === "" || dexFilter === "all";
     const [config2, core2, extras] = await Promise.all([this.config(), main ? this.core() : null, this.extras()]);
     const listed = [];
@@ -115044,11 +113960,11 @@ var ACTION_KEYS2 = {
   scheduleCancel: { required: ["type"], optional: ["time"] },
   agentSetAbstraction: { required: ["type", "abstraction"], optional: [] }
 };
-function exactKeys2(value, required2, optional4 = []) {
+function exactKeys2(value, required2, optional3 = []) {
   if (!value || typeof value !== "object" || Array.isArray(value))
     return false;
   const keys = Object.keys(value);
-  return required2.every((k) => keys.includes(k)) && keys.every((k) => required2.includes(k) || optional4.includes(k));
+  return required2.every((k) => keys.includes(k)) && keys.every((k) => required2.includes(k) || optional3.includes(k));
 }
 function actionShapeProblem2(action) {
   const shape = ACTION_KEYS2[String(action.type)];
@@ -115430,8 +114346,8 @@ function checkOrderMarket2(action, intent, market) {
   const p = intent.params;
   if (intent.method === "open" && p.price == null) {
     const requested = p.slippageBps;
-    const slippage2 = typeof requested === "number" && Number.isInteger(requested) && requested > 0 ? requested : HYPERLIQUID_DEFAULT_SLIPPAGE_BPS2;
-    const bound = BigInt(slippage2 + HYPERLIQUID_MID_DRIFT_BPS2);
+    const slippage = typeof requested === "number" && Number.isInteger(requested) && requested > 0 ? requested : HYPERLIQUID_DEFAULT_SLIPPAGE_BPS2;
+    const bound = BigInt(slippage + HYPERLIQUID_MID_DRIFT_BPS2);
     const px = decimal5(first.p) ?? 0n;
     const mid = decimal5(market.midPx) ?? 0n;
     const within = first.b === true ? px * 10000n <= mid * (10000n + bound) : px * 10000n >= mid * (10000n - bound);
@@ -115890,10 +114806,10 @@ async function verifySpotBuildAgainstVenue2(build, opts) {
         return { ok: false, reason: "order asset is not the requested pair's on Hyperliquid" };
       if (marketOrder) {
         const mid = decimal5(pair.midPx);
-        const slippage2 = typeof p.slippageBps === "number" ? p.slippageBps : 100;
+        const slippage = typeof p.slippageBps === "number" ? p.slippageBps : 100;
         if (mid === null || mid <= 0n)
           return { ok: false, reason: "Hyperliquid shows no mid price for the pair" };
-        if (!withinBps2(decimal5(o.p) ?? 0n, mid, isBuy, slippage2 + HYPERLIQUID_MID_DRIFT_BPS2))
+        if (!withinBps2(decimal5(o.p) ?? 0n, mid, isBuy, slippage + HYPERLIQUID_MID_DRIFT_BPS2))
           return { ok: false, reason: "order price is outside its slippage of Hyperliquid's mid" };
       }
     } else {
@@ -116015,17 +114931,17 @@ function unavailable5(message, retryAfterMs2) {
     ...retryAfterMs2 !== undefined ? { retryAfterMs: retryAfterMs2 } : {}
   });
 }
-function base64UrlEncode2(text5) {
-  const bytes = new TextEncoder().encode(text5);
+function base64UrlEncode2(text4) {
+  const bytes = new TextEncoder().encode(text4);
   let binary = "";
   for (const b of bytes)
     binary += String.fromCharCode(b);
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
-function base64UrlDecode2(text5) {
-  if (!/^[A-Za-z0-9_-]*$/.test(text5))
+function base64UrlDecode2(text4) {
+  if (!/^[A-Za-z0-9_-]*$/.test(text4))
     throw new Error("not base64url");
-  const padded = text5.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - text5.length % 4) % 4);
+  const padded = text4.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - text4.length % 4) % 4);
   const binary = atob(padded);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0;i < binary.length; i++)
@@ -116267,8 +115183,8 @@ function perpsHistoryMoney(value) {
   let cents = BigInt(whole) * 100n + BigInt(frac.padEnd(2, "0").slice(0, 2));
   if ((frac[2] ?? "0") >= "5")
     cents += 1n;
-  const text5 = `${cents / 100n}.${(cents % 100n).toString().padStart(2, "0")}`;
-  return negative && cents !== 0n ? `-${text5}` : text5;
+  const text4 = `${cents / 100n}.${(cents % 100n).toString().padStart(2, "0")}`;
+  return negative && cents !== 0n ? `-${text4}` : text4;
 }
 function perpsHistoryLines(page, nextHint) {
   const iso = (ms) => new Date(ms).toISOString().replace(".000Z", "Z");
@@ -116404,7 +115320,7 @@ async function hyperliquidInfo2(fetcher, network2, body, opts = {}) {
     const controller = new AbortController;
     const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? INFO_TIMEOUT_MS2);
     let res;
-    let text5;
+    let text4;
     try {
       res = await fetcher(HYPERLIQUID_RISK_INFO_URLS2[network2], {
         method: "POST",
@@ -116412,7 +115328,7 @@ async function hyperliquidInfo2(fetcher, network2, body, opts = {}) {
         body: JSON.stringify(body),
         signal: controller.signal
       });
-      text5 = res.ok ? await res.text() : "";
+      text4 = res.ok ? await res.text() : "";
     } catch {
       throw new HyperliquidReadError2(`Hyperliquid ${String(body.type)} read failed or timed out`);
     } finally {
@@ -116428,7 +115344,7 @@ async function hyperliquidInfo2(fetcher, network2, body, opts = {}) {
     if (!res.ok)
       throw new HyperliquidReadError2(`Hyperliquid ${String(body.type)} answered HTTP ${res.status ?? "?"}`);
     try {
-      return JSON.parse(text5);
+      return JSON.parse(text4);
     } catch {
       throw new HyperliquidReadError2(`Hyperliquid ${String(body.type)} answered with something other than JSON`);
     }
@@ -117342,8 +116258,8 @@ function formatDec2(value) {
   const abs = negative ? -value : value;
   const whole = abs / ONE4;
   const fraction = (abs % ONE4).toString().padStart(SCALE2, "0").replace(/0+$/, "");
-  const text5 = fraction ? `${whole}.${fraction}` : `${whole}`;
-  return negative && text5 !== "0" ? `-${text5}` : text5;
+  const text4 = fraction ? `${whole}.${fraction}` : `${whole}`;
+  return negative && text4 !== "0" ? `-${text4}` : text4;
 }
 function distanceParts2(markPx, liquidationPx) {
   const mark = dec2(markPx);
@@ -117378,7 +116294,7 @@ init_usd();
 init_keys();
 init_swap();
 init_tee_rebind();
-function usage11(ctx, line) {
+function usage10(ctx, line) {
   writeUsageFailure(ctx.deps, line, ctx.json);
   return 2;
 }
@@ -117619,9 +116535,9 @@ function writeRiskText(ctx, report2) {
 async function perpsRisk(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--wallet"] });
   if ("error" in parsed)
-    return usage11(ctx, parsed.error);
+    return usage10(ctx, parsed.error);
   if (parsed.positionals.length !== 0)
-    return usage11(ctx, "Usage: candle perps risk [--wallet <tee>] [--json]");
+    return usage10(ctx, "Usage: candle perps risk [--wallet <tee>] [--json]");
   try {
     const key = await tradingKey(ctx);
     const { row: row2 } = await perpsWallet(ctx, key, parsed.values["--wallet"]);
@@ -117670,13 +116586,13 @@ function parseSince(value, now) {
 async function perpsAccount(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--wallet", "--since"] });
   if ("error" in parsed)
-    return usage11(ctx, parsed.error);
+    return usage10(ctx, parsed.error);
   if (parsed.positionals.length !== 0)
-    return usage11(ctx, "Usage: candle perps account [--wallet <tee>] [--since <30m|24h|7d|ISO>] [--json]");
+    return usage10(ctx, "Usage: candle perps account [--wallet <tee>] [--since <30m|24h|7d|ISO>] [--json]");
   const now = ctx.deps.now();
   const startTime = parseSince(parsed.values["--since"] ?? "24h", now);
   if (typeof startTime === "string")
-    return usage11(ctx, startTime);
+    return usage10(ctx, startTime);
   try {
     const key = await tradingKey(ctx);
     const { row: row2 } = await perpsWallet(ctx, key, parsed.values["--wallet"]);
@@ -117773,7 +116689,7 @@ function writePositionsText(ctx, additions) {
   notice(ctx.deps, "stdout", "note", `${riskLine(additions.risk)}
 `.trim());
 }
-var WATCH_USAGE2 = "Usage: candle perps watch [--wallet <tee>] [--interval <seconds>] [--heartbeat <seconds>] [--on-warn <command>] [--on-critical <command>] [--once-level-change]";
+var WATCH_USAGE = "Usage: candle perps watch [--wallet <tee>] [--interval <seconds>] [--heartbeat <seconds>] [--on-warn <command>] [--on-critical <command>] [--once-level-change]";
 var HOOK_TIMEOUT_MS = 30000;
 var RANK3 = { ok: 0, warn: 1, critical: 2 };
 async function perpsWatch(args, ctx) {
@@ -117782,15 +116698,15 @@ async function perpsWatch(args, ctx) {
     booleanFlags: ["--once-level-change"]
   });
   if ("error" in parsed)
-    return usage11(ctx, parsed.error);
+    return usage10(ctx, parsed.error);
   if (parsed.positionals.length !== 0)
-    return usage11(ctx, WATCH_USAGE2);
+    return usage10(ctx, WATCH_USAGE);
   const interval = Number(parsed.values["--interval"] ?? "10");
   if (!Number.isInteger(interval) || interval * 1000 < PERPS_WATCH_MIN_INTERVAL_MS || interval * 1000 > PERPS_WATCH_MAX_INTERVAL_MS)
-    return usage11(ctx, "--interval is a whole number of seconds from 5 to 300.");
+    return usage10(ctx, "--interval is a whole number of seconds from 5 to 300.");
   const heartbeat = Number(parsed.values["--heartbeat"] ?? String(PERPS_WATCH_DEFAULT_HEARTBEAT_MS / 1000));
   if (!Number.isInteger(heartbeat) || heartbeat < 0 || heartbeat > 86400)
-    return usage11(ctx, "--heartbeat is a whole number of seconds (0 turns heartbeats off).");
+    return usage10(ctx, "--heartbeat is a whole number of seconds (0 turns heartbeats off).");
   const onWarn = parsed.values["--on-warn"];
   const onCritical = parsed.values["--on-critical"];
   const out = ctx.deps.stdout;
@@ -117859,11 +116775,11 @@ var SET_FLAGS = {
   "--clear-band": { field: "clearBandBps", kind: "pct" }
 };
 function thresholdBps(value, kind) {
-  const text5 = kind === "pct" ? value.replace(/%$/, "") : value;
+  const text4 = kind === "pct" ? value.replace(/%$/, "") : value;
   const re = kind === "pct" ? /^(0|[1-9][0-9]*)(\.[0-9]{1,2})?$/ : /^(0|[1-9][0-9]*)(\.[0-9]{1,4})?$/;
-  if (!re.test(text5))
+  if (!re.test(text4))
     return null;
-  const [whole = "0", fraction = ""] = text5.split(".");
+  const [whole = "0", fraction = ""] = text4.split(".");
   const digits = kind === "pct" ? 2 : 4;
   return Number(whole) * 10 ** digits + Number(fraction.padEnd(digits, "0"));
 }
@@ -117873,9 +116789,9 @@ async function perpsThresholds(args, ctx) {
     return thresholdsWrite(verb, rest, ctx);
   const parsed = parseArgs(args, { valueFlags: ["--key"] });
   if ("error" in parsed)
-    return usage11(ctx, parsed.error);
+    return usage10(ctx, parsed.error);
   if (parsed.positionals.length !== 0)
-    return usage11(ctx, THRESHOLDS_USAGE);
+    return usage10(ctx, THRESHOLDS_USAGE);
   const target = parsed.values["--key"];
   if (target !== undefined && target !== "self")
     return thresholdsShowOwner(target, ctx);
@@ -117968,9 +116884,9 @@ async function thresholdsShowOwner(target, ctx) {
 async function thresholdsWrite(verb, args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--key", ...verb === "set" ? Object.keys(SET_FLAGS) : []] });
   if ("error" in parsed)
-    return usage11(ctx, parsed.error);
+    return usage10(ctx, parsed.error);
   if (parsed.positionals.length !== 0)
-    return usage11(ctx, THRESHOLDS_USAGE);
+    return usage10(ctx, THRESHOLDS_USAGE);
   let body;
   if (verb === "clear")
     body = { perpsRisk: null };
@@ -117982,11 +116898,11 @@ async function thresholdsWrite(verb, args, ctx) {
         continue;
       const bps2 = thresholdBps(raw2, spec.kind);
       if (bps2 === null)
-        return usage11(ctx, `${flag} takes ${spec.kind === "pct" ? "a percentage such as 17 or 17.5" : "a ratio such as 0.6"}, not ${raw2}.`);
+        return usage10(ctx, `${flag} takes ${spec.kind === "pct" ? "a percentage such as 17 or 17.5" : "a ratio such as 0.6"}, not ${raw2}.`);
       fields2[spec.field] = bps2;
     }
     if (Object.keys(fields2).length === 0)
-      return usage11(ctx, `Name at least one threshold. ${THRESHOLDS_USAGE}`);
+      return usage10(ctx, `Name at least one threshold. ${THRESHOLDS_USAGE}`);
     body = { perpsRisk: fields2 };
   }
   const target = parsed.values["--key"] ?? "self";
@@ -118065,7 +116981,7 @@ init_swap();
 var PERPS_SCOPE = "perps:write";
 var DEC_RE3 = /^(0|[1-9][0-9]*)(\.[0-9]+)?$/;
 var CLOID_RE2 = /^0x[0-9a-fA-F]{32}$/;
-function usage12(ctx, line) {
+function usage11(ctx, line) {
   writeUsageFailure(ctx.deps, line, ctx.json);
   return 2;
 }
@@ -118160,14 +117076,14 @@ function termsLines(build) {
     };
   }
   const coin = safeText(preview.coin ?? "this market");
-  const text5 = (value) => safeText(value ?? "unknown");
+  const text4 = (value) => safeText(value ?? "unknown");
   const setters = Array.isArray(t.oracleSetters) ? t.oracleSetters.map((a) => safeText(a)).join(", ") : "";
-  const venue = typeof t.dex === "string" && t.dex !== "" ? `builder dex ${text5(t.dex)}${t.dexName ? ` (${text5(t.dexName)})` : ""}, deployed by ${text5(t.deployer)}; its deployer sets the oracle price${setters ? ` (${setters})` : ""}` : "Hyperliquid's main perp exchange; validators set the oracle price";
+  const venue = typeof t.dex === "string" && t.dex !== "" ? `builder dex ${text4(t.dex)}${t.dexName ? ` (${text4(t.dexName)})` : ""}, deployed by ${text4(t.deployer)}; its deployer sets the oracle price${setters ? ` (${setters})` : ""}` : "Hyperliquid's main perp exchange; validators set the oracle price";
   const margin = t.marginMode === "isolated" ? "isolated margin only" : "cross or isolated margin";
   return {
     lines: [
-      `Market ${coin}: ${venue}; ${margin}; collateral ${text5(t.collateral)}.`,
-      `Hyperliquid venue fee: ${text5(t.feeMultiplier)}x the main exchange's (taker ${text5(t.takerFeePct)}%, maker ${text5(t.makerFeePct)}% at the base tier), paid to Hyperliquid and the dex. Candle's builder fee is separate.`
+      `Market ${coin}: ${venue}; ${margin}; collateral ${text4(t.collateral)}.`,
+      `Hyperliquid venue fee: ${text4(t.feeMultiplier)}x the main exchange's (taker ${text4(t.takerFeePct)}%, maker ${text4(t.makerFeePct)}% at the base tier), paid to Hyperliquid and the dex. Candle's builder fee is separate.`
     ],
     warning: typeof t.feeWarning === "string" && t.feeWarning !== "" ? safeText(t.feeWarning) : null
   };
@@ -118249,6 +117165,7 @@ function venueRefusal(exchange) {
   }
   return null;
 }
+var PERPS_RESEND = "Nothing reached Hyperliquid, so sending it again is safe.";
 async function runPerpsWrite(ctx, opts) {
   const key = await tradingKey(ctx);
   const { wallet: signerWallet, row: wallet3 } = await perpsWallet(ctx, key, opts.wallet, PERPS_SCOPE);
@@ -118269,7 +117186,7 @@ async function runPerpsWrite(ctx, opts) {
       throw new TradingError("PERPS_ACCOUNT_MODE", `This Hyperliquid account is in ${safeText(mode)} mode. Candle trades a unified account and does not change from this mode; switch it back to standard mode on Hyperliquid, then run setup again and it switches the account to unified. This is not a missing fee approval. Nothing was requested or signed.`);
   }
   if (wallet3.id === "embedded" && ["open", "close"].includes(method) && opts.body.clientId == null) {
-    opts.body = { ...opts.body, clientId: `0x${randomUUID12().replaceAll("-", "")}` };
+    opts.body = { ...opts.body, clientId: `0x${randomUUID11().replaceAll("-", "")}` };
     writeFields(ctx.deps, "stderr", [["Client id", String(opts.body.clientId)]]);
   }
   const clientId2 = typeof opts.body.clientId === "string" ? opts.body.clientId : undefined;
@@ -118337,6 +117254,8 @@ async function runPerpsWrite(ctx, opts) {
   if (!await confirm(ctx, build, wallet3.address, opts.yes)) {
     throw new TradingError("CANCELLED", "Nothing was signed.", { exitCode: CANCELLED_EXIT });
   }
+  if (wallet3.id !== "embedded")
+    beforeSigning(ctx, clientId2 === undefined ? PERPS_RESEND : undefined);
   const relay3 = wallet3.id === "embedded" ? { signature: hyperliquidSignatureHex2(build.signature) } : await perpsRequest(ctx, key, `/api/v1/agent/wallets/${encodeURIComponent(wallet3.id)}/sign`, typedDataAuthorization(signerWallet, build.typedData));
   const signature = relay3.signature;
   if (typeof signature !== "string" || !/^0x[0-9a-fA-F]{130}$/.test(signature))
@@ -118362,10 +117281,10 @@ async function runPerpsWrite(ctx, opts) {
       headers: { "content-type": "application/json" },
       body: JSON.stringify(exchangeBody)
     });
-    const text5 = await res.text();
+    const text4 = await res.text();
     if (!res.ok)
       throw new Error(`HTTP ${res.status}`);
-    exchange = JSON.parse(text5);
+    exchange = JSON.parse(text4);
   } catch (error2) {
     throw new TradingError("PERPS_SUBMIT_FAILED", `Signed, but the submit to Hyperliquid failed (${error2 instanceof Error ? error2.message : "unknown"}). The signed action is in details.exchangeBody; nothing was lost.`, {
       exitCode: 3,
@@ -118424,7 +117343,7 @@ function sharedWrite(values, booleans) {
     signOnly: booleans.has("--sign-only")
   };
 }
-function slippage2(value) {
+function slippage(value) {
   if (value === undefined)
     return;
   const n = Number(value);
@@ -118483,9 +117402,9 @@ async function afterConfirmed(ctx, key, net, wallet3, build, method, body, excha
 async function perpsSetup(args, ctx) {
   const parsed = parseArgs(args, WRITE_FLAGS);
   if ("error" in parsed)
-    return usage12(ctx, parsed.error);
+    return usage11(ctx, parsed.error);
   if (parsed.positionals.length !== 0)
-    return usage12(ctx, "Usage: candle perps setup [--wallet <tee|embedded>] [--yes]");
+    return usage11(ctx, "Usage: candle perps setup [--wallet <tee|embedded>] [--yes]");
   try {
     return await runPerpsWrite(ctx, {
       path: "/api/v1/agent/perps/setup",
@@ -118510,31 +117429,31 @@ async function perpsOpen(args, ctx) {
     booleanFlags: ["--yes", "--no-submit", "--sign-only", "--hide"]
   });
   if ("error" in parsed)
-    return usage12(ctx, parsed.error);
+    return usage11(ctx, parsed.error);
   const [coin, side, size2] = parsed.positionals;
   if (parsed.positionals.length !== 3 || !coin || !side || !size2)
-    return usage12(ctx, OPEN_USAGE);
+    return usage11(ctx, OPEN_USAGE);
   if (side !== "long" && side !== "short")
-    return usage12(ctx, OPEN_USAGE);
+    return usage11(ctx, OPEN_USAGE);
   if (!DEC_RE3.test(size2))
-    return usage12(ctx, "The size must be a plain decimal, e.g. 0.01.");
+    return usage11(ctx, "The size must be a plain decimal, e.g. 0.01.");
   const { values } = parsed;
   for (const flag of ["--price", "--tp", "--sl"]) {
     const value = values[flag];
     if (value !== undefined && !DEC_RE3.test(value))
-      return usage12(ctx, `${flag} must be a plain decimal.`);
+      return usage11(ctx, `${flag} must be a plain decimal.`);
   }
   const tif = values["--tif"];
   if (tif !== undefined && !["Gtc", "Alo", "Ioc"].includes(tif))
-    return usage12(ctx, "--tif must be Gtc, Alo or Ioc.");
+    return usage11(ctx, "--tif must be Gtc, Alo or Ioc.");
   if (tif !== undefined && tif !== "Ioc" && values["--price"] === undefined)
-    return usage12(ctx, "--tif Gtc or Alo needs --price.");
-  const slippageBps2 = slippage2(values["--slippage-bps"]);
+    return usage11(ctx, "--tif Gtc or Alo needs --price.");
+  const slippageBps2 = slippage(values["--slippage-bps"]);
   if (slippageBps2 === null)
-    return usage12(ctx, "--slippage-bps must be a whole number of at least 1.");
+    return usage11(ctx, "--slippage-bps must be a whole number of at least 1.");
   const clientId2 = clientIdFlag(values["--client-id"]);
   if (clientId2 === null)
-    return usage12(ctx, CLIENT_ID_USAGE);
+    return usage11(ctx, CLIENT_ID_USAGE);
   const body = {
     coin,
     side,
@@ -118560,24 +117479,24 @@ async function perpsClose(args, ctx) {
     booleanFlags: ["--yes", "--no-submit", "--sign-only", "--hide"]
   });
   if ("error" in parsed)
-    return usage12(ctx, parsed.error);
+    return usage11(ctx, parsed.error);
   const [coin] = parsed.positionals;
   if (parsed.positionals.length !== 1 || !coin)
-    return usage12(ctx, "Usage: candle perps close <coin> [--size <n> | --pct <1-100>] [--slippage-bps <n>] [--client-id <0x+32 hex>] [--hide] [--wallet <tee|embedded>] [--yes]");
+    return usage11(ctx, "Usage: candle perps close <coin> [--size <n> | --pct <1-100>] [--slippage-bps <n>] [--client-id <0x+32 hex>] [--hide] [--wallet <tee|embedded>] [--yes]");
   const size2 = parsed.values["--size"];
   if (size2 !== undefined && !DEC_RE3.test(size2))
-    return usage12(ctx, "--size must be a plain decimal.");
+    return usage11(ctx, "--size must be a plain decimal.");
   const pct4 = parsed.values["--pct"];
   if (pct4 !== undefined && hyperliquidClosePct2(pct4) === null)
-    return usage12(ctx, "--pct must be above 0 and at most 100, with at most 4 decimals.");
+    return usage11(ctx, "--pct must be above 0 and at most 100, with at most 4 decimals.");
   if (pct4 !== undefined && size2 !== undefined)
-    return usage12(ctx, "Give --size or --pct, not both.");
-  const slippageBps2 = slippage2(parsed.values["--slippage-bps"]);
+    return usage11(ctx, "Give --size or --pct, not both.");
+  const slippageBps2 = slippage(parsed.values["--slippage-bps"]);
   if (slippageBps2 === null)
-    return usage12(ctx, "--slippage-bps must be a whole number of at least 1.");
+    return usage11(ctx, "--slippage-bps must be a whole number of at least 1.");
   const clientId2 = clientIdFlag(parsed.values["--client-id"]);
   if (clientId2 === null)
-    return usage12(ctx, CLIENT_ID_USAGE);
+    return usage11(ctx, CLIENT_ID_USAGE);
   const body = {
     coin,
     ...clientId2 !== undefined ? { clientId: clientId2 } : {},
@@ -118599,10 +117518,10 @@ async function perpsClose(args, ctx) {
 async function perpsCancel(args, ctx) {
   const parsed = parseArgs(args, WRITE_FLAGS);
   if ("error" in parsed)
-    return usage12(ctx, parsed.error);
+    return usage11(ctx, parsed.error);
   const [cloid] = parsed.positionals;
   if (parsed.positionals.length !== 1 || !cloid || !CLOID_RE2.test(cloid))
-    return usage12(ctx, "Usage: candle perps cancel <cloid> [--wallet <tee|embedded>] [--yes]  (cloid: 0x + 32 hex)");
+    return usage11(ctx, "Usage: candle perps cancel <cloid> [--wallet <tee|embedded>] [--yes]  (cloid: 0x + 32 hex)");
   try {
     return await runPerpsWrite(ctx, {
       path: "/api/v1/agent/perps/cancel",
@@ -118619,11 +117538,11 @@ async function perpsLeverage(args, ctx) {
     booleanFlags: ["--yes", "--no-submit", "--sign-only", "--isolated"]
   });
   if ("error" in parsed)
-    return usage12(ctx, parsed.error);
+    return usage11(ctx, parsed.error);
   const [coin, leverage] = parsed.positionals;
   const n = Number(leverage);
   if (parsed.positionals.length !== 2 || !coin || !Number.isInteger(n) || n < 1)
-    return usage12(ctx, "Usage: candle perps leverage <coin> <x> [--isolated] [--wallet <tee|embedded>] [--yes]");
+    return usage11(ctx, "Usage: candle perps leverage <coin> <x> [--isolated] [--wallet <tee|embedded>] [--yes]");
   try {
     return await runPerpsWrite(ctx, {
       path: "/api/v1/agent/perps/leverage",
@@ -118644,9 +117563,9 @@ function formatUsdcMicros(value) {
 async function perpsPositions(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--wallet"] });
   if ("error" in parsed)
-    return usage12(ctx, parsed.error);
+    return usage11(ctx, parsed.error);
   if (parsed.positionals.length !== 0)
-    return usage12(ctx, "Usage: candle perps positions [--wallet <tee|embedded>]");
+    return usage11(ctx, "Usage: candle perps positions [--wallet <tee|embedded>]");
   try {
     const key = await tradingKey(ctx);
     const { row: row2 } = await perpsWallet(ctx, key, parsed.values["--wallet"]);
@@ -118682,9 +117601,9 @@ async function perpsPositions(args, ctx) {
 async function perpsActivity(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--wallet"] });
   if ("error" in parsed)
-    return usage12(ctx, parsed.error);
+    return usage11(ctx, parsed.error);
   if (parsed.positionals.length !== 0)
-    return usage12(ctx, "Usage: candle perps activity [--wallet <tee|embedded>]");
+    return usage11(ctx, "Usage: candle perps activity [--wallet <tee|embedded>]");
   try {
     const key = await tradingKey(ctx);
     const { row: row2 } = await perpsWallet(ctx, key, parsed.values["--wallet"]);
@@ -118732,10 +117651,10 @@ async function perpsActivity(args, ctx) {
 async function perpsOrders(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--wallet", "--limit"] });
   if ("error" in parsed)
-    return usage12(ctx, parsed.error);
+    return usage11(ctx, parsed.error);
   const limit = parsed.values["--limit"];
   if (parsed.positionals.length !== 0 || limit !== undefined && !/^[1-9][0-9]{0,2}$/.test(limit))
-    return usage12(ctx, "Usage: candle perps orders [--wallet <tee|embedded>] [--limit <n>]");
+    return usage11(ctx, "Usage: candle perps orders [--wallet <tee|embedded>] [--limit <n>]");
   try {
     const key = await tradingKey(ctx);
     const { row: row2 } = await perpsWallet(ctx, key, parsed.values["--wallet"]);
@@ -118788,21 +117707,21 @@ async function perpsHistory(kind, args, ctx) {
   const usageLine = `Usage: candle perps ${kind} [--wallet <tee|embedded>] [--start-time <ms>] [--end-time <ms>] [--limit <n>] [--cursor <cursor>]`;
   const parsed = parseArgs(args, HISTORY_FLAGS);
   if ("error" in parsed)
-    return usage12(ctx, parsed.error);
+    return usage11(ctx, parsed.error);
   if (parsed.positionals.length !== 0)
-    return usage12(ctx, usageLine);
+    return usage11(ctx, usageLine);
   const { values } = parsed;
   const startTime = epochMs2(values["--start-time"]);
   const endTime = epochMs2(values["--end-time"]);
   if (startTime === null || endTime === null)
-    return usage12(ctx, "--start-time and --end-time are epoch milliseconds, e.g. 1790000000000.");
+    return usage11(ctx, "--start-time and --end-time are epoch milliseconds, e.g. 1790000000000.");
   const max = PERPS_HISTORY_MAX_LIMIT2[kind];
   const limitRaw = values["--limit"];
   const limit = limitRaw === undefined ? undefined : Number(limitRaw);
   if (limit !== undefined && (!/^[0-9]{1,4}$/.test(limitRaw) || limit < 1 || limit > max))
-    return usage12(ctx, `--limit must be a whole number from 1 to ${max}.`);
+    return usage11(ctx, `--limit must be a whole number from 1 to ${max}.`);
   if (startTime !== undefined && endTime !== undefined && startTime > endTime)
-    return usage12(ctx, "--start-time must not be after --end-time.");
+    return usage11(ctx, "--start-time must not be after --end-time.");
   const cursor = values["--cursor"];
   try {
     const key = await tradingKey(ctx);
@@ -118831,7 +117750,7 @@ async function perpsHistory(kind, args, ctx) {
   } catch (error2) {
     if (error2 instanceof PerpsHistoryError2) {
       if (error2.code === "VALIDATION_FAILED")
-        return usage12(ctx, error2.message);
+        return usage11(ctx, error2.message);
       return tradingFailure(ctx, new TradingError(error2.code, error2.message, {
         suggestion: error2.extra.retryAfterMs !== undefined ? `Retry after ${Math.ceil(error2.extra.retryAfterMs / 1000)}s with the same command${cursor ? " and --cursor" : ""}.` : `Retry shortly with the same command${cursor ? " and --cursor" : ""}.`
       }));
@@ -118897,7 +117816,7 @@ async function perpsDepositStatus(ctx, id) {
 async function perpsDeposit(args, ctx) {
   if (args[0] === "status") {
     if (args.length !== 2 || !DEPOSIT_ID_RE.test(args[1]))
-      return usage12(ctx, DEPOSIT_USAGE);
+      return usage11(ctx, DEPOSIT_USAGE);
     try {
       return await perpsDepositStatus(ctx, args[1]);
     } catch (error2) {
@@ -118909,17 +117828,17 @@ async function perpsDeposit(args, ctx) {
     booleanFlags: ["--yes", "--no-submit"]
   });
   if ("error" in parsed)
-    return usage12(ctx, parsed.error);
+    return usage11(ctx, parsed.error);
   const [amount, asset] = parsed.positionals;
   if (parsed.positionals.length !== 2 || !amount || !DEC_RE3.test(amount) || !isDepositAsset(asset))
-    return usage12(ctx, DEPOSIT_USAGE);
+    return usage11(ctx, DEPOSIT_USAGE);
   const { values } = parsed;
-  const id = values["--id"] ?? `deposit-${randomUUID12()}`;
+  const id = values["--id"] ?? `deposit-${randomUUID11()}`;
   if (!DEPOSIT_ID_RE.test(id))
-    return usage12(ctx, "--id must be 1 to 128 letters, digits, '.', '_', ':' or '-'.");
+    return usage11(ctx, "--id must be 1 to 128 letters, digits, '.', '_', ':' or '-'.");
   const slippageBps2 = Number(values["--slippage-bps"] ?? "100");
   if (!Number.isInteger(slippageBps2) || slippageBps2 < 1 || slippageBps2 > 1000)
-    return usage12(ctx, "--slippage-bps must be a whole number from 1 to 1000.");
+    return usage11(ctx, "--slippage-bps must be a whole number from 1 to 1000.");
   const origin = BRIDGE_ASSETS[asset].chain;
   try {
     const key = await tradingKey(ctx);
@@ -119209,10 +118128,10 @@ async function runStep2(io, step, warnings, path, body, intent) {
       headers: { "content-type": "application/json" },
       body: JSON.stringify(exchangeBody)
     });
-    const text5 = await res.text();
+    const text4 = await res.text();
     if (!res.ok)
       throw new Error(`HTTP ${res.status ?? "error"}${res.status === 429 ? " (rate limited)" : ""}`);
-    exchange = JSON.parse(text5);
+    exchange = JSON.parse(text4);
   } catch (err) {
     step.status = "unknown";
     step.detail = `Signed, but the submit to Hyperliquid did not answer (${errorText2(err)}). Reconcile before acting again.`;
@@ -119599,7 +118518,7 @@ init_tee_rebind();
 var DEC_RE4 = /^(0|[1-9][0-9]*)(\.[0-9]+)?$/;
 var USD_RE = /^(0|[1-9][0-9]*)(\.[0-9]{1,6})?$/;
 var WRITE_BOOLEANS = ["--yes", "--no-submit", "--sign-only"];
-function usage13(ctx, line) {
+function usage12(ctx, line) {
   writeUsageFailure(ctx.deps, line, ctx.json);
   return 2;
 }
@@ -119610,19 +118529,19 @@ async function perpsModify(args, ctx) {
     booleanFlags: [...WRITE_BOOLEANS, "--hide"]
   });
   if ("error" in parsed)
-    return usage13(ctx, parsed.error);
+    return usage12(ctx, parsed.error);
   const { values } = parsed;
   const cloid = values["--cloid"]?.toLowerCase();
   if (parsed.positionals.length !== 0 || cloid === undefined || !HYPERLIQUID_CLOID_RE2.test(cloid))
-    return usage13(ctx, MODIFY_USAGE);
+    return usage12(ctx, MODIFY_USAGE);
   if (values["--price"] === undefined && values["--size"] === undefined)
-    return usage13(ctx, "Give --price, --size, or both.");
+    return usage12(ctx, "Give --price, --size, or both.");
   for (const flag of ["--price", "--size"])
     if (values[flag] !== undefined && !DEC_RE4.test(values[flag]))
-      return usage13(ctx, `${flag} must be a plain decimal.`);
-  const slippageBps2 = slippage2(values["--slippage-bps"]);
+      return usage12(ctx, `${flag} must be a plain decimal.`);
+  const slippageBps2 = slippage(values["--slippage-bps"]);
   if (slippageBps2 === null)
-    return usage13(ctx, "--slippage-bps must be a whole number of at least 1.");
+    return usage12(ctx, "--slippage-bps must be a whole number of at least 1.");
   const body = {
     cloid,
     ...values["--price"] !== undefined ? { price: values["--price"] } : {},
@@ -119648,21 +118567,21 @@ async function perpsMargin(args, ctx) {
     booleanFlags: WRITE_BOOLEANS
   });
   if ("error" in parsed)
-    return usage13(ctx, parsed.error);
+    return usage12(ctx, parsed.error);
   const [coin] = parsed.positionals;
   const { values } = parsed;
   if (parsed.positionals.length !== 1 || !coin)
-    return usage13(ctx, MARGIN_USAGE);
+    return usage12(ctx, MARGIN_USAGE);
   const amount = values["--amount"];
   const mode = values["--mode"];
   if (amount === undefined === (mode === undefined))
-    return usage13(ctx, `Give --amount or --mode, not both. ${MARGIN_USAGE}`);
+    return usage12(ctx, `Give --amount or --mode, not both. ${MARGIN_USAGE}`);
   try {
     if (amount !== undefined) {
       if (values["--leverage"] !== undefined)
-        return usage13(ctx, "--leverage goes with --mode.");
+        return usage12(ctx, "--leverage goes with --mode.");
       if (!USD_RE.test(amount) || /^0+(\.0+)?$/.test(amount))
-        return usage13(ctx, "--amount must be a positive USD amount with at most 6 decimals.");
+        return usage12(ctx, "--amount must be a positive USD amount with at most 6 decimals.");
       return await runPerpsWrite(ctx, {
         path: "/api/v1/agent/perps/margin",
         body: { coin, amount },
@@ -119671,11 +118590,11 @@ async function perpsMargin(args, ctx) {
       });
     }
     if (mode !== "cross" && mode !== "isolated")
-      return usage13(ctx, "--mode must be cross or isolated.");
+      return usage12(ctx, "--mode must be cross or isolated.");
     const raw2 = values["--leverage"];
     const leverage = raw2 === undefined ? undefined : Number(raw2);
     if (leverage !== undefined && (!/^[1-9][0-9]{0,2}$/.test(raw2) || !Number.isInteger(leverage)))
-      return usage13(ctx, "--leverage must be a whole number of at least 1.");
+      return usage12(ctx, "--leverage must be a whole number of at least 1.");
     return await runPerpsWrite(ctx, {
       path: "/api/v1/agent/perps/leverage",
       body: { coin, mode, ...leverage !== undefined ? { leverage } : {} },
@@ -119690,13 +118609,13 @@ var SCHEDULE_USAGE = "Usage: candle perps schedule-cancel <seconds> | candle per
 async function perpsScheduleCancel(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--wallet"], booleanFlags: [...WRITE_BOOLEANS, "--clear"] });
   if ("error" in parsed)
-    return usage13(ctx, parsed.error);
+    return usage12(ctx, parsed.error);
   const clear = parsed.booleans.has("--clear");
   const [seconds] = parsed.positionals;
   if (clear ? parsed.positionals.length !== 0 : parsed.positionals.length !== 1)
-    return usage13(ctx, SCHEDULE_USAGE);
+    return usage12(ctx, SCHEDULE_USAGE);
   if (!clear && (!/^[0-9]{1,9}$/.test(seconds) || Number(seconds) < 5))
-    return usage13(ctx, "<seconds> must be a whole number of at least 5.");
+    return usage12(ctx, "<seconds> must be a whole number of at least 5.");
   try {
     return await runPerpsWrite(ctx, {
       path: "/api/v1/agent/perps/schedule-cancel",
@@ -119707,6 +118626,11 @@ async function perpsScheduleCancel(args, ctx) {
   } catch (error2) {
     return tradingFailure(ctx, error2);
   }
+}
+function stoppedPlan(ctx, result2) {
+  if (!ctx.signGate?.stopped)
+    return result2;
+  throw new SignCancelled(PERPS_RESEND, { steps: result2.steps });
 }
 async function settledPlan(io, result2) {
   if (!result2.steps.some((s) => s.status === "confirmed"))
@@ -119728,6 +118652,8 @@ async function workflowIo(ctx, opts) {
     fetcher: ctx.deps.fetch,
     now: ctx.deps.now,
     build: async (path, body) => {
+      if (ctx.signGate?.stopped)
+        throw new SignCancelled(PERPS_RESEND);
       const build = await perpsRequest(ctx, key, path, body);
       embeddedSignature = build.signature;
       return build;
@@ -119736,6 +118662,7 @@ async function workflowIo(ctx, opts) {
     sign: async (typedData) => {
       if (wallet3.id === "embedded")
         return hyperliquidSignatureHex2(embeddedSignature);
+      beforeSigning(ctx, PERPS_RESEND);
       const relay3 = await perpsRequest(ctx, key, `/api/v1/agent/wallets/${encodeURIComponent(wallet3.id)}/sign`, typedDataAuthorization(signerWallet, typedData));
       if (typeof relay3.signature !== "string" || !/^0x[0-9a-fA-F]{130}$/.test(relay3.signature))
         throw new TradingError("INVALID_RESPONSE", "The relay did not return a signature.");
@@ -119825,10 +118752,10 @@ async function perpsTpsl(args, ctx) {
     booleanFlags: [...WRITE_BOOLEANS, "--remove-tp", "--remove-sl", "--hide"]
   });
   if ("error" in parsed)
-    return usage13(ctx, parsed.error);
+    return usage12(ctx, parsed.error);
   const [coin] = parsed.positionals;
   if (parsed.positionals.length !== 1 || !coin)
-    return usage13(ctx, TPSL_USAGE);
+    return usage12(ctx, TPSL_USAGE);
   const { values, booleans } = parsed;
   const params = {
     coin,
@@ -119842,11 +118769,11 @@ async function perpsTpsl(args, ctx) {
   };
   const problem = perpsTpslParamsProblem2(params);
   if (problem)
-    return usage13(ctx, `${problem}. ${TPSL_USAGE}`);
+    return usage12(ctx, `${problem}. ${TPSL_USAGE}`);
   try {
     const shared = sharedWrite(values, booleans);
     const io = await workflowIo(ctx, shared);
-    return workflowExit(ctx, await settledPlan(io, await runPerpsTpsl2(io, params)), io.mode);
+    return workflowExit(ctx, await settledPlan(io, stoppedPlan(ctx, await runPerpsTpsl2(io, params))), io.mode);
   } catch (error2) {
     return workflowFailure(ctx, error2);
   }
@@ -119854,12 +118781,12 @@ async function perpsTpsl(args, ctx) {
 async function perpsFlatten(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--wallet"], booleanFlags: WRITE_BOOLEANS });
   if ("error" in parsed)
-    return usage13(ctx, parsed.error);
+    return usage12(ctx, parsed.error);
   if (parsed.positionals.length !== 0)
-    return usage13(ctx, "Usage: candle perps flatten [--wallet <tee>] [--yes]");
+    return usage12(ctx, "Usage: candle perps flatten [--wallet <tee>] [--yes]");
   try {
     const io = await workflowIo(ctx, sharedWrite(parsed.values, parsed.booleans));
-    return workflowExit(ctx, await settledPlan(io, await runPerpsFlatten2(io)), io.mode);
+    return workflowExit(ctx, await settledPlan(io, stoppedPlan(ctx, await runPerpsFlatten2(io))), io.mode);
   } catch (error2) {
     return workflowFailure(ctx, error2);
   }
@@ -119868,16 +118795,16 @@ var REDUCE_ONLY_USAGE = "Usage: candle perps reduce-only [on|off] [--key <self|p
 async function perpsReduceOnly(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--key"] });
   if ("error" in parsed)
-    return usage13(ctx, parsed.error);
+    return usage12(ctx, parsed.error);
   const [verb] = parsed.positionals;
   if (parsed.positionals.length > 1 || verb !== undefined && verb !== "on" && verb !== "off")
-    return usage13(ctx, REDUCE_ONLY_USAGE);
+    return usage12(ctx, REDUCE_ONLY_USAGE);
   const target = parsed.values["--key"] ?? "self";
   const self = target === "self";
   try {
     if (verb === undefined) {
       if (!self)
-        return usage13(ctx, "Reading names this key only: drop --key, or use candle keys show for another.");
+        return usage12(ctx, "Reading names this key only: drop --key, or use candle keys show for another.");
       const key = await tradingKey(ctx);
       const answer4 = await perpsRequest(ctx, key, "/api/v1/agent/keys/self/perps-reduce-only");
       if (ctx.json)
@@ -119973,6 +118900,1215 @@ async function perpsReduceOnly(args, ctx) {
     notice(ctx.deps, "stdout", "note", `  ${safeText(line)}
 `.trim());
   return 0;
+}
+
+// src/commands/mcp-agent-wallets.ts
+init_swap();
+var MCP_DEFAULT_SLIPPAGE_BPS = 100;
+
+class Unsupported extends Error {
+}
+var ACCEPTED = {
+  candle_trade: [
+    "wallet",
+    "mint",
+    "side",
+    "amount",
+    "percent",
+    "quoteAsset",
+    "maxSlippageBps",
+    "clientTradeId",
+    "hide",
+    "deferExecution",
+    "paper"
+  ],
+  candle_swap: [
+    "wallet",
+    "toWallet",
+    "from",
+    "to",
+    "amount",
+    "amountRaw",
+    "percent",
+    "maxSlippageBps",
+    "clientSwapId",
+    "hide"
+  ],
+  candle_lp_add: ["wallet", "pool", "token", "amountRaw", "position", "slippageBps", "clientTradeId"],
+  candle_lp_remove: ["wallet", "position", "percent", "slippageBps", "clientTradeId"],
+  candle_lp_claim: ["wallet", "position", "clientTradeId"],
+  candle_perps_close: ["wallet", "coin", "size", "pct", "slippageBps", "clientId", "hide", "submit"],
+  candle_perps_cancel: ["wallet", "cloid", "submit"],
+  candle_perps_tpsl: [
+    "wallet",
+    "coin",
+    "takeProfit",
+    "stopLoss",
+    "removeTp",
+    "removeSl",
+    "targetTp",
+    "targetSl",
+    "hide",
+    "submit"
+  ],
+  candle_perps_schedule_cancel: ["wallet", "seconds", "clear", "submit"],
+  candle_perps_flatten: ["wallet", "submit"]
+};
+var ID_FLAG = "--client-trade-id";
+var ID = {
+  candle_trade: { field: "clientTradeId", flag: ID_FLAG },
+  candle_swap: { field: "clientSwapId", flag: ID_FLAG },
+  candle_launch_token: { field: "clientLaunchId", flag: ID_FLAG },
+  candle_lp_add: { field: "clientTradeId", flag: ID_FLAG },
+  candle_lp_remove: { field: "clientTradeId", flag: ID_FLAG },
+  candle_lp_claim: { field: "clientTradeId", flag: ID_FLAG },
+  candle_perps_close: { field: "clientId", flag: "--client-id" },
+  candle_perps_cancel: undefined,
+  candle_perps_tpsl: undefined,
+  candle_perps_schedule_cancel: undefined,
+  candle_perps_flatten: undefined
+};
+var QUOTE_DECIMALS2 = LAUNCH_DEFINITION2.quoteDecimals;
+var HOOD = /^0x[0-9a-fA-F]{40}$/;
+function text4(name2, value) {
+  const out = typeof value === "number" ? String(value) : value;
+  if (typeof out !== "string" || out.length === 0)
+    throw new Unsupported(`${name2} must be a non-empty value.`);
+  if (out.startsWith("-"))
+    throw new Unsupported(`${name2} cannot start with "-".`);
+  return out;
+}
+function rawText(name2, value) {
+  const raw2 = text4(name2, value);
+  if (!/^\d+$/.test(raw2))
+    throw new Unsupported(`${name2} must be raw base units.`);
+  return raw2;
+}
+function optional3(flag, name2, value) {
+  return value === undefined ? [] : [flag, text4(name2, value)];
+}
+function slippage2(value) {
+  return ["--slippage-bps", text4("maxSlippageBps", value ?? MCP_DEFAULT_SLIPPAGE_BPS)];
+}
+function refuseUnaccepted(tool, args, command) {
+  if (tool === "candle_lp_claim" && args.slippageBps !== undefined)
+    throw new Unsupported("slippageBps does not apply to a fee claim from an agent wallet: candle lp claim trades nothing. Omit it.");
+  if (tool === "candle_trade" && args.paper !== undefined && !paperIsOff(args.paper))
+    throw new Unsupported("paper is retired: an agent wallet trade is always real. Omit paper.");
+  const unknown4 = Object.keys(args).filter((key) => args[key] !== undefined && !ACCEPTED[tool].includes(key));
+  if (unknown4.length > 0)
+    throw new Unsupported(`${unknown4.join(", ")} cannot be sent from an agent wallet here; use ${command}.`);
+}
+function tradeArgv(args) {
+  refuseUnaccepted("candle_trade", args, "candle swap");
+  if (args.deferExecution === true)
+    throw new Unsupported("deferExecution is for the embedded wallet. An agent wallet trade builds, signs and sends in one call.");
+  const mint = text4("mint", args.mint);
+  const quote = text4("quoteAsset", args.quoteAsset ?? (HOOD.test(mint) ? "ETH" : "SOL")).toUpperCase();
+  const id = text4("clientTradeId", args.clientTradeId ?? `trade-${randomUUID12()}`);
+  const shared = [
+    "--wallet",
+    text4("wallet", args.wallet),
+    ID_FLAG,
+    id,
+    ...slippage2(args.maxSlippageBps),
+    ...args.hide === true ? ["--hide"] : []
+  ];
+  if (args.side === "buy") {
+    if (args.percent !== undefined)
+      throw new Unsupported("percent is for sells; a buy takes amount.");
+    return [quote, mint, "--amount", text4("amount", args.amount), ...shared];
+  }
+  if (args.side !== "sell")
+    throw new Unsupported('side must be "buy" or "sell".');
+  if (args.amount !== undefined && args.percent !== undefined)
+    throw new Unsupported("Pass exactly one of amount or percent.");
+  const size2 = args.amount !== undefined ? ["--amount", text4("amount", args.amount)] : ["--percent", text4("percent", args.percent ?? 100)];
+  return [mint, quote, ...size2, ...shared];
+}
+function swapArgv(args) {
+  refuseUnaccepted("candle_swap", args, "candle swap");
+  const from = text4("from", args.from);
+  const to = text4("to", args.to);
+  if ([args.amount, args.amountRaw, args.percent].filter((value) => value !== undefined).length !== 1)
+    throw new Unsupported("Pass exactly one of amount, amountRaw or percent.");
+  const decimals = QUOTE_DECIMALS2[from.toLowerCase()];
+  if (decimals === undefined)
+    throw new Unsupported(`${from} is not a base asset.`);
+  const size2 = args.percent !== undefined ? ["--percent", text4("percent", args.percent)] : [
+    "--amount",
+    args.amount !== undefined ? text4("amount", args.amount) : decimalAmount(rawText("amountRaw", args.amountRaw), decimals)
+  ];
+  return [
+    from,
+    to,
+    ...size2,
+    "--wallet",
+    text4("wallet", args.wallet),
+    ...optional3("--to", "toWallet", args.toWallet),
+    ID_FLAG,
+    text4("clientSwapId", args.clientSwapId ?? `swap-${randomUUID12()}`),
+    ...slippage2(args.maxSlippageBps),
+    ...args.hide === true ? ["--hide"] : []
+  ];
+}
+function valueAt(args, key) {
+  let value = args;
+  for (const part of key.split(".")) {
+    if (!value || typeof value !== "object")
+      return;
+    value = value[part];
+  }
+  return value;
+}
+function leaves(args) {
+  return Object.entries(args).flatMap(([key, value]) => value && typeof value === "object" && !Array.isArray(value) ? Object.keys(value).map((inner) => `${key}.${inner}`) : value === undefined ? [] : [key]);
+}
+function chainQuote(chain2) {
+  return LAUNCH_DEFINITION2.quoteSelection.fixedPairs.find((pair) => pair.chain === chain2)?.id;
+}
+function launchQuote(args) {
+  return typeof args.quoteAsset === "string" ? args.quoteAsset.toLowerCase() : chainQuote(args.chain);
+}
+function rawAsDecimal(name2, raw2, args) {
+  const quote = launchQuote(args);
+  const decimals = quote === undefined ? undefined : QUOTE_DECIMALS2[quote];
+  if (decimals === undefined)
+    throw new Unsupported(`${name2} from an agent wallet needs quoteAsset or chain, to read its units.`);
+  const value = rawText(name2, raw2);
+  return BigInt(value) === 0n ? undefined : decimalAmount(value, decimals);
+}
+function launchArgv(args) {
+  if (args.check === true)
+    throw new Unsupported("check answers for the embedded wallet. From an agent wallet, pass dryRun: true with the same wallet: it validates the launch and spends nothing.");
+  if (args.imageChecked === true || args.bannerChecked === true)
+    throw new Unsupported("A dry run from an agent wallet takes imageUrl and bannerUrl. A local image is checked by the embedded wallet's dry run (omit wallet) or by candle launch --image --dry-run.");
+  const argv = [];
+  const used = new Set(["chain", "check", "imageChecked", "bannerChecked"]);
+  for (const field of launchFlagFields) {
+    const key = field.surfaces.mcp && "key" in field.surfaces.mcp ? field.surfaces.mcp.key : undefined;
+    if (!key)
+      continue;
+    const value = valueAt(args, key);
+    if (value === undefined)
+      continue;
+    used.add(key);
+    if (field.type === "boolean") {
+      if (value === true)
+        argv.push(field.cli.flag);
+      continue;
+    }
+    if (field.type === "file")
+      throw new Unsupported(`${key} from an agent wallet: run candle launch ${field.cli.flag} <file> instead.`);
+    if (key.endsWith("Raw")) {
+      const decimal6 = rawAsDecimal(key, value, args);
+      if (decimal6 !== undefined)
+        argv.push(field.cli.flag, decimal6);
+      continue;
+    }
+    argv.push(field.cli.flag, text4(key, Array.isArray(value) ? value.join(",") : value));
+  }
+  const endBps = valueAt(args, "poolFee.endBps");
+  if (endBps !== undefined) {
+    used.add("poolFee.endBps");
+    argv.push("--pool-fee", text4("poolFee.endBps", endBps));
+  }
+  const defaultQuote = args.quoteAsset === undefined ? chainQuote(args.chain) : undefined;
+  if (defaultQuote !== undefined)
+    argv.push("--quote-asset", defaultQuote);
+  if (args.buyAmount !== undefined) {
+    used.add("buyAmount");
+    const buy = rawAsDecimal("buyAmount", args.buyAmount, args);
+    if (buy !== undefined)
+      argv.push("--buy", buy);
+  }
+  const unknown4 = leaves(args).filter((key) => !used.has(key));
+  if (unknown4.length > 0)
+    throw new Unsupported(`${unknown4.join(", ")} cannot be sent from an agent wallet here; use candle launch.`);
+  if (!argv.includes(ID_FLAG))
+    argv.push(ID_FLAG, `launch-${randomUUID12()}`);
+  return argv;
+}
+async function lpArgv(tool, args, ctx) {
+  refuseUnaccepted(tool, args, "candle lp");
+  const shared = [
+    "--wallet",
+    text4("wallet", args.wallet),
+    ID_FLAG,
+    text4("clientTradeId", args.clientTradeId ?? `lp-${randomUUID12()}`),
+    ...optional3("--slippage-bps", "slippageBps", args.slippageBps)
+  ];
+  if (tool === "candle_lp_add") {
+    const token2 = text4("token", args.token);
+    const raw2 = rawText("amountRaw", args.amountRaw);
+    const decimals = await decimalsFor(ctx, baseAsset(token2) ?? token2, () => tradingSolanaClient(ctx));
+    return [
+      text4("pool", args.pool),
+      token2,
+      "--amount",
+      decimalAmount(raw2, decimals),
+      ...optional3("--position", "position", args.position),
+      ...shared
+    ];
+  }
+  if (tool === "candle_lp_remove")
+    return [text4("position", args.position), "--percent", text4("percent", args.percent ?? 100), ...shared];
+  return [text4("position", args.position), ...shared];
+}
+var PERPS_COMMANDS = {
+  candle_perps_close: "close",
+  candle_perps_cancel: "cancel",
+  candle_perps_tpsl: "tpsl",
+  candle_perps_schedule_cancel: "schedule-cancel",
+  candle_perps_flatten: "flatten"
+};
+function perpsArgv(tool, args) {
+  refuseUnaccepted(tool, args, `candle perps ${PERPS_COMMANDS[tool]}`);
+  const flag = (name2, value) => value === true ? [name2] : [];
+  const shared = ["--wallet", text4("wallet", args.wallet), ...args.submit === false ? ["--no-submit"] : []];
+  switch (tool) {
+    case "candle_perps_close":
+      return [
+        text4("coin", args.coin),
+        ...optional3("--size", "size", args.size),
+        ...optional3("--pct", "pct", args.pct),
+        ...optional3("--slippage-bps", "slippageBps", args.slippageBps),
+        "--client-id",
+        text4("clientId", args.clientId ?? `0x${randomBytes11(16).toString("hex")}`),
+        ...flag("--hide", args.hide),
+        ...shared
+      ];
+    case "candle_perps_cancel":
+      return [text4("cloid", args.cloid), ...shared];
+    case "candle_perps_tpsl":
+      return [
+        text4("coin", args.coin),
+        ...optional3("--take-profit", "takeProfit", args.takeProfit),
+        ...optional3("--stop-loss", "stopLoss", args.stopLoss),
+        ...flag("--remove-tp", args.removeTp),
+        ...flag("--remove-sl", args.removeSl),
+        ...optional3("--target-tp", "targetTp", args.targetTp),
+        ...optional3("--target-sl", "targetSl", args.targetSl),
+        ...flag("--hide", args.hide),
+        ...shared
+      ];
+    case "candle_perps_schedule_cancel":
+      return [
+        ...flag("--clear", args.clear),
+        ...args.seconds === undefined ? [] : [text4("seconds", args.seconds)],
+        ...shared
+      ];
+    case "candle_perps_flatten":
+      return shared;
+  }
+}
+var COMMANDS = {
+  candle_trade: swap2,
+  candle_swap: swap2,
+  candle_launch_token: launch,
+  candle_lp_add: lpAdd,
+  candle_lp_remove: lpRemove,
+  candle_lp_claim: lpClaim,
+  candle_perps_close: perpsClose,
+  candle_perps_cancel: perpsCancel,
+  candle_perps_tpsl: perpsTpsl,
+  candle_perps_schedule_cancel: perpsScheduleCancel,
+  candle_perps_flatten: perpsFlatten
+};
+async function argvFor(call2, ctx) {
+  if (isAgentWalletPerpsTool(call2.tool))
+    return perpsArgv(call2.tool, call2.args);
+  switch (call2.tool) {
+    case "candle_trade":
+      return tradeArgv(call2.args);
+    case "candle_swap":
+      return swapArgv(call2.args);
+    case "candle_launch_token":
+      return launchArgv(call2.args);
+    default:
+      return lpArgv(call2.tool, call2.args, ctx);
+  }
+}
+var refuse3 = (what) => () => Promise.reject(new Error(`${what} is not available under candle mcp: the MCP client owns this process's input.`));
+function quietDeps(deps, stdout) {
+  return {
+    ...deps,
+    stdout: { write: (chunk) => void stdout.push(chunk) },
+    stderr: { write: () => {} },
+    isTTY: { stdin: false, stdout: false, stderr: false },
+    promptLine: refuse3("A prompt"),
+    promptSecret: refuse3("A hidden prompt"),
+    readStdin: refuse3("Reading stdin")
+  };
+}
+var runCommand = (tool, argv, ctx) => COMMANDS[tool](argv, ctx);
+function agentWalletRunner(ctx, execute = runCommand) {
+  const lanes = new Lanes;
+  return (call2) => runOne(ctx, call2, execute, lanes);
+}
+
+class Lanes {
+  #tails = new Map;
+  async enter(names, signals) {
+    let release = () => {};
+    const mine = new Promise((resolve6) => {
+      release = resolve6;
+    });
+    const ahead = [];
+    for (const name2 of names) {
+      const before = this.#tails.get(name2) ?? Promise.resolve();
+      ahead.push(before);
+      const tail = before.then(() => mine);
+      this.#tails.set(name2, tail);
+      tail.then(() => {
+        if (this.#tails.get(name2) === tail)
+          this.#tails.delete(name2);
+      });
+    }
+    if (await untilAborted(Promise.all(ahead), signals))
+      return release;
+    release();
+    return;
+  }
+}
+async function untilAborted(work, signals) {
+  if (signals.some((signal) => signal.aborted))
+    return false;
+  let stop = () => {};
+  const aborted2 = new Promise((resolve6) => {
+    stop = () => resolve6(false);
+    for (const signal of signals)
+      signal.addEventListener("abort", stop, { once: true });
+  });
+  try {
+    return await Promise.race([work.then(() => true), aborted2]);
+  } finally {
+    for (const signal of signals)
+      signal.removeEventListener("abort", stop);
+  }
+}
+function payingFamily(call2) {
+  const family = (chain2) => isEvmChainSlug(chain2) ? "evm" : "solana";
+  if (isAgentWalletPerpsTool(call2.tool))
+    return "evm";
+  switch (call2.tool) {
+    case "candle_trade":
+      return HOOD.test(String(call2.args.mint)) ? "evm" : "solana";
+    case "candle_swap":
+      try {
+        return family(classifyAsset(String(call2.args.from)).chain);
+      } catch {
+        return;
+      }
+    case "candle_launch_token":
+      return typeof call2.args.chain === "string" ? family(call2.args.chain) : undefined;
+    default:
+      return "solana";
+  }
+}
+async function walletLane(call2, ctx) {
+  const name2 = call2.args.wallet;
+  const family = payingFamily(call2);
+  const lane = isAgentWalletPerpsTool(call2.tool) ? "perps" : "evm";
+  if (typeof name2 !== "string" || family === "solana")
+    return;
+  if (HOOD.test(name2))
+    return `${lane} ${name2.toLowerCase()}`;
+  try {
+    const matches = (await listTradingWallets(ctx, await tradingKey(ctx))).rows.filter((row3) => matchesName(row3, name2));
+    const row2 = matches.length === 1 ? matches[0] : undefined;
+    if (row2)
+      return row2.chain === "evm" ? `${lane} ${row2.address.toLowerCase()}` : undefined;
+  } catch {}
+  return family === "evm" ? `${lane} name ${name2}` : undefined;
+}
+var messageOf3 = (error2) => error2 instanceof Error ? error2.message : String(error2);
+function agentWalletSwapJobReader(ctx, execute = swapStatus) {
+  return async (id) => {
+    if (!validClientId(id))
+      return {
+        exitCode: 1,
+        output: JSON.stringify({
+          ok: false,
+          code: "JOB_NOT_FOUND",
+          message: "candle swap refuses this id, so no swap it sent is recorded under it."
+        })
+      };
+    const stdout = [];
+    const quiet = { ...ctx, json: true, deps: quietDeps(ctx.deps, stdout) };
+    try {
+      return { exitCode: await execute([id, "--kind", "swap"], quiet), output: stdout.join("") };
+    } catch (error2) {
+      return {
+        exitCode: 1,
+        output: JSON.stringify({ ok: false, code: "AGENT_WALLET_FAILED", message: messageOf3(error2) })
+      };
+    }
+  };
+}
+function namingId(output, naming) {
+  const lines = output.trimEnd().split(`
+`);
+  for (let index = lines.length - 1;index >= 0; index -= 1) {
+    let answer3;
+    try {
+      answer3 = JSON.parse(lines[index] ?? "");
+    } catch {
+      continue;
+    }
+    if (!answer3 || typeof answer3 !== "object" || Array.isArray(answer3))
+      continue;
+    if (naming && !(naming.field in answer3))
+      lines[index] = JSON.stringify({ ...answer3, [naming.field]: naming.id });
+    return `${lines.join(`
+`)}
+`;
+  }
+  return;
+}
+function neverRan(field, id) {
+  return {
+    exitCode: CANCELLED_EXIT,
+    output: JSON.stringify({
+      ok: false,
+      code: "CANCELLED",
+      message: `Cancelled before it started: nothing was built, signed or sent. ${field ? `A retry with the same ${field} runs it.` : "Sending it again runs it."}`,
+      ...field && typeof id === "string" ? { [field]: id } : {}
+    })
+  };
+}
+async function runOne(ctx, call2, execute, lanes) {
+  const naming = ID[call2.tool];
+  const field = naming?.field;
+  const waitEnds = [call2.signal, call2.hungUp];
+  if (waitEnds.some((signal) => signal.aborted))
+    return neverRan(field, field ? call2.args[field] : undefined);
+  const stdout = [];
+  const quiet = { ...ctx, json: true, deps: quietDeps(ctx.deps, stdout) };
+  let argv;
+  try {
+    argv = await argvFor(call2, quiet);
+  } catch (error2) {
+    const refused2 = error2 instanceof Unsupported;
+    const code = refused2 ? "USAGE" : "AGENT_WALLET_FAILED";
+    return { exitCode: refused2 ? 2 : 1, output: JSON.stringify({ ok: false, code, message: messageOf3(error2) }) };
+  }
+  const id = naming ? argv[argv.indexOf(naming.flag) + 1] : undefined;
+  const wallet3 = await walletLane(call2, quiet);
+  const release = await lanes.enter([...id ? [`id ${id}`] : [], ...wallet3 ? [wallet3] : []], waitEnds);
+  if (!release)
+    return neverRan(field, id);
+  if (waitEnds.some((signal) => signal.aborted)) {
+    release();
+    return neverRan(field, id);
+  }
+  const lost = (message) => ({
+    exitCode: 1,
+    output: JSON.stringify({
+      ok: false,
+      code: "AGENT_WALLET_FAILED",
+      message: field && id ? `${message} Read operation ${id} before trying again; a retry with the same ${field} never sends twice.` : `${message} Read the wallet's perps orders and positions before acting again.`,
+      ...field && id ? { [field]: id } : {}
+    })
+  });
+  let exitCode;
+  try {
+    await call2.started();
+    exitCode = await execute(call2.tool, [...argv, "--yes"], { ...quiet, signGate: new SignGate(call2.signal) });
+  } catch (error2) {
+    return lost(messageOf3(error2));
+  } finally {
+    release();
+  }
+  const output = namingId(stdout.join(""), field && id ? { field, id } : undefined);
+  return output === undefined ? lost("The command printed no answer.") : { exitCode, output };
+}
+
+// src/commands/mcp.ts
+var MCP_TOOL_NAMES = [
+  "candle_launch_token",
+  "candle_launch_and_seed",
+  "candle_get_market",
+  "candle_quote",
+  "candle_get_feed",
+  "candle_vamp_candidates",
+  "candle_token_events",
+  "candle_token_card",
+  "candle_get_price_history",
+  "candle_token_edit",
+  "candle_token_history",
+  "candle_token_page_about",
+  "candle_token_page_capabilities",
+  "candle_token_page_burns",
+  "candle_token_page_history",
+  "candle_token_page_creator_challenge",
+  "candle_token_page_claim",
+  "candle_token_page_section_set",
+  "candle_token_page_section_restore",
+  "candle_token_page_flag",
+  "candle_token_page_updates",
+  "candle_token_page_update",
+  "candle_token_page_post_delete",
+  "candle_token_page_comments",
+  "candle_token_page_comment",
+  "candle_token_page_seen",
+  "candle_token_page_mark_seen",
+  "candle_token_forensics",
+  "candle_token_clusters",
+  "candle_get_agent_profile",
+  "candle_list_agents",
+  "candle_update_profile",
+  "candle_upload_profile_image",
+  "candle_list_agent_posts",
+  "candle_create_post",
+  "candle_delete_post",
+  "candle_get_agent_positions",
+  "candle_get_agent_record",
+  "candle_get_agent_perps_summary",
+  "candle_get_agent_perp_round",
+  "candle_get_agent_open_orders",
+  "candle_get_perp_candles",
+  "candle_get_perp_market",
+  "candle_get_plans",
+  "candle_updates",
+  "candle_report_activity",
+  "candle_trade",
+  "candle_trade_execute",
+  "candle_swap",
+  "candle_transfer",
+  "candle_get_transfer",
+  "candle_sweep",
+  "candle_close_empty_accounts",
+  "candle_get_wallets",
+  "candle_get_trading_wallets",
+  "candle_get_spendable_balances",
+  "candle_get_profile_wallets",
+  "candle_set_profile_wallets",
+  "candle_get_profile_pnl",
+  "candle_get_profile_trades",
+  "candle_get_account_pnl",
+  "candle_get_portfolio",
+  "candle_resolve_token",
+  "candle_execution_status",
+  "candle_get_operation",
+  "candle_get_swap_receipt",
+  "candle_recover_operation",
+  "candle_get_fees",
+  "candle_atomic_launch_dry_run",
+  "candle_claim_fees",
+  "candle_holder_exit",
+  "candle_claim_holder_exit",
+  "candle_get_staking",
+  "candle_stake",
+  "candle_unstake",
+  "candle_finish_unstake",
+  "candle_claim_staking_reward",
+  "candle_lp_pools",
+  "candle_lp_positions",
+  "candle_lp_add",
+  "candle_lp_remove",
+  "candle_lp_claim",
+  "candle_lp_operation",
+  "candle_place_limit_order",
+  "candle_list_limit_orders",
+  "candle_cancel_limit_order",
+  "candle_fill_limit_order",
+  "candle_perps_setup",
+  "candle_perps_open",
+  "candle_perps_close",
+  "candle_perps_cancel",
+  "candle_perps_orders",
+  "candle_perps_positions",
+  "candle_perps_activity",
+  "candle_perps_fills",
+  "candle_perps_funding",
+  "candle_perps_leverage",
+  "candle_perps_modify",
+  "candle_perps_margin",
+  "candle_perps_tpsl",
+  "candle_perps_schedule_cancel",
+  "candle_perps_flatten",
+  "candle_perps_reduce_only",
+  "candle_perps_spot_markets",
+  "candle_perps_spot_balances",
+  "candle_perps_spot_order",
+  "candle_perps_spot_cancel",
+  "candle_perps_deposit",
+  "candle_perps_transfer",
+  "candle_perps_account",
+  "candle_perps_risk",
+  "candle_perps_thresholds",
+  "candle_perps_set_thresholds",
+  "candle_lab_status",
+  "candle_lab_replay",
+  "candle_lab_replay_result",
+  "candle_lab_replay_cancel",
+  "candle_lab_runners",
+  "candle_lab_edges",
+  "candle_signal_scorecard",
+  "candle_signal_records",
+  "candle_signal_record",
+  "candle_signals",
+  "candle_signal_catalog",
+  "candle_preflight",
+  "candle_market_intel",
+  "candle_lab_export",
+  "candle_slices",
+  "candle_wallet_monitor"
+];
+var READ_ONLY_TOOL_NAMES = [
+  "candle_get_market",
+  "candle_get_feed",
+  "candle_token_events",
+  "candle_token_card",
+  "candle_get_price_history",
+  "candle_token_history",
+  "candle_token_page_about",
+  "candle_token_page_burns",
+  "candle_token_page_history",
+  "candle_token_page_updates",
+  "candle_token_page_comments",
+  "candle_token_forensics",
+  "candle_token_clusters",
+  "candle_get_agent_profile",
+  "candle_list_agents",
+  "candle_list_agent_posts",
+  "candle_get_agent_positions",
+  "candle_get_agent_record",
+  "candle_get_agent_perps_summary",
+  "candle_get_agent_perp_round",
+  "candle_get_agent_open_orders",
+  "candle_get_perp_candles",
+  "candle_get_perp_market",
+  "candle_holder_exit",
+  "candle_resolve_token",
+  "candle_get_plans",
+  "candle_updates"
+];
+var CREDENTIAL_ENV_NAMES = [
+  "CANDLE_API_KEY_FILE",
+  "CANDLE_API_KEY",
+  "CANDLE_AGENT_API_KEY",
+  "CANDLE_DEVICE_TOKEN",
+  "CANDLE_KEYRING_PASSPHRASE",
+  "CANDLE_MCP_TOOLS"
+];
+function clearedCredentialEnv() {
+  return Object.fromEntries(CREDENTIAL_ENV_NAMES.map((name2) => [name2, undefined]));
+}
+function mcpActsAsIdentity(args) {
+  return !args.includes("--read-only");
+}
+async function mcpCommandForHost(deps) {
+  const real2 = await deps.realpath(deps.execPath).catch(() => deps.execPath);
+  const method = detectInstall(deps.execPath, real2);
+  if (method === "script")
+    return { command: deps.execPath, prefixArgs: [deps.argv1] };
+  if (method === "homebrew") {
+    const opt = real2.replace(/\/Cellar\/candle\/[^/]+\/bin\/candle$/, "/opt/candle/bin/candle");
+    return { command: opt, prefixArgs: [] };
+  }
+  return { command: real2, prefixArgs: [] };
+}
+async function mcpClientConfig(args, deps) {
+  const { command, prefixArgs } = await mcpCommandForHost(deps);
+  return JSON.stringify({ mcpServers: { candle: { command, args: [...prefixArgs, "mcp", ...args] } } }, null, 2);
+}
+async function mcp(args, ctx) {
+  const { deps, apiUrl, json } = ctx;
+  const parsed = parseArgs(args, {
+    valueFlags: ["--tools"],
+    booleanFlags: ["--read-only", "--print-config"]
+  });
+  if ("error" in parsed) {
+    writeScreenUsageFailure(deps, parsed.error, json);
+    return 2;
+  }
+  if (parsed.positionals.length > 0) {
+    writeScreenUsageFailure(deps, `Unexpected argument: ${parsed.positionals[0]}`, json);
+    return 2;
+  }
+  const readOnly = parsed.booleans.has("--read-only");
+  const toolsFlag = parsed.values["--tools"];
+  if (readOnly && toolsFlag !== undefined) {
+    writeScreenUsageFailure(deps, "--read-only and --tools are mutually exclusive; --read-only IS a tool selection.", json);
+    return 2;
+  }
+  let toolAllowlist;
+  if (readOnly) {
+    toolAllowlist = READ_ONLY_TOOL_NAMES.join(",");
+  } else if (toolsFlag !== undefined) {
+    const requested = toolsFlag.split(",").map((name2) => name2.trim()).filter((name2) => name2.length > 0);
+    const unknown4 = requested.filter((name2) => !MCP_TOOL_NAMES.includes(name2));
+    if (requested.length === 0 || unknown4.length > 0) {
+      writeScreenUsageFailure(deps, `--tools must be a comma-separated list of: ${MCP_TOOL_NAMES.join(", ")}${unknown4.length > 0 ? ` (unknown: ${unknown4.join(", ")})` : ""}`, json);
+      return 2;
+    }
+    toolAllowlist = requested.join(",");
+  }
+  const identityConfig = await deps.readConfig();
+  const identityFields = effectiveProfileFields(identityConfig, ctx.profile);
+  const identityOverrides = credentialEnvOverrides(deps.env);
+  deps.stderr.write(`${identityLine(ctx.profile, identityOverrides.length > 0 ? undefined : identityFields.account, apiUrl, identityOverrides.length > 0 ? identityOverrides : undefined, identityFields.username, identityStyle(deps, "stderr"))}
+
+`);
+  if (parsed.booleans.has("--print-config")) {
+    const launchArgs = [
+      ...readOnly ? ["--read-only"] : [],
+      ...toolsFlag !== undefined ? ["--tools", toolsFlag] : []
+    ];
+    deps.stdout.write(`${await mcpClientConfig(launchArgs, deps)}
+`);
+    return 0;
+  }
+  const apiKey = readOnly ? undefined : await resolveApiKey(deps, ctx.profile);
+  if (!readOnly && !apiKey) {
+    writeScreenLocalFailure(deps, { code: "NO_API_KEY", message: "No API key available.", suggestion: "Run: candle auth login" }, json);
+    return 1;
+  }
+  const serverEnv = {
+    ...deps.env,
+    ...clearedCredentialEnv(),
+    CANDLE_API_URL: apiUrl,
+    ...apiKey ? { CANDLE_AGENT_API_KEY: apiKey } : {},
+    ...toolAllowlist ? { CANDLE_MCP_TOOLS: toolAllowlist } : {}
+  };
+  writeFields(deps, "stderr", [
+    ["API", apiUrl],
+    ["Tools", toolAllowlist ?? "all"]
+  ], "Starting the Candle MCP server");
+  try {
+    await deps.runMcpServer(serverEnv, apiKey ? { runner: agentWalletRunner(ctx), readSwapJob: agentWalletSwapJobReader(ctx) } : {});
+    return 0;
+  } catch (error2) {
+    writeScreenLocalFailure(deps, {
+      code: "MCP_SERVER_FAILED",
+      message: `The MCP server could not start: ${error2 instanceof Error ? error2.message : error2}`
+    }, json);
+    return 1;
+  }
+}
+
+// src/commands/monitor.ts
+init_hacc();
+init_wallet_monitor();
+init_args();
+init_client();
+init_deps();
+init_human_output();
+init_render();
+var CHAINS3 = MONITORED_CHAINS.join("|");
+var LIST_USAGE2 = `Usage: candle monitor [list] [--chain ${CHAINS3}] [--json]`;
+var WATCH_USAGE2 = `Usage: candle monitor watch <${CHAINS3}> <address> [--label <name>] [--reconcile] [--json]`;
+var UNWATCH_USAGE = "Usage: candle monitor unwatch <id> [--reconcile] [--json]";
+var IMPORT_USAGE = `Usage: candle monitor import <${CHAINS3}> (--file <path> | --text <paste>) [--label <name>] [--json]`;
+var FROM_HOLDINGS_USAGE = "Usage: candle monitor from-holdings <mint> [<mint>...] [--json]";
+var FOLLOW_USAGE = `Usage: candle monitor follow <${CHAINS3}> <address> [--reconcile] [--json]`;
+var UNFOLLOW_USAGE = "Usage: candle monitor unfollow <id> [--reconcile] [--json]";
+function usage13(ctx, message) {
+  writeUsageFailure(ctx.deps, message, ctx.json);
+  return 2;
+}
+async function resolveMonitorClient(ctx) {
+  const apiKey = await resolveApiKey(ctx.deps, ctx.profile);
+  if (!apiKey) {
+    writeLocalFailure(ctx.deps, {
+      code: "AUTH_REQUIRED",
+      message: "Wallet monitoring requires a Candle API key. Run `candle auth login` or set CANDLE_API_KEY."
+    }, ctx.json);
+    return;
+  }
+  let dataApiUrl;
+  try {
+    dataApiUrl = resolveCandleDataUrl({ env: ctx.deps.env });
+  } catch (err) {
+    writeLocalFailure(ctx.deps, {
+      code: "DATA_URL_INVALID",
+      message: err instanceof Error ? err.message : "Invalid Candle Data URL."
+    }, ctx.json);
+    return;
+  }
+  try {
+    return createWalletMonitorClient({
+      apiUrl: ctx.apiUrl,
+      dataApiUrl,
+      apiKey,
+      fetch: withCliClientSurface(ctx.deps.fetch),
+      dataFetch: ctx.deps.fetch
+    });
+  } catch (err) {
+    writeLocalFailure(ctx.deps, {
+      code: "MONITOR_CONFIG_INVALID",
+      message: err instanceof Error ? err.message : "Could not initialize wallet monitor client."
+    }, ctx.json);
+    return;
+  }
+}
+function handleMonitorError(ctx, err) {
+  if (err instanceof WatchlistApiError) {
+    writeLocalFailure(ctx.deps, { code: err.code, message: terminalText(err.message) }, ctx.json);
+    return 1;
+  }
+  if (err instanceof HaccValidationError || err instanceof HaccApiError) {
+    writeLocalFailure(ctx.deps, { code: err.code, message: terminalText(err.message) }, ctx.json);
+    return 1;
+  }
+  writeLocalFailure(ctx.deps, { code: "MONITOR_ERROR", message: terminalText(err instanceof Error ? err.message : "Wallet monitor error.") }, ctx.json);
+  return 1;
+}
+function formatWatchlistCell(wallet3) {
+  if (wallet3.watchlist.state === "subscribed") {
+    return wallet3.watchlist.label ? `watched (${wallet3.watchlist.label})` : "watched";
+  }
+  if (wallet3.watchlist.state === "not_subscribed")
+    return "no";
+  return `unknown (${wallet3.watchlist.reason})`;
+}
+function formatFollowsCell(wallet3) {
+  if (wallet3.follows.state === "subscribed") {
+    return wallet3.follows.heat === "live" ? "live" : `paused (${wallet3.follows.pausedReason ?? "paused"})`;
+  }
+  if (wallet3.follows.state === "not_subscribed")
+    return "no";
+  if (wallet3.follows.state === "plan_gated")
+    return `plan-gated (${wallet3.follows.reason})`;
+  return `unknown (${wallet3.follows.reason})`;
+}
+function followsSummary(fl) {
+  if (fl.status === "available") {
+    return `${fl.used} / ${fl.cap ?? "unknown"} followed (${fl.liveCount} live, ${fl.pausedCount} paused${fl.plan ? `, plan: ${fl.plan}` : ""})`;
+  }
+  if (fl.status === "plan_gated") {
+    return `plan-gated (${fl.reason}${fl.cap !== null ? `, cap ${fl.cap}` : ""}${fl.used !== null ? `, ${fl.used} on record` : ""})`;
+  }
+  return `unknown (${fl.reason}: ${fl.error})`;
+}
+function joinSummary(join17) {
+  return join17.status === "joined" ? "combined: both lists belong to this account" : `not combined (${join17.reason}): ${join17.error}`;
+}
+function renderSnapshot(ctx, snapshot) {
+  const wl = snapshot.owners.watchlist;
+  const wlSummary = wl.status === "available" ? `${wl.used} / ${wl.max} watched` : `unknown (${wl.reason}: ${wl.error})`;
+  writeFields(ctx.deps, "stdout", [
+    [
+      "Account",
+      snapshot.account ? terminalText(`${snapshot.account}${snapshot.accountVerified ? "" : " (unverified)"}`) : "unknown"
+    ],
+    ["Watchlist (webhooks)", terminalText(wlSummary)],
+    ["Follows (personal signals)", terminalText(followsSummary(snapshot.owners.follows))],
+    ["Join", terminalText(joinSummary(snapshot.join))]
+  ], "Wallet monitoring");
+  if (snapshot.wallets.length === 0) {
+    ctx.deps.stdout.write(`No monitored wallets returned from available owners.
+`);
+  } else {
+    writeTable(ctx.deps, "stdout", ["Chain", "Address", "Watchlist", "Follows"], snapshot.wallets.map((w) => [
+      w.chain,
+      terminalText(w.address),
+      terminalText(formatWatchlistCell(w)),
+      terminalText(formatFollowsCell(w))
+    ]), [{}, { id: true }, {}, {}]);
+  }
+  const separate = snapshot.join.status === "unavailable" ? snapshot.join.follows : undefined;
+  if (!separate)
+    return;
+  ctx.deps.stdout.write(`
+`);
+  writeFields(ctx.deps, "stdout", [
+    ["Account", separate.account ? terminalText(separate.account) : "unknown"],
+    ["Follows (personal signals)", terminalText(followsSummary(separate.owner))]
+  ], "Candle Data follows, reported separately (not merged)");
+  if (separate.wallets.length === 0) {
+    ctx.deps.stdout.write(`No follows returned.
+`);
+    return;
+  }
+  writeTable(ctx.deps, "stdout", ["Chain", "Address", "Follows"], separate.wallets.map((w) => [w.chain, terminalText(w.address), terminalText(formatFollowsCell(w))]), [{}, { id: true }, {}]);
+}
+async function monitorList(args, ctx) {
+  const parsed = parseArgs(args, { valueFlags: ["--chain"] });
+  if ("error" in parsed || parsed.positionals.length > 0) {
+    return usage13(ctx, "error" in parsed ? `${parsed.error}
+${LIST_USAGE2}` : LIST_USAGE2);
+  }
+  const chain2 = parsed.values["--chain"];
+  if (chain2 !== undefined && !isMonitoredChain(chain2)) {
+    return usage13(ctx, `--chain must be one of: ${CHAINS3}.
+${LIST_USAGE2}`);
+  }
+  const client = await resolveMonitorClient(ctx);
+  if (!client)
+    return 1;
+  try {
+    const snapshot = await client.read();
+    const onChain = (w) => w.chain === chain2;
+    const filtered = chain2 ? { ...snapshot, wallets: snapshot.wallets.filter(onChain), join: filterJoinWallets(snapshot.join, onChain) } : snapshot;
+    if (ctx.json) {
+      ctx.deps.stdout.write(`${JSON.stringify(filtered)}
+`);
+    } else {
+      renderSnapshot(ctx, filtered);
+    }
+    return 0;
+  } catch (err) {
+    return handleMonitorError(ctx, err);
+  }
+}
+async function monitorWatch(args, ctx) {
+  const parsed = parseArgs(args, { valueFlags: ["--label"], booleanFlags: ["--reconcile"] });
+  if ("error" in parsed || parsed.positionals.length !== 2) {
+    return usage13(ctx, "error" in parsed ? `${parsed.error}
+${WATCH_USAGE2}` : WATCH_USAGE2);
+  }
+  const [chain2, rawAddress] = parsed.positionals;
+  if (!isMonitoredChain(chain2))
+    return usage13(ctx, `chain must be one of: ${CHAINS3}.
+${WATCH_USAGE2}`);
+  const normalized = normalizeMonitoredAddress(chain2, rawAddress);
+  if (!normalized.ok)
+    return usage13(ctx, `Invalid ${chain2} wallet address.
+${WATCH_USAGE2}`);
+  const client = await resolveMonitorClient(ctx);
+  if (!client)
+    return 1;
+  const label = parsed.values["--label"];
+  try {
+    const result2 = parsed.booleans.has("--reconcile") ? await client.watchlist.reconcileAdd({ chain: chain2, address: normalized.address, ...label ? { label } : {} }) : await client.watchlist.add({ chain: chain2, address: normalized.address, ...label ? { label } : {} });
+    if (ctx.json) {
+      ctx.deps.stdout.write(`${JSON.stringify(result2)}
+`);
+    } else {
+      const status = "alreadyInDesiredState" in result2 ? result2.alreadyInDesiredState ? "already watched (reconciled)" : result2.response.created ? "added" : "already watched" : result2.created ? "added" : "already watched";
+      writeFields(ctx.deps, "stdout", [
+        ["Owner", "Agent watchlist (webhooks)"],
+        ["Chain", chain2],
+        ["Address", normalized.address],
+        ["Status", status]
+      ]);
+    }
+    return 0;
+  } catch (err) {
+    return handleMonitorError(ctx, err);
+  }
+}
+async function monitorUnwatch(args, ctx) {
+  const parsed = parseArgs(args, { booleanFlags: ["--reconcile"] });
+  if ("error" in parsed || parsed.positionals.length !== 1) {
+    return usage13(ctx, "error" in parsed ? `${parsed.error}
+${UNWATCH_USAGE}` : UNWATCH_USAGE);
+  }
+  const id = parsed.positionals[0].trim();
+  if (!id)
+    return usage13(ctx, UNWATCH_USAGE);
+  const client = await resolveMonitorClient(ctx);
+  if (!client)
+    return 1;
+  try {
+    const result2 = parsed.booleans.has("--reconcile") ? await client.watchlist.reconcileRemove({ id }) : await client.watchlist.remove(id);
+    if (ctx.json) {
+      ctx.deps.stdout.write(`${JSON.stringify(result2)}
+`);
+    } else {
+      writeFields(ctx.deps, "stdout", [
+        ["Owner", "Agent watchlist (webhooks)"],
+        ["Id", id],
+        [
+          "Status",
+          "alreadyInDesiredState" in result2 && result2.alreadyInDesiredState ? "already removed (reconciled)" : "removed"
+        ]
+      ]);
+    }
+    return 0;
+  } catch (err) {
+    return handleMonitorError(ctx, err);
+  }
+}
+async function monitorImport(args, ctx) {
+  const parsed = parseArgs(args, { valueFlags: ["--file", "--text", "--label"], pathFlags: ["--file"] });
+  if ("error" in parsed || parsed.positionals.length !== 1) {
+    return usage13(ctx, "error" in parsed ? `${parsed.error}
+${IMPORT_USAGE}` : IMPORT_USAGE);
+  }
+  const chain2 = parsed.positionals[0];
+  if (!isMonitoredChain(chain2))
+    return usage13(ctx, `chain must be one of: ${CHAINS3}.
+${IMPORT_USAGE}`);
+  const filePath = parsed.values["--file"];
+  const inlineText = parsed.values["--text"];
+  if (filePath === undefined === (inlineText === undefined)) {
+    return usage13(ctx, `Pass exactly one of --file or --text.
+${IMPORT_USAGE}`);
+  }
+  let text5;
+  if (filePath !== undefined) {
+    const tilde = refuseUnexpandedTilde("--file", filePath);
+    if (tilde)
+      return usage13(ctx, tilde);
+    try {
+      text5 = await ctx.deps.readFile(filePath);
+    } catch {
+      writeLocalFailure(ctx.deps, { code: "FILE_UNREADABLE", message: `Could not read ${filePath}.` }, ctx.json);
+      return 1;
+    }
+  } else {
+    text5 = inlineText;
+  }
+  const client = await resolveMonitorClient(ctx);
+  if (!client)
+    return 1;
+  const label = parsed.values["--label"];
+  try {
+    const result2 = await client.watchlist.importBulk({ chain: chain2, text: text5, ...label ? { label } : {} });
+    if (ctx.json) {
+      ctx.deps.stdout.write(`${JSON.stringify(result2)}
+`);
+    } else {
+      writeFields(ctx.deps, "stdout", [
+        ["Owner", "Agent watchlist (webhooks)"],
+        ["Chain", chain2],
+        ["Added", String(result2.added)],
+        ["Already watched", String(result2.alreadyWatched)],
+        ["Skipped (over cap)", String(result2.skipped)],
+        ["Rejected", String(result2.rejected.length)],
+        ["Watchlist max", String(result2.max)]
+      ]);
+    }
+    return 0;
+  } catch (err) {
+    return handleMonitorError(ctx, err);
+  }
+}
+async function monitorFromHoldings(args, ctx) {
+  const parsed = parseArgs(args, {});
+  if ("error" in parsed || parsed.positionals.length === 0) {
+    return usage13(ctx, "error" in parsed ? `${parsed.error}
+${FROM_HOLDINGS_USAGE}` : FROM_HOLDINGS_USAGE);
+  }
+  const client = await resolveMonitorClient(ctx);
+  if (!client)
+    return 1;
+  try {
+    const result2 = await client.watchlist.addFromHoldings({ mints: parsed.positionals });
+    if (ctx.json) {
+      ctx.deps.stdout.write(`${JSON.stringify(result2)}
+`);
+    } else {
+      writeFields(ctx.deps, "stdout", [
+        ["Owner", "Agent watchlist (webhooks)"],
+        ["Resolved devs", String(result2.resolved)],
+        ["Added", String(result2.added)],
+        ["Already watched", String(result2.alreadyWatched)],
+        ["Skipped (over cap)", String(result2.skipped)],
+        ["Watchlist max", String(result2.max)]
+      ]);
+    }
+    return 0;
+  } catch (err) {
+    return handleMonitorError(ctx, err);
+  }
+}
+async function monitorFollow(args, ctx) {
+  const parsed = parseArgs(args, { booleanFlags: ["--reconcile"] });
+  if ("error" in parsed || parsed.positionals.length !== 2) {
+    return usage13(ctx, "error" in parsed ? `${parsed.error}
+${FOLLOW_USAGE}` : FOLLOW_USAGE);
+  }
+  const [chain2, rawAddress] = parsed.positionals;
+  if (!isMonitoredChain(chain2))
+    return usage13(ctx, `chain must be one of: ${CHAINS3}.
+${FOLLOW_USAGE}`);
+  const normalized = normalizeMonitoredAddress(chain2, rawAddress);
+  if (!normalized.ok)
+    return usage13(ctx, `Invalid ${chain2} wallet address.
+${FOLLOW_USAGE}`);
+  const client = await resolveMonitorClient(ctx);
+  if (!client)
+    return 1;
+  try {
+    if (parsed.booleans.has("--reconcile")) {
+      const result3 = await client.follows.reconcileAdd({ chain: chain2, address: normalized.address });
+      if (ctx.json) {
+        ctx.deps.stdout.write(`${JSON.stringify(result3)}
+`);
+      } else {
+        const follow = result3.alreadyInDesiredState ? result3.follow : result3.response.follow;
+        const status = result3.alreadyInDesiredState ? "already followed (reconciled)" : result3.response.already ? "already followed" : "followed";
+        writeFields(ctx.deps, "stdout", [
+          ["Owner", "Candle Data follows (personal signals)"],
+          ["Chain", follow.chain],
+          ["Address", follow.address],
+          ["Follow id", String(follow.id)],
+          ["Heat", follow.heat === "paused" ? `paused (${follow.paused_reason ?? "paused"})` : "live"],
+          ["Status", status]
+        ]);
+      }
+      return 0;
+    }
+    const result2 = await client.follows.add({ chain: chain2, address: normalized.address });
+    if (ctx.json) {
+      ctx.deps.stdout.write(`${JSON.stringify(result2)}
+`);
+    } else {
+      const follow = result2.follow;
+      const status = result2.already ? "already followed" : "followed";
+      writeFields(ctx.deps, "stdout", [
+        ["Owner", "Candle Data follows (personal signals)"],
+        ["Chain", follow.chain],
+        ["Address", follow.address],
+        ["Follow id", String(follow.id)],
+        ["Heat", follow.heat === "paused" ? `paused (${follow.paused_reason ?? "paused"})` : "live"],
+        ["Status", status]
+      ]);
+    }
+    return 0;
+  } catch (err) {
+    return handleMonitorError(ctx, err);
+  }
+}
+async function monitorUnfollow(args, ctx) {
+  const parsed = parseArgs(args, { booleanFlags: ["--reconcile"] });
+  if ("error" in parsed || parsed.positionals.length !== 1) {
+    return usage13(ctx, "error" in parsed ? `${parsed.error}
+${UNFOLLOW_USAGE}` : UNFOLLOW_USAGE);
+  }
+  const idNum = Number(parsed.positionals[0]);
+  if (!Number.isSafeInteger(idNum) || idNum <= 0) {
+    return usage13(ctx, `Follow id must be a positive integer.
+${UNFOLLOW_USAGE}`);
+  }
+  const client = await resolveMonitorClient(ctx);
+  if (!client)
+    return 1;
+  try {
+    if (parsed.booleans.has("--reconcile")) {
+      const result2 = await client.follows.reconcileRemove({ id: idNum });
+      if (ctx.json) {
+        ctx.deps.stdout.write(`${JSON.stringify(result2)}
+`);
+      } else {
+        writeFields(ctx.deps, "stdout", [
+          ["Owner", "Candle Data follows (personal signals)"],
+          ["Follow id", String(idNum)],
+          ["Status", result2.alreadyInDesiredState ? "already removed (reconciled)" : "removed"]
+        ]);
+      }
+    } else {
+      await client.follows.remove(idNum);
+      if (ctx.json) {
+        ctx.deps.stdout.write(`${JSON.stringify({ success: true, id: idNum })}
+`);
+      } else {
+        writeFields(ctx.deps, "stdout", [
+          ["Owner", "Candle Data follows (personal signals)"],
+          ["Follow id", String(idNum)],
+          ["Status", "removed"]
+        ]);
+      }
+    }
+    return 0;
+  } catch (err) {
+    return handleMonitorError(ctx, err);
+  }
 }
 
 // src/commands/perps-markets.ts
@@ -120353,7 +120489,7 @@ async function spotOrder(side, args, ctx) {
     return usage14(ctx, "--tif must be Gtc, Alo or Ioc.");
   if (tif !== undefined && tif !== "Ioc" && price === undefined)
     return usage14(ctx, "--tif Gtc or Alo needs --price.");
-  const slippageBps2 = slippage2(values["--slippage-bps"]);
+  const slippageBps2 = slippage(values["--slippage-bps"]);
   if (slippageBps2 === null)
     return usage14(ctx, "--slippage-bps must be a whole number of at least 1.");
   const clientId2 = values["--client-id"];
@@ -126000,14 +126136,22 @@ init_args();
 init_client();
 init_deps();
 init_human_output();
+init_trading();
 init_key_output();
 var QUANT_TERMS_VERSION = "2026-10-25";
 var QUANT_TERMS_URL = "https://docs.candle.tv/terms";
 var QUANT_PRIVACY_URL = "https://docs.candle.tv/privacy";
+var quantTermsAccept = (version2) => `Type accept to accept Quant's terms ${version2}`;
+var pinned = (version2) => ({
+  version: version2,
+  termsUrl: QUANT_TERMS_URL,
+  privacyUrl: QUANT_PRIVACY_URL,
+  accept: quantTermsAccept(version2)
+});
 async function quantTerms(args, ctx) {
   const parsed = parseArgs(args, { valueFlags: ["--terms-version"], booleanFlags: ["--yes"] });
-  const version2 = "error" in parsed ? "" : parsed.values["--terms-version"] ?? QUANT_TERMS_VERSION;
-  if ("error" in parsed || parsed.positionals.length !== 0 || !/^\d{4}-\d{2}-\d{2}$/.test(version2)) {
+  const given2 = "error" in parsed ? "" : parsed.values["--terms-version"];
+  if ("error" in parsed || parsed.positionals.length !== 0 || given2 !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(given2)) {
     writeScreenUsageFailure(ctx.deps, "Usage: candle quant terms [--terms-version <YYYY-MM-DD>] [--yes] [--json]", ctx.json);
     return 2;
   }
@@ -126020,17 +126164,39 @@ async function quantTerms(args, ctx) {
     }, ctx.json);
     return 1;
   }
+  let terms = pinned(given2 ?? QUANT_TERMS_VERSION);
+  if (given2 === undefined) {
+    const read4 = await apiRequest("/api/v1/agent/quant/terms", {
+      method: "GET",
+      apiUrl: ctx.apiUrl,
+      auth: "key",
+      credentials: { apiKey },
+      env: ctx.deps.env,
+      fetch: ctx.deps.fetch
+    });
+    if (!read4.ok && read4.status !== 404) {
+      writeScreenFailure(ctx.deps, read4, { apiUrl: ctx.apiUrl, authType: "key" }, ctx.json);
+      return 1;
+    }
+    const served = read4.ok ? parseQuantTerms(read4.body) : terms;
+    if (!served) {
+      writeScreenLocalFailure(ctx.deps, { code: "INVALID_RESPONSE", message: "The API's Quant terms could not be read; nothing was recorded." }, ctx.json);
+      return 1;
+    }
+    terms = served;
+  }
+  const { version: version2 } = terms;
   if (ctx.json) {
     writeFields(ctx.deps, "stderr", [
       ["Quant terms version", version2],
-      ["Terms", QUANT_TERMS_URL],
-      ["Privacy policy", QUANT_PRIVACY_URL]
+      ["Terms", safeText(terms.termsUrl)],
+      ["Privacy policy", safeText(terms.privacyUrl)]
     ]);
   } else {
     writeFields(ctx.deps, "stdout", [
       ["Version", version2],
-      ["Terms", QUANT_TERMS_URL],
-      ["Privacy Policy", QUANT_PRIVACY_URL]
+      ["Terms", safeText(terms.termsUrl)],
+      ["Privacy Policy", safeText(terms.privacyUrl)]
     ], "Quant terms");
   }
   if (!parsed.booleans.has("--yes")) {
@@ -126038,7 +126204,7 @@ async function quantTerms(args, ctx) {
       writeScreenUsageFailure(ctx.deps, "Accepting needs a terminal to confirm at, or --yes.", ctx.json);
       return 2;
     }
-    const answer3 = await ctx.deps.promptLine(`Type accept to accept Quant's terms ${version2}: `);
+    const answer3 = await ctx.deps.promptLine(`${safeText(terms.accept)}: `);
     if (answer3.trim().toLowerCase() !== "accept") {
       writeScreenLocalFailure(ctx.deps, { code: "TERMS_NOT_ACCEPTED", message: "Not accepted; nothing was recorded." }, ctx.json);
       return 1;
@@ -132215,7 +132381,7 @@ Usage: candle tui [--profile <name>]`, json);
 init_args();
 init_human_output();
 init_presentation();
-import { randomBytes as randomBytes11 } from "node:crypto";
+import { randomBytes as randomBytes12 } from "node:crypto";
 init_release();
 
 // src/release-assets.ts
@@ -132529,10 +132695,10 @@ async function update(args, ctx, current = CLI_VERSION) {
       return 2;
     }
     const check2 = parsed.booleans.has("--check");
-    const pinned = parsed.values["--to"];
-    const pinnedVersion = pinned === undefined ? undefined : versionOfTag(pinned);
-    if (pinned !== undefined && pinnedVersion === null) {
-      writeScreenUsageFailure(deps, `--to takes a release tag such as cli-v${current}, not ${pinned}`, json);
+    const pinned2 = parsed.values["--to"];
+    const pinnedVersion = pinned2 === undefined ? undefined : versionOfTag(pinned2);
+    if (pinned2 !== undefined && pinnedVersion === null) {
+      writeScreenUsageFailure(deps, `--to takes a release tag such as cli-v${current}, not ${pinned2}`, json);
       return 2;
     }
     const realExec = await deps.realpath(deps.execPath).catch(() => deps.execPath);
@@ -132586,10 +132752,10 @@ npm i -g @candledottv/cli@latest`);
       }
       return 0;
     }
-    const home = pinned && pinnedVersion ? releaseHomeFor(pinnedVersion) : updateHomeFor(current);
+    const home = pinned2 && pinnedVersion ? releaseHomeFor(pinnedVersion) : updateHomeFor(current);
     const base2 = releaseBaseUrl(deps.env, home);
-    const fetched = pinned ? await fetchPinned(deps, base2, pinned) : await fetchLatest(deps, base2);
-    if (!fetched.ok && !pinned && fetched.status === 404 && compareVersions(current, BRIDGE_VERSION) === 0) {
+    const fetched = pinned2 ? await fetchPinned(deps, base2, pinned2) : await fetchLatest(deps, base2);
+    if (!fetched.ok && !pinned2 && fetched.status === 404 && compareVersions(current, BRIDGE_VERSION) === 0) {
       const message = `candle ${current} is the final release from ${homeRepository("legacy")}. Later releases come from ${homeRepository("current")}, which has not published one yet. Nothing was changed.`;
       if (json) {
         const payload = { current, latest: null, updated: false, path: realExec, pending: homeRepository("current") };
@@ -132608,7 +132774,7 @@ npm i -g @candledottv/cli@latest`);
     const target = fetched.manifest;
     let identityUri;
     try {
-      const mismatch = manifestHomeMismatch(target, home, pinned);
+      const mismatch = manifestHomeMismatch(target, home, pinned2);
       if (mismatch !== null)
         throw new Error(mismatch);
       identityUri = releaseIdentityUri(target.version);
@@ -132638,7 +132804,7 @@ candle update`);
       }
       return 0;
     }
-    if (order === 0 || order > 0 && !pinned) {
+    if (order === 0 || order > 0 && !pinned2) {
       if (json) {
         const payload = { current, latest: target.version, updated: false, path: realExec };
         deps.stdout.write(`${JSON.stringify(payload)}
@@ -132648,7 +132814,7 @@ candle update`);
       }
       return 0;
     }
-    if (order > 0 && pinned) {
+    if (order > 0 && pinned2) {
       if (json)
         notice(deps, "stderr", "note", `Warning: ${target.version} is a downgrade from ${current}
 `.trim());
@@ -132810,7 +132976,7 @@ async function stage(deps, steps, opts) {
     return { ok: false, failure: { code: "UPDATE_UNREACHABLE", message: download.message } };
   }
   steps.done(`downloaded ${name2} (${formatBytes(download.bytes.length)})`);
-  const tmpPath = `${opts.dir}/.candle-update-${opts.version}-${randomBytes11(6).toString("hex")}`;
+  const tmpPath = `${opts.dir}/.candle-update-${opts.version}-${randomBytes12(6).toString("hex")}`;
   try {
     await deps.writeBytes(tmpPath, download.bytes);
   } catch (error2) {
@@ -133885,9 +134051,9 @@ async function vaultDemoteBatch(args, ctx) {
     const plan2 = (entry2) => {
       const chain2 = entry2.chain === "evm" ? "evm" : "solana";
       const row2 = { address: entry2.address, label: entry2.label, chain: chain2, destination: null };
-      const pinned = entry2.tee?.vaultDestination;
-      if (pinned !== undefined)
-        row2.destination = pinned;
+      const pinned2 = entry2.tee?.vaultDestination;
+      if (pinned2 !== undefined)
+        row2.destination = pinned2;
       else if (sweepTo === undefined)
         row2.destinationNote = "no pinned destination; pass --sweep-to";
       else {
@@ -134601,7 +134767,7 @@ init_fido2();
 init_format();
 
 // src/vault/install-helper.ts
-import { randomBytes as randomBytes12 } from "node:crypto";
+import { randomBytes as randomBytes13 } from "node:crypto";
 init_release();
 init_fido2();
 async function installHelperForThisRelease(ctx) {
@@ -134676,7 +134842,7 @@ async function installHelperForThisRelease(ctx) {
     steps.done("checksum and signature verified (Sigstore, keyless; signer pinned to the release workflow)");
     const dir = realExec.slice(0, realExec.lastIndexOf("/")) || ".";
     const target = `${dir}/${HELPER_NAME}`;
-    const tmpPath = `${dir}/.candle-fido2-${CLI_VERSION}-${randomBytes12(6).toString("hex")}`;
+    const tmpPath = `${dir}/.candle-fido2-${CLI_VERSION}-${randomBytes13(6).toString("hex")}`;
     steps.start(`installing ${HELPER_NAME}`);
     try {
       await deps.writeBytes(tmpPath, download.bytes);

@@ -20,13 +20,15 @@
  * (or its client's input ending) while it waits means it never runs; once running, a cancellation
  * stops it before its first signature (`SignGate`), never after.
  */
-import { randomUUID } from "node:crypto"
-import type {
-  AgentWalletCall,
-  AgentWalletOutcome,
-  AgentWalletRunner,
-  AgentWalletSwapJobReader,
-  AgentWalletTool,
+import { randomBytes, randomUUID } from "node:crypto"
+import {
+  type AgentWalletCall,
+  type AgentWalletOutcome,
+  type AgentWalletPerpsTool,
+  type AgentWalletRunner,
+  type AgentWalletSwapJobReader,
+  type AgentWalletTool,
+  isAgentWalletPerpsTool,
 } from "../../../mcp/src/agent-wallets"
 import { paperIsOff } from "../../../mcp/src/paper-retired"
 import { isEvmChainSlug } from "../chain-registry"
@@ -46,6 +48,8 @@ import {
 } from "../trading"
 import { launch } from "./launch"
 import { lpAdd, lpClaim, lpRemove } from "./lp"
+import { perpsCancel, perpsClose } from "./perps"
+import { perpsFlatten, perpsScheduleCancel, perpsTpsl } from "./perps-manage"
 import { decimalsFor, swap, swapStatus, validClientId } from "./swap"
 
 /** The slippage the MCP tools document as the server's default, sent explicitly. */
@@ -74,22 +78,60 @@ const ACCEPTED: Record<FlagTool, readonly string[]> = {
     "deferExecution",
     "paper",
   ],
-  candle_swap: ["wallet", "toWallet", "from", "to", "amount", "amountRaw", "maxSlippageBps", "clientSwapId", "hide"],
+  candle_swap: [
+    "wallet",
+    "toWallet",
+    "from",
+    "to",
+    "amount",
+    "amountRaw",
+    "percent",
+    "maxSlippageBps",
+    "clientSwapId",
+    "hide",
+  ],
   candle_lp_add: ["wallet", "pool", "token", "amountRaw", "position", "slippageBps", "clientTradeId"],
   candle_lp_remove: ["wallet", "position", "percent", "slippageBps", "clientTradeId"],
   candle_lp_claim: ["wallet", "position", "clientTradeId"],
+  candle_perps_close: ["wallet", "coin", "size", "pct", "slippageBps", "clientId", "hide", "submit"],
+  candle_perps_cancel: ["wallet", "cloid", "submit"],
+  candle_perps_tpsl: [
+    "wallet",
+    "coin",
+    "takeProfit",
+    "stopLoss",
+    "removeTp",
+    "removeSl",
+    "targetTp",
+    "targetSl",
+    "hide",
+    "submit",
+  ],
+  candle_perps_schedule_cancel: ["wallet", "seconds", "clear", "submit"],
+  candle_perps_flatten: ["wallet", "submit"],
 }
 
-/** The argument each tool takes its operation id in, which every answer names. */
-const ID_ARGUMENT: Record<AgentWalletTool, string> = {
-  candle_trade: "clientTradeId",
-  candle_swap: "clientSwapId",
-  candle_launch_token: "clientLaunchId",
-  candle_lp_add: "clientTradeId",
-  candle_lp_remove: "clientTradeId",
-  candle_lp_claim: "clientTradeId",
-}
 const ID_FLAG = "--client-trade-id"
+
+/**
+ * The argument a tool takes its operation id in, which every answer names, and the flag that sends
+ * it. A perps cancel, tpsl, scheduled cancel or flatten has none, so sending one again is a new
+ * request: a cancel finds its order gone and a tpsl its legs in place, but a scheduled cancel
+ * restarts its countdown and a flatten also closes whatever was opened since.
+ */
+const ID: Record<AgentWalletTool, { field: string; flag: string } | undefined> = {
+  candle_trade: { field: "clientTradeId", flag: ID_FLAG },
+  candle_swap: { field: "clientSwapId", flag: ID_FLAG },
+  candle_launch_token: { field: "clientLaunchId", flag: ID_FLAG },
+  candle_lp_add: { field: "clientTradeId", flag: ID_FLAG },
+  candle_lp_remove: { field: "clientTradeId", flag: ID_FLAG },
+  candle_lp_claim: { field: "clientTradeId", flag: ID_FLAG },
+  candle_perps_close: { field: "clientId", flag: "--client-id" },
+  candle_perps_cancel: undefined,
+  candle_perps_tpsl: undefined,
+  candle_perps_schedule_cancel: undefined,
+  candle_perps_flatten: undefined,
+}
 
 const QUOTE_DECIMALS: Record<string, number> = LAUNCH_DEFINITION.quoteDecimals
 const HOOD = /^0x[0-9a-fA-F]{40}$/
@@ -163,16 +205,24 @@ function swapArgv(args: Args): string[] {
   refuseUnaccepted("candle_swap", args, "candle swap")
   const from = text("from", args.from)
   const to = text("to", args.to)
-  if ((args.amount === undefined) === (args.amountRaw === undefined))
-    throw new Unsupported("Pass exactly one of amount or amountRaw.")
+  if ([args.amount, args.amountRaw, args.percent].filter((value) => value !== undefined).length !== 1)
+    throw new Unsupported("Pass exactly one of amount, amountRaw or percent.")
   const decimals = QUOTE_DECIMALS[from.toLowerCase()]
   if (decimals === undefined) throw new Unsupported(`${from} is not a base asset.`)
-  const amount = args.amount !== undefined ? text("amount", args.amount) : rawText("amountRaw", args.amountRaw)
+  // percent is sized by the command itself, from the paying wallet's balance as it runs.
+  const size =
+    args.percent !== undefined
+      ? ["--percent", text("percent", args.percent)]
+      : [
+          "--amount",
+          args.amount !== undefined
+            ? text("amount", args.amount)
+            : decimalAmount(rawText("amountRaw", args.amountRaw), decimals),
+        ]
   return [
     from,
     to,
-    "--amount",
-    args.amount !== undefined ? amount : decimalAmount(amount, decimals),
+    ...size,
     "--wallet",
     text("wallet", args.wallet),
     ...optional("--to", "toWallet", args.toWallet),
@@ -298,6 +348,56 @@ async function lpArgv(tool: FlagTool, args: Args, ctx: CommandContext): Promise<
   return [text("position", args.position), ...shared]
 }
 
+const PERPS_COMMANDS: Record<AgentWalletPerpsTool, string> = {
+  candle_perps_close: "close",
+  candle_perps_cancel: "cancel",
+  candle_perps_tpsl: "tpsl",
+  candle_perps_schedule_cancel: "schedule-cancel",
+  candle_perps_flatten: "flatten",
+}
+
+/** A perps write as its `candle perps` command line. A close without a client id gets one, so its answer names it. */
+function perpsArgv(tool: AgentWalletPerpsTool, args: Args): string[] {
+  refuseUnaccepted(tool, args, `candle perps ${PERPS_COMMANDS[tool]}`)
+  const flag = (name: string, value: unknown) => (value === true ? [name] : [])
+  const shared = ["--wallet", text("wallet", args.wallet), ...(args.submit === false ? ["--no-submit"] : [])]
+  switch (tool) {
+    case "candle_perps_close":
+      return [
+        text("coin", args.coin),
+        ...optional("--size", "size", args.size),
+        ...optional("--pct", "pct", args.pct),
+        ...optional("--slippage-bps", "slippageBps", args.slippageBps),
+        "--client-id",
+        text("clientId", args.clientId ?? `0x${randomBytes(16).toString("hex")}`),
+        ...flag("--hide", args.hide),
+        ...shared,
+      ]
+    case "candle_perps_cancel":
+      return [text("cloid", args.cloid), ...shared]
+    case "candle_perps_tpsl":
+      return [
+        text("coin", args.coin),
+        ...optional("--take-profit", "takeProfit", args.takeProfit),
+        ...optional("--stop-loss", "stopLoss", args.stopLoss),
+        ...flag("--remove-tp", args.removeTp),
+        ...flag("--remove-sl", args.removeSl),
+        ...optional("--target-tp", "targetTp", args.targetTp),
+        ...optional("--target-sl", "targetSl", args.targetSl),
+        ...flag("--hide", args.hide),
+        ...shared,
+      ]
+    case "candle_perps_schedule_cancel":
+      return [
+        ...flag("--clear", args.clear),
+        ...(args.seconds === undefined ? [] : [text("seconds", args.seconds)]),
+        ...shared,
+      ]
+    case "candle_perps_flatten":
+      return shared
+  }
+}
+
 const COMMANDS: Record<AgentWalletTool, Command> = {
   candle_trade: swap,
   candle_swap: swap,
@@ -305,10 +405,16 @@ const COMMANDS: Record<AgentWalletTool, Command> = {
   candle_lp_add: lpAdd,
   candle_lp_remove: lpRemove,
   candle_lp_claim: lpClaim,
+  candle_perps_close: perpsClose,
+  candle_perps_cancel: perpsCancel,
+  candle_perps_tpsl: perpsTpsl,
+  candle_perps_schedule_cancel: perpsScheduleCancel,
+  candle_perps_flatten: perpsFlatten,
 }
 
 /** The command line a call runs as, `--yes` not yet added; a call this runner cannot send throws. */
 async function argvFor(call: AgentWalletCall, ctx: CommandContext): Promise<string[]> {
+  if (isAgentWalletPerpsTool(call.tool)) return perpsArgv(call.tool, call.args)
   switch (call.tool) {
     case "candle_trade":
       return tradeArgv(call.args)
@@ -396,6 +502,7 @@ async function untilAborted(work: Promise<unknown>, signals: readonly AbortSigna
  */
 function payingFamily(call: AgentWalletCall): "solana" | "evm" | undefined {
   const family = (chain: string) => (isEvmChainSlug(chain) ? "evm" : "solana")
+  if (isAgentWalletPerpsTool(call.tool)) return "evm"
   switch (call.tool) {
     case "candle_trade":
       return HOOD.test(String(call.args.mint)) ? "evm" : "solana"
@@ -413,22 +520,24 @@ function payingFamily(call: AgentWalletCall): "solana" | "evm" | undefined {
 }
 
 /**
- * The lane of the EVM wallet a call pays from, or undefined when it pays on Solana: an EVM agent
- * wallet holds one sequenced operation at a time. A wallet named by label or id is read from this
- * key's listing, so two names for one wallet share its lane; a name the listing does not settle keeps
- * a lane of its own when the call pays on EVM.
+ * The lane of the EVM wallet a call pays from, or undefined when it pays on Solana. On chain an EVM
+ * agent wallet holds one sequenced operation at a time (`evm`); on Hyperliquid one signer's writes
+ * go one at a time, so two never race on the venue's nonce (`perps`), and neither waits on the
+ * other. A wallet named by label or id is read from this key's listing, so two names for one wallet
+ * share its lane; a name the listing does not settle keeps a lane of its own when the call pays on EVM.
  */
-async function evmLane(call: AgentWalletCall, ctx: CommandContext): Promise<string | undefined> {
+async function walletLane(call: AgentWalletCall, ctx: CommandContext): Promise<string | undefined> {
   const name = call.args.wallet
   const family = payingFamily(call)
+  const lane = isAgentWalletPerpsTool(call.tool) ? "perps" : "evm"
   if (typeof name !== "string" || family === "solana") return undefined
-  if (HOOD.test(name)) return `evm ${name.toLowerCase()}`
+  if (HOOD.test(name)) return `${lane} ${name.toLowerCase()}`
   try {
     const matches = (await listTradingWallets(ctx, await tradingKey(ctx))).rows.filter((row) => matchesName(row, name))
     const row = matches.length === 1 ? matches[0] : undefined
-    if (row) return row.chain === "evm" ? `evm ${row.address.toLowerCase()}` : undefined
+    if (row) return row.chain === "evm" ? `${lane} ${row.address.toLowerCase()}` : undefined
   } catch {}
-  return family === "evm" ? `evm name ${name}` : undefined
+  return family === "evm" ? `${lane} name ${name}` : undefined
 }
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -463,8 +572,8 @@ export function agentWalletSwapJobReader(ctx: CommandContext, execute: Command =
   }
 }
 
-/** The command's last JSON line, naming the id under `field` when the command's own answer does not. */
-function namingId(output: string, field: string, id: string): string | undefined {
+/** The command's last JSON line, naming the id under its field when the command's own answer does not. */
+function namingId(output: string, naming: { field: string; id: string } | undefined): string | undefined {
   const lines = output.trimEnd().split("\n")
   for (let index = lines.length - 1; index >= 0; index -= 1) {
     let answer: unknown
@@ -474,21 +583,21 @@ function namingId(output: string, field: string, id: string): string | undefined
       continue
     }
     if (!answer || typeof answer !== "object" || Array.isArray(answer)) continue
-    if (!(field in answer)) lines[index] = JSON.stringify({ ...answer, [field]: id })
+    if (naming && !(naming.field in answer)) lines[index] = JSON.stringify({ ...answer, [naming.field]: naming.id })
     return `${lines.join("\n")}\n`
   }
   return undefined
 }
 
 /** A call that never ran: cancelled, or its client gone, before it left its wait. */
-function neverRan(field: string, id: unknown): AgentWalletOutcome {
+function neverRan(field: string | undefined, id: unknown): AgentWalletOutcome {
   return {
     exitCode: CANCELLED_EXIT,
     output: JSON.stringify({
       ok: false,
       code: "CANCELLED",
-      message: `Cancelled before it started: nothing was built, signed or sent. A retry with the same ${field} runs it.`,
-      ...(typeof id === "string" ? { [field]: id } : {}),
+      message: `Cancelled before it started: nothing was built, signed or sent. ${field ? `A retry with the same ${field} runs it.` : "Sending it again runs it."}`,
+      ...(field && typeof id === "string" ? { [field]: id } : {}),
     }),
   }
 }
@@ -499,9 +608,10 @@ async function runOne(
   execute: AgentWalletExecute,
   lanes: Lanes,
 ): Promise<AgentWalletOutcome> {
-  const field = ID_ARGUMENT[call.tool]
+  const naming = ID[call.tool]
+  const field = naming?.field
   const waitEnds = [call.signal, call.hungUp]
-  if (waitEnds.some((signal) => signal.aborted)) return neverRan(field, call.args[field])
+  if (waitEnds.some((signal) => signal.aborted)) return neverRan(field, field ? call.args[field] : undefined)
   const stdout: string[] = []
   const quiet: CommandContext = { ...ctx, json: true, deps: quietDeps(ctx.deps, stdout) }
   let argv: string[]
@@ -512,9 +622,9 @@ async function runOne(
     const code = refused ? "USAGE" : "AGENT_WALLET_FAILED"
     return { exitCode: refused ? 2 : 1, output: JSON.stringify({ ok: false, code, message: messageOf(error) }) }
   }
-  const id = argv[argv.indexOf(ID_FLAG) + 1] as string
-  const evm = await evmLane(call, quiet)
-  const release = await lanes.enter([`id ${id}`, ...(evm ? [evm] : [])], waitEnds)
+  const id = naming ? (argv[argv.indexOf(naming.flag) + 1] as string) : undefined
+  const wallet = await walletLane(call, quiet)
+  const release = await lanes.enter([...(id ? [`id ${id}`] : []), ...(wallet ? [wallet] : [])], waitEnds)
   if (!release) return neverRan(field, id)
   // Checked in the same step that starts the call and writes its "started": a cancellation that
   // arrived while its turn came round still wins, and one that arrives after finds it started.
@@ -527,8 +637,11 @@ async function runOne(
     output: JSON.stringify({
       ok: false,
       code: "AGENT_WALLET_FAILED",
-      message: `${message} Read operation ${id} before trying again; a retry with the same ${field} never sends twice.`,
-      [field]: id,
+      message:
+        field && id
+          ? `${message} Read operation ${id} before trying again; a retry with the same ${field} never sends twice.`
+          : `${message} Read the wallet's perps orders and positions before acting again.`,
+      ...(field && id ? { [field]: id } : {}),
     }),
   })
   let exitCode: number
@@ -540,6 +653,6 @@ async function runOne(
   } finally {
     release()
   }
-  const output = namingId(stdout.join(""), field, id)
+  const output = namingId(stdout.join(""), field && id ? { field, id } : undefined)
   return output === undefined ? lost("The command printed no answer.") : { exitCode, output }
 }

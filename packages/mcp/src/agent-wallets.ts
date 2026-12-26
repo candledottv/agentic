@@ -18,7 +18,23 @@ export const AGENT_WALLET_TOOLS = [
   "candle_lp_remove",
   "candle_lp_claim",
 ] as const
-export type AgentWalletTool = (typeof AGENT_WALLET_TOOLS)[number]
+/**
+ * Surface roles 3b: the perps writes `candle mcp` runs as the CLI's own `candle perps` commands when
+ * `wallet` names a TEE wallet, signed with this machine's keychain. Omitted or `embedded`, and on a
+ * server the CLI did not start, they keep their own path.
+ */
+export const AGENT_WALLET_PERPS_TOOLS = [
+  "candle_perps_close",
+  "candle_perps_cancel",
+  "candle_perps_tpsl",
+  "candle_perps_schedule_cancel",
+  "candle_perps_flatten",
+] as const
+export type AgentWalletPerpsTool = (typeof AGENT_WALLET_PERPS_TOOLS)[number]
+export type AgentWalletTool = (typeof AGENT_WALLET_TOOLS)[number] | AgentWalletPerpsTool
+
+export const isAgentWalletPerpsTool = (tool: string): tool is AgentWalletPerpsTool =>
+  (AGENT_WALLET_PERPS_TOOLS as readonly string[]).includes(tool)
 
 export interface AgentWalletCall {
   tool: AgentWalletTool

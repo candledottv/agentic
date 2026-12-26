@@ -906,6 +906,7 @@ export {
   type QuantKeyClientOptions,
   type QuantKeyStatus,
   type QuantRefusal,
+  type QuantTerms,
   type QuantTurnEvent,
   type QuantTurnStarted,
   quantCodePoints,

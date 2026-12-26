@@ -33,10 +33,11 @@ import {
 } from "../hyperliquid-manage"
 import { notice } from "../presentation"
 import { writeFailure, writeLocalFailure, writeUsageFailure } from "../render"
-import { type Json, safeText, TradingError, tradingKey } from "../trading"
+import { beforeSigning, type Json, SignCancelled, safeText, TradingError, tradingKey } from "../trading"
 import { NO_DEVICE_TOKEN } from "./keys"
 import {
   builderPin,
+  PERPS_RESEND,
   PERPS_SCOPE,
   perpsNetwork,
   perpsRequest,
@@ -193,6 +194,15 @@ export async function perpsScheduleCancel(args: string[], ctx: CommandContext): 
 
 type SettlingIo = PerpsWorkflowIo & { settle: () => Promise<Json[] | null> }
 
+/**
+ * A plan its MCP client cancelled before any step was signed: CANCELLED, with the steps as they were
+ * left (built at most, never signed). Once a step is signed the plan runs to its end.
+ */
+function stoppedPlan(ctx: CommandContext, result: PerpsWorkflowResult): PerpsWorkflowResult {
+  if (!ctx.signGate?.stopped) return result
+  throw new SignCancelled(PERPS_RESEND, { steps: result.steps })
+}
+
 /** A plan with a confirmed step reads the wallet back once, as a single write does. */
 async function settledPlan(io: SettlingIo, result: PerpsWorkflowResult): Promise<PerpsWorkflowResult> {
   if (!result.steps.some((s) => s.status === "confirmed")) return result
@@ -219,6 +229,8 @@ async function workflowIo(
     fetcher: ctx.deps.fetch as never,
     now: ctx.deps.now,
     build: async (path, body) => {
+      // 3b: cancelled before any step was signed, the plan builds no further step.
+      if (ctx.signGate?.stopped) throw new SignCancelled(PERPS_RESEND)
       const build = await perpsRequest(ctx, key, path, body as Json)
       embeddedSignature = build.signature
       return build
@@ -226,6 +238,7 @@ async function workflowIo(
     read: (path) => perpsRequest(ctx, key, path),
     sign: async (typedData: HyperliquidTypedData) => {
       if (wallet.id === "embedded") return hyperliquidSignatureHex(embeddedSignature)
+      beforeSigning(ctx, PERPS_RESEND)
       const relay = await perpsRequest(
         ctx,
         key,
@@ -359,7 +372,7 @@ export async function perpsTpsl(args: string[], ctx: CommandContext): Promise<nu
   try {
     const shared = sharedWrite(values, booleans)
     const io = await workflowIo(ctx, shared)
-    return workflowExit(ctx, await settledPlan(io, await runPerpsTpsl(io, params)), io.mode)
+    return workflowExit(ctx, await settledPlan(io, stoppedPlan(ctx, await runPerpsTpsl(io, params))), io.mode)
   } catch (error) {
     return workflowFailure(ctx, error)
   }
@@ -376,7 +389,7 @@ export async function perpsFlatten(args: string[], ctx: CommandContext): Promise
   if (parsed.positionals.length !== 0) return usage(ctx, "Usage: candle perps flatten [--wallet <tee>] [--yes]")
   try {
     const io = await workflowIo(ctx, sharedWrite(parsed.values, parsed.booleans))
-    return workflowExit(ctx, await settledPlan(io, await runPerpsFlatten(io)), io.mode)
+    return workflowExit(ctx, await settledPlan(io, stoppedPlan(ctx, await runPerpsFlatten(io))), io.mode)
   } catch (error) {
     return workflowFailure(ctx, error)
   }

@@ -191,7 +191,10 @@ before installed-package support can be claimed.
   Candle signs its orders. With no `wallet` named, a perps tool uses the embedded wallet when the
   account has one and the key may use it, otherwise the key's only EVM TEE wallet; reading,
   closing and protecting a position use the wallet that holds it, and two holders are refused with
-  `PERPS_WALLET_AMBIGUOUS` (0.10.80).
+  `PERPS_WALLET_AMBIGUOUS` (0.10.80). Under `candle mcp`, `candle_perps_close`, `candle_perps_cancel`,
+  `candle_perps_tpsl`, `candle_perps_schedule_cancel` and `candle_perps_flatten` naming an EVM TEE
+  wallet need no PEM: the CLI runs them as `candle perps` does, signed from its keychain (0.10.92).
+  With `CANDLE_KEY_SIGNER_PEM_FILE` set, the server signs them with that PEM, as before.
 - `CANDLE_IMAGE_DIR` -- the launch tools only: an absolute path to a directory of images you mean
   to publish. Set, `candle_launch_token` and `candle_launch_and_seed` accept `imagePath` for a
   file inside it; unset, they take `imageUrl` only and the server reads no image file. See
@@ -298,14 +301,14 @@ before installed-package support can be claimed.
 | `candle_fill_limit_order` | Report your own confirmed `candle_trade` for an order you trade yourself | `POST /api/v1/trade/agent/orders/:clientOrderId/fill` | `CANDLE_AGENT_API_KEY` (`swap:write`) |
 | `candle_perps_setup` | Approve Candle's Hyperliquid builder fee once; report the account's mode and balance | `POST /api/v1/agent/perps/setup`, then relay sign and Hyperliquid submit | `CANDLE_AGENT_API_KEY` (`perps:write`), `CANDLE_KEY_SIGNER_PEM_FILE` |
 | `candle_perps_open` | Open or add to a perps position, with optional take-profit and stop-loss | `POST /api/v1/agent/perps/open`, checked here, relay-signed, submitted to Hyperliquid | `CANDLE_AGENT_API_KEY` (`perps:write`), `CANDLE_KEY_SIGNER_PEM_FILE` |
-| `candle_perps_close` | Close all or part of a perps position, reduce-only | `POST /api/v1/agent/perps/close`, the same | `CANDLE_AGENT_API_KEY` (`perps:write`), `CANDLE_KEY_SIGNER_PEM_FILE` |
-| `candle_perps_cancel` | Cancel a perps order Candle built, by cloid | `POST /api/v1/agent/perps/cancel`, the same | `CANDLE_AGENT_API_KEY` (`perps:write`), `CANDLE_KEY_SIGNER_PEM_FILE` |
+| `candle_perps_close` | Close all or part of a perps position, reduce-only | `POST /api/v1/agent/perps/close`, the same | `CANDLE_AGENT_API_KEY` (`perps:write`), `CANDLE_KEY_SIGNER_PEM_FILE`, or under `candle mcp` a named TEE wallet in the keychain |
+| `candle_perps_cancel` | Cancel a perps order Candle built, by cloid | `POST /api/v1/agent/perps/cancel`, the same | `CANDLE_AGENT_API_KEY` (`perps:write`), `CANDLE_KEY_SIGNER_PEM_FILE`, or under `candle mcp` a named TEE wallet in the keychain |
 | `candle_perps_leverage` | Set a market's leverage and margin mode | `POST /api/v1/agent/perps/leverage`, the same | `CANDLE_AGENT_API_KEY` (`perps:write`), `CANDLE_KEY_SIGNER_PEM_FILE` |
 | `candle_perps_modify` | Change a resting order's price or size; side, time in force and reduce-only kept from Hyperliquid's record | `POST /api/v1/agent/perps/modify`, the same | `CANDLE_AGENT_API_KEY` (`perps:write`), `CANDLE_KEY_SIGNER_PEM_FILE` |
 | `candle_perps_margin` | Add isolated margin (positive only), or set a coin's margin mode keeping its leverage | `POST /api/v1/agent/perps/margin` or `/perps/leverage`, the same | `CANDLE_AGENT_API_KEY` (`perps:write`), `CANDLE_KEY_SIGNER_PEM_FILE` |
-| `candle_perps_tpsl` | Attach, move or remove position take-profit / stop-loss; a move cancels the old leg first | `GET` and `POST /api/v1/agent/perps/tpsl`, one checked step at a time | `CANDLE_AGENT_API_KEY` (`perps:write`), `CANDLE_KEY_SIGNER_PEM_FILE` |
-| `candle_perps_schedule_cancel` | Set or clear Hyperliquid's wallet-wide cancel-all timer | `POST /api/v1/agent/perps/schedule-cancel`, the same, then `/schedule-cancel/ack` | `CANDLE_AGENT_API_KEY` (`perps:write`), `CANDLE_KEY_SIGNER_PEM_FILE` |
-| `candle_perps_flatten` | Cancel every main-perp order, then close every main-perp position; at most 100 signed steps a call | `POST /api/v1/agent/perps/flatten/cancel` and `/perps/close`, one checked step at a time | `CANDLE_AGENT_API_KEY` (`perps:write`), `CANDLE_KEY_SIGNER_PEM_FILE` |
+| `candle_perps_tpsl` | Attach, move or remove position take-profit / stop-loss; a move cancels the old leg first | `GET` and `POST /api/v1/agent/perps/tpsl`, one checked step at a time | `CANDLE_AGENT_API_KEY` (`perps:write`), `CANDLE_KEY_SIGNER_PEM_FILE`, or under `candle mcp` a named TEE wallet in the keychain |
+| `candle_perps_schedule_cancel` | Set or clear Hyperliquid's wallet-wide cancel-all timer | `POST /api/v1/agent/perps/schedule-cancel`, the same, then `/schedule-cancel/ack` | `CANDLE_AGENT_API_KEY` (`perps:write`), `CANDLE_KEY_SIGNER_PEM_FILE`, or under `candle mcp` a named TEE wallet in the keychain |
+| `candle_perps_flatten` | Cancel every main-perp order, then close every main-perp position; at most 100 signed steps a call | `POST /api/v1/agent/perps/flatten/cancel` and `/perps/close`, one checked step at a time | `CANDLE_AGENT_API_KEY` (`perps:write`), `CANDLE_KEY_SIGNER_PEM_FILE`, or under `candle mcp` a named TEE wallet in the keychain |
 | `candle_perps_reduce_only` | Read this key's reduce-only setting, or turn it on (never off) | `GET` / `PUT /api/v1/agent/keys/self/perps-reduce-only` | `CANDLE_AGENT_API_KEY` |
 | `candle_perps_spot_order` | Buy or sell a Hyperliquid spot pair (`HYPE/USDC` or `@107`, USDC-quoted only), size in the base token; a buy spends the wallet's spot USDC, which is separate from its perps balance; the preview shows the venue fee and Candle's builder fee (sells only) before the order; optional `clientId` and `hide` (BE-4217, 0.10.43) | `POST /api/v1/agent/perps/spot/order`, checked here against Hyperliquid's own spot metadata, relay-signed, submitted to Hyperliquid | `CANDLE_AGENT_API_KEY` (`perps:write`), `CANDLE_KEY_SIGNER_PEM_FILE` |
 | `candle_perps_spot_cancel` | Cancel a resting spot order Candle built, by cloid (BE-4217, 0.10.43) | `POST /api/v1/agent/perps/spot/cancel`, checked against the order Hyperliquid shows for the cloid, the same | `CANDLE_AGENT_API_KEY` (`perps:write`), `CANDLE_KEY_SIGNER_PEM_FILE` |

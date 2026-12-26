@@ -6,14 +6,17 @@
  * would refuse.
  *
  * Quant accepts only its current terms version and answers any other `terms_version_mismatch`.
- * The version sent by default is the one this release was built against, the same date the web
- * app sends (`TERMS_VERSION`, `apps/frontend/src/utils/social-links.ts`); `--terms-version` sends another.
+ * By default the terms shown, and the version sent, are the API's own (`GET /api/v1/agent/quant/terms`,
+ * served from `QUANT_TERMS` in packages/shared); an API without that route gets this release's copy
+ * of them. `--terms-version` sends another version, shown with this release's copy.
  */
 
+import { parseQuantTerms, type QuantTerms } from "../../../sdk/src/quant"
 import { parseArgs } from "../args"
 import { apiRequest } from "../client"
 import { type CommandContext, resolveApiKey } from "../deps"
 import { writeFields, writeSuccess } from "../human-output"
+import { safeText } from "../trading"
 import {
   writeScreenFailure as writeFailure,
   writeScreenLocalFailure as writeLocalFailure,
@@ -23,11 +26,24 @@ import {
 export const QUANT_TERMS_VERSION = "2026-10-25"
 export const QUANT_TERMS_URL = "https://docs.candle.tv/terms"
 export const QUANT_PRIVACY_URL = "https://docs.candle.tv/privacy"
+/** The sentence a person confirms for `version`: `QUANT_TERMS.accept` in packages/shared, for this release's copy. */
+export const quantTermsAccept = (version: string) => `Type accept to accept Quant's terms ${version}`
+
+const pinned = (version: string): QuantTerms => ({
+  version,
+  termsUrl: QUANT_TERMS_URL,
+  privacyUrl: QUANT_PRIVACY_URL,
+  accept: quantTermsAccept(version),
+})
 
 export async function quantTerms(args: string[], ctx: CommandContext): Promise<number> {
   const parsed = parseArgs(args, { valueFlags: ["--terms-version"], booleanFlags: ["--yes"] })
-  const version = "error" in parsed ? "" : (parsed.values["--terms-version"] ?? QUANT_TERMS_VERSION)
-  if ("error" in parsed || parsed.positionals.length !== 0 || !/^\d{4}-\d{2}-\d{2}$/.test(version)) {
+  const given = "error" in parsed ? "" : parsed.values["--terms-version"]
+  if (
+    "error" in parsed ||
+    parsed.positionals.length !== 0 ||
+    (given !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(given))
+  ) {
     writeUsageFailure(ctx.deps, "Usage: candle quant terms [--terms-version <YYYY-MM-DD>] [--yes] [--json]", ctx.json)
     return 2
   }
@@ -44,11 +60,38 @@ export async function quantTerms(args: string[], ctx: CommandContext): Promise<n
     )
     return 1
   }
+  let terms = pinned(given ?? QUANT_TERMS_VERSION)
+  if (given === undefined) {
+    // A read: it records nothing. An API without the route answers 404, and this release's copy stands.
+    const read = await apiRequest("/api/v1/agent/quant/terms", {
+      method: "GET",
+      apiUrl: ctx.apiUrl,
+      auth: "key",
+      credentials: { apiKey },
+      env: ctx.deps.env,
+      fetch: ctx.deps.fetch,
+    })
+    if (!read.ok && read.status !== 404) {
+      writeFailure(ctx.deps, read, { apiUrl: ctx.apiUrl, authType: "key" }, ctx.json)
+      return 1
+    }
+    const served = read.ok ? parseQuantTerms(read.body) : terms
+    if (!served) {
+      writeLocalFailure(
+        ctx.deps,
+        { code: "INVALID_RESPONSE", message: "The API's Quant terms could not be read; nothing was recorded." },
+        ctx.json,
+      )
+      return 1
+    }
+    terms = served
+  }
+  const { version } = terms
   if (ctx.json) {
     writeFields(ctx.deps, "stderr", [
       ["Quant terms version", version],
-      ["Terms", QUANT_TERMS_URL],
-      ["Privacy policy", QUANT_PRIVACY_URL],
+      ["Terms", safeText(terms.termsUrl)],
+      ["Privacy policy", safeText(terms.privacyUrl)],
     ])
   } else {
     writeFields(
@@ -56,8 +99,8 @@ export async function quantTerms(args: string[], ctx: CommandContext): Promise<n
       "stdout",
       [
         ["Version", version],
-        ["Terms", QUANT_TERMS_URL],
-        ["Privacy Policy", QUANT_PRIVACY_URL],
+        ["Terms", safeText(terms.termsUrl)],
+        ["Privacy Policy", safeText(terms.privacyUrl)],
       ],
       "Quant terms",
     )
@@ -67,7 +110,7 @@ export async function quantTerms(args: string[], ctx: CommandContext): Promise<n
       writeUsageFailure(ctx.deps, "Accepting needs a terminal to confirm at, or --yes.", ctx.json)
       return 2
     }
-    const answer = await ctx.deps.promptLine(`Type accept to accept Quant's terms ${version}: `)
+    const answer = await ctx.deps.promptLine(`${safeText(terms.accept)}: `)
     if (answer.trim().toLowerCase() !== "accept") {
       writeLocalFailure(
         ctx.deps,

@@ -746,6 +746,32 @@ describe("2.3: a bridge from an agent wallet through candle mcp", () => {
     expect(sent(byMcp.calls)).toEqual(sent(byCli.calls))
     expect(byMcp.calls.find((call) => call.path === "/api/v1/agent/swap/build")?.body?.toWalletId).toBe("hood-tee-2")
   })
+
+  test("3b: percent sizes the bridge from the paying wallet's balance, as candle swap --percent does", async () => {
+    const byCli = await fixture({ rows: ["sol", "hood", "hood2"] })
+    const byMcp = await fixture({ rows: ["sol", "hood", "hood2"] })
+    const cli = bridgeArgs("SOL", "ETH", "1", ["--wallet", "sol", "--to", "hood2", "--slippage-bps", "50"])
+    cli.splice(cli.indexOf("--amount"), 2, "--percent", "25")
+    expect(await run(cli, byCli.deps)).toBe(0)
+    const answer = await callThroughCandleMcp(byMcp.deps, "candle_swap", {
+      from: "SOL",
+      to: "ETH",
+      percent: 25,
+      wallet: "sol",
+      toWallet: "hood2",
+      clientSwapId: "b-1",
+      maxSlippageBps: 50,
+    })
+    expect(answer.isError).toBe(false)
+    expect(answer.body).toEqual({
+      ...lastJson(byCli.stdout.text),
+      clientSwapId: "b-1",
+      next: agentWalletSwapNext("b-1"),
+    })
+    expect(sent(byMcp.calls)).toEqual(sent(byCli.calls))
+    // A quarter of the wallet's 4 SOL.
+    expect(byMcp.calls.find((call) => call.path === "/api/v1/agent/swap/build")?.body?.amountRaw).toBe("1000000000")
+  })
 })
 
 describe("1.1: how an agent-wallet bridge ended, read through candle mcp", () => {

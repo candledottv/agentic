@@ -7,7 +7,7 @@ import { afterAll, describe, expect, test } from "bun:test"
 import { createHash } from "node:crypto"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import { AGENT_WALLET_TOOLS, type AgentWalletTool } from "../../../mcp/src/agent-wallets"
+import { AGENT_WALLET_PERPS_TOOLS, AGENT_WALLET_TOOLS, type AgentWalletTool } from "../../../mcp/src/agent-wallets"
 import type { CommandContext } from "../deps"
 import { createCapture, createTestDeps } from "../test-support"
 import { type AgentWalletExecute, agentWalletRunner } from "./mcp-agent-wallets"
@@ -24,6 +24,7 @@ type Schema = {
   minimum?: number
   maximum?: number
   exclusiveMinimum?: number
+  $ref?: string
 }
 /** One field: its path, and for a field inside an object, the object variant it belongs to. */
 type Leaf = { path: string; key: string; schema: Schema; parent?: { key: string; variant: Schema } }
@@ -74,6 +75,11 @@ const STRINGS: Record<string, [string, string]> = {
   wallet: ["tee", "tee-2"],
   toWallet: ["hood", "hood-2"],
   clientTradeId: ["id-a", "id-b"],
+  coin: ["BTC", "ETH"],
+  clientId: [`0x${"a".repeat(32)}`, `0x${"b".repeat(32)}`],
+  cloid: [`0x${"c".repeat(32)}`, `0x${"d".repeat(32)}`],
+  targetTp: [`0x${"e".repeat(32)}`, `0x${"f".repeat(32)}`],
+  targetSl: [`0x${"1".repeat(32)}`, `0x${"2".repeat(32)}`],
   clientSwapId: ["id-a", "id-b"],
   clientLaunchId: ["id-a", "id-b"],
 }
@@ -90,6 +96,7 @@ const BASES: Record<AgentWalletTool, Args[]> = {
   candle_swap: [
     { from: "SOL", to: "USDC", amount: "0.5", wallet: "tee", clientSwapId: "id-a" },
     { from: "SOL", to: "USDC", amountRaw: "500000000", wallet: "tee", clientSwapId: "id-a" },
+    { from: "SOL", to: "USDC", percent: 50, wallet: "tee", clientSwapId: "id-a" },
   ],
   candle_launch_token: [
     { name: "Token", symbol: "TOK", imageUrl: "https://example.test/a.png", clientLaunchId: "id-a", wallet: "tee" },
@@ -105,6 +112,15 @@ const BASES: Record<AgentWalletTool, Args[]> = {
   candle_lp_add: [{ pool: POOL, token: USDC_MINT, amountRaw: "1000000", wallet: "tee", clientTradeId: "id-a" }],
   candle_lp_remove: [{ position: POSITION, wallet: "tee", clientTradeId: "id-a" }],
   candle_lp_claim: [{ position: POSITION, wallet: "tee", clientTradeId: "id-a" }],
+  // submit is true by default and the CLI has no flag for it, so each base builds only (submit: false).
+  candle_perps_close: [{ coin: "BTC", clientId: `0x${"a".repeat(32)}`, wallet: "tee", submit: false }],
+  candle_perps_cancel: [{ cloid: `0x${"c".repeat(32)}`, wallet: "tee", submit: false }],
+  candle_perps_tpsl: [{ coin: "BTC", wallet: "tee", submit: false }],
+  candle_perps_schedule_cancel: [
+    { seconds: 30, wallet: "tee", submit: false },
+    { clear: true, wallet: "tee", submit: false },
+  ],
+  candle_perps_flatten: [{ wallet: "tee", submit: false }],
 }
 /** With CANDLE_IMAGE_DIR set, a launch can name its image by path; the server uploads it first. */
 const IMAGE_DIR_BASES: Args[] = [
@@ -128,8 +144,15 @@ const REFUSED: Partial<Record<AgentWalletTool, Record<string, string>>> = {
 /** A field that takes a value or null is sampled by its value's type. */
 const valueSchema = (schema: Schema): Schema => schema.anyOf?.find((variant) => variant.type !== "null") ?? schema
 
+/** A field whose schema repeats an earlier one is listed as a reference to it, as `#/properties/<name>`. */
+const resolved = (properties: Record<string, Schema>, schema: Schema): Schema => {
+  const named = schema.$ref?.match(/^#\/properties\/([^/]+)$/)?.[1]
+  return named && properties[named] ? { ...properties[named], ...schema, $ref: undefined } : schema
+}
+
 function leavesOf(properties: Record<string, Schema>): Leaf[] {
-  return Object.entries(properties).flatMap(([key, schema]): Leaf[] => {
+  return Object.entries(properties).flatMap(([key, field]): Leaf[] => {
+    const schema = resolved(properties, field)
     const objects = (schema.anyOf ?? [schema]).filter((variant) => variant.properties)
     if (objects.length === 0) return [{ path: key, key, schema: valueSchema(schema) }]
     return objects.flatMap((variant) =>
@@ -234,7 +257,7 @@ for (const [label, env, launchBases] of [
   ["candle mcp with CANDLE_IMAGE_DIR", { CANDLE_IMAGE_DIR: imageDir }, IMAGE_DIR_BASES],
 ] as const)
   describe(`2.3, under ${label}: every argument an agent-wallet tool accepts is sent or refused by name`, () => {
-    for (const tool of AGENT_WALLET_TOOLS) {
+    for (const tool of [...AGENT_WALLET_TOOLS, ...AGENT_WALLET_PERPS_TOOLS]) {
       if (label !== "candle mcp" && tool !== "candle_launch_token") continue
       test(tool, async () => {
         const mcp = await startCandleMcp(env)

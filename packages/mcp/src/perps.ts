@@ -514,6 +514,11 @@ export interface ExecutePerpsOptions {
    * deposits in one shot).
    */
   embeddedPerpsOnly?: boolean
+  /**
+   * Under candle mcp with no PEM, one of the five writes its CLI signs from the keychain once a TEE
+   * wallet is named: a TEE wallet chosen with none named is refused with that next step.
+   */
+  keychainRunner?: boolean
 }
 
 const EMBEDDED_PERPS_WALLET_FIELDS = [
@@ -747,7 +752,9 @@ export async function executePerps(
       if (!pemFile)
         return fail(
           "SIGNER_UNAVAILABLE",
-          "Set CANDLE_KEY_SIGNER_PEM_FILE to the key signer PEM (candle tee signer new --out <pem>) to sign perps actions.",
+          options.keychainRunner && name === undefined
+            ? `Name this wallet in wallet ("${row.label ?? row.address}") and candle mcp signs it with this machine's keychain. Nothing was signed.`
+            : "Set CANDLE_KEY_SIGNER_PEM_FILE to the key signer PEM (candle tee signer new --out <pem>) to sign perps actions.",
         )
       try {
         signerPem = await readFile(pemFile, "utf8")

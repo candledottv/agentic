@@ -80,6 +80,7 @@ import {
   type AgentWalletTool,
   agentWalletSchema,
   bridgeDestinationSchema,
+  isAgentWalletPerpsTool,
   namesAgentWallet,
   readAgentWalletSwapJob,
   runAgentWallet,
@@ -2093,6 +2094,18 @@ const swapShape = {
   hide: hideSchema,
 }
 
+/** 3b: an agent-wallet swap or bridge sized as `candle swap --percent` sizes it. */
+const swapPercentSchema = z
+  .number()
+  .gt(0)
+  .max(100)
+  .optional()
+  .describe(
+    "Agent wallets only, instead of amount or amountRaw: this percent (above 0, at most 100, up to 6 decimals) of " +
+      "the paying wallet's `from` balance, read as the swap is sized. A retry under the same clientSwapId replays " +
+      "the stored result and reads no balance.",
+  )
+
 const tradeShape = {
   mint: z.string().describe("Token mint (solana) or contract address (hood)"),
   side: z.enum(["buy", "sell"]),
@@ -3884,7 +3897,8 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
         (agentWallets
           ? "This tool spends the embedded wallets unless `wallet` names an agent wallet. An agent wallet " +
             "also bridges, from SOL or USDC to ETH or USDG or back, but only into the same key's agent " +
-            "wallet on the other chain (`toWallet`), with no Candle fee.\n\n"
+            "wallet on the other chain (`toWallet`), with no Candle fee. From an agent wallet, `percent` " +
+            "sizes a swap or bridge from its balance.\n\n"
           : "This tool spends the embedded wallets. A TEE wallet also bridges, from SOL or USDC to ETH " +
             "or USDG or back, but only into the same key's TEE wallet on the other chain, with no Candle " +
             "fee: that runs through `candle swap` with the wallet's bound key, not this tool.\n\n") +
@@ -3892,25 +3906,23 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
         (agentWallets ? AGENT_WALLET_SWAP_REREAD : "") +
         agentWalletNote,
       inputSchema: agentWallets
-        ? { ...swapShape, wallet: agentWalletSchema, toWallet: bridgeDestinationSchema }
+        ? { ...swapShape, percent: swapPercentSchema, wallet: agentWalletSchema, toWallet: bridgeDestinationSchema }
         : swapShape,
     },
     async (args, extra) => {
       const viaAgent = viaAgentWallet("candle_swap", args, extra)
       if (viaAgent) return viaAgent
-      const { toWallet, ...embedded } = withoutEmbeddedWallet(args as Record<string, unknown>)
-      if (toWallet !== undefined)
+      const { toWallet, percent, ...embedded } = withoutEmbeddedWallet(args as Record<string, unknown>)
+      const refused =
+        toWallet !== undefined
+          ? "toWallet is the receiving agent wallet of an agent-wallet bridge; name the paying one in wallet."
+          : percent !== undefined
+            ? "percent sizes a swap from an agent wallet's balance; the embedded wallets take amount or amountRaw."
+            : undefined
+      if (refused)
         return {
           content: [
-            {
-              type: "text" as const,
-              text: JSON.stringify({
-                ok: false,
-                code: "VALIDATION_FAILED",
-                message:
-                  "toWallet is the receiving agent wallet of an agent-wallet bridge; name the paying one in wallet.",
-              }),
-            },
+            { type: "text" as const, text: JSON.stringify({ ok: false, code: "VALIDATION_FAILED", message: refused }) },
           ],
           isError: true,
         }
@@ -4127,12 +4139,28 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
   // to Hyperliquid by this server. Writes need CANDLE_KEY_SIGNER_PEM_FILE for TEE wallets; embedded
   // wallets use the server-recorded signature and require no PEM.
   const perpsOptions = { embeddedPerpsOnly: options.embeddedPerpsOnly === true }
+  // 3b: a server given a PEM keeps signing these five with it, as before; only without one does the
+  // CLI that started it sign them from its keychain.
+  const keychainPerps = (tool: PerpsToolName) =>
+    agentWallets?.runner !== undefined && isAgentWalletPerpsTool(tool) && !env.CANDLE_KEY_SIGNER_PEM_FILE?.trim()
   const perpsShapeFor = <Shape extends z.ZodRawShape>(shape: Shape): Shape =>
     (options.embeddedPerpsOnly ? embeddedPerpsShape(shape) : shape) as Shape
-  const perpsTool = (tool: PerpsToolName) => async (args: Record<string, unknown>) => {
-    const result = await executePerps(tool, args, getConfig(), env, doFetch, perpsOptions)
+  const perpsTool = (tool: PerpsToolName) => async (args: Record<string, unknown>, extra?: ToolExtra) => {
+    // 3b: under candle mcp with no PEM, a perps write naming a TEE wallet runs as candle perps does,
+    // signed from this machine's keychain. Elsewhere, and for the embedded wallet, it keeps this server's path.
+    const keychain = keychainPerps(tool)
+    if (keychain && agentWallets?.runner && isAgentWalletPerpsTool(tool) && namesAgentWallet(args.wallet))
+      return runAgentWallet(agentWallets, { tool, args }, agentWalletRequest(extra))
+    const result = await executePerps(tool, args, getConfig(), env, doFetch, {
+      ...perpsOptions,
+      keychainRunner: keychain,
+    })
     return { content: [{ type: "text" as const, text: result.text }], ...(result.isError ? { isError: true } : {}) }
   }
+  const perpsRunnerNote = keychainPerps("candle_perps_close")
+    ? " Under candle mcp, a `wallet` naming a TEE wallet is signed with this machine's keychain, as the CLI's own " +
+      "candle perps command does, and needs no PEM: the answer is that command's --json output."
+    : ""
   const perpsWrite = options.embeddedPerpsOnly
     ? " MOVES REAL FUNDS on Hyperliquid unless submit is false. Acts only from the account's delegated embedded EVM wallet " +
       "(no PEM signer required). Candle builds and signs the action within this key's limits (USD window, maximum leverage, " +
@@ -4181,7 +4209,8 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
       description:
         "Close all or part of a position with a reduce-only IOC order. It reserves nothing, so a key at its USD " +
         "cap can still close. With clientId, a retry after the close filled returns that close, not a new one." +
-        perpsWrite,
+        perpsWrite +
+        perpsRunnerNote,
       inputSchema: perpsShapeFor(perpsShapes.candle_perps_close),
     },
     perpsTool("candle_perps_close"),
@@ -4192,7 +4221,9 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
     {
       title: "Cancel a perps order",
       description:
-        "Cancel an order Candle built, by its cloid (from candle_perps_open or candle_perps_orders)." + perpsWrite,
+        "Cancel an order Candle built, by its cloid (from candle_perps_open or candle_perps_orders)." +
+        perpsWrite +
+        perpsRunnerNote,
       inputSchema: perpsShapeFor(perpsShapes.candle_perps_cancel),
     },
     perpsTool("candle_perps_cancel"),
@@ -4390,7 +4421,8 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
         "touched; several matching legs need targetTp / targetSl. complete is false on any partial result. " +
         "Each built step retains preview.terms (dex, oracle, deployer, margin, collateral and venue fee); fee warnings " +
         "also appear in warnings. Use submit:false to inspect the first build before submission (the cancel when replacing)." +
-        perpsWrite,
+        perpsWrite +
+        perpsRunnerNote,
       inputSchema: perpsShapeFor(perpsShapes.candle_perps_tpsl),
     },
     perpsTool("candle_perps_tpsl"),
@@ -4405,7 +4437,8 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
         "cancels every open order on the account, protection included, and no positions; orders placed later by any " +
         "client are canceled too. Hyperliquid allows 10 triggers per UTC day, which Candle does not count. An " +
         "acknowledged set is recorded, not proof the timer will fire." +
-        perpsWrite,
+        perpsWrite +
+        perpsRunnerNote,
       inputSchema: perpsShapeFor(perpsShapes.candle_perps_schedule_cancel),
     },
     perpsTool("candle_perps_schedule_cancel"),
@@ -4419,7 +4452,8 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
         "Cancel every open main-perp order on the wallet (protection included), then close every main-perp position " +
         "with a reduce-only IOC, then read again. complete is true only when that read shows nothing left. At most 100 " +
         "signed steps a call; call again for the rest. Spot, HIP-3 and vault exposure is not reached." +
-        perpsWrite,
+        perpsWrite +
+        perpsRunnerNote,
       inputSchema: perpsShapeFor(perpsShapes.candle_perps_flatten),
     },
     perpsTool("candle_perps_flatten"),

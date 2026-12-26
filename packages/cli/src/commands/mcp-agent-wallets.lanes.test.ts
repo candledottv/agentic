@@ -1,6 +1,7 @@
 /**
  * Surface roles 3b: how `candle mcp`'s runner orders and cancels agent-wallet calls. A call waits
- * only behind a call on the same Hood wallet or under the same operation id; one cancelled, or
+ * only behind a call on the same Hood wallet, a perps write behind one from the same signer, and any
+ * call behind one under the same operation id; one cancelled, or
  * whose client's input ended, before it leaves that wait never runs; and the moment it leaves is
  * announced before its command does anything.
  */
@@ -15,13 +16,17 @@ const HOOD_B = `0x${"b".repeat(40)}`
 const HOOD_TOKEN = `0x${"1".repeat(40)}`
 const SOL_MINT = "7ZL9FvkpCMgdvzfoMSYZSuCXLCYN25dfgtDXej1BBJaB"
 
-/** The command lines the runner starts, in order; an id in `hold` runs until `release(id)`. */
+/**
+ * The command lines the runner starts, in order, each named by its id (a perps write without one,
+ * by its first argument); a name in `hold` runs until `release(name)`.
+ */
 function commands(hold: string[] = []) {
   const events: string[] = []
   const held = new Set(hold)
   const waiting = new Map<string, () => void>()
   const execute: AgentWalletExecute = async (_tool, argv, ctx) => {
-    const id = argv[argv.indexOf("--client-trade-id") + 1] as string
+    const flag = ["--client-trade-id", "--client-id"].find((name) => argv.includes(name))
+    const id = (flag ? argv[argv.indexOf(flag) + 1] : argv[0]) as string
     events.push(`run ${id}`)
     if (held.has(id)) await new Promise<void>((resolve) => waiting.set(id, resolve))
     events.push(`end ${id}`)
@@ -235,4 +240,45 @@ describe("3b invariant 4: a call does not wait behind an unrelated wallet's call
     await Promise.all([a, b])
     expect(c.ran()).toEqual(["run same", "run same"])
   })
+})
+
+describe("3b: a perps write waits only behind one from the same signer wallet", () => {
+  const CLOID = `0x${"c".repeat(32)}`
+  const close = (wallet: string, clientId: string) => call("candle_perps_close", { wallet, coin: "BTC", clientId })
+
+  test("two writes from one signer, named by label and by address, run one at a time", async () => {
+    const c = commands(["a"])
+    const run = runnerOn(c.execute)
+    const a = run(close("hood", "a"))
+    expect(await eventually(() => c.ran().length === 1)).toBe(true)
+    const b = run(call("candle_perps_cancel", { wallet: HOOD_A.toUpperCase().replace("0X", "0x"), cloid: CLOID }))
+    await settle()
+    expect(c.ran()).toEqual(["run a"])
+    c.release("a")
+    await Promise.all([a, b])
+    expect(c.ran()).toEqual(["run a", `run ${CLOID}`])
+  })
+
+  for (const [label, second] of [
+    ["another signer's perps write", close(HOOD_B, "b")],
+    [
+      "a Hood trade from the same wallet: its chain nonce is not the venue's",
+      call("candle_trade", hoodBuy(HOOD_A, "b")),
+    ],
+  ] as const)
+    test(`does not wait behind, or hold up, ${label}`, async () => {
+      for (const order of ["perps first", "perps second"]) {
+        const c = commands(["a"])
+        const run = runnerOn(c.execute)
+        const first = order === "perps first" ? close(HOOD_A, "a") : { ...second, args: { ...second.args } }
+        if (order === "perps second") first.args[first.tool === "candle_trade" ? "clientTradeId" : "clientId"] = "a"
+        const a = run(first)
+        expect(await eventually(() => c.ran().length === 1)).toBe(true)
+        const b = run(order === "perps first" ? second : close(HOOD_A, "b"))
+        expect(await eventually(() => c.events.includes("end b"))).toBe(true)
+        expect((await b).exitCode).toBe(0)
+        c.release("a")
+        expect((await a).exitCode).toBe(0)
+      }
+    })
 })

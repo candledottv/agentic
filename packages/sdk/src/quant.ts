@@ -8,6 +8,8 @@
  *   GET  /turns/:id/events?after=    35 s  (one held poll, about 25 s on the server)
  *   POST /turns/:id/cancel           5 s
  *   GET  /history?before=&limit=     5 s
+ *   GET  /terms                      5 s   (Quant's terms, the sentence a person confirms)
+ *   POST /terms/accept {version}      5 s   (only after the person confirmed that sentence)
  *
  * A refusal is read as `body.code ?? body.error?.code`: the Quant handlers answer `{code, ...}` (the
  * relay shape), the key middleware answers `{success: false, error: {code}}` (the envelope shape),
@@ -86,6 +88,17 @@ export interface QuantRefusal {
 
 export type QuantAnswer<T> = { ok: true; status: number; body: T } | { ok: false; refusal: QuantRefusal }
 
+/**
+ * `GET /terms`: Quant's terms as Candle serves them. `accept` is the sentence the person confirms;
+ * `termsUrl` and `privacyUrl` are the two documents it accepts.
+ */
+export interface QuantTerms {
+  version: string
+  termsUrl: string
+  privacyUrl: string
+  accept: string
+}
+
 export interface QuantKeyClientOptions {
   apiUrl: string
   apiKey: string
@@ -100,6 +113,15 @@ export interface QuantKeyClient {
   events(turnId: string, after: number, options?: { signal?: AbortSignal }): Promise<QuantAnswer<QuantEventsPage>>
   cancel(turnId: string): Promise<QuantAnswer<Record<string, unknown>>>
   history(input?: { before?: string; limit?: number }): Promise<QuantAnswer<QuantHistoryPage>>
+  /** Quant's current terms, to show the person. A read: it records nothing. */
+  terms(): Promise<QuantAnswer<QuantTerms>>
+  /**
+   * Records that the person behind this key accepted Quant's terms `version`. Call it only after the
+   * person has confirmed the `accept` sentence `terms()` returned for that version; an agent never
+   * accepts on its own. On `terms_version_mismatch`, read `terms()` again and ask the person again;
+   * never accept a newer version for them.
+   */
+  acceptTerms(version: string): Promise<QuantAnswer<Record<string, unknown>>>
 }
 
 /** Unicode code points, the unit hacc counts `maxTextChars` in. */
@@ -175,6 +197,18 @@ function parseEvents(body: unknown): QuantEventsPage | undefined {
     })
   }
   return { events, next: b.next, status: b.status }
+}
+
+const HTTPS = /^https:\/\/\S+$/
+
+/** A `GET /terms` answer, or undefined when it is not one: a dated version, two https documents and a sentence. */
+export function parseQuantTerms(body: unknown): QuantTerms | undefined {
+  const b = asRecord(body)
+  if (typeof b?.version !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(b.version)) return undefined
+  if (typeof b.termsUrl !== "string" || !HTTPS.test(b.termsUrl)) return undefined
+  if (typeof b.privacyUrl !== "string" || !HTTPS.test(b.privacyUrl)) return undefined
+  if (typeof b.accept !== "string" || b.accept.trim().length === 0) return undefined
+  return { version: b.version, termsUrl: b.termsUrl, privacyUrl: b.privacyUrl, accept: b.accept }
 }
 
 function parseHistory(body: unknown): QuantHistoryPage | undefined {
@@ -279,5 +313,8 @@ export function createQuantKeyClient(options: QuantKeyClientOptions): QuantKeyCl
       const suffix = encoded ? `?${encoded}` : ""
       return call("GET", `/history${suffix}`, parseHistory, { timeoutMs: callMs })
     },
+    terms: () => call("GET", "/terms", parseQuantTerms, { timeoutMs: callMs }),
+    acceptTerms: (version) =>
+      call("POST", "/terms/accept", (body) => asRecord(body) ?? {}, { body: { version }, timeoutMs: callMs }),
   }
 }

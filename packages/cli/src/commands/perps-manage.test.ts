@@ -11,11 +11,14 @@ import { generateKeyPairSync } from "node:crypto"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import type { AgentWalletOutcome, AgentWalletPerpsTool } from "../../../mcp/src/agent-wallets"
+import type { CommandContext } from "../deps"
 import { humanText } from "../human-output.test-support"
 import { hyperliquidActionHash, hyperliquidL1TypedData } from "../hyperliquid"
 import { run } from "../index"
 import { pemToStoredSigner } from "../secret-store"
 import { createCapture, createFakeStore, createTestDeps } from "../test-support"
+import { agentWalletRunner } from "./mcp-agent-wallets"
 
 const pair = generateKeyPairSync("ec", { namedCurve: "P-256" })
 const pem = pair.privateKey.export({ type: "pkcs8", format: "pem" }).toString()
@@ -60,6 +63,8 @@ interface Options {
   reduceOnlyWrite?: Record<string, unknown> | Response
   deviceToken?: boolean
   tty?: boolean
+  /** Runs as the relay's sign request arrives. */
+  onSign?: () => void
 }
 
 async function fixture(opts: Options = {}) {
@@ -160,7 +165,10 @@ async function fixture(opts: Options = {}) {
       if (built instanceof Response) return built
       if (built !== undefined) return ok(built)
     }
-    if (url.pathname.endsWith("/sign")) return ok({ success: true, signature: SIGNATURE })
+    if (url.pathname.endsWith("/sign")) {
+      opts.onSign?.()
+      return ok({ success: true, signature: SIGNATURE })
+    }
     throw new Error(`Unexpected ${init?.method ?? "GET"} ${url}`)
   }) as typeof fetch
   const stdout = createCapture()
@@ -314,31 +322,31 @@ describe("single management actions", () => {
   })
 })
 
-describe("plans", () => {
-  function tpslBuild(path: string, body: Record<string, unknown>) {
-    if (path === "/api/v1/agent/perps/tpsl")
-      return stamp(
-        {
-          type: "order",
-          orders: [
-            {
-              a: 0,
-              b: false,
-              p: "62700",
-              s: "0.5",
-              r: true,
-              t: { trigger: { isMarket: true, triggerPx: String(body.triggerPx), tpsl: "tp" } },
-              c: `0x${"3".repeat(32)}`,
-            },
-          ],
-          grouping: "positionTpsl",
-          builder: { b: BUILDER, f: 100 },
-        },
-        { cloid: `0x${"3".repeat(32)}` },
-      )
-    return undefined
-  }
+function tpslBuild(path: string, body: Record<string, unknown>) {
+  if (path === "/api/v1/agent/perps/tpsl")
+    return stamp(
+      {
+        type: "order",
+        orders: [
+          {
+            a: 0,
+            b: false,
+            p: "62700",
+            s: "0.5",
+            r: true,
+            t: { trigger: { isMarket: true, triggerPx: String(body.triggerPx), tpsl: "tp" } },
+            c: `0x${"3".repeat(32)}`,
+          },
+        ],
+        grouping: "positionTpsl",
+        builder: { b: BUILDER, f: 100 },
+      },
+      { cloid: `0x${"3".repeat(32)}` },
+    )
+  return undefined
+}
 
+describe("plans", () => {
   test("tpsl attaches after one confirmation and exits 0 with the plan as JSON", async () => {
     // GET /perps/tpsl is a read (no body): answered from the same router.
     const g = await fixture({
@@ -516,5 +524,207 @@ describe("reduce-only", () => {
       body: { perpsReduceOnly: false },
     })
     expect(put?.auth).toBe("Bearer cndl_dvc_owner")
+  })
+})
+
+/**
+ * Surface roles 3b: under `candle mcp`, a perps write naming a TEE wallet runs as its `candle perps`
+ * command, on this machine's keychain. Each proves the same requests and answer as the command, and
+ * the MCP client's cancellation: before the first signature nothing is signed or sent; from it on,
+ * the call runs to its end.
+ */
+describe("3b: perps writes on candle mcp's keychain runner", () => {
+  const API = "https://api.example.test"
+  const order = (coin: "BTC" | "SOL", size: string, cloid: string) => ({
+    type: "order",
+    orders: [
+      {
+        a: coin === "BTC" ? 0 : 1,
+        b: false,
+        p: coin === "BTC" ? "57000" : "142.5",
+        s: size,
+        r: true,
+        t: { limit: { tif: "Ioc" } },
+        c: cloid,
+      },
+    ],
+    grouping: "na",
+    builder: { b: BUILDER, f: 100 },
+  })
+  const filled = () =>
+    Response.json({ status: "ok", response: { type: "order", data: { statuses: [{ filled: {} }] } } })
+  const CASES: { tool: AgentWalletPerpsTool; argv: string[]; args: Record<string, unknown>; options: () => Options }[] =
+    [
+      {
+        tool: "candle_perps_close",
+        argv: ["close", "SOL", "--pct", "25", "--client-id", CLOID],
+        args: { coin: "SOL", pct: "25", clientId: CLOID },
+        options: () => ({
+          venue: { positions: [{ coin: "SOL", szi: "1.234" }] },
+          build: () => stamp(order("SOL", "0.308", CLOID), { clientId: CLOID, cloid: CLOID }),
+          exchange: filled,
+        }),
+      },
+      {
+        tool: "candle_perps_cancel",
+        argv: ["cancel", CLOID],
+        args: { cloid: CLOID },
+        options: () => ({
+          venue: { resting: { coin: "BTC", oid: 1, cloid: CLOID } },
+          build: () => stamp({ type: "cancel", cancels: [{ a: 0, o: 1 }] }, { kind: "cancel" }),
+        }),
+      },
+      {
+        tool: "candle_perps_tpsl",
+        argv: ["tpsl", "BTC", "--take-profit", "66000"],
+        args: { coin: "BTC", takeProfit: "66000" },
+        options: () => ({
+          venue: { positions: [{ coin: "BTC", szi: "0.5" }] },
+          build: (path, body) =>
+            body === undefined ? { coin: "BTC", tracked: [], unowned: [] } : tpslBuild(path, body),
+        }),
+      },
+      {
+        tool: "candle_perps_schedule_cancel",
+        argv: ["schedule-cancel", "60"],
+        args: { seconds: 60 },
+        options: () => ({
+          build: () =>
+            stamp(
+              { type: "scheduleCancel", time: 60_000 },
+              { kind: "scheduleCancel", time: 60_000, preview: { operation: "set" } },
+            ),
+        }),
+      },
+      {
+        tool: "candle_perps_flatten",
+        argv: ["flatten"],
+        args: {},
+        options: () => {
+          const positions = [
+            { coin: "BTC", szi: "0.5" },
+            { coin: "SOL", szi: "2" },
+          ]
+          return {
+            venue: { positions },
+            build: (path, body) =>
+              path.endsWith("/close")
+                ? stamp(order(body.coin as "BTC" | "SOL", body.coin === "BTC" ? "0.5" : "2", body.clientId as string))
+                : undefined,
+            // A filled close leaves the venue without that position.
+            exchange: (action) => {
+              const asset = (action.orders as { a: number }[])[0]?.a
+              positions.splice(
+                positions.findIndex((p) => p.coin === (asset === 0 ? "BTC" : "SOL")),
+                1,
+              )
+              return filled()
+            },
+          }
+        },
+      },
+    ]
+
+  /** The requests a run made, masking what is random in each: cloids, the hashes they sign, P-256 signatures, workflow ids. */
+  const trace = (f: Awaited<ReturnType<typeof fixture>>) =>
+    JSON.stringify(f.calls)
+      .replace(/0x[0-9a-f]{32}(?![0-9a-f])/g, "<cloid>")
+      .replace(/0x[0-9a-f]{64}(?![0-9a-f])/g, "<hash>")
+      .replace(/"authorizationSignature":"[^"]+"/g, '"authorizationSignature":"<p256>"')
+      .replace(/"workflowId":"[a-z]+-[0-9a-f]+"/g, '"workflowId":"<workflow>"')
+  const masked = (text: string) => JSON.parse(text.replace(/0x[0-9a-f]{32}(?![0-9a-f])/g, "<cloid>"))
+
+  /** One call through the runner `candle mcp` hands its server, cancelled when `cancel` aborts. */
+  async function viaRunner(
+    f: Awaited<ReturnType<typeof fixture>>,
+    tool: AgentWalletPerpsTool,
+    args: Record<string, unknown>,
+    cancel = new AbortController(),
+  ): Promise<AgentWalletOutcome> {
+    const ctx: CommandContext = { deps: f.deps, json: true, apiUrl: API, verifyAccount: false }
+    return agentWalletRunner(ctx)({
+      tool,
+      args: { ...args, wallet: ADDRESS },
+      signal: cancel.signal,
+      hungUp: new AbortController().signal,
+      started: async () => {},
+    })
+  }
+  const signs = (f: Awaited<ReturnType<typeof fixture>>) => f.calls.filter((c) => c.path.endsWith("/sign")).length
+  const submits = (f: Awaited<ReturnType<typeof fixture>>) =>
+    f.calls.filter((c) => c.host === "api.hyperliquid.xyz" && c.path === "/exchange").length
+
+  for (const { tool, argv, args, options } of CASES)
+    test(`${tool}: the same requests and answer as candle perps ${argv[0]}`, async () => {
+      const cli = await fixture(options())
+      const code = await run(
+        ["--api-url", API, "--no-verify-account", "perps", ...argv, "--wallet", ADDRESS, "--yes", "--json"],
+        cli.deps,
+      )
+      expect(code).toBe(0)
+      const mcp = await fixture(options())
+      const outcome = await viaRunner(mcp, tool, args)
+      expect(outcome.exitCode).toBe(code)
+      expect(trace(mcp)).toBe(trace(cli))
+      // The runner names the close's client id, as every agent-wallet answer names its id.
+      const named = tool === "candle_perps_close" ? { clientId: "<cloid>" } : {}
+      expect(masked(outcome.output)).toEqual({ ...masked(cli.stdout.text), ...named })
+      expect(signs(mcp)).toBeGreaterThan(0)
+    })
+
+  for (const { tool, args, options } of CASES)
+    test(`${tool}: cancelled before its first signature, nothing is signed or sent`, async () => {
+      const cancel = new AbortController()
+      const given = options()
+      const f = await fixture({
+        ...given,
+        build: (path, body) => {
+          if (body !== undefined) cancel.abort()
+          return given.build?.(path, body)
+        },
+      })
+      const outcome = await viaRunner(f, tool, args, cancel)
+      expect([signs(f), submits(f)]).toEqual([0, 0])
+      expect(outcome.exitCode).toBe(5)
+      const answer = JSON.parse(outcome.output)
+      expect(answer.code).toBe("CANCELLED")
+      expect(answer.message).toContain(
+        tool === "candle_perps_close" ? "Its id is spent" : "Nothing reached Hyperliquid, so sending it again is safe.",
+      )
+      if (tool === "candle_perps_close") expect(answer.clientId).toBe(CLOID)
+      if (tool === "candle_perps_flatten") {
+        expect(f.calls.filter((c) => c.path.endsWith("/close"))).toHaveLength(1)
+        expect(answer.details.steps.map((step: { status: string }) => step.status)).toEqual(["rejected", "rejected"])
+      }
+    })
+
+  for (const { tool, args, options } of CASES)
+    test(`${tool}: cancelled while the relay signs, it runs to its end`, async () => {
+      const cancel = new AbortController()
+      const f = await fixture({ ...options(), onSign: () => cancel.abort() })
+      const outcome = await viaRunner(f, tool, args, cancel)
+      expect(cancel.signal.aborted).toBe(true)
+      expect(outcome.exitCode).toBe(0)
+      expect(submits(f)).toBe(signs(f))
+      expect(signs(f)).toBe(tool === "candle_perps_flatten" ? 2 : 1)
+    })
+
+  test("flatten: once its first close is signed it runs on, and its answer says what closed and what did not", async () => {
+    const cancel = new AbortController()
+    const flatten = CASES.find((entry) => entry.tool === "candle_perps_flatten")?.options() as Options
+    const f = await fixture({
+      ...flatten,
+      onSign: () => cancel.abort(),
+      exchange: (action) => ((action.orders as { a: number }[])[0]?.a === 1 ? new Error("socket hang up") : filled()),
+    })
+    const outcome = await viaRunner(f, "candle_perps_flatten", {}, cancel)
+    expect(outcome.exitCode).toBe(3)
+    const answer = JSON.parse(outcome.output)
+    expect(answer.complete).toBe(false)
+    expect(answer.steps.map((step: { coin: string; status: string }) => [step.coin, step.status])).toEqual([
+      ["BTC", "confirmed"],
+      ["SOL", "unknown"],
+    ])
+    expect(answer.steps[1].exchangeBody).toBeDefined()
   })
 })

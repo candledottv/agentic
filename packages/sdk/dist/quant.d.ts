@@ -8,6 +8,8 @@
  *   GET  /turns/:id/events?after=    35 s  (one held poll, about 25 s on the server)
  *   POST /turns/:id/cancel           5 s
  *   GET  /history?before=&limit=     5 s
+ *   GET  /terms                      5 s   (Quant's terms, the sentence a person confirms)
+ *   POST /terms/accept {version}      5 s   (only after the person confirmed that sentence)
  *
  * A refusal is read as `body.code ?? body.error?.code`: the Quant handlers answer `{code, ...}` (the
  * relay shape), the key middleware answers `{success: false, error: {code}}` (the envelope shape),
@@ -83,6 +85,16 @@ export type QuantAnswer<T> = {
     ok: false;
     refusal: QuantRefusal;
 };
+/**
+ * `GET /terms`: Quant's terms as Candle serves them. `accept` is the sentence the person confirms;
+ * `termsUrl` and `privacyUrl` are the two documents it accepts.
+ */
+export interface QuantTerms {
+    version: string;
+    termsUrl: string;
+    privacyUrl: string;
+    accept: string;
+}
 export interface QuantKeyClientOptions {
     apiUrl: string;
     apiKey: string;
@@ -104,6 +116,15 @@ export interface QuantKeyClient {
         before?: string;
         limit?: number;
     }): Promise<QuantAnswer<QuantHistoryPage>>;
+    /** Quant's current terms, to show the person. A read: it records nothing. */
+    terms(): Promise<QuantAnswer<QuantTerms>>;
+    /**
+     * Records that the person behind this key accepted Quant's terms `version`. Call it only after the
+     * person has confirmed the `accept` sentence `terms()` returned for that version; an agent never
+     * accepts on its own. On `terms_version_mismatch`, read `terms()` again and ask the person again;
+     * never accept a newer version for them.
+     */
+    acceptTerms(version: string): Promise<QuantAnswer<Record<string, unknown>>>;
 }
 /** Unicode code points, the unit hacc counts `maxTextChars` in. */
 export declare function quantCodePoints(text: string): number;
@@ -111,6 +132,8 @@ export declare function quantCodePoints(text: string): number;
 export declare function newClientTurnId(): string;
 /** The refusal code of a body in either shape, or undefined when it names none. */
 export declare function quantRefusalCode(body: unknown): string | undefined;
+/** A `GET /terms` answer, or undefined when it is not one: a dated version, two https documents and a sentence. */
+export declare function parseQuantTerms(body: unknown): QuantTerms | undefined;
 /** The key client. Refuses an `http://` API URL other than this machine's: the key would travel in clear. */
 export declare function createQuantKeyClient(options: QuantKeyClientOptions): QuantKeyClient;
 //# sourceMappingURL=quant.d.ts.map
