@@ -51,7 +51,13 @@ import { executePerpsTransfer, perpsTransferShape } from "./perps-transfer"
 
 import { randomUUID } from "node:crypto"
 import type { McpServer, RegisteredTool } from "@modelcontextprotocol/sdk/server/mcp.js"
-import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js"
+import type { RequestHandlerExtra } from "@modelcontextprotocol/sdk/shared/protocol.js"
+import type {
+  CallToolResult,
+  ServerNotification,
+  ServerRequest,
+  ToolAnnotations,
+} from "@modelcontextprotocol/sdk/types.js"
 import { z } from "zod"
 import {
   AgentRequestError,
@@ -69,6 +75,7 @@ import {
   AGENT_WALLET_SWAP_REREAD,
   AGENT_WALLET_TOOL_NOTE,
   type AgentWalletOptions,
+  type AgentWalletRequest,
   type AgentWalletSwapJobReader,
   type AgentWalletTool,
   agentWalletSchema,
@@ -2268,6 +2275,11 @@ export const PROFILE_PNL_HYPERLIQUID =
   "`pnl.totalUsd` is spot only, `perpsInTotal` is false and `reason` says why; that is never a zero. Check " +
   "`historyPartial` and `partialReasons`."
 
+/** What the SDK hands a tool handler beside its arguments. */
+type ToolExtra = RequestHandlerExtra<ServerRequest, ServerNotification>
+/** For a handler called without the SDK's request context: nothing ever cancels it. */
+const NEVER_ABORTED = new AbortController().signal
+
 const localServerConfigs = new WeakMap<McpServer, RequestConfig>()
 function serverConfig(
   server: McpServer,
@@ -2284,6 +2296,8 @@ export function registerTools(
   env: Record<string, string | undefined> = process.env,
   resolved?: RequestConfig,
   agentWallets: AgentWalletOptions = {},
+  /** Aborted when the client's input ends: see `ToolSubsetOptions.hungUp`. */
+  hungUp?: AbortSignal,
 ): void {
   // `env`, not the ambient environment: an in-process host (`candle mcp`) passes a deliberately
   // reduced environment, and reading process.env here would restore what that strip removed.
@@ -2297,6 +2311,7 @@ export function registerTools(
     env,
     localHyperliquid: true,
     agentWallets,
+    ...(hungUp ? { hungUp } : {}),
   })
 }
 
@@ -2349,6 +2364,11 @@ export interface ToolSubsetOptions {
    */
   agentWallets?: AgentWalletOptions
   /**
+   * Surface roles 3b: set by the local server with `agentWallets`, aborted when its client's input
+   * ends. An agent-wallet call still waiting then never runs.
+   */
+  hungUp?: AbortSignal
+  /**
    * The hosted connection: its level and every tool registered for it, including tools the host
    * registers outside this subset. candle_execution_status reports both.
    */
@@ -2374,7 +2394,7 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
   const register = <Shape extends z.ZodRawShape>(
     name: ToolName,
     definition: { title: string; description: string; inputSchema: Shape; annotations?: ToolAnnotations },
-    handler: (args: z.infer<z.ZodObject<Shape>>) => Promise<CallToolResult>,
+    handler: (args: z.infer<z.ZodObject<Shape>>, extra?: ToolExtra) => Promise<CallToolResult>,
   ): void => {
     if (!allowed.has(name)) return
     const isEmbeddedStrict =
@@ -2396,15 +2416,15 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
             : definition.inputSchema
     const wrappedHandler =
       isLaunchTool(name) && !imageDir
-        ? (args: z.infer<z.ZodObject<Shape>>, extra?: unknown) => {
+        ? (args: z.infer<z.ZodObject<Shape>>, extra?: ToolExtra) => {
             // Over MCP transport with no local image directory (such as the hosted server), local
             // path keys are not part of the URL-only schema and are dropped before the handler runs;
             // direct 1-arg handler calls in unit tests still reach resolveLaunchImage's refusal.
             if (extra !== undefined && args && typeof args === "object") {
               const { imagePath: _ip, bannerPath: _bp, ...rest } = args as Record<string, unknown>
-              return handler(rest as z.infer<z.ZodObject<Shape>>)
+              return handler(rest as z.infer<z.ZodObject<Shape>>, extra)
             }
-            return handler(args)
+            return handler(args, extra)
           }
         : handler
     const registered = (server.registerTool as (...a: unknown[]) => RegisteredTool)(
@@ -2425,9 +2445,19 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
   const withAgentWallet = <Shape extends z.ZodRawShape>(shape: Shape): Shape =>
     agentWallets ? ({ ...shape, wallet: agentWalletSchema } as Shape) : shape
   const agentWalletNote = agentWallets ? AGENT_WALLET_TOOL_NOTE : ""
+  /** A tool call's cancellation and progress, as the agent-wallet runner takes them (3b). */
+  const agentWalletRequest = (extra: ToolExtra | undefined): AgentWalletRequest => ({
+    signal: extra?.signal ?? NEVER_ABORTED,
+    hungUp: options.hungUp ?? NEVER_ABORTED,
+    ...(extra?._meta?.progressToken !== undefined ? { progressToken: extra._meta.progressToken } : {}),
+    notify: (notification) =>
+      server.server.notification(notification, extra ? { relatedRequestId: extra.requestId } : undefined),
+  })
   /** The agent-wallet result when the call names one, else undefined for the embedded path. */
-  const viaAgentWallet = (tool: AgentWalletTool, args: Record<string, unknown>) =>
-    agentWallets && namesAgentWallet(args.wallet) ? runAgentWallet(agentWallets, { tool, args }) : undefined
+  const viaAgentWallet = (tool: AgentWalletTool, args: Record<string, unknown>, extra: ToolExtra | undefined) =>
+    agentWallets && namesAgentWallet(args.wallet)
+      ? runAgentWallet(agentWallets, { tool, args }, agentWalletRequest(extra))
+      : undefined
   register(
     "candle_token_page_about",
     {
@@ -2626,13 +2656,17 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
         checkableLaunchShape(imageDir ? localLaunchTokenShape : launchTokenShape) as typeof localLaunchTokenShape,
       ),
     },
-    async (args) => {
+    async (args, extra) => {
       const { wallet: named, ...unnamed } = args as Record<string, unknown>
       const agentWallet = agentWallets && namesAgentWallet(named) ? named : undefined
       args = unnamed as typeof args
       // A check reads the embedded wallet, so one that names an agent wallet goes to the runner to be refused.
       if (agentWallets && agentWallet !== undefined && "check" in args && args.check === true)
-        return runAgentWallet(agentWallets, { tool: "candle_launch_token", args: { ...args, wallet: agentWallet } })
+        return runAgentWallet(
+          agentWallets,
+          { tool: "candle_launch_token", args: { ...args, wallet: agentWallet } },
+          agentWalletRequest(extra),
+        )
       if ("check" in args && args.check === true) {
         if ("hoodGen2Options" in args && args.hoodGen2Options !== undefined)
           return launchCheck(args, getConfig(), doFetch)
@@ -2673,10 +2707,11 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
       }
       if ("uploadFailed" in image) return { content: [{ type: "text", text: image.uploadFailed }], isError: true }
       if (agentWallets && agentWallet !== undefined)
-        return runAgentWallet(agentWallets, {
-          tool: "candle_launch_token",
-          args: { ...image.args, wallet: agentWallet },
-        })
+        return runAgentWallet(
+          agentWallets,
+          { tool: "candle_launch_token", args: { ...image.args, wallet: agentWallet } },
+          agentWalletRequest(extra),
+        )
       // A hidden launch is gated on a dry run's echo first (design 5.6): an API that predates
       // hide would publish the launch before the live response could be checked. The dry run
       // publishes nothing, so a refusal here means nothing was launched.
@@ -3336,10 +3371,10 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
   )
 
   const lpOptions = { embeddedLpOnly: options.embeddedLpOnly === true }
-  const lpTool = (tool: LpToolName) => async (args: Record<string, unknown>) => {
+  const lpTool = (tool: LpToolName) => async (args: Record<string, unknown>, extra?: ToolExtra) => {
     const viaAgent =
       tool === "candle_lp_add" || tool === "candle_lp_remove" || tool === "candle_lp_claim"
-        ? viaAgentWallet(tool, args)
+        ? viaAgentWallet(tool, args, extra)
         : undefined
     if (viaAgent) return viaAgent
     const result = await executeLpTool(tool, withoutEmbeddedWallet(args), getConfig(), doFetch, lpOptions)
@@ -3860,8 +3895,8 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
         ? { ...swapShape, wallet: agentWalletSchema, toWallet: bridgeDestinationSchema }
         : swapShape,
     },
-    async (args) => {
-      const viaAgent = viaAgentWallet("candle_swap", args)
+    async (args, extra) => {
+      const viaAgent = viaAgentWallet("candle_swap", args, extra)
       if (viaAgent) return viaAgent
       const { toWallet, ...embedded } = withoutEmbeddedWallet(args as Record<string, unknown>)
       if (toWallet !== undefined)
@@ -3967,8 +4002,8 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
         agentWalletNote,
       inputSchema: withAgentWallet(tradeShape),
     },
-    async (args) => {
-      const viaAgent = viaAgentWallet("candle_trade", args)
+    async (args, extra) => {
+      const viaAgent = viaAgentWallet("candle_trade", args, extra)
       if (viaAgent) return viaAgent
       const result = await executeTrade(withoutEmbeddedWallet(args) as never, getConfig(), doFetch)
       return { content: [{ type: "text", text: result.text }], ...(result.isError ? { isError: true } : {}) }

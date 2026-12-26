@@ -6,7 +6,7 @@
  * code and answers with the command's JSON result. Standalone (`npx @candledottv/mcp`) there is no
  * runner, and a call that names an agent wallet is answered with how to start the CLI's server.
  */
-import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js"
+import type { CallToolResult, ServerNotification } from "@modelcontextprotocol/sdk/types.js"
 import { z } from "zod"
 import { LAUNCH_DEFINITION } from "./launch-definition"
 
@@ -24,6 +24,26 @@ export interface AgentWalletCall {
   tool: AgentWalletTool
   /** The tool's arguments after this server's own checks, `wallet` included. */
   args: Record<string, unknown>
+  /**
+   * The MCP request's cancellation (surface roles 3b): the client's notifications/cancelled, or its
+   * transport closing. A call still waiting never runs; a running one stops before its first
+   * signature, and once one may exist it runs to its end and records.
+   */
+  signal: AbortSignal
+  /** Aborted when the client's input ends: a call still waiting never runs; a running one runs on. */
+  hungUp: AbortSignal
+  /** Awaited once, as the call leaves its wait and before its command reads or builds anything. */
+  started: () => Promise<void>
+}
+
+/** What one tool call hands `runAgentWallet` beside its arguments. */
+export interface AgentWalletRequest {
+  signal: AbortSignal
+  hungUp: AbortSignal
+  /** The client's `_meta.progressToken`, when it sent one. */
+  progressToken?: string | number
+  /** Sends on this server's own channel, which still carries a note after the request is cancelled. */
+  notify: (notification: ServerNotification) => Promise<void>
 }
 
 /** What the CLI command printed under `--json`, and its exit code (0 done, 3 may have landed). */
@@ -164,13 +184,41 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
  * `candle_swap` answer the CLI did not refuse as usage gains a `next` naming its follow-up read. An
  * exit of 3 means the operation may be on chain: retry with the SAME id, never a new one.
  */
-export async function runAgentWallet(options: AgentWalletOptions, call: AgentWalletCall): Promise<CallToolResult> {
+export async function runAgentWallet(
+  options: AgentWalletOptions,
+  call: Pick<AgentWalletCall, "tool" | "args">,
+  request: AgentWalletRequest,
+): Promise<CallToolResult> {
   if (!options.runner) return refusal("AGENT_WALLET_NEEDS_CLI", AGENT_WALLET_NEEDS_CLI)
+  // 3b: with a progress token, "started" as the call leaves its wait and "ended" once its command
+  // has returned, before the answer. A call that never left its wait sends neither. A note never
+  // fails the call, and says nothing about its amounts, wallets or keys.
+  const progress = async (step: 1 | 2, message: "started" | "ended") => {
+    if (request.progressToken === undefined) return
+    try {
+      await request.notify({
+        method: "notifications/progress",
+        params: { progressToken: request.progressToken, progress: step, message },
+      })
+    } catch {}
+  }
+  let started = false
   let outcome: AgentWalletOutcome
   try {
-    outcome = await options.runner(call)
+    outcome = await options.runner({
+      ...call,
+      signal: request.signal,
+      hungUp: request.hungUp,
+      started: async () => {
+        if (started) return
+        started = true
+        await progress(1, "started")
+      },
+    })
   } catch (error) {
     return refusal("AGENT_WALLET_FAILED", messageOf(error))
+  } finally {
+    if (started) await progress(2, "ended")
   }
   const parsed = lastJson(outcome.output)
   if (parsed === undefined)

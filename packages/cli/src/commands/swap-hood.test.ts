@@ -16,7 +16,7 @@
  */
 import { afterEach, describe, expect, test } from "bun:test"
 import { generateKeyPairSync, verify } from "node:crypto"
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -72,6 +72,7 @@ import {
   type SequencedLeg,
   sweepReserveFloor,
 } from "../trading"
+import { candleMcpClient } from "./mcp-agent-wallets.test-support"
 
 const pair = generateKeyPairSync("ec", { namedCurve: "P-256" })
 const pem = pair.privateKey.export({ type: "pkcs8", format: "pem" }).toString()
@@ -2191,5 +2192,79 @@ describe("BE-3369 (BE-3361 B3): preview before confirmation, and swap cancel", (
       expect(await run(["help", "swap"], f.deps)).toBe(0)
       expect(f.stdout.text).toContain("cancel --operation <operationId>")
     })
+  })
+})
+
+/**
+ * Surface roles 3b, invariant 2: a Hood agent-wallet trade through `candle mcp` that its client
+ * cancels stops before its first leg is signed and releases the hold its build took, the way a
+ * declined confirmation does; once a leg is signed it finishes every leg and records as before.
+ */
+describe("3b: a cancelled candle mcp call on a Hood agent wallet", () => {
+  const sell = { wallet: "hood", mint: token, side: "sell", amount: "0.01", clientTradeId: "hood-cancel" }
+  /** Aborts `cancel` as the request to `path` answers, then lets the cancellation reach the server. */
+  function cancelAt(f: Awaited<ReturnType<typeof fixture>>, path: (path: string) => boolean, cancel: AbortController) {
+    const inner = f.deps.fetch
+    f.deps.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const response = await inner(input, init)
+      if (!cancel.signal.aborted && path(new URL(String(input)).pathname)) {
+        cancel.abort()
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+      return response
+    }) as typeof fetch
+  }
+
+  test("cancelled after the build: no leg is signed or sent, and the hold is released", async () => {
+    const f = await fixture()
+    const cancel = new AbortController()
+    cancelAt(f, (path) => path === "/api/v1/trade/agent/build", cancel)
+    const mcp = await candleMcpClient(f.deps)
+    const outcomes = mcp.outcomes()
+    try {
+      await expect(mcp.call("candle_trade", sell, cancel.signal)).rejects.toThrow()
+      const outcome = await outcomes[0]
+      expect(outcome?.exitCode).toBe(5)
+      const answer = JSON.parse(outcome?.output.trim().split("\n").at(-1) ?? "{}")
+      expect(answer).toMatchObject({
+        ok: false,
+        code: "CANCELLED",
+        clientTradeId: "hood-cancel",
+        details: { operationId: "op-1", walletHeld: false, released: true },
+      })
+      expect(answer.message).toContain("Nothing was signed. Operation op-1 was cancelled; the wallet is not held.")
+    } finally {
+      await mcp.close()
+    }
+    expect(f.calls.filter((call) => call.path.endsWith("/sign"))).toEqual([])
+    expect(f.calls.filter((call) => call.path.endsWith("/submit"))).toEqual([])
+    expect(f.calls.filter((call) => call.path.endsWith("/cancel")).map((call) => call.path)).toEqual([
+      "/api/v1/agent/hood-tee/operations/op-1/cancel",
+    ])
+  })
+
+  test("cancelled while its first leg is being signed: every leg is sent and the trade records", async () => {
+    const f = await fixture()
+    const cancel = new AbortController()
+    cancelAt(f, (path) => path.endsWith("/sign"), cancel)
+    const mcp = await candleMcpClient(f.deps)
+    const outcomes = mcp.outcomes()
+    try {
+      await expect(mcp.call("candle_trade", sell, cancel.signal)).rejects.toThrow()
+      expect((await outcomes[0])?.exitCode).toBe(0)
+    } finally {
+      await mcp.close()
+    }
+    expect(f.calls.filter((call) => call.path === "/api/v1/trade/agent/submit")).toHaveLength(3)
+    expect(f.calls.filter((call) => call.path.endsWith("/cancel"))).toEqual([])
+    const saved = readFileSync(
+      join(
+        f.deps.env.CANDLE_CONFIG_DIR as string,
+        "operations",
+        readdirSync(join(f.deps.env.CANDLE_CONFIG_DIR as string, "operations"))[0] as string,
+      ),
+      "utf8",
+    )
+    expect(JSON.parse(saved)).toMatchObject({ id: "hood-cancel", operationId: "op-1" })
   })
 })

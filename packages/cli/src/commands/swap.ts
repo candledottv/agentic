@@ -50,6 +50,7 @@ import {
   assertHideEchoed,
   BASES,
   baseAsset,
+  beforeSigning,
   CANCELLED_EXIT,
   chainMismatch,
   chainName,
@@ -81,6 +82,7 @@ import {
   rowChain,
   runSequencedLegs,
   type SequencedBody,
+  SignCancelled,
   safeText,
   savedOperation,
   saveOperationBridge,
@@ -902,6 +904,7 @@ export async function swap(args: string[], ctx: CommandContext): Promise<number>
       throw new TradingError("QUOTE_EXPIRED", "The quote expired before signing. Start a new intention with a new id.")
     // Embedded swaps submit the stored swap plan; embedded token trades keep /execute.
     if (payerWallet.kind === "embedded") {
+      beforeSigning(ctx)
       const executed =
         kind === "swap"
           ? await request(ctx, key, "/api/v1/agent/swap/submit", { clientTradeId: id, swapId: data.swapId })
@@ -1378,6 +1381,7 @@ async function hoodSwap(
     if (!Number.isFinite(data.expiresAt) || data.expiresAt <= ctx.deps.now())
       throw new TradingError("QUOTE_EXPIRED", "The quote expired before signing. Start a new intention with a new id.")
     if (payer.kind === "embedded") {
+      beforeSigning(ctx)
       const executed =
         kind === "swap"
           ? await request(ctx, key, "/api/v1/agent/swap/submit", { clientTradeId: id, swapId: data.swapId })
@@ -1448,6 +1452,7 @@ async function hoodSwap(
     try {
       run = await execute()
     } catch (error) {
+      if (error instanceof SignCancelled) throw await cancelledHolding(ctx, key, sequenced)
       if (args.wait && error instanceof TradingError && (error.exitCode === 3 || error.details?.stage === "reverted"))
         return waitForHoodOperation(ctx, key, operationId, error.details)
       throw error
@@ -1797,6 +1802,20 @@ function releaseFacts(release: Release, held: SequencedBody): Json {
     walletHeldUntil: held.expiresAt,
     ...(release.state === "refused" ? { cancelRefused: { code: release.code, message: release.message } } : {}),
   }
+}
+
+/**
+ * Surface roles 3b: an agent-wallet call its MCP client cancelled after the build held the wallet
+ * and before any leg was signed. The hold is released as a declined confirmation releases it, and
+ * the refusal carries what the release answered.
+ */
+async function cancelledHolding(ctx: CommandContext, key: string, held: SequencedBody): Promise<TradingError> {
+  const release = await cancelHeldOperation(ctx, key, held.operationId)
+  const cancelled = new SignCancelled()
+  return new TradingError(cancelled.code, `The MCP client cancelled this call. ${releaseNote(release, held)}`, {
+    exitCode: cancelled.exitCode,
+    details: releaseFacts(release, held),
+  })
 }
 
 /** A refusal after the confirmed build held the wallet and before any leg was signed (4.5 step 6). */
@@ -2153,6 +2172,7 @@ async function bridgeSwap(
   let result: Json
   let depositHash: string | undefined
   if (sequenced && hoodOrigin) {
+    const held = sequenced
     const run = await runSequencedLegs(ctx, key, {
       wallet,
       first: sequenced,
@@ -2166,6 +2186,8 @@ async function bridgeSwap(
       checkLeg: (kind, leg) =>
         relayHoodLegProblem(kind, leg, { origin: hoodOrigin, payer: wallet.address, amountRaw }) === null,
       onLanded: async () => {},
+    }).catch(async (error: unknown) => {
+      throw error instanceof SignCancelled ? await cancelledHolding(ctx, key, held) : error
     })
     depositHash = run.landed.find((leg) => leg.kind === "bridgeDeposit")?.hash
     result = {

@@ -150,6 +150,8 @@ interface Owed {
   requests: Set<string | number>
   calls: Set<Promise<unknown>>
   changed?: () => void
+  /** 3b: aborted once the client's input ends; an agent-wallet call still waiting then never runs. */
+  hungUp: AbortController
 }
 
 const owedBy = new WeakMap<McpServer, Owed>()
@@ -184,10 +186,10 @@ export function createCandleMcpServer(
   const cfg = resolved ?? resolveConfig(env)
   const instructions = cfg.apiKey ? INSTRUCTIONS : `${INSTRUCTIONS}${KEYLESS_INSTRUCTIONS}`
   const server = new McpServer({ name: "candle-mcp", version: SERVER_VERSION }, { instructions })
-  const owed: Owed = { requests: new Set(), calls: new Set() }
+  const owed: Owed = { requests: new Set(), calls: new Set(), hungUp: new AbortController() }
   owedBy.set(server, owed)
   countToolCalls(server, owed)
-  registerTools(server, env, cfg, agentWallets)
+  registerTools(server, env, cfg, agentWallets, owed.hungUp.signal)
   return server
 }
 
@@ -239,7 +241,11 @@ export function paperGuardedStdin(stdin: Readable, stdout: Writable): Readable {
       buffered = buffered.subarray(end + 1)
       const text = line.toString("utf8").replace(/\r?\n$/, "")
       if (isPaperToolCall(text, PAPER_EXEMPT_TOOLS)) {
-        stdout.write(`${JSON.stringify(paperRefusal((JSON.parse(text) as { id?: unknown }).id))}\n`)
+        try {
+          stdout.write(`${JSON.stringify(paperRefusal((JSON.parse(text) as { id?: unknown }).id))}\n`)
+        } catch {
+          // A client that is gone cannot read the refusal; its broken pipe ends the run (drainOnEnd).
+        }
       } else out.write(line)
     }
   })
@@ -261,7 +267,8 @@ export function paperGuardedStdin(stdin: Readable, stdout: Writable): Readable {
  * nothing new can arrive; every request already received is answered and every tool call still
  * running returns, cancelled ones included, and only then is the transport closed. Closing it
  * sooner would drop those answers, and exiting would kill a money call between its sign and its
- * submit.
+ * submit. An agent-wallet call still waiting for its wallet is cancelled instead and never runs
+ * (3b): nobody is left to want it.
  *
  * Resolving at `connect()` instead is a real bug and was caught by an end-to-end smoke test rather
  * than by any unit test: `connect()` returns as soon as the transport is wired up, so an
@@ -282,6 +289,8 @@ export async function runStdioServer(
   agentWallets: AgentWalletOptions = {},
   /** The stream `given` reads, whose end or close ends the run as above. */
   givenInput?: Readable,
+  /** The stream `given` writes, whose failure ends the run as its input's end does. */
+  givenOutput?: Writable,
 ): Promise<void> {
   env = { ...env }
   const cfg = resolveConfig(env)
@@ -297,7 +306,7 @@ export async function runStdioServer(
       void registerEligibleProfileTool(server, env, undefined, cfg).then(() => dispatch?.(message, extra))
     } else dispatch?.(message, extra)
   }
-  if (input) drainOnEnd(transport, input, owedBy.get(server) as Owed)
+  if (input) drainOnEnd(transport, input, owedBy.get(server) as Owed, given ? givenOutput : process.stdout)
   await new Promise<void>((resolve) => {
     const sdkOnClose = transport.onclose
     transport.onclose = () => {
@@ -307,8 +316,14 @@ export async function runStdioServer(
   })
 }
 
-/** Counts what `transport` owes from here on, and closes it once `input` has ended and nothing is owed. */
-function drainOnEnd(transport: Transport, input: Readable, owed: Owed): void {
+/**
+ * Counts what `transport` owes from here on, and closes it once `input` has ended and nothing is owed.
+ *
+ * A client that dies takes the reader of `output` with it, so the next write fails (EPIPE). That is
+ * never thrown, which would kill a call between its sign and its submit (3b): it ends the run as the
+ * input's end does, and nothing more is written, since nobody can read an answer.
+ */
+function drainOnEnd(transport: Transport, input: Readable, owed: Owed, output?: Writable): void {
   const dispatch = transport.onmessage
   transport.onmessage = (message, extra) => {
     if ("method" in message && "id" in message) owed.requests.add(message.id)
@@ -319,8 +334,28 @@ function drainOnEnd(transport: Transport, input: Readable, owed: Owed): void {
     dispatch?.(message, extra)
   }
   const send = transport.send.bind(transport)
+  let lost = false
+  let lose = () => {}
+  const gone = new Promise<void>((resolve) => {
+    lose = () => {
+      if (lost) return
+      lost = true
+      resolve()
+      owed.requests.clear()
+      end()
+    }
+  })
+  output?.on("error", () => lose())
   transport.send = async (message, options) => {
-    await send(message, options)
+    if (!lost) {
+      try {
+        // A write to a broken pipe can wait for a `drain` that never comes.
+        await Promise.race([send(message, options), gone])
+      } catch (error) {
+        if (!lost && !output?.destroyed) throw error
+        lose()
+      }
+    }
     if (!("method" in message) && "id" in message && message.id !== undefined && owed.requests.delete(message.id))
       owed.changed?.()
   }
@@ -328,6 +363,7 @@ function drainOnEnd(transport: Transport, input: Readable, owed: Owed): void {
   const end = () => {
     if (ended) return
     ended = true
+    owed.hungUp.abort()
     owed.changed = () => {
       if (owed.requests.size > 0 || owed.calls.size > 0) return
       owed.changed = undefined

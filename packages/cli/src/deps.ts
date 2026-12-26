@@ -28,6 +28,7 @@ import { assertOrdinaryProfile, profileSecretRef } from "./profiles"
 import type { VerifyResult } from "./release-verify"
 import type { SecretStore } from "./secret-store"
 import { SECRET_REFS } from "./secret-store"
+import type { SignGate } from "./trading"
 import type { ReleasePolicy } from "./vault/enclave"
 import type { ConfigDirInspection } from "./vault/store"
 
@@ -292,6 +293,8 @@ export interface CommandContext {
   vaultDevice?: string
   /** BE-2597: set by a batch command that unlocked the vault once; see `HeldUnlock`. */
   heldUnlock?: HeldUnlock
+  /** Set by `candle mcp` for an agent-wallet call: its client's cancellation, honoured until the first signature. */
+  signGate?: SignGate
 }
 
 /** Resolves the device token: `CANDLE_DEVICE_TOKEN` env override first, then the named profile's

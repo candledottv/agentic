@@ -43,7 +43,7 @@ import {
 import { pemToStoredSigner } from "../secret-store"
 import { createCapture, createFakeStore, createTestDeps } from "../test-support"
 import type { SequencedLeg } from "../trading"
-import { callThroughCandleMcp } from "./mcp-agent-wallets.test-support"
+import { callThroughCandleMcp, candleMcpClient } from "./mcp-agent-wallets.test-support"
 
 const pair = generateKeyPairSync("ec", { namedCurve: "P-256" })
 const pem = pair.privateKey.export({ type: "pkcs8", format: "pem" }).toString()
@@ -346,6 +346,8 @@ async function fixture(opts: Options = {}) {
         },
       })
     }
+    if (path === "/api/v1/agent/hood-tee/operations/op-b/cancel")
+      return ok({ success: true, ok: true, status: "cancelled", operationId: "op-b", retiredClaims: 0 })
     throw new Error(`Unexpected ${url}`)
   }) as typeof fetch
   const stdout = createCapture()
@@ -877,5 +879,41 @@ describe("1.1: how an agent-wallet bridge ended, read through candle mcp", () =>
     })
     expect(pathsAfter(f, before)).toEqual(["/api/v1/agent/swap/jobs/b-1"])
     expect(f.calls.slice(before).every((sent) => sent.body === undefined)).toBe(true)
+  })
+})
+
+describe("3b: a Hood bridge through candle mcp that its client cancels", () => {
+  test("cancelled after the build: nothing is signed, and the hold is released", async () => {
+    const f = await fixture({ legs: [{ kind: "bridgeDeposit", leg: ethDepositLeg("10000000000000000") }] })
+    const cancel = new AbortController()
+    const inner = f.deps.fetch
+    f.deps.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const response = await inner(input, init)
+      if (!cancel.signal.aborted && new URL(String(input)).pathname === "/api/v1/agent/swap/build") {
+        cancel.abort()
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+      return response
+    }) as typeof fetch
+    const mcp = await candleMcpClient(f.deps)
+    const outcomes = mcp.outcomes()
+    try {
+      const bridge = { from: "ETH", to: "SOL", amount: "0.01", wallet: "hood", clientSwapId: "b-1" }
+      await expect(mcp.call("candle_swap", bridge, cancel.signal)).rejects.toThrow()
+      const outcome = await outcomes[0]
+      expect(outcome?.exitCode).toBe(5)
+      expect(lastJson(outcome?.output ?? "")).toMatchObject({
+        ok: false,
+        code: "CANCELLED",
+        clientSwapId: "b-1",
+        details: { operationId: "op-b", walletHeld: false, released: true },
+      })
+    } finally {
+      await mcp.close()
+    }
+    expect(f.calls.some((call) => call.path.endsWith("/sign") || call.path.endsWith("/submit"))).toBe(false)
+    expect(apiPaths(f.calls).filter((path) => path.endsWith("/cancel"))).toEqual([
+      "/api/v1/agent/hood-tee/operations/op-b/cancel",
+    ])
   })
 })

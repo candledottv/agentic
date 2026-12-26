@@ -41,7 +41,8 @@ import { humanText } from "../human-output.test-support"
 import { run } from "../index"
 import { pemToStoredSigner } from "../secret-store"
 import { createCapture, createFakeStore, createTestDeps } from "../test-support"
-import type { SequencedLeg } from "../trading"
+import { type SequencedLeg, SignGate } from "../trading"
+import { launch } from "./launch"
 import { transferLegMoves } from "./transfer"
 
 const pair = generateKeyPairSync("ec", { namedCurve: "P-256" })
@@ -1313,5 +1314,33 @@ describe("H11: candle transfer from a Hood TEE wallet", () => {
       await run(["transfer", "--to", "vault", "--asset", "ETH", "--amount", "1", "--yes", "--json"], auto.deps),
     ).toBe(0)
     expect(builds(auto.calls)[0]?.body).toMatchObject({ walletId: "hood-tee", chain: "hood" })
+  })
+})
+
+describe("3b: a Hood launch under candle mcp that its client cancelled before signing", () => {
+  test("signs nothing, confirms nothing, and names the hold the build took", async () => {
+    const f = await fixture()
+    const cancelled = new AbortController()
+    cancelled.abort()
+    const ctx = {
+      deps: f.deps,
+      json: true,
+      apiUrl: "https://api.candle.tv",
+      verifyAccount: false,
+      signGate: new SignGate(cancelled.signal),
+    }
+    expect(
+      await launch(
+        hoodLaunch()
+          .slice(1)
+          .filter((arg) => arg !== "--json"),
+        ctx,
+      ),
+    ).toBe(5)
+    expect(signs(f.calls)).toEqual([])
+    expect(f.calls.some((call) => call.path === "/api/v1/launch/self/confirm")).toBe(false)
+    const answer = lastJson(f.stdout.text)
+    expect(answer).toMatchObject({ ok: false, code: "CANCELLED", details: { operationId: "op-1" } })
+    expect(String(answer.message)).toContain("Operation op-1 holds this wallet until")
   })
 })

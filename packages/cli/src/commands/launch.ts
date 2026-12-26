@@ -73,6 +73,7 @@ import {
   request,
   runSequencedLegs,
   type SequencedBody,
+  SignCancelled,
   safeText,
   savedOperation,
   saveOperationBundle,
@@ -1817,6 +1818,15 @@ async function hoodLaunch(
       return created !== undefined && launchBuyLegOk(leg, buy.raw, created)
     },
     onLanded: async () => {},
+  }).catch((error: unknown) => {
+    // Surface roles 3b: cancelled under `candle mcp` before a leg was signed. A launch's hold has no
+    // cancel route, so it is named as a declined confirmation names it.
+    if (!(error instanceof SignCancelled)) throw error
+    throw new TradingError(
+      error.code,
+      `${error.message} Operation ${first.operationId} holds this wallet until ${new Date(first.expiresAt).toISOString()}; a new Hood operation from it is refused as WALLET_BUSY until then.`,
+      { exitCode: error.exitCode, details: { operationId: first.operationId, walletHeldUntil: first.expiresAt } },
+    )
   })
   // A final answer before the buy landed is not the launch the user confirmed.
   if (confirmedPlan && run.landed.map((done) => done.kind).join() !== confirmedPlan.join())

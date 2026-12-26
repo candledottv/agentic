@@ -1,6 +1,6 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js"
-import type { AgentWalletOptions } from "../../../mcp/src/agent-wallets"
+import type { AgentWalletOptions, AgentWalletOutcome } from "../../../mcp/src/agent-wallets"
 import { createCandleMcpServer } from "../../../mcp/src/server"
 import type { Deps } from "../deps"
 import { run } from "../index"
@@ -29,8 +29,9 @@ export async function candleMcpClient(deps: Deps) {
   return {
     agentWallets: launched.agentWallets,
     tools: async () => (await client.listTools()).tools,
-    call: async (name: string, args: Record<string, unknown>): Promise<ToolAnswer> => {
-      const result = await client.callTool({ name, arguments: args })
+    /** With `signal`, aborting it cancels the call as an MCP client does: notifications/cancelled. */
+    call: async (name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolAnswer> => {
+      const result = await client.callTool({ name, arguments: args }, undefined, signal ? { signal } : undefined)
       const text = (result.content as { type: string; text: string }[])[0]?.text ?? ""
       let body: Record<string, unknown>
       try {
@@ -40,6 +41,19 @@ export async function candleMcpClient(deps: Deps) {
         body = { text }
       }
       return { isError: result.isError === true, body }
+    },
+    /** Every outcome the runner returns from here on, cancelled calls included, whose answers the client never reads. */
+    outcomes: () => {
+      const seen: Promise<AgentWalletOutcome>[] = []
+      const wallets = launched?.agentWallets
+      const runner = wallets?.runner
+      if (wallets && runner)
+        wallets.runner = (call) => {
+          const outcome = runner(call)
+          seen.push(outcome)
+          return outcome
+        }
+      return seen
     },
     close: async () => {
       await client.close()

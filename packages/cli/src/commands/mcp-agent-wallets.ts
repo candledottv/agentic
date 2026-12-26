@@ -12,6 +12,13 @@
  * Every argument a tool accepts is either sent on the command line or refused by name, never dropped,
  * and every answer names the operation id under the tool's own id argument, generated or given, so a
  * lost send can be retried with the same id.
+ *
+ * Calls run side by side, as separate `candle swap` processes did (3b): output is captured per call,
+ * each id has its own operation claim file, and no command keeps state between calls. A call waits
+ * only behind one under the same operation id, so one id never runs twice at once, and behind one on
+ * the same EVM wallet, which holds one sequenced operation at a time. Its MCP request's cancellation
+ * (or its client's input ending) while it waits means it never runs; once running, a cancellation
+ * stops it before its first signature (`SignGate`), never after.
  */
 import { randomUUID } from "node:crypto"
 import type {
@@ -22,10 +29,21 @@ import type {
   AgentWalletTool,
 } from "../../../mcp/src/agent-wallets"
 import { paperIsOff } from "../../../mcp/src/paper-retired"
+import { isEvmChainSlug } from "../chain-registry"
 import type { CommandContext, Deps } from "../deps"
 import { LAUNCH_DEFINITION } from "../launch-definition"
 import { launchFlagFields } from "../launch-options"
-import { baseAsset, decimalAmount, tradingSolanaClient } from "../trading"
+import {
+  baseAsset,
+  CANCELLED_EXIT,
+  classifyAsset,
+  decimalAmount,
+  listTradingWallets,
+  matchesName,
+  SignGate,
+  tradingKey,
+  tradingSolanaClient,
+} from "../trading"
 import { launch } from "./launch"
 import { lpAdd, lpClaim, lpRemove } from "./lp"
 import { decimalsFor, swap, swapStatus, validClientId } from "./swap"
@@ -321,14 +339,96 @@ function quietDeps(deps: Deps, stdout: string[]): Deps {
 
 const runCommand: AgentWalletExecute = (tool, argv, ctx) => COMMANDS[tool](argv, ctx)
 
-/** One agent-wallet call at a time: each is a money-moving command with its own operation claim. */
+/** The runner `candle mcp` hands its server: calls side by side, each waiting only on its own lanes. */
 export function agentWalletRunner(ctx: CommandContext, execute: AgentWalletExecute = runCommand): AgentWalletRunner {
-  let queue: Promise<unknown> = Promise.resolve()
-  return (call) => {
-    const next = queue.then(() => runOne(ctx, call, execute))
-    queue = next.catch(() => undefined)
-    return next
+  const lanes = new Lanes()
+  return (call) => runOne(ctx, call, execute, lanes)
+}
+
+/**
+ * One holder per lane at a time, in arrival order. A call joins every lane it names in one step, so
+ * a call only ever waits on calls that arrived before it, and two calls can never wait on each other.
+ * A waiter that is cancelled leaves at once, and the calls behind it wait only for those ahead of it.
+ */
+class Lanes {
+  readonly #tails = new Map<string, Promise<void>>()
+
+  /** The release once every lane is this call's, or undefined if a signal aborted first. */
+  async enter(names: readonly string[], signals: readonly AbortSignal[]): Promise<(() => void) | undefined> {
+    let release = () => {}
+    const mine = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const ahead: Promise<void>[] = []
+    for (const name of names) {
+      const before = this.#tails.get(name) ?? Promise.resolve()
+      ahead.push(before)
+      const tail = before.then(() => mine)
+      this.#tails.set(name, tail)
+      void tail.then(() => {
+        if (this.#tails.get(name) === tail) this.#tails.delete(name)
+      })
+    }
+    if (await untilAborted(Promise.all(ahead), signals)) return release
+    release()
+    return undefined
   }
+}
+
+/** True once `work` settles, false as soon as any signal aborts. */
+async function untilAborted(work: Promise<unknown>, signals: readonly AbortSignal[]): Promise<boolean> {
+  if (signals.some((signal) => signal.aborted)) return false
+  let stop = () => {}
+  const aborted = new Promise<false>((resolve) => {
+    stop = () => resolve(false)
+    for (const signal of signals) signal.addEventListener("abort", stop, { once: true })
+  })
+  try {
+    return await Promise.race([work.then(() => true as const), aborted])
+  } finally {
+    for (const signal of signals) signal.removeEventListener("abort", stop)
+  }
+}
+
+/**
+ * Which family of wallet a call pays from, where its arguments decide it: the token's or the swap's
+ * origin asset says, and a launch may leave it to the wallet.
+ */
+function payingFamily(call: AgentWalletCall): "solana" | "evm" | undefined {
+  const family = (chain: string) => (isEvmChainSlug(chain) ? "evm" : "solana")
+  switch (call.tool) {
+    case "candle_trade":
+      return HOOD.test(String(call.args.mint)) ? "evm" : "solana"
+    case "candle_swap":
+      try {
+        return family(classifyAsset(String(call.args.from)).chain)
+      } catch {
+        return undefined
+      }
+    case "candle_launch_token":
+      return typeof call.args.chain === "string" ? family(call.args.chain) : undefined
+    default:
+      return "solana"
+  }
+}
+
+/**
+ * The lane of the EVM wallet a call pays from, or undefined when it pays on Solana: an EVM agent
+ * wallet holds one sequenced operation at a time. A wallet named by label or id is read from this
+ * key's listing, so two names for one wallet share its lane; a name the listing does not settle keeps
+ * a lane of its own when the call pays on EVM.
+ */
+async function evmLane(call: AgentWalletCall, ctx: CommandContext): Promise<string | undefined> {
+  const name = call.args.wallet
+  const family = payingFamily(call)
+  if (typeof name !== "string" || family === "solana") return undefined
+  if (HOOD.test(name)) return `evm ${name.toLowerCase()}`
+  try {
+    const matches = (await listTradingWallets(ctx, await tradingKey(ctx))).rows.filter((row) => matchesName(row, name))
+    const row = matches.length === 1 ? matches[0] : undefined
+    if (row) return row.chain === "evm" ? `evm ${row.address.toLowerCase()}` : undefined
+  } catch {}
+  return family === "evm" ? `evm name ${name}` : undefined
 }
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -380,11 +480,28 @@ function namingId(output: string, field: string, id: string): string | undefined
   return undefined
 }
 
+/** A call that never ran: cancelled, or its client gone, before it left its wait. */
+function neverRan(field: string, id: unknown): AgentWalletOutcome {
+  return {
+    exitCode: CANCELLED_EXIT,
+    output: JSON.stringify({
+      ok: false,
+      code: "CANCELLED",
+      message: `Cancelled before it started: nothing was built, signed or sent. A retry with the same ${field} runs it.`,
+      ...(typeof id === "string" ? { [field]: id } : {}),
+    }),
+  }
+}
+
 async function runOne(
   ctx: CommandContext,
   call: AgentWalletCall,
   execute: AgentWalletExecute,
+  lanes: Lanes,
 ): Promise<AgentWalletOutcome> {
+  const field = ID_ARGUMENT[call.tool]
+  const waitEnds = [call.signal, call.hungUp]
+  if (waitEnds.some((signal) => signal.aborted)) return neverRan(field, call.args[field])
   const stdout: string[] = []
   const quiet: CommandContext = { ...ctx, json: true, deps: quietDeps(ctx.deps, stdout) }
   let argv: string[]
@@ -395,8 +512,16 @@ async function runOne(
     const code = refused ? "USAGE" : "AGENT_WALLET_FAILED"
     return { exitCode: refused ? 2 : 1, output: JSON.stringify({ ok: false, code, message: messageOf(error) }) }
   }
-  const field = ID_ARGUMENT[call.tool]
   const id = argv[argv.indexOf(ID_FLAG) + 1] as string
+  const evm = await evmLane(call, quiet)
+  const release = await lanes.enter([`id ${id}`, ...(evm ? [evm] : [])], waitEnds)
+  if (!release) return neverRan(field, id)
+  // Checked in the same step that starts the call and writes its "started": a cancellation that
+  // arrived while its turn came round still wins, and one that arrives after finds it started.
+  if (waitEnds.some((signal) => signal.aborted)) {
+    release()
+    return neverRan(field, id)
+  }
   const lost = (message: string) => ({
     exitCode: 1,
     output: JSON.stringify({
@@ -408,9 +533,12 @@ async function runOne(
   })
   let exitCode: number
   try {
-    exitCode = await execute(call.tool, [...argv, "--yes"], quiet)
+    await call.started()
+    exitCode = await execute(call.tool, [...argv, "--yes"], { ...quiet, signGate: new SignGate(call.signal) })
   } catch (error) {
     return lost(messageOf(error))
+  } finally {
+    release()
   }
   const output = namingId(stdout.join(""), field, id)
   return output === undefined ? lost("The command printed no answer.") : { exitCode, output }

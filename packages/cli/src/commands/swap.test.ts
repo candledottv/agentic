@@ -1765,7 +1765,16 @@ describe("2.3: agent wallets through candle mcp", () => {
       const idField = { candle_swap: "clientSwapId", candle_trade: "clientTradeId" }[tool] ?? "clientLaunchId"
       const next = tool === "candle_swap" ? { next: agentWalletSwapNext(`seed-${seed}`) } : {}
       expect(answer.body).toEqual({ ...lastJsonOf(byCli.stdout.text), [idField]: `seed-${seed}`, ...next })
-      expect(trace(byMcp)).toEqual(trace(byCli))
+      // 3b: a launch named by label, with no chain, first reads the key's wallets to learn whether
+      // it waits behind other calls on that Hood wallet. Every other request is the CLI's own.
+      const sent = trace(byMcp)
+      if (tool === "candle_launch_token")
+        expect(sent.shift()).toEqual({
+          path: "/api/v1/agent/wallets/trading",
+          body: undefined as never,
+          key: "bound-key",
+        })
+      expect(sent).toEqual(trace(byCli))
       expect(builds(byMcp)).toHaveLength(1)
     })
 
@@ -1941,5 +1950,84 @@ describe("2.3: agent wallets through candle mcp", () => {
     }
     expect(await run(["mcp", "--read-only"], f.deps)).toBe(0)
     expect(agentWallets).toEqual({})
+  })
+})
+
+/**
+ * Surface roles 3b, invariants 2 and 3: a Solana agent-wallet trade through `candle mcp` that its
+ * client cancels before the relay is asked to sign sends nothing; one cancelled after that
+ * finishes. Whatever the order of cancel, retry and concurrency, one id sends at most once.
+ */
+describe("3b: cancel, retry and concurrency through candle mcp on a Solana agent wallet", () => {
+  type Fixture = Awaited<ReturnType<typeof fixture>>
+  const buy = { wallet: "tee", mint, side: "buy", amount: "0.25", clientTradeId: "sol-cancel" }
+  const signs = (f: Fixture) => f.calls.filter((call) => call.path.endsWith("/sign"))
+  const submits = (f: Fixture) => f.calls.filter((call) => call.path === "/api/v1/trade/agent/submit")
+  const last = (output = "") => JSON.parse(output.trim().split("\n").at(-1) ?? "{}")
+  function cancelAt(f: Fixture, path: (path: string) => boolean, cancel: AbortController) {
+    const inner = f.deps.fetch
+    f.deps.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const response = await inner(input, init)
+      if (!cancel.signal.aborted && path(new URL(String(input)).pathname)) {
+        cancel.abort()
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+      return response
+    }) as typeof fetch
+  }
+
+  test("cancelled after the build: the relay is never asked to sign and nothing is sent", async () => {
+    const f = await fixture()
+    const cancel = new AbortController()
+    cancelAt(f, (path) => path === "/api/v1/trade/agent/build", cancel)
+    const mcp = await candleMcpClient(f.deps)
+    const outcomes = mcp.outcomes()
+    try {
+      await expect(mcp.call("candle_trade", buy, cancel.signal)).rejects.toThrow()
+      const outcome = await outcomes[0]
+      expect(outcome?.exitCode).toBe(5)
+      expect(last(outcome?.output)).toMatchObject({ ok: false, code: "CANCELLED", clientTradeId: "sol-cancel" })
+      expect(signs(f)).toEqual([])
+      expect(submits(f)).toEqual([])
+      // The id is spent here, so a retry with it sends nothing either.
+      await mcp.call("candle_trade", buy)
+    } finally {
+      await mcp.close()
+    }
+    expect(signs(f)).toEqual([])
+    expect(submits(f)).toEqual([])
+  })
+
+  test("cancelled while the relay signs: the trade is submitted, and a retry sends it no second time", async () => {
+    const f = await fixture()
+    const cancel = new AbortController()
+    cancelAt(f, (path) => path.endsWith("/sign"), cancel)
+    const mcp = await candleMcpClient(f.deps)
+    const outcomes = mcp.outcomes()
+    try {
+      await expect(mcp.call("candle_trade", buy, cancel.signal)).rejects.toThrow()
+      expect((await outcomes[0])?.exitCode).toBe(0)
+      expect(submits(f)).toHaveLength(1)
+      const retried = await mcp.call("candle_trade", buy)
+      expect(retried.body.clientTradeId).toBe("sol-cancel")
+    } finally {
+      await mcp.close()
+    }
+    expect(signs(f)).toHaveLength(1)
+    expect(submits(f)).toHaveLength(1)
+  })
+
+  test("two calls with one id at the same time send once", async () => {
+    const f = await fixture()
+    const mcp = await candleMcpClient(f.deps)
+    try {
+      const answers = await Promise.all([mcp.call("candle_trade", buy), mcp.call("candle_trade", buy)])
+      expect(answers.map((answer) => answer.body.clientTradeId)).toEqual(["sol-cancel", "sol-cancel"])
+    } finally {
+      await mcp.close()
+    }
+    expect(f.calls.filter((call) => call.path === "/api/v1/trade/agent/build")).toHaveLength(1)
+    expect(signs(f)).toHaveLength(1)
+    expect(submits(f)).toHaveLength(1)
   })
 })

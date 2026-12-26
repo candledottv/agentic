@@ -61,6 +61,38 @@ export class TradingError extends Error {
     this.details = opts.details
   }
 }
+
+/** A call `candle mcp` ran that its MCP client cancelled before anything was signed (surface roles 3b). */
+export class SignCancelled extends TradingError {
+  constructor() {
+    super(
+      "CANCELLED",
+      "The MCP client cancelled this call before anything was signed; nothing was signed or sent. Its id is spent: a retry with it reads how it was left and sends nothing, so send again under a new id.",
+      { exitCode: CANCELLED_EXIT },
+    )
+  }
+}
+
+/**
+ * Surface roles 3b: the MCP request's cancellation, for an agent-wallet call `candle mcp` runs.
+ * `pass` runs just before every request that signs or sends. Until the first one it refuses once the
+ * request is cancelled, so the call signs and sends nothing; from the first one on it never refuses,
+ * because a signature may then exist, and the call must finish and record as it always has.
+ */
+export class SignGate {
+  #passed = false
+  constructor(private readonly cancelled: AbortSignal) {}
+  pass(): void {
+    if (this.#passed) return
+    if (this.cancelled.aborted) throw new SignCancelled()
+    this.#passed = true
+  }
+}
+
+/** Before every request that signs, or has Candle sign and send, for this command's operation. */
+export function beforeSigning(ctx: CommandContext): void {
+  ctx.signGate?.pass()
+}
 export type Json = Record<string, unknown>
 const feeSchema = z.object({ bps: z.number().finite().nonnegative(), feeRaw: z.string().regex(/^\d+$/) }).passthrough()
 const risksSchema = z.array(z.object({ mint: z.string(), message: z.string() }).passthrough())
@@ -860,6 +892,7 @@ export async function relaySign(
   transaction: string,
 ): Promise<string> {
   if (!transaction) throw new TradingError("INVALID_RESPONSE", "Candle returned no transaction to sign.")
+  beforeSigning(ctx)
   const result = await request(
     ctx,
     key,
@@ -978,6 +1011,7 @@ export async function relaySignEvmLeg(
   wallet: TradingWallet,
   leg: SequencedLeg,
 ): Promise<{ raw: string; hash: string }> {
+  beforeSigning(ctx)
   const result = await request(
     ctx,
     key,
