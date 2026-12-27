@@ -425,6 +425,11 @@ export async function runPerpsWrite(
       source: ctx.deps.env.CANDLE_HYPERLIQUID_BUILDER === undefined ? "release" : "override",
     },
   }
+  // Candle's server signs the embedded wallet's build when it builds it, so a refusal from here on
+  // stops the send, and the ids let the caller finish it (a retry under the same --client-id replays
+  // it) or drop it. A TEE wallet signs on this machine, after every check.
+  const unsent = wallet.id === "embedded" ? "Nothing was sent." : "Nothing was signed."
+  const builtIds = { clientId: clientId ?? null, cloid: build.cloid ?? null, perpOrderId: build.perpOrderId ?? null }
   if (method === "setup") {
     const problem = perpsSetupStatusProblem(build, {
       network: net,
@@ -433,7 +438,9 @@ export async function runPerpsWrite(
       mode: mode as string,
     })
     if (problem)
-      throw new TradingError("PERPS_BUILD_REFUSED", `Refused this setup answer: ${problem}. Nothing was signed.`)
+      throw new TradingError("PERPS_BUILD_REFUSED", `Refused this setup answer: ${problem}. ${unsent}`, {
+        details: builtIds,
+      })
   }
   // Setup with the builder already approved on Hyperliquid builds nothing: report the account.
   if (build.ready === true) return printTradingResult(ctx, build)
@@ -456,7 +463,8 @@ export async function runPerpsWrite(
   if (clientId !== undefined && (build.clientId !== clientId || build.cloid !== clientId))
     throw new TradingError(
       "PERPS_CLIENT_ID_UNSUPPORTED",
-      "This Candle API did not echo the client order id, so a retry could not be recognized. Nothing was signed.",
+      `This Candle API did not echo the client order id, so a retry could not be recognized. ${unsent}`,
+      { details: builtIds },
     )
   // BE-1584 (spec D, section 4): every method is checked against this machine's own read of
   // Hyperliquid, and against the key's reduce-only setting as the build reports it.
@@ -485,10 +493,14 @@ export async function runPerpsWrite(
             now: ctx.deps.now,
           })
   if (!check.ok)
-    throw new TradingError("PERPS_BUILD_REFUSED", `Refused to sign this build: ${check.reason}. Nothing was signed.`)
+    throw new TradingError(
+      "PERPS_BUILD_REFUSED",
+      `${wallet.id === "embedded" ? "Refused to send this build" : "Refused to sign this build"}: ${check.reason}. ${unsent}`,
+      { details: builtIds },
+    )
   if (!opts.submit) return printTradingResult(ctx, { ...build, signed: wallet.id === "embedded", submitted: false })
   if (!(await confirm(ctx, build, wallet.address, opts.yes))) {
-    throw new TradingError("CANCELLED", "Nothing was signed.", { exitCode: CANCELLED_EXIT })
+    throw new TradingError("CANCELLED", unsent, { exitCode: CANCELLED_EXIT, details: builtIds })
   }
   // 3b: an embedded build already carries Candle's signature; a TEE one is signed only here.
   if (wallet.id !== "embedded") beforeSigning(ctx, clientId === undefined ? PERPS_RESEND : undefined)

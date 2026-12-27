@@ -147,6 +147,10 @@ async function runStep(
   body: Record<string, unknown>,
   intent: { method: PerpsIntentMethod; params: Record<string, unknown> },
 ): Promise<boolean> {
+  // Candle's server signs the embedded wallet's build when it builds it, so a refusal after the build
+  // stops the send; any other wallet signs here, after every check.
+  const embedded = io.walletId === "embedded"
+  const unsent = embedded ? "Nothing was sent." : "Nothing was signed."
   let build: Record<string, unknown>
   try {
     build = await io.build(path, { walletId: io.walletId, ...body })
@@ -158,7 +162,7 @@ async function runStep(
   if (body.hide === true && build.hide !== true) {
     // An API that predates hide (or has it off) would place this order publicly: sign nothing.
     step.status = "rejected"
-    step.detail = "HIDE_NOT_CONFIRMED: the API did not echo hide: true. This step was not signed."
+    step.detail = `HIDE_NOT_CONFIRMED: the API did not echo hide: true. ${unsent}`
     return false
   }
   if (build.preview && typeof build.preview === "object" && !Array.isArray(build.preview)) {
@@ -185,7 +189,7 @@ async function runStep(
   })
   if (!check.ok) {
     step.status = "rejected"
-    step.detail = `Refused to sign this build: ${check.reason}. Nothing was signed.`
+    step.detail = `${embedded ? "Refused to send this build" : "Refused to sign this build"}: ${check.reason}. ${unsent}`
     return false
   }
   step.status = "built"
@@ -193,7 +197,7 @@ async function runStep(
   if (io.reviewBuild) {
     if (!(await io.reviewBuild(step, step.preview ?? {}))) {
       step.status = "skipped"
-      step.detail = "Declined at the market terms review. Nothing was signed."
+      step.detail = `Declined at the market terms review. ${unsent}`
       return false
     }
   }

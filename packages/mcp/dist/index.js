@@ -205,7 +205,7 @@ function keyedRedirectGuard(doFetch) {
 }
 
 // src/version.ts
-var SERVER_VERSION = "0.10.94";
+var SERVER_VERSION = "0.10.95";
 
 // src/client.ts
 var DEFAULT_API_URL = "https://api.alpha.candle.tv";
@@ -2515,6 +2515,8 @@ function errorText(err) {
   return err instanceof Error ? err.message : String(err);
 }
 async function runStep(io, step, warnings, path, body, intent) {
+  const embedded = io.walletId === "embedded";
+  const unsent = embedded ? "Nothing was sent." : "Nothing was signed.";
   let build;
   try {
     build = await io.build(path, { walletId: io.walletId, ...body });
@@ -2525,7 +2527,7 @@ async function runStep(io, step, warnings, path, body, intent) {
   }
   if (body.hide === true && build.hide !== true) {
     step.status = "rejected";
-    step.detail = "HIDE_NOT_CONFIRMED: the API did not echo hide: true. This step was not signed.";
+    step.detail = `HIDE_NOT_CONFIRMED: the API did not echo hide: true. ${unsent}`;
     return false;
   }
   if (build.preview && typeof build.preview === "object" && !Array.isArray(build.preview)) {
@@ -2554,7 +2556,7 @@ async function runStep(io, step, warnings, path, body, intent) {
   });
   if (!check.ok) {
     step.status = "rejected";
-    step.detail = `Refused to sign this build: ${check.reason}. Nothing was signed.`;
+    step.detail = `${embedded ? "Refused to send this build" : "Refused to sign this build"}: ${check.reason}. ${unsent}`;
     return false;
   }
   step.status = "built";
@@ -2563,7 +2565,7 @@ async function runStep(io, step, warnings, path, body, intent) {
   if (io.reviewBuild) {
     if (!await io.reviewBuild(step, step.preview ?? {})) {
       step.status = "skipped";
-      step.detail = "Declined at the market terms review. Nothing was signed.";
+      step.detail = `Declined at the market terms review. ${unsent}`;
       return false;
     }
   }
@@ -4825,6 +4827,8 @@ async function executePerps(tool, args, cfg, env, fetch2, options = {}) {
     }
     if (hide && !hideEchoed(build))
       return fail("HIDE_NOT_CONFIRMED", hideNotConfirmedMessage(tool), { clientId: clientId2 ?? null });
+    const unsent = row.id === "embedded" ? "Nothing was sent." : "Nothing was signed.";
+    const builtIds = { clientId: clientId2 ?? null, cloid: build.cloid ?? null, perpOrderId: build.perpOrderId ?? null };
     build.preview = {
       ...build.preview,
       builderTrust: {
@@ -4835,7 +4839,7 @@ async function executePerps(tool, args, cfg, env, fetch2, options = {}) {
     if (method === "setup") {
       const problem = perpsSetupStatusProblem(build, { network: network2, address: row.address, builder, mode });
       if (problem)
-        return fail("PERPS_BUILD_REFUSED", `Refused this setup answer: ${problem}. Nothing was signed.`);
+        return fail("PERPS_BUILD_REFUSED", `Refused this setup answer: ${problem}. ${unsent}`, builtIds);
     }
     if (build.ready === true)
       return { text: JSON.stringify(build) };
@@ -4845,7 +4849,7 @@ async function executePerps(tool, args, cfg, env, fetch2, options = {}) {
       return { text: JSON.stringify(build) };
     }
     if (clientId2 !== undefined && (build.clientId !== clientId2 || build.cloid !== clientId2))
-      return fail("PERPS_CLIENT_ID_UNSUPPORTED", "This Candle API did not echo the client order id, so a retry could not be recognized. Nothing was signed.");
+      return fail("PERPS_CLIENT_ID_UNSUPPORTED", `This Candle API did not echo the client order id, so a retry could not be recognized. ${unsent}`, builtIds);
     const verifyOpts = {
       builder,
       network: network2,
@@ -4862,7 +4866,7 @@ async function executePerps(tool, args, cfg, env, fetch2, options = {}) {
       fetcher: fetch2
     });
     if (!check.ok)
-      return fail("PERPS_BUILD_REFUSED", `Refused to sign this build: ${check.reason}. Nothing was signed.`);
+      return fail("PERPS_BUILD_REFUSED", `${row.id === "embedded" ? "Refused to send this build" : "Refused to sign this build"}: ${check.reason}. ${unsent}`, builtIds);
     if (!willSubmit || signerPem === null && row.id !== "embedded")
       return { text: JSON.stringify({ ...build, signed: row.id === "embedded", submitted: false }) };
     embeddedSignature = build.signature;

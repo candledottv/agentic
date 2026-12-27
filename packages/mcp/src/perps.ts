@@ -876,6 +876,11 @@ export async function executePerps(
     // build without the `hide: true` echo is refused before anything is signed or submitted.
     if (hide && !hideEchoed(build))
       return fail("HIDE_NOT_CONFIRMED", hideNotConfirmedMessage(tool), { clientId: clientId ?? null })
+    // Candle's server signs the embedded wallet's build when it builds it, so a refusal from here on
+    // stops the send, and the ids let the caller finish it (a retry under the same clientId replays
+    // it) or drop it. Any other wallet signs on this machine, after every check.
+    const unsent = row.id === "embedded" ? "Nothing was sent." : "Nothing was signed."
+    const builtIds = { clientId: clientId ?? null, cloid: build.cloid ?? null, perpOrderId: build.perpOrderId ?? null }
     build.preview = {
       ...(build.preview as Record<string, unknown> | undefined),
       builderTrust: {
@@ -885,7 +890,7 @@ export async function executePerps(
     }
     if (method === "setup") {
       const problem = perpsSetupStatusProblem(build, { network, address: row.address, builder, mode: mode as string })
-      if (problem) return fail("PERPS_BUILD_REFUSED", `Refused this setup answer: ${problem}. Nothing was signed.`)
+      if (problem) return fail("PERPS_BUILD_REFUSED", `Refused this setup answer: ${problem}. ${unsent}`, builtIds)
     }
     if (build.ready === true) return { text: JSON.stringify(build) }
     // A retry under a client order id: the original operation, and nothing signed or sent.
@@ -901,7 +906,8 @@ export async function executePerps(
     if (clientId !== undefined && (build.clientId !== clientId || build.cloid !== clientId))
       return fail(
         "PERPS_CLIENT_ID_UNSUPPORTED",
-        "This Candle API did not echo the client order id, so a retry could not be recognized. Nothing was signed.",
+        `This Candle API did not echo the client order id, so a retry could not be recognized. ${unsent}`,
+        builtIds,
       )
     // BE-1584 (spec D, section 4): every method is checked against this server's own read of
     // Hyperliquid, and against the key's reduce-only setting as the build reports it.
@@ -928,7 +934,11 @@ export async function executePerps(
               fetcher: fetch as never,
             })
     if (!check.ok)
-      return fail("PERPS_BUILD_REFUSED", `Refused to sign this build: ${check.reason}. Nothing was signed.`)
+      return fail(
+        "PERPS_BUILD_REFUSED",
+        `${row.id === "embedded" ? "Refused to send this build" : "Refused to sign this build"}: ${check.reason}. ${unsent}`,
+        builtIds,
+      )
     if (!willSubmit || (signerPem === null && row.id !== "embedded"))
       return { text: JSON.stringify({ ...build, signed: row.id === "embedded", submitted: false }) }
 

@@ -130,6 +130,7 @@ import {
   hyperliquidLandedWithRefusedLegs,
   hyperliquidRelayBody,
   hyperliquidSignatureHex,
+  PerpsBuildRefused,
   type PerpsIntentMethod,
   PerpsMaybeLanded,
   perpsSetupStatusProblem,
@@ -8285,7 +8286,10 @@ export class CandleClient {
       builder,
       mode,
     })
-    if (problem) throw new Error(`perps: refused this setup answer: ${problem}. Nothing was signed.`)
+    if (problem)
+      throw new Error(
+        `perps: refused this setup answer: ${problem}. ${params.walletId === "embedded" ? "Nothing was sent." : "Nothing was signed."}`,
+      )
     const status: PerpsSetupResult = {
       walletId: res.walletId as string,
       address: res.address as string,
@@ -9020,7 +9024,14 @@ export class CandleClient {
               fetcher: this.fetchImpl as never,
               now: Date.now,
             })
-    if (!check.ok) throw new Error(`perps: refused to sign this build: ${check.reason}`)
+    if (!check.ok)
+      throw new PerpsBuildRefused(
+        check.reason,
+        ref.walletId === "embedded",
+        build.clientId ?? null,
+        build.cloid ?? null,
+        build.perpOrderId ?? null,
+      )
     if (ref.submit === false) return { build, signature: null, submitted: false, exchange: null }
     const signature =
       ref.walletId === "embedded"

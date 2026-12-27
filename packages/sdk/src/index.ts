@@ -776,6 +776,7 @@ export {
   hyperliquidOrderMarket,
   hyperliquidWalletSnapshot,
   type PerpsBuildCheck,
+  PerpsBuildRefused,
   type PerpsBuildToVerify,
   PerpsMaybeLanded,
   perpsSetupStatusProblem,

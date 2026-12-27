@@ -213,7 +213,7 @@ var init_api_key_file2 = __esm(() => {
 });
 
 // src/version.ts
-var CLI_VERSION = "0.13.110";
+var CLI_VERSION = "0.13.111";
 
 // src/client.ts
 function withCliClientSurface(doFetch) {
@@ -8133,6 +8133,8 @@ function errorText(err) {
   return err instanceof Error ? err.message : String(err);
 }
 async function runStep(io, step, warnings, path, body, intent) {
+  const embedded = io.walletId === "embedded";
+  const unsent = embedded ? "Nothing was sent." : "Nothing was signed.";
   let build;
   try {
     build = await io.build(path, { walletId: io.walletId, ...body });
@@ -8143,7 +8145,7 @@ async function runStep(io, step, warnings, path, body, intent) {
   }
   if (body.hide === true && build.hide !== true) {
     step.status = "rejected";
-    step.detail = "HIDE_NOT_CONFIRMED: the API did not echo hide: true. This step was not signed.";
+    step.detail = `HIDE_NOT_CONFIRMED: the API did not echo hide: true. ${unsent}`;
     return false;
   }
   if (build.preview && typeof build.preview === "object" && !Array.isArray(build.preview)) {
@@ -8172,7 +8174,7 @@ async function runStep(io, step, warnings, path, body, intent) {
   });
   if (!check.ok) {
     step.status = "rejected";
-    step.detail = `Refused to sign this build: ${check.reason}. Nothing was signed.`;
+    step.detail = `${embedded ? "Refused to send this build" : "Refused to sign this build"}: ${check.reason}. ${unsent}`;
     return false;
   }
   step.status = "built";
@@ -8181,7 +8183,7 @@ async function runStep(io, step, warnings, path, body, intent) {
   if (io.reviewBuild) {
     if (!await io.reviewBuild(step, step.preview ?? {})) {
       step.status = "skipped";
-      step.detail = "Declined at the market terms review. Nothing was signed.";
+      step.detail = `Declined at the market terms review. ${unsent}`;
       return false;
     }
   }
@@ -10258,6 +10260,8 @@ async function executePerps(tool, args, cfg, env, fetch2, options = {}) {
     }
     if (hide && !hideEchoed(build))
       return fail("HIDE_NOT_CONFIRMED", hideNotConfirmedMessage(tool), { clientId: clientId2 ?? null });
+    const unsent = row.id === "embedded" ? "Nothing was sent." : "Nothing was signed.";
+    const builtIds = { clientId: clientId2 ?? null, cloid: build.cloid ?? null, perpOrderId: build.perpOrderId ?? null };
     build.preview = {
       ...build.preview,
       builderTrust: {
@@ -10268,7 +10272,7 @@ async function executePerps(tool, args, cfg, env, fetch2, options = {}) {
     if (method === "setup") {
       const problem = perpsSetupStatusProblem(build, { network: network2, address: row.address, builder, mode });
       if (problem)
-        return fail("PERPS_BUILD_REFUSED", `Refused this setup answer: ${problem}. Nothing was signed.`);
+        return fail("PERPS_BUILD_REFUSED", `Refused this setup answer: ${problem}. ${unsent}`, builtIds);
     }
     if (build.ready === true)
       return { text: JSON.stringify(build) };
@@ -10278,7 +10282,7 @@ async function executePerps(tool, args, cfg, env, fetch2, options = {}) {
       return { text: JSON.stringify(build) };
     }
     if (clientId2 !== undefined && (build.clientId !== clientId2 || build.cloid !== clientId2))
-      return fail("PERPS_CLIENT_ID_UNSUPPORTED", "This Candle API did not echo the client order id, so a retry could not be recognized. Nothing was signed.");
+      return fail("PERPS_CLIENT_ID_UNSUPPORTED", `This Candle API did not echo the client order id, so a retry could not be recognized. ${unsent}`, builtIds);
     const verifyOpts = {
       builder,
       network: network2,
@@ -10295,7 +10299,7 @@ async function executePerps(tool, args, cfg, env, fetch2, options = {}) {
       fetcher: fetch2
     });
     if (!check.ok)
-      return fail("PERPS_BUILD_REFUSED", `Refused to sign this build: ${check.reason}. Nothing was signed.`);
+      return fail("PERPS_BUILD_REFUSED", `${row.id === "embedded" ? "Refused to send this build" : "Refused to sign this build"}: ${check.reason}. ${unsent}`, builtIds);
     if (!willSubmit || signerPem === null && row.id !== "embedded")
       return { text: JSON.stringify({ ...build, signed: row.id === "embedded", submitted: false }) };
     embeddedSignature = build.signature;
@@ -12917,7 +12921,7 @@ var init_redirect_guard = __esm(() => {
 });
 
 // ../mcp/src/version.ts
-var SERVER_VERSION = "0.10.94";
+var SERVER_VERSION = "0.10.95";
 
 // ../mcp/src/client.ts
 function isLoopbackHost2(hostname) {
@@ -117423,6 +117427,8 @@ async function runPerpsWrite(ctx, opts) {
       source: ctx.deps.env.CANDLE_HYPERLIQUID_BUILDER === undefined ? "release" : "override"
     }
   };
+  const unsent = wallet3.id === "embedded" ? "Nothing was sent." : "Nothing was signed.";
+  const builtIds = { clientId: clientId2 ?? null, cloid: build.cloid ?? null, perpOrderId: build.perpOrderId ?? null };
   if (method === "setup") {
     const problem = perpsSetupStatusProblem2(build, {
       network: net,
@@ -117431,7 +117437,9 @@ async function runPerpsWrite(ctx, opts) {
       mode
     });
     if (problem)
-      throw new TradingError("PERPS_BUILD_REFUSED", `Refused this setup answer: ${problem}. Nothing was signed.`);
+      throw new TradingError("PERPS_BUILD_REFUSED", `Refused this setup answer: ${problem}. ${unsent}`, {
+        details: builtIds
+      });
   }
   if (build.ready === true)
     return printTradingResult(ctx, build);
@@ -117443,7 +117451,7 @@ async function runPerpsWrite(ctx, opts) {
     return printTradingResult(ctx, build);
   }
   if (clientId2 !== undefined && (build.clientId !== clientId2 || build.cloid !== clientId2))
-    throw new TradingError("PERPS_CLIENT_ID_UNSUPPORTED", "This Candle API did not echo the client order id, so a retry could not be recognized. Nothing was signed.");
+    throw new TradingError("PERPS_CLIENT_ID_UNSUPPORTED", `This Candle API did not echo the client order id, so a retry could not be recognized. ${unsent}`, { details: builtIds });
   const verifyOpts = {
     builder,
     network: net,
@@ -117464,11 +117472,11 @@ async function runPerpsWrite(ctx, opts) {
     now: ctx.deps.now
   });
   if (!check2.ok)
-    throw new TradingError("PERPS_BUILD_REFUSED", `Refused to sign this build: ${check2.reason}. Nothing was signed.`);
+    throw new TradingError("PERPS_BUILD_REFUSED", `${wallet3.id === "embedded" ? "Refused to send this build" : "Refused to sign this build"}: ${check2.reason}. ${unsent}`, { details: builtIds });
   if (!opts.submit)
     return printTradingResult(ctx, { ...build, signed: wallet3.id === "embedded", submitted: false });
   if (!await confirm(ctx, build, wallet3.address, opts.yes)) {
-    throw new TradingError("CANCELLED", "Nothing was signed.", { exitCode: CANCELLED_EXIT });
+    throw new TradingError("CANCELLED", unsent, { exitCode: CANCELLED_EXIT, details: builtIds });
   }
   if (wallet3.id !== "embedded")
     beforeSigning(ctx, clientId2 === undefined ? PERPS_RESEND : undefined);
@@ -118287,6 +118295,8 @@ function errorText2(err) {
   return err instanceof Error ? err.message : String(err);
 }
 async function runStep2(io, step, warnings, path, body, intent) {
+  const embedded = io.walletId === "embedded";
+  const unsent = embedded ? "Nothing was sent." : "Nothing was signed.";
   let build;
   try {
     build = await io.build(path, { walletId: io.walletId, ...body });
@@ -118297,7 +118307,7 @@ async function runStep2(io, step, warnings, path, body, intent) {
   }
   if (body.hide === true && build.hide !== true) {
     step.status = "rejected";
-    step.detail = "HIDE_NOT_CONFIRMED: the API did not echo hide: true. This step was not signed.";
+    step.detail = `HIDE_NOT_CONFIRMED: the API did not echo hide: true. ${unsent}`;
     return false;
   }
   if (build.preview && typeof build.preview === "object" && !Array.isArray(build.preview)) {
@@ -118326,7 +118336,7 @@ async function runStep2(io, step, warnings, path, body, intent) {
   });
   if (!check2.ok) {
     step.status = "rejected";
-    step.detail = `Refused to sign this build: ${check2.reason}. Nothing was signed.`;
+    step.detail = `${embedded ? "Refused to send this build" : "Refused to sign this build"}: ${check2.reason}. ${unsent}`;
     return false;
   }
   step.status = "built";
@@ -118335,7 +118345,7 @@ async function runStep2(io, step, warnings, path, body, intent) {
   if (io.reviewBuild) {
     if (!await io.reviewBuild(step, step.preview ?? {})) {
       step.status = "skipped";
-      step.detail = "Declined at the market terms review. Nothing was signed.";
+      step.detail = `Declined at the market terms review. ${unsent}`;
       return false;
     }
   }

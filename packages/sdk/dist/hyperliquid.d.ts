@@ -413,6 +413,21 @@ export declare function hyperliquidRelayBody(typedData: HyperliquidTypedData): {
 };
 /** Normalize the recorded embedded signature to the same wire form as a relay signature. */
 export declare function hyperliquidSignatureHex(value: unknown): string;
+/**
+ * This machine's check refused a build Candle had already made. Candle's server signs the embedded
+ * wallet's build when it builds it, so for that wallet nothing was sent; any other wallet signs here,
+ * after the check, so nothing was signed. The ids name the build: a retry under the same client id
+ * replays it, and the order id reads it back.
+ */
+export declare class PerpsBuildRefused extends Error {
+    readonly reason: string;
+    readonly embedded: boolean;
+    readonly clientId: string | null;
+    readonly cloid: string | null;
+    readonly perpOrderId: string | null;
+    readonly code = "PERPS_BUILD_REFUSED";
+    constructor(reason: string, embedded: boolean, clientId: string | null, cloid: string | null, perpOrderId: string | null);
+}
 /** Submission may have landed: retry only the same signed body or client id. */
 export declare class PerpsMaybeLanded extends Error {
     readonly clientId: string | null;

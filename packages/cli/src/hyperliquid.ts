@@ -1782,6 +1782,30 @@ export function hyperliquidSignatureHex(value: unknown): string {
   return `${sig.r}${sig.s.slice(2)}${Number(sig.v).toString(16).padStart(2, "0")}`
 }
 
+/**
+ * This machine's check refused a build Candle had already made. Candle's server signs the embedded
+ * wallet's build when it builds it, so for that wallet nothing was sent; any other wallet signs here,
+ * after the check, so nothing was signed. The ids name the build: a retry under the same client id
+ * replays it, and the order id reads it back.
+ */
+export class PerpsBuildRefused extends Error {
+  readonly code = "PERPS_BUILD_REFUSED"
+  constructor(
+    readonly reason: string,
+    readonly embedded: boolean,
+    readonly clientId: string | null,
+    readonly cloid: string | null,
+    readonly perpOrderId: string | null,
+  ) {
+    super(
+      embedded
+        ? `perps: refused to send this build: ${reason}. Nothing was sent.`
+        : `perps: refused to sign this build: ${reason}. Nothing was signed.`,
+    )
+    this.name = "PerpsBuildRefused"
+  }
+}
+
 /** Submission may have landed: retry only the same signed body or client id. */
 export class PerpsMaybeLanded extends Error {
   readonly code = "PERPS_MAYBE_LANDED"

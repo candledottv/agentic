@@ -814,7 +814,7 @@ describe("perpsFillsPage and perpsFundingPage", () => {
 })
 
 describe("BE-3408 embedded rail", () => {
-  function embeddedClient(fail = false, replay = false) {
+  function embeddedClient(fail = false, replay = false, venueDown = false) {
     const calls: Recorded[] = []
     const fetcher = (async (input, init) => {
       const url = String(input),
@@ -836,7 +836,7 @@ describe("BE-3408 embedded rail", () => {
           signature: { r: `0x${"a".repeat(64)}`, s: `0x${"b".repeat(64)}`, v: 28 },
         })
       }
-      if (url.endsWith("/info")) return market()
+      if (url.endsWith("/info")) return venueDown ? json(429, {}) : market()
       if (url.endsWith("/exchange")) {
         if (fail) throw new Error("lost venue answer")
         return json(200, { status: "ok", response: { type: "order", data: { statuses: [{ filled: { oid: 1 } }] } } })
@@ -868,6 +868,23 @@ describe("BE-3408 embedded rail", () => {
     const result = await c.perpsOpen({ walletId: "embedded", coin: "BTC", side: "long", size: "0.01" })
     expect(result.submitted).toBe(true)
     expect((calls.find((c) => c.url.endsWith("/exchange"))?.body as { nonce: number }).nonce).toBe(1_790_000_000_000)
+  })
+  test("a build this machine's check refuses throws PerpsBuildRefused: nothing was sent, with the ids that finish it", async () => {
+    const { c, calls } = embeddedClient(false, false, true)
+    const { PerpsBuildRefused } = await import("./hyperliquid")
+    const error = await c.perpsOpen({ walletId: "embedded", coin: "BTC", side: "long", size: "0.01" }).catch((e) => e)
+    expect(error).toBeInstanceOf(PerpsBuildRefused)
+    const refused = error as InstanceType<typeof PerpsBuildRefused>
+    const clientId = (calls.find((call) => call.url.endsWith("/perps/open"))?.body as { clientId: string }).clientId
+    expect({
+      code: refused.code,
+      embedded: refused.embedded,
+      clientId: refused.clientId,
+      cloid: refused.cloid,
+      perpOrderId: refused.perpOrderId,
+    }).toEqual({ code: "PERPS_BUILD_REFUSED", embedded: true, clientId, cloid: clientId, perpOrderId: "perp-1" })
+    expect(refused.message).toMatch(/^perps: refused to send this build: .+\. Nothing was sent\.$/)
+    expect(calls.some((call) => call.url.endsWith("/exchange"))).toBe(false)
   })
   test("lost venue response throws PerpsMaybeLanded carrying the original id and body", async () => {
     const { c } = embeddedClient(true)

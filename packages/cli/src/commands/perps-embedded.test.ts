@@ -15,7 +15,7 @@ const dirs: string[] = []
 afterEach(async () => {
   await Promise.all(dirs.splice(0).map((path) => rm(path, { recursive: true, force: true })))
 })
-async function fixture(lose: boolean | "build" = false) {
+async function fixture(lose: boolean | "build" | "venue" = false) {
   const dir = await mkdtemp(join(tmpdir(), "perps-embedded-"))
   dirs.push(dir)
   const calls: { url: string; body?: Record<string, unknown> }[] = []
@@ -54,7 +54,9 @@ async function fixture(lose: boolean | "build" = false) {
       })
     }
     if (url.endsWith("/info"))
-      return Response.json([{ universe: [{ name: "BTC", szDecimals: 5, maxLeverage: 40 }] }, [{ midPx: "60000" }]])
+      return lose === "venue"
+        ? new Response("{}", { status: 429 })
+        : Response.json([{ universe: [{ name: "BTC", szDecimals: 5, maxLeverage: 40 }] }, [{ midPx: "60000" }]])
     if (url.endsWith("/exchange")) {
       if (lose) throw new Error("lost response")
       return Response.json({ status: "ok", response: { type: "order", data: { statuses: [{ resting: { oid: 1 } }] } } })
@@ -102,4 +104,16 @@ test("embedded maybe-landed exits 3 and retains client id and signed exchange bo
   const error = JSON.parse(f.stdout.text || f.stderr.text)
   expect(JSON.stringify(error)).toContain("clientId")
   expect(JSON.stringify(error)).toContain("exchangeBody")
+})
+test("an embedded build this machine's check refuses says nothing was sent, with the ids that finish it", async () => {
+  const f = await fixture("venue")
+  expect(await run(["perps", "open", "BTC", "long", "0.01", "--wallet", "embedded", "--yes", "--json"], f.deps)).toBe(1)
+  const clientId = f.calls.find((c) => c.url.endsWith("/perps/open"))?.body?.clientId
+  const answer = JSON.stringify(JSON.parse(f.stdout.text || f.stderr.text))
+  expect(answer).toContain("PERPS_BUILD_REFUSED")
+  expect(answer).toContain("Refused to send this build")
+  expect(answer).toContain("Nothing was sent.")
+  expect(answer).not.toContain("Nothing was signed")
+  for (const id of [String(clientId), "order-1"]) expect(answer).toContain(id)
+  expect(f.calls.some((c) => c.url.endsWith("/exchange"))).toBe(false)
 })
