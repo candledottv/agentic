@@ -1697,6 +1697,52 @@ export function hyperliquidExchangeOutcome(exchange: unknown): HyperliquidSubmit
   return { status: "confirmed", legs: statuses }
 }
 
+/** A take-profit or stop-loss leg of an open that Hyperliquid refused while the open itself landed. */
+export interface HyperliquidRefusedLeg {
+  leg: "take-profit" | "stop-loss"
+  cloid: string | null
+  error: string
+}
+
+/** An open whose own order filled or rests, with the take-profit or stop-loss legs Hyperliquid refused. */
+export interface HyperliquidLandedOpen {
+  landed: "filled" | "resting"
+  refused: HyperliquidRefusedLeg[]
+}
+
+/**
+ * An open's own order that filled or rests while a take-profit or stop-loss leg of the same action
+ * was refused: Hyperliquid answers one status per order, in the action's order, so the position is
+ * open without that leg. Null for any other answer, a leg this cannot name included.
+ */
+export function hyperliquidLandedWithRefusedLegs(
+  action: unknown,
+  outcome: HyperliquidSubmitOutcome,
+): HyperliquidLandedOpen | null {
+  if (outcome.status !== "rejected") return null
+  const orders = (action as { type?: unknown; orders?: unknown } | null)?.orders
+  if ((action as { type?: unknown }).type !== "order" || !Array.isArray(orders) || orders.length < 2) return null
+  if (outcome.legs.length !== orders.length) return null
+  const first = outcome.legs[0]
+  if (!first || typeof first !== "object") return null
+  const landed = "filled" in first ? "filled" : "resting" in first ? "resting" : null
+  if (landed === null) return null
+  const refused: HyperliquidRefusedLeg[] = []
+  for (let i = 1; i < orders.length; i++) {
+    const status = outcome.legs[i]
+    if (!status || typeof status !== "object" || !("error" in status)) continue
+    const order = orders[i] as { c?: unknown; t?: { trigger?: { tpsl?: unknown } } } | null
+    const tpsl = order?.t?.trigger?.tpsl
+    if (tpsl !== "tp" && tpsl !== "sl") return null
+    refused.push({
+      leg: tpsl === "tp" ? "take-profit" : "stop-loss",
+      cloid: typeof order?.c === "string" ? order.c : null,
+      error: String((status as { error: unknown }).error),
+    })
+  }
+  return refused.length > 0 ? { landed, refused } : null
+}
+
 // ── Submission ────────────────────────────────────────────────────────────────────────────
 
 /** A 65-byte `0x` signature split the way `/exchange` takes it. */

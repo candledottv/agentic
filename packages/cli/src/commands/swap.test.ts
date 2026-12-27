@@ -848,7 +848,9 @@ describe("TEE CLI trading", () => {
         ["swap", "SOL", mint, "--amount", "1", "--wallet", wallet, "--client-trade-id", "t-1", "--yes", ...json],
         f.deps,
       )
-      return { code, calls: f.calls, stdout: f.stdout.text, stderr: f.stderr.text }
+      // The going notice is read from the words typed, so an address names candle mcp's agent-wallet form.
+      const stderr = f.stderr.text.replace(/^Notice: candle swap is being retired\..*\n/m, "")
+      return { code, calls: f.calls, stdout: f.stdout.text, stderr }
     }
     for (const json of [[], ["--json"]]) {
       const byAddress = await swapFrom(embedded, json)

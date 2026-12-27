@@ -1596,16 +1596,38 @@ async function teeSignerRemove(args: string[], ctx: CommandContext): Promise<num
  * D2). On an owner machine the warning says to remove the signer; when every local signer owns
  * no wallets, it says so and names `tee signer remove` (BE-690). The network read is best-effort:
  * a failed read adds no row and does not claim the signer is idle.
+ *
+ * `reachableWalletIds` are the wallets `localSignerFor` finds a signer for that opens: the key
+ * signer holding the wallet's quorum, else its own `wallet_signer_<id>`. On a machine with no key
+ * signer only `walletIds` (the key's active wallets) are looked up, with no request; there a store
+ * that cannot be opened adds no row, as it never did, since nothing says this machine signs, and
+ * its first error ends the look-up.
  */
 export async function keySignerDoctorReport(
   ctx: CommandContext,
-  creds: { apiKey?: string; deviceToken?: string; role?: "owner" | "bot" },
+  creds: { apiKey?: string; deviceToken?: string; role?: "owner" | "bot"; walletIds?: readonly string[] },
 ): Promise<{ rows: CheckRow[]; hasSigners: boolean; reachableWalletIds: string[]; locked: boolean }> {
   const { deps } = ctx
   const rows: CheckRow[] = []
   const entries = await localKeySigners(deps)
-  // Nothing to report on a machine that holds no key signer; and no request for it either.
-  if (entries.length === 0) return { rows, hasSigners: false, reachableWalletIds: [], locked: false }
+  if (entries.length === 0) {
+    const reachableWalletIds: string[] = []
+    for (const id of creds.walletIds ?? []) {
+      let stored: string | null
+      try {
+        stored = await deps.store.get(walletSignerRef(id))
+      } catch {
+        // A locked or hung store answers every slot alike, each after its own wait and perhaps
+        // its own unlock prompt, so the first error ends the look-up.
+        break
+      }
+      if (stored === null) continue
+      const problem = signerSlotProblem(stored)
+      if (problem === null) reachableWalletIds.push(id)
+      else rows.push({ check: "Signer slot", state: "FAIL", detail: `${walletSignerRef(id)}: ${problem}` })
+    }
+    return { rows, hasSigners: rows.length + reachableWalletIds.length > 0, reachableWalletIds, locked: false }
+  }
   let view: SignerView | null = null
   if (creds.apiKey !== undefined) {
     const read = await readSigner(ctx, "self", { apiKey: creds.apiKey }).catch(() => null)
@@ -1640,6 +1662,7 @@ export async function keySignerDoctorReport(
   }
 
   // The legacy per-wallet signers the current key's wallets need: those not on a local key signer.
+  const perWalletReachable: string[] = []
   if (creds.apiKey !== undefined && view !== null) {
     const quorums = new Set(entries.flatMap((e) => (e.signerQuorumId ? [e.signerQuorumId] : [])))
     for (const wallet of allSignerWallets(view)) {
@@ -1660,6 +1683,7 @@ export async function keySignerDoctorReport(
       if (stored === null) continue // on another machine, which is not a fault
       const problem = signerSlotProblem(stored)
       if (problem !== null) problems.push(`${ref}: ${problem}`)
+      else perWalletReachable.push(wallet.id)
     }
   }
 
@@ -1697,9 +1721,12 @@ export async function keySignerDoctorReport(
   const reachableWalletIds =
     view === null
       ? []
-      : allSignerWallets(view)
-          .filter((wallet) => wallet.signerQuorumId && readableQuorums.has(wallet.signerQuorumId))
-          .map((wallet) => wallet.id)
+      : [
+          ...allSignerWallets(view)
+            .filter((wallet) => wallet.signerQuorumId && readableQuorums.has(wallet.signerQuorumId))
+            .map((wallet) => wallet.id),
+          ...perWalletReachable,
+        ]
   return { rows, hasSigners: true, reachableWalletIds, locked }
 }
 

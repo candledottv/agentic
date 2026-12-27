@@ -112,6 +112,12 @@ export interface Deps {
    */
   readStdin: () => Promise<Uint8Array>
   /**
+   * Files a command reads from memory instead of the disk, by the path its argv names. Only
+   * `candle mcp`'s runner sets it, to hand `candle launch` an allowlist that arrived as a list, so
+   * the list is read and checked as the file would be and never written anywhere.
+   */
+  memoryFiles?: ReadonlyMap<string, string>
+  /**
    * Runs a plug-in (R6): `path` with `args`, on THIS terminal (stdio inherited), with exactly
    * `env` and nothing the parent process holds. Resolves with the exit code. Injected so the
    * allowlist can be asserted against a real child in one test and left out of every other.

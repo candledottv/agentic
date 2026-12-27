@@ -205,7 +205,7 @@ function keyedRedirectGuard(doFetch) {
 }
 
 // src/version.ts
-var SERVER_VERSION = "0.10.93";
+var SERVER_VERSION = "0.10.94";
 
 // src/client.ts
 var DEFAULT_API_URL = "https://api.alpha.candle.tv";
@@ -2337,6 +2337,37 @@ function hyperliquidExchangeOutcome(exchange) {
     return { status: "rejected", error: errors.join("; "), legs: statuses };
   return { status: "confirmed", legs: statuses };
 }
+function hyperliquidLandedWithRefusedLegs(action, outcome) {
+  if (outcome.status !== "rejected")
+    return null;
+  const orders = action?.orders;
+  if (action.type !== "order" || !Array.isArray(orders) || orders.length < 2)
+    return null;
+  if (outcome.legs.length !== orders.length)
+    return null;
+  const first = outcome.legs[0];
+  if (!first || typeof first !== "object")
+    return null;
+  const landed = "filled" in first ? "filled" : ("resting" in first) ? "resting" : null;
+  if (landed === null)
+    return null;
+  const refused = [];
+  for (let i = 1;i < orders.length; i++) {
+    const status = outcome.legs[i];
+    if (!status || typeof status !== "object" || !("error" in status))
+      continue;
+    const order = orders[i];
+    const tpsl = order?.t?.trigger?.tpsl;
+    if (tpsl !== "tp" && tpsl !== "sl")
+      return null;
+    refused.push({
+      leg: tpsl === "tp" ? "take-profit" : "stop-loss",
+      cloid: typeof order?.c === "string" ? order.c : null,
+      error: String(status.error)
+    });
+  }
+  return refused.length > 0 ? { landed, refused } : null;
+}
 function hyperliquidSplitSignature(signature) {
   if (!/^0x[0-9a-fA-F]{130}$/.test(signature))
     throw new Error("Not a 65-byte signature");
@@ -4088,37 +4119,6 @@ async function readPerpsHistoryPage(req) {
 }
 
 // src/perps-legs.ts
-function hyperliquidLandedWithRefusedLegs(action, outcome) {
-  if (outcome.status !== "rejected")
-    return null;
-  const orders = action?.orders;
-  if (action.type !== "order" || !Array.isArray(orders) || orders.length < 2)
-    return null;
-  if (outcome.legs.length !== orders.length)
-    return null;
-  const first = outcome.legs[0];
-  if (!first || typeof first !== "object")
-    return null;
-  const landed = "filled" in first ? "filled" : ("resting" in first) ? "resting" : null;
-  if (landed === null)
-    return null;
-  const refused = [];
-  for (let i = 1;i < orders.length; i++) {
-    const status = outcome.legs[i];
-    if (!status || typeof status !== "object" || !("error" in status))
-      continue;
-    const order = orders[i];
-    const tpsl = order?.t?.trigger?.tpsl;
-    if (tpsl !== "tp" && tpsl !== "sl")
-      return null;
-    refused.push({
-      leg: tpsl === "tp" ? "take-profit" : "stop-loss",
-      cloid: typeof order?.c === "string" ? order.c : null,
-      error: String(status.error)
-    });
-  }
-  return refused.length > 0 ? { landed, refused } : null;
-}
 function hyperliquidRefusedLegsMessage(coin, partial) {
   const legs = partial.refused.map((leg) => leg.leg).join(" and ");
   const reasons = partial.refused.map((leg) => `${leg.leg}: ${leg.error}`).join("; ");

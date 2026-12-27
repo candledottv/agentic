@@ -121,11 +121,13 @@ import {
   HYPERLIQUID_EXCHANGE_URLS,
   HYPERLIQUID_STANDARD_ACCOUNT_MODES,
   type HyperliquidNetwork,
+  type HyperliquidRefusedLeg,
   type HyperliquidSubmitOutcome,
   type HyperliquidTypedData,
   hyperliquidAccountMode,
   hyperliquidExchangeBody,
   hyperliquidExchangeOutcome,
+  hyperliquidLandedWithRefusedLegs,
   hyperliquidRelayBody,
   hyperliquidSignatureHex,
   type PerpsIntentMethod,
@@ -3484,6 +3486,14 @@ export interface PerpsActionResult {
    * submitted.
    */
   outcome?: HyperliquidSubmitOutcome
+  /**
+   * An open whose own order filled or rests while Hyperliquid refused its take-profit or stop-loss
+   * leg: `outcome` is still `rejected` (a leg carries an error), but the open landed. Do not open
+   * again; attach the legs in `refusedLegs` with `tpsl`, which is refused until a resting order has
+   * filled, or cancel a resting order. Absent for any other answer.
+   */
+  landed?: "filled" | "resting"
+  refusedLegs?: HyperliquidRefusedLeg[]
   /** A scheduled cancel: Candle recorded the venue's acknowledgement (not proof the timer will fire). */
   acknowledged?: boolean
   /** A margin-mode change: the mode asked for, and the one Hyperliquid shows after the submit (null when unread). */
@@ -9043,7 +9053,16 @@ export class CandleClient {
           build.cloid ?? null,
           hyperliquidExchangeBody(build.action, build.nonce, signature),
         )
-      return { build, signature, submitted: true, exchange, outcome: hyperliquidExchangeOutcome(exchange) }
+      const outcome = hyperliquidExchangeOutcome(exchange)
+      const partial = method === "open" ? hyperliquidLandedWithRefusedLegs(build.action, outcome) : null
+      return {
+        build,
+        signature,
+        submitted: true,
+        exchange,
+        outcome,
+        ...(partial ? { landed: partial.landed, refusedLegs: partial.refused } : {}),
+      }
     } catch (err) {
       if (ref.walletId === "embedded")
         throw new PerpsMaybeLanded(

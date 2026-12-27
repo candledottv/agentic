@@ -51,11 +51,11 @@ describe("release B help", () => {
     }
   })
 
-  test("top level has one column and one Start here, with every environment variable once", () => {
+  test("top level has one column and one Setup, with every environment variable once", () => {
     for (const width of [60, 80, 100, 160]) {
       const screen = renderTopLevel(styleAt(width))
       for (const group of GROUPS) expect(screen.split(`\n${group}\n`)).toHaveLength(2)
-      const commands = screen.slice(screen.indexOf("\nStart here\n"), screen.indexOf("\nGlobal flags\n"))
+      const commands = screen.slice(screen.indexOf(`\n${GROUPS[0]}\n`), screen.indexOf("\nGlobal flags\n"))
       const words = commands.split("\n").flatMap((line) => line.match(/^ {2}(\S+)/)?.[1] ?? [])
       expect(words.sort()).toEqual(
         Object.entries(HELP)

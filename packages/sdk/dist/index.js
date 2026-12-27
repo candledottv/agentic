@@ -338,7 +338,7 @@ function findTokenRequest(text, limit) {
 init_api_key_file();
 
 // src/version.ts
-var SDK_VERSION = "0.6.76";
+var SDK_VERSION = "0.6.77";
 
 // src/auth.ts
 var AUTH_DEFAULT_API_URL = "https://api.alpha.candle.tv";
@@ -7678,6 +7678,37 @@ function hyperliquidExchangeOutcome(exchange) {
     return { status: "rejected", error: errors.join("; "), legs: statuses };
   return { status: "confirmed", legs: statuses };
 }
+function hyperliquidLandedWithRefusedLegs(action, outcome) {
+  if (outcome.status !== "rejected")
+    return null;
+  const orders = action?.orders;
+  if (action.type !== "order" || !Array.isArray(orders) || orders.length < 2)
+    return null;
+  if (outcome.legs.length !== orders.length)
+    return null;
+  const first = outcome.legs[0];
+  if (!first || typeof first !== "object")
+    return null;
+  const landed = "filled" in first ? "filled" : ("resting" in first) ? "resting" : null;
+  if (landed === null)
+    return null;
+  const refused = [];
+  for (let i = 1;i < orders.length; i++) {
+    const status = outcome.legs[i];
+    if (!status || typeof status !== "object" || !("error" in status))
+      continue;
+    const order = orders[i];
+    const tpsl = order?.t?.trigger?.tpsl;
+    if (tpsl !== "tp" && tpsl !== "sl")
+      return null;
+    refused.push({
+      leg: tpsl === "tp" ? "take-profit" : "stop-loss",
+      cloid: typeof order?.c === "string" ? order.c : null,
+      error: String(status.error)
+    });
+  }
+  return refused.length > 0 ? { landed, refused } : null;
+}
 function hyperliquidSplitSignature(signature) {
   if (!/^0x[0-9a-fA-F]{130}$/.test(signature))
     throw new Error("Not a 65-byte signature");
@@ -14435,7 +14466,16 @@ class CandleClient {
       const exchange = JSON.parse(text);
       if (ref.walletId === "embedded" && hyperliquidExchangeOutcome(exchange).status === "unknown")
         throw new PerpsMaybeLanded(build.clientId ?? null, build.cloid ?? null, hyperliquidExchangeBody(build.action, build.nonce, signature));
-      return { build, signature, submitted: true, exchange, outcome: hyperliquidExchangeOutcome(exchange) };
+      const outcome = hyperliquidExchangeOutcome(exchange);
+      const partial = method === "open" ? hyperliquidLandedWithRefusedLegs(build.action, outcome) : null;
+      return {
+        build,
+        signature,
+        submitted: true,
+        exchange,
+        outcome,
+        ...partial ? { landed: partial.landed, refusedLegs: partial.refused } : {}
+      };
     } catch (err) {
       if (ref.walletId === "embedded")
         throw new PerpsMaybeLanded(build.clientId ?? null, build.cloid ?? null, hyperliquidExchangeBody(build.action, build.nonce, signature));
@@ -15852,6 +15892,7 @@ export {
   hyperliquidAccountMode,
   hyperliquidActionHash,
   hyperliquidExchangeOutcome,
+  hyperliquidLandedWithRefusedLegs,
   hyperliquidOrderMarket,
   hyperliquidRiskReport,
   hyperliquidWalletSnapshot,

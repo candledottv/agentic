@@ -311,6 +311,26 @@ function rawAsDecimal(name: string, raw: unknown, args: Args): string | undefine
   return BigInt(value) === 0n ? undefined : decimalAmount(value, decimals)
 }
 
+/**
+ * The path `candle launch --allowlist` reads a launch's allowlist from when it arrives as a list: a
+ * name in the command's memory files, never on the disk, so the list is checked as the CLI's file
+ * is (the same parse and the same 1MB limit) and nothing is written.
+ */
+const ALLOWLIST_IN_MEMORY = "launchRules.allowlist"
+
+/** The files a call's command reads from memory: a launch's allowlist, as the text of its file. */
+function memoryFilesFor(call: AgentWalletCall): ReadonlyMap<string, string> | undefined {
+  if (call.tool !== "candle_launch_token") return undefined
+  const list = valueAt(call.args, ALLOWLIST_IN_MEMORY)
+  if (list === undefined) return undefined
+  if (
+    !Array.isArray(list) ||
+    list.some((entry) => typeof entry !== "string" || entry.trim() === "" || /[,\r\n]/.test(entry))
+  )
+    throw new Unsupported(`${ALLOWLIST_IN_MEMORY} is a list of single wallet addresses.`)
+  return new Map([[ALLOWLIST_IN_MEMORY, list.join("\n")]])
+}
+
 function launchArgv(args: Args): string[] {
   if (args.check === true)
     throw new Unsupported(
@@ -330,6 +350,10 @@ function launchArgv(args: Args): string[] {
     used.add(key)
     if (field.type === "boolean") {
       if (value === true) argv.push(field.cli.flag)
+      continue
+    }
+    if (key === ALLOWLIST_IN_MEMORY) {
+      argv.push(field.cli.flag, ALLOWLIST_IN_MEMORY)
       continue
     }
     if (field.type === "file")
@@ -699,11 +723,6 @@ const SETUP_IN_A_TERMINAL =
   "candle mcp does not run setup, deposits, withdrawals or transfers: they are the owner's, in a terminal."
 
 /**
- * A perps write refused because the wallet is not set up on Hyperliquid, answered with the command
- * that sets it up, for this wallet. The command's own answer names no command (the API's hint is
- * not carried), and an agent here cannot run one: the owner does, in a terminal.
- */
-/**
  * A wallet's name as one word of a command to paste into a terminal: a label may hold a space or a
  * shell character, so anything but a plain word is single-quoted.
  */
@@ -711,6 +730,11 @@ function shellWord(value: string): string {
   return /^[A-Za-z0-9._@%+=:,/-]+$/.test(value) ? value : `'${value.replaceAll("'", `'\\''`)}'`
 }
 
+/**
+ * A perps write refused because the wallet is not set up on Hyperliquid, answered with the command
+ * that sets it up, for this wallet. The command's own answer names no command (the API's hint is
+ * not carried), and an agent here cannot run one: the owner does, in a terminal.
+ */
 function withSetupStep(output: string, wallet: unknown): string {
   const lines = output.trimEnd().split("\n")
   const last = lines.at(-1) ?? ""
@@ -759,8 +783,10 @@ async function runOne(
   const stdout: string[] = []
   const quiet: CommandContext = { ...ctx, json: true, deps: quietDeps(ctx.deps, stdout) }
   let argv: string[]
+  let memoryFiles: ReadonlyMap<string, string> | undefined
   try {
     argv = await argvFor(call, quiet)
+    memoryFiles = memoryFilesFor(call)
   } catch (error) {
     const refused = error instanceof Unsupported
     const code = refused ? "USAGE" : "AGENT_WALLET_FAILED"
@@ -793,7 +819,8 @@ async function runOne(
   let exitCode: number
   try {
     await call.started()
-    exitCode = await execute(call.tool, [...argv, "--yes"], { ...quiet, signGate: new SignGate(call.signal) })
+    const deps = memoryFiles ? { ...quiet.deps, memoryFiles } : quiet.deps
+    exitCode = await execute(call.tool, [...argv, "--yes"], { ...quiet, deps, signGate: new SignGate(call.signal) })
   } catch (error) {
     return lost(messageOf(error))
   } finally {

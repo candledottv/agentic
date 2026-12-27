@@ -1,10 +1,14 @@
 import { describe, expect, test } from "bun:test"
 import { __resetChainRegistryForTest, __setChainRegistryForTest, listChains, requireEvmChain } from "../chains"
+import { GOING, type Going, goingNotice } from "../going"
 import { humanText } from "../human-output.test-support"
 import { run } from "../index"
 import { displayWidth } from "../presentation"
 import { createCapture, createTestDeps, jsonResponse } from "../test-support"
 import { chainOfAddress } from "./scan"
+
+/** The one line a run that exits 0 adds to stderr: scan is moving to MCP. */
+const NOTICE = `${goingNotice("scan", GOING.scan as Going)}\n`
 
 const mint = "11111111111111111111111111111111"
 const hoodToken = `0x${"a".repeat(40)}`
@@ -131,7 +135,7 @@ describe("candle scan", () => {
     expect(text).toContain("not covered for this token (bundles, snipers and insiders are unknown, not clean)")
     expect(text).toContain(`Candle page https://candle.tv/token/${mint}`)
     expect(text).toContain("Sources market candle feed ath birdeye daily bars since launch")
-    expect(f.stderr.text).toBe("")
+    expect(f.stderr.text).toBe(NOTICE)
   })
 
   test("a field with no source prints the missing mark, never a guess or a zero", async () => {
@@ -213,7 +217,7 @@ describe("candle scan", () => {
     expect(await run(["scan", mint, "--json"], f.deps)).toBe(0)
     expect(f.stdout.text.trimEnd().split("\n")).toHaveLength(1)
     expect(JSON.parse(f.stdout.text)).toEqual({ ok: true, data: { card: body.card } })
-    expect(f.stderr.text).toBe("")
+    expect(f.stderr.text).toBe(NOTICE)
   })
 
   test("fits a 40 column terminal without clipping the contract", async () => {

@@ -1,7 +1,11 @@
 import { describe, expect, test } from "bun:test"
+import { GOING, type Going, goingNotice } from "../going"
 import { humanText } from "../human-output.test-support"
 import { run } from "../index"
 import { createCapture, createTestDeps, jsonResponse } from "../test-support"
+
+/** The one line a run that exits 0 adds to stderr: token events is moving to MCP. */
+const NOTICE = `${goingNotice("token events", GOING["token events"] as Going)}\n`
 
 const mint = "11111111111111111111111111111111"
 const wallet = {
@@ -113,7 +117,7 @@ describe("candle token events", () => {
     expect(text).toContain("at $48,000.00 MC")
     // The cursor is a value the operator pastes back: printed whole, never shortened.
     expect(f.stdout.text).toContain(`--before ${page.nextCursor}`)
-    expect(f.stderr.text).toBe("")
+    expect(f.stderr.text).toBe(NOTICE)
   })
 
   test("--kind filters the page locally and the line count follows", async () => {
@@ -135,7 +139,7 @@ describe("candle token events", () => {
     expect(parsed.ok).toBe(true)
     expect(parsed.data.events).toHaveLength(1)
     expect(parsed.data.nextCursor).toBe(page.nextCursor)
-    expect(f.stderr.text).toBe("")
+    expect(f.stderr.text).toBe(NOTICE)
   })
 
   test("query flags travel: --chain hood, --since, --limit, --before", async () => {

@@ -369,6 +369,23 @@ export type HyperliquidSubmitOutcome = {
     error: string;
 };
 export declare function hyperliquidExchangeOutcome(exchange: unknown): HyperliquidSubmitOutcome;
+/** A take-profit or stop-loss leg of an open that Hyperliquid refused while the open itself landed. */
+export interface HyperliquidRefusedLeg {
+    leg: "take-profit" | "stop-loss";
+    cloid: string | null;
+    error: string;
+}
+/** An open whose own order filled or rests, with the take-profit or stop-loss legs Hyperliquid refused. */
+export interface HyperliquidLandedOpen {
+    landed: "filled" | "resting";
+    refused: HyperliquidRefusedLeg[];
+}
+/**
+ * An open's own order that filled or rests while a take-profit or stop-loss leg of the same action
+ * was refused: Hyperliquid answers one status per order, in the action's order, so the position is
+ * open without that leg. Null for any other answer, a leg this cannot name included.
+ */
+export declare function hyperliquidLandedWithRefusedLegs(action: unknown, outcome: HyperliquidSubmitOutcome): HyperliquidLandedOpen | null;
 /** A 65-byte `0x` signature split the way `/exchange` takes it. */
 export declare function hyperliquidSplitSignature(signature: string): {
     r: string;

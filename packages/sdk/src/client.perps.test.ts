@@ -129,6 +129,51 @@ describe("perpsOpen: build, check, sign, submit", () => {
     expect(result).toMatchObject({ signature: SIGNATURE, submitted: true, exchange: { status: "ok" } })
   })
 
+  test("an open that landed with a refused leg says landed and refusedLegs beside its rejected outcome", async () => {
+    const stopLoss = {
+      a: 0,
+      b: false,
+      p: "57000",
+      s: "0.01",
+      r: true,
+      t: { trigger: { isMarket: true, triggerPx: "58000", tpsl: "sl" } },
+      c: `0x${"3".repeat(32)}`,
+    }
+    const opened = orderBuild()
+    const action = opened.action as { orders: unknown[] }
+    const build = orderBuild({ ...action, orders: [...action.orders, stopLoss], grouping: "normalTpsl" })
+    for (const [first, landed] of [
+      [{ resting: { oid: 1 } }, "resting"],
+      [{ filled: { oid: 1, totalSz: "0.01" } }, "filled"],
+    ] as const) {
+      const { client: c } = await client([
+        json(200, build),
+        market(),
+        json(200, { success: true, signature: SIGNATURE }),
+        json(200, {
+          status: "ok",
+          response: { type: "order", data: { statuses: [first, { error: "Trigger price too far" }] } },
+        }),
+      ])
+      const result = await c.perpsOpen({ ...OPEN, stopLoss: "58000" })
+      expect(result).toMatchObject({
+        submitted: true,
+        outcome: { status: "rejected", error: "Trigger price too far" },
+        landed,
+        refusedLegs: [{ leg: "stop-loss", cloid: stopLoss.c, error: "Trigger price too far" }],
+      })
+    }
+    const { client: refused } = await client([
+      json(200, orderBuild()),
+      market(),
+      json(200, { success: true, signature: SIGNATURE }),
+      json(200, { status: "ok", response: { type: "order", data: { statuses: [{ error: "Insufficient margin" }] } } }),
+    ])
+    const plain = await refused.perpsOpen(OPEN)
+    expect(plain.outcome).toMatchObject({ status: "rejected" })
+    expect("landed" in plain || "refusedLegs" in plain).toBe(false)
+  })
+
   test("a dishonest build is refused with no relay call: another action type, another builder, a swapped action", async () => {
     const vault = orderBuild({ type: "vaultTransfer", vaultAddress: OTHER, isDeposit: true, usd: 1_000_000 })
     const otherBuilder = orderBuild({ type: "order", orders: [], grouping: "na", builder: { b: OTHER, f: 100 } })

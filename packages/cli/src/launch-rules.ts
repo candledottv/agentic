@@ -135,9 +135,22 @@ export function parseAllowlist(text: string, path: string, chain: TradeChain = "
   return [...wallets]
 }
 
-/** `--allowlist <path>` read and parsed. Throws a usage message. */
-export async function readAllowlist(path: string, chain: TradeChain = "solana"): Promise<string[]> {
+/**
+ * `--allowlist <path>` read and parsed. A path in `memory` is read from there, under the same size
+ * limit and parse as a file. Throws a usage message.
+ */
+export async function readAllowlist(
+  path: string,
+  chain: TradeChain = "solana",
+  memory?: ReadonlyMap<string, string>,
+): Promise<string[]> {
   const max = maxAllowlistFor(chain)
+  const held = memory?.get(path)
+  if (held !== undefined) {
+    if (Buffer.byteLength(held, "utf8") > MAX_ALLOWLIST_FILE_BYTES)
+      throw new Error(`--allowlist ${safeText(path)} is over 1MB, far more than ${max} addresses.`)
+    return parseAllowlist(held, path, chain)
+  }
   let text: string
   try {
     const info = await stat(path)

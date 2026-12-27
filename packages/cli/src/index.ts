@@ -33,6 +33,7 @@ import { agentProfile } from "./commands/agent-profile"
 import { agentRecord } from "./commands/agent-record"
 import { agentRound } from "./commands/agent-round"
 import { authLogin, authLogout, authStatus } from "./commands/auth"
+import { bridge, bridgeStatus } from "./commands/bridge"
 import { completion, completionBash, completionFish, completionZsh } from "./commands/completion"
 import { coreServe } from "./commands/core"
 import { coreMcp } from "./commands/core-mcp"
@@ -218,6 +219,7 @@ import {
 } from "./core/ownership"
 import { beginCredentialInvocation, type CommandContext, type Deps } from "./deps"
 import { ConfigDirUnwritableError } from "./file-lock"
+import { goingFor, goingNotice, UNTIL_STOPPED } from "./going"
 import { verifyProfileAccount } from "./guard"
 import { renderTopic, renderTopLevel } from "./help"
 import {
@@ -341,6 +343,8 @@ const COMMANDS: Record<string, CommandRoute> = {
     bare: swap,
     subcommands: { status: swapStatus, recover: swapRecover, receipt: swapReceipt, cancel: swapCancel },
   },
+  // Surface roles Phase 4: swap's bridge alone, between this key's own TEE wallets.
+  bridge: { bare: bridge, subcommands: { status: bridgeStatus } },
   // Transfer (BE-332 PR C): move funds out of a TEE wallet through its bound key, to
   // the account's own wallets or the wallet's vault. Server-built, relay-signed, never a vault key.
   transfer: { bare: transfer },
@@ -1248,7 +1252,23 @@ async function runCommand(argv: string[], deps: Deps): Promise<number> {
   // Reads one local file and returns at once otherwise; never fails the command.
   if (ROUTED_COMMANDS.has(word) && routesToCommand(cmd, sub)) await maybeAutoRenew(word, ctx)
 
-  return dispatch(cmd, sub, cmdArgs, tokens, ctx)
+  // Surface roles Phase 4: a going command runs as before, and one that exits 0 then names its
+  // replacement on stderr. A failure's stderr stays its own: callers read it as the reason.
+  const going = goingInvocation(cmd, sub, cmdArgs, tokens)
+  const notice = going ? `${goingNotice(going.path, going.going)}\n` : undefined
+  const untilStopped = going !== undefined && UNTIL_STOPPED.has(going.path)
+  if (notice && untilStopped) deps.stderr.write(notice)
+  const code = await dispatch(cmd, sub, cmdArgs, tokens, ctx)
+  if (notice && !untilStopped && code === 0) deps.stderr.write(notice)
+  return code
+}
+
+/** The going command `dispatch` is about to run, read the way it routes: subcommand, then bare form. */
+function goingInvocation(cmd: string | undefined, sub: string | undefined, cmdArgs: string[], tokens: string[]) {
+  if (cmd === undefined) return undefined
+  const route = routeFor(cmd)
+  if (subHandlerFor(route, sub)) return goingFor(cmd, sub, cmdArgs)
+  return route?.bare ? goingFor(cmd, undefined, tokens.slice(1)) : undefined
 }
 
 /**

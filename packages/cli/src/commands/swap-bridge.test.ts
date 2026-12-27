@@ -943,3 +943,121 @@ describe("3b: a Hood bridge through candle mcp that its client cancels", () => {
     ])
   })
 })
+
+describe("surface roles Phase 4: candle bridge is candle swap's bridge, by its own word", () => {
+  /** A relay authorization is a fresh P-256 signature each time; that it is there is what compares. */
+  const sent = (calls: Awaited<ReturnType<typeof fixture>>["calls"]) =>
+    calls.map(({ body, ...call }) =>
+      body && "authorizationSignature" in body
+        ? { ...call, body: { ...body, authorizationSignature: typeof body.authorizationSignature } }
+        : { ...call, body },
+    )
+  const asBridge = (args: string[]) => ["bridge", ...args.slice(1)]
+  const usdgLegs = {
+    legs: [
+      { kind: "approval" as const, leg: approveLeg("20000000") },
+      { kind: "bridgeDeposit" as const, leg: usdgDepositLeg("20000000") },
+    ],
+  }
+  const foreign = "0x9999999999999999999999999999999999999999"
+  const cases: [string, Options, string[]][] = [
+    ["SOL to ETH", {}, bridgeArgs("SOL", "ETH", "1")],
+    ["USDG to USDC, approve then deposit", usdgLegs, bridgeArgs("USDG", "USDC", "20")],
+    ["lower-case assets", {}, bridgeArgs("sol", "eth", "1")],
+    [
+      "into a named destination",
+      { rows: ["sol", "hood", "hood2"] },
+      bridgeArgs("SOL", "ETH", "1", ["--wallet", "sol", "--to", "hood2"]),
+    ],
+    ["declined at the prompt", { prompt: "n" }, bridgeArgs("SOL", "ETH", "1").filter((arg) => arg !== "--yes")],
+    ["no wallet of this key on the other chain", { rows: ["sol"] }, bridgeArgs("SOL", "ETH", "1")],
+    [
+      "--to naming this key's wallet on the same chain",
+      { rows: ["sol", "hood"] },
+      bridgeArgs("SOL", "ETH", "1", ["--to", "sol"]),
+    ],
+    [
+      "--to naming an address this key does not hold",
+      { rows: ["sol", "hood"] },
+      bridgeArgs("SOL", "ETH", "1", ["--to", foreign]),
+    ],
+    ["a recipient in the build that the key does not list", { recipient: foreign }, bridgeArgs("SOL", "ETH", "1")],
+    ["an id already built", { built: true }, bridgeArgs("SOL", "ETH", "1")],
+  ]
+  for (const [label, opts, args] of cases)
+    test(`${label}: the same requests, output and exit code as candle swap, which alone adds the notice after exit 0`, async () => {
+      const bySwap = await fixture(opts)
+      const byBridge = await fixture(opts)
+      const swapCode = await run(args, bySwap.deps)
+      expect(await run(asBridge(args), byBridge.deps)).toBe(swapCode)
+      expect(sent(byBridge.calls)).toEqual(sent(bySwap.calls))
+      expect(byBridge.stdout.text).toBe(bySwap.stdout.text)
+      const notice =
+        "Notice: candle swap is being retired. Instead, use candle bridge. This command still works for now.\n"
+      expect(bySwap.stderr.text).toBe(`${byBridge.stderr.text}${swapCode === 0 ? notice : ""}`)
+    })
+
+  test("a destination this key does not hold is refused before anything is built or signed", async () => {
+    for (const [rows, extra] of [
+      [["sol"], []],
+      [
+        ["sol", "hood"],
+        ["--to", foreign],
+      ],
+      [
+        ["sol", "hood"],
+        ["--to", "sol"],
+      ],
+      [["sol", "hood", "hood2"], []],
+    ] as [Row[], string[]][]) {
+      const f = await fixture({ rows })
+      expect(await run(asBridge(bridgeArgs("SOL", "ETH", "1", extra)), f.deps)).toBe(1)
+      expect(lastJson(f.stdout.text).code).toBe("BRIDGE_DESTINATION_MISSING")
+      expect(apiPaths(f.calls).filter((path) => path.endsWith("/build") || path.endsWith("/sign"))).toEqual([])
+    }
+  })
+
+  test("any other asset, or two on one chain, is refused before any request", async () => {
+    for (const [from, to] of [
+      ["CNDL", "ETH"],
+      ["SOL", "USDC"],
+      ["ETH", "USDG"],
+      ["So11111111111111111111111111111111111111112", "ETH"],
+      ["SOL", "0x1111111111111111111111111111111111111111"],
+      ["BONK", "USDG"],
+    ]) {
+      const f = await fixture()
+      expect(await run(asBridge(bridgeArgs(from as string, to as string, "1")), f.deps)).toBe(1)
+      const out = lastJson(f.stdout.text)
+      expect(out.code).toBe("BRIDGE_ASSET_UNSUPPORTED")
+      expect(String(out.message)).toEndWith("Nothing was built.")
+      expect(f.calls).toEqual([])
+    }
+  })
+
+  test("a form candle bridge does not take answers its own usage, before any request", async () => {
+    for (const args of [
+      ["bridge", "SOL", "ETH", "--yes", "--json"],
+      ["bridge", "SOL", "ETH", "--amount", "1", "--percent", "5", "--json"],
+      ["bridge", "SOL", "--amount", "1", "--json"],
+      ["bridge", "SOL", "ETH", "--amount", "1", "--hide", "--json"],
+      ["bridge", "SOL", "ETH", "--amount", "1", "--wait-sent", "--json"],
+      ["bridge", "SOL", "ETH", "--amount", "1", "--client-trade-id", "no spaces", "--json"],
+    ]) {
+      const f = await fixture()
+      expect(await run(args, f.deps)).toBe(2)
+      expect(String(lastJson(f.stdout.text).message)).toStartWith("Usage: candle bridge <from> <to>")
+      expect(f.calls).toEqual([])
+    }
+  })
+
+  test("candle bridge status reads what candle swap status reads, by the same id", async () => {
+    const bySwap = await fixture({ built: true })
+    const byBridge = await fixture({ built: true })
+    const swapCode = await run(["swap", "status", "b-1", "--kind", "swap", "--json"], bySwap.deps)
+    expect(await run(["bridge", "status", "b-1", "--json"], byBridge.deps)).toBe(swapCode)
+    expect(byBridge.calls).toEqual(bySwap.calls)
+    expect(byBridge.stdout.text).toBe(bySwap.stdout.text)
+    expect(byBridge.stderr.text).toBe(bySwap.stderr.text)
+  })
+})

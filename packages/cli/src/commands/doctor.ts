@@ -491,12 +491,13 @@ export async function doctor(args: string[], ctx: CommandContext): Promise<numbe
       rows.push({ check: API_KEY_CHECK, state: "FAIL", detail: renderError(result, { apiUrl, authType: "key" }) })
     }
   }
+  const wallets = trading?.page ?? []
   const signerReport = await keySignerDoctorReport(ctx, {
     apiKey,
     deviceToken,
     role: role === "bot" ? "bot" : "owner",
+    walletIds: wallets.filter((w) => w.active).map((w) => w.id),
   })
-  const wallets = trading?.page ?? []
   const reachableRows = wallets.filter((w) => w.active && signerReport.reachableWalletIds.includes(w.id))
   const reachable = reachableRows.length
   const activeTee = wallets.some((w) => w.active)

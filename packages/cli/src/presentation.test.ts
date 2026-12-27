@@ -57,7 +57,7 @@ describe("terminal presentation", () => {
           const normalized = text.replace(/\s+/g, " ")
           expect(normalized).toContain(intro)
           expect(normalized.indexOf(intro)).toBeGreaterThan(normalized.indexOf("one command away."))
-          expect(normalized.indexOf(intro)).toBeLessThan(normalized.indexOf("Start here"))
+          expect(normalized.indexOf(intro)).toBeLessThan(normalized.indexOf(" Setup "))
           expect(text).toMatch(/^ {2}setup\s/m)
           expect(text).toMatch(/^ {2}portfolio\s/m)
           expect(text).toContain("CANDLE_CONFIG_DIR")
@@ -262,10 +262,12 @@ describe("terminal presentation", () => {
   test("wide terminals keep a single column of groups", () => {
     const deps = createTestDeps({ fetch: unusedFetch, columns: { stdout: 120 } })
     const text = clean(renderTopLevel(terminalStyle(deps, "stdout")))
-    expect(text).toContain("\nTrade\n")
-    expect(text).toContain("\nAccount\n")
+    expect(text).toContain("\nSetup\n")
+    expect(text).toContain("\nAccess\n")
     expect(text).toContain("\nCustody, on this machine\n")
-    expect(text).toContain("\nYour own services\n")
+    expect(text).toContain("\nTransfers\n")
+    expect(text).toContain("\nAccount\n")
+    expect(text).toContain("\nMoving to MCP and the SDK\n")
   })
   // The public agentic export carries the CLI without packages/tui, so the TUI entry is absent there.
   test.skipIf(!existsSync(TUI_BIN))(

@@ -1,8 +1,12 @@
 import { describe, expect, test } from "bun:test"
 import { CLUSTER_CAVEAT, CLUSTER_LABEL, CLUSTER_REASONS, clusterUnavailable } from "../../../sdk/src/token-clusters"
+import { GOING, type Going, goingNotice } from "../going"
 import { humanText } from "../human-output.test-support"
 import { run } from "../index"
 import { createCapture, createTestDeps, jsonResponse } from "../test-support"
+
+/** The one line a run that exits 0 adds to stderr: token clusters is moving to MCP. */
+const NOTICE = `${goingNotice("token clusters", GOING["token clusters"] as Going)}\n`
 
 const mint = "11111111111111111111111111111111"
 function setup(body: unknown, status = 200) {
@@ -28,7 +32,7 @@ describe("candle token clusters", () => {
       const f = setup({ success: true, data: { ...result, analysis: { secret: "must-drop" }, private: "must-drop" } })
       expect(await run(["token", "clusters", mint, "--json"], f.deps)).toBe(0)
       expect(JSON.parse(f.stdout.text)).toEqual(result)
-      expect(f.stderr.text).toBe("")
+      expect(f.stderr.text).toBe(NOTICE)
     }
   })
   test("spec 10.2: human output shows nothing when unavailable, --json keeps the reason; invalid mint and Hood remain normal", async () => {
@@ -36,7 +40,7 @@ describe("candle token clusters", () => {
       const f = setup({ success: true, data: clusterUnavailable(mint, reason) })
       expect(await run(["token", "clusters", mint], f.deps)).toBe(0)
       expect(f.stdout.text).toBe("")
-      expect(f.stderr.text).toBe("")
+      expect(f.stderr.text).toBe(NOTICE)
       const j = setup({ success: true, data: clusterUnavailable(mint, reason) })
       expect(await run(["token", "clusters", mint, "--json"], j.deps)).toBe(0)
       expect(JSON.parse(j.stdout.text).reason).toBe(reason)
@@ -53,7 +57,7 @@ describe("candle token clusters", () => {
       const f = setup(body, status)
       expect(await run(["token", "clusters", mint, "--json"], f.deps)).toBe(0)
       expect(JSON.parse(f.stdout.text).reason).toBe("transport_error")
-      expect(f.stderr.text).toBe("")
+      expect(f.stderr.text).toBe(NOTICE)
     }
     const f = setup({})
     f.deps.fetch = (async () => {
@@ -61,7 +65,7 @@ describe("candle token clusters", () => {
     }) as unknown as typeof fetch
     expect(await run(["token", "clusters", mint], f.deps)).toBe(0)
     expect(f.stdout.text).toBe("")
-    expect(f.stderr.text).toBe("")
+    expect(f.stderr.text).toBe(NOTICE)
     expect(f.stdout.text).not.toContain("secret")
   })
   test("real analysis human and JSON include times and caveat; terminal controls are sanitized", async () => {

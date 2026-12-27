@@ -95,12 +95,12 @@ export interface Topic {
 
 /** The six groups, in the order the top level prints them. */
 export const GROUPS = [
-  "Start here",
-  "Trade",
-  "Account",
+  "Setup",
+  "Access",
   "Custody, on this machine",
-  "Your own services",
-  "Maintain",
+  "Transfers",
+  "Account",
+  "Moving to MCP and the SDK",
 ] as const
 
 /**
@@ -286,7 +286,7 @@ export const PLUGIN_LINE: Row = {
  */
 export const HELP: Record<string, Topic> = {
   setup: {
-    group: "Start here",
+    group: "Setup",
     summary: "One wizard: authorize, fund, connect, verify",
     description:
       "The onboarding wizard, safe to re-run: it authorizes this device when it is not already authorized, prints the agent wallets as funding destinations, shows the skill and MCP install lines, and finishes with the full doctor check.",
@@ -297,7 +297,7 @@ export const HELP: Record<string, Topic> = {
     env: ENV_API,
   },
   auth: {
-    group: "Start here",
+    group: "Setup",
     summary: "Authorize this device, or show and clear its credentials",
     description:
       "Device authorization: defaults to single-consent embedded-wallet trading (zero withdrawal scopes) in one browser approval, storing the device token and API key in this machine's keychain. Nothing here is ever written to a plaintext dotfile. On a fresh install with no profiles, defaults to https://api.alpha.candle.tv; adding a new profile on a configured machine requires --api-url or a prompt. Pass --perps to include perps:write, --read-only for read-only access with embedded wallet denied, or --scopes / --embedded-wallet deny to opt out of single-consent. Coding agents can run non-blocking two-phase login with --start and --complete [--timeout <seconds>] (exit 3 while still pending). transfer:bound is refused on a device login and is granted afterwards with keys access <prefix> --access withdraw.",
@@ -322,7 +322,7 @@ export const HELP: Record<string, Topic> = {
     env: ENV_API,
   },
   doctor: {
-    group: "Start here",
+    group: "Setup",
     intro: "Diagnose setup: credentials, storage, API, key helper",
     summary: "Diagnose CLI setup: credentials, storage backend, API reachability, security key helper",
     description:
@@ -334,7 +334,7 @@ export const HELP: Record<string, Topic> = {
   },
 
   swap: {
-    group: "Trade",
+    group: "Moving to MCP and the SDK",
     intro: "Quote, swap and bridge on Solana or Hood; read an operation",
     summary: "Quote, confirm and swap on Solana or Hood, bridge between them; read an operation by id",
     description:
@@ -401,7 +401,7 @@ export const HELP: Record<string, Topic> = {
     env: ENV_API,
   },
   stake: {
-    group: "Trade",
+    group: "Transfers",
     intro: "Stake CNDL, withdraw, claim Solana staking rewards",
     summary: "Stake CNDL, start and finish withdrawals, claim Solana staking rewards",
     description:
@@ -444,7 +444,7 @@ export const HELP: Record<string, Topic> = {
     env: ["CANDLE_API_KEY", "CANDLE_API_URL", "CANDLE_CONFIG_DIR"],
   },
   lp: {
-    group: "Trade",
+    group: "Moving to MCP and the SDK",
     intro: "Meteora DAMM v2 liquidity from a TEE wallet",
     summary:
       "Meteora DAMM v2 liquidity from a TEE or the embedded wallet: pools, add, positions, remove, claim, status",
@@ -501,9 +501,9 @@ export const HELP: Record<string, Topic> = {
   // BE-1748: candle-hl-design.md §5.1 (verbatim on BE-1575) scopes PnL to --profile.
   // Spec A's non-goals leave pnl unrealized/transfers for a later card; do not promise them here.
   perps: {
-    group: "Trade",
-    intro: "Trade Hyperliquid perps from this key's EVM TEE wallet",
-    summary: "Trade Hyperliquid perpetuals from this key's EVM TEE wallet",
+    group: "Account",
+    intro: "Hyperliquid funds, setup, limits; trading is moving to MCP",
+    summary: "Hyperliquid account: deposit, withdraw, setup, limits; trading is moving to MCP",
     description:
       "markets, market, book and candles read directly from Hyperliquid with any Candle agent key and no signer or wallet. Candle supplies only the OI gate config; its build gate is not an execution promise. Trade perpetuals on Hyperliquid's main perp exchange from the EVM TEE wallet bound to this key (scope perps:write, which Write and Withdraw keys hold; a trade-perps key holds only it and account:read). A key gets an EVM TEE wallet by promoting one from the vault: candle vault new-key --chain evm, then candle vault promote --from <cold> --to-key <prefix>, or by candle tee rebind <wallet> --to-key <prefix>, and candle tee signer new --key <prefix> on the machine that trades it; candle tee new is Solana only. Candle builds each action within the key's limits; this machine recomputes its hash and checks the action type and Candle's builder before anything is signed, then Candle's relay signs and this machine submits to Hyperliquid. Every plan is eligible for perps, once the deployment has perps enabled. Every plan except Max pays Candle a builder fee on each order (0.1% today); Max pays none. candle plans shows the rate in force. Deposits move SOL, USDC, ETH or USDG onto the Hyperliquid account through Relay; withdrawals move USDC back through Relay to the key's own Solana or Hood TEE wallet (scope perps:withdraw, opt-in, after one vault unlock and a typed confirm). candle pnl --profile <name> shows the profile's Hyperliquid P&L under its own heading, over every EVM TEE wallet bound to the profile: realized, funding, fees, unrealized and the net, which is also counted in the profile's Total. Live positions and risk are shown by candle perps positions and candle portfolio. Account-wide candle pnl and its By agent table cover ledger trades only; a key with only perps activity has no row there. account, positions, risk and watch read Hyperliquid's public API directly from this machine and sign nothing: risk and watch exit 0 (ok), 10 (warn) or 11 (critical), and 1 with a PERPS_* code when no level could be read (unknown), so a script never mistakes \"could not tell\" for ok. A position is warn under its key's warn distance from liquidation (default 15%) or when the cross margin ratio is above the warn ratio (default 0.6); critical under 7% or above 0.8; a position with no Hyperliquid mark is at least warn. risk is one stateless read; watch adds hysteresis (a level clears only past its threshold by the clear band, default 2 points). One watcher at the default 10 s interval spends about 136 of the 1,200 request weight per minute Hyperliquid allows per IP; a unified-account watcher spends more: per poll the spot state and one account read per builder dex, plus the marks of each dex it holds a position on, with the dex list read once every five minutes (about 250 with 8 dexes and no positions, about 490 with positions on 2 of them), so two or three unified watchers on one IP reach the limit. Funding paid since open is Hyperliquid's sign: positive is paid. Until Candle's server-side monitor exists, nothing warns you unless you poll candle perps risk or run candle perps watch. Candle's server may also watch this wallet; GET /perps/risk reports whether it does. Candle trades a unified account: setup switches a standard wallet to unified once its signing policy allows it, and a unified wallet is read through the unified path (balances and holds from its spot state, positions from every dex, and Hyperliquid's unified account ratio as the margin ratio). A standard wallet setup has not switched yet is read per dex as before. modify, margin, tpsl, schedule-cancel, flatten and close --pct are built, checked against this machine's own read of Hyperliquid, signed and submitted like every other write; tpsl and flatten are plans of several such steps, confirmed once (or --yes), and a plan that does not finish says so and exits 1 (3 when a signed step's submit did not answer). A key that is reduce-only (reduce-only on) can close, cancel, protect, schedule a cancel and add isolated margin, and nothing that opens or grows exposure; only the owner's device token turns it off, and it cancels no resting order and revokes no signed action.",
     usage: ["candle perps <subcommand> [flags]"],
@@ -760,7 +760,7 @@ export const HELP: Record<string, Topic> = {
     env: [...ENV_API, "CANDLE_HYPERLIQUID_BUILDER", "CANDLE_HYPERLIQUID_NETWORK", "CANDLE_PERPS_WITHDRAW_PINS"],
   },
   transfer: {
-    group: "Trade",
+    group: "Transfers",
     intro: "Move funds out of the embedded wallet or a TEE wallet",
     summary:
       "Move funds out of the embedded wallet (Candle signs) or a TEE wallet to your own wallets or its vault, through its bound key",
@@ -809,8 +809,62 @@ export const HELP: Record<string, Topic> = {
     env: ENV_API,
   },
 
+  bridge: {
+    group: "Transfers",
+    intro: "Bridge between this key's own TEE wallets",
+    summary: "Move SOL, USDC, ETH or USDG between this key's own TEE wallets on Solana and Hood",
+    description:
+      "candle swap's bridge, and nothing else: SOL or USDC on Solana to ETH or USDG on Hood, or back, through Relay, from a TEE wallet this key signs for into this key's own TEE wallet on the other chain (--to names it when there are several). Any other asset, two assets on one chain, or a destination that is not one of this key's TEE wallets is refused before anything is built or signed. Candle charges no fee; only configured raw caps and USD limits apply (unset means unlimited, zero still binds), and this machine checks Relay's deposit before it is signed. The bridge prints its deposit and returns while Relay fills; --wait follows it for up to ten minutes. The id is the same as candle swap's: --client-trade-id, or a generated one printed as Operation, and an id already built or sent is read, never sent again. candle bridge status and candle swap status read the same operation; candle swap recover and candle swap cancel recover or release a Hood-origin bridge's legs.",
+    usage: [
+      "candle bridge <SOL|USDC|ETH|USDG> <SOL|USDC|ETH|USDG> --amount <decimal>|--percent <n> [--wallet <tee>] [--to <tee>] [--wait] [--client-trade-id <id>] [--slippage-bps 50] [--rpc-url <url>] [--dry-run] [--yes] [--json]",
+      "candle bridge status <client-trade-id> [--wait] | candle bridge status --operation <operationId> [--wait] [--json]",
+    ],
+    rows: [
+      {
+        invocation: "<from> <to> --amount <n>|--percent <n>",
+        description: "Bridge from this key's TEE wallet on one chain into its own TEE wallet on the other",
+      },
+      {
+        invocation: "status <id> [--wait] | status --operation <operationId> [--wait]",
+        description: "Read a bridge without resending; --wait follows it while Relay fills",
+      },
+    ],
+    flags: [
+      { invocation: "--amount <decimal>", description: "How much of <from> to bridge" },
+      {
+        invocation: "--percent <n>",
+        description: "Instead of --amount: this percent (above 0, at most 100) of the paying wallet's <from> balance",
+      },
+      {
+        invocation: "--wallet <tee>",
+        description: "The TEE wallet the funds leave, by id, address or label; optional with one on that chain",
+      },
+      {
+        invocation: "--to <tee>",
+        description: "This key's TEE wallet on the other chain the funds land in; optional with one there",
+      },
+      { invocation: "--wait", description: "Follow the bridge until Relay fills it, for up to ten minutes" },
+      {
+        invocation: "--client-trade-id <id>",
+        description:
+          "Your own id for this bridge (1 to 128 of letters, digits, . _ : -); the same id is never sent twice",
+      },
+      { invocation: "--slippage-bps <n>", description: "The largest slippage accepted, in basis points (default 50)" },
+      { invocation: "--rpc-url <url>", description: "Your own Solana RPC (optional)" },
+      { invocation: "--dry-run", description: "Preview fees, legs, route and destination without a build or a lock" },
+      { invocation: "--yes", description: "Skip the confirmation prompt (the quote is still printed)" },
+    ],
+    examples: [
+      "candle bridge SOL ETH --amount 0.5 --wallet AgentSol --to AgentHood",
+      "candle bridge USDG USDC --percent 100 --wallet AgentHood --client-trade-id home-2026-12-26 --wait",
+      "candle bridge status home-2026-12-26",
+      "candle bridge SOL ETH --amount 0.5 --dry-run",
+    ],
+    env: ENV_API,
+  },
+
   launch: {
-    group: "Trade",
+    group: "Moving to MCP and the SDK",
     summary: "Create a token on Solana or Hood, with an optional first buy",
     description:
       "Creates a token from the wallet you name, with an optional first buy. Embedded launches use /launch/headless on every plan, with the key's embedded-wallet allowance and launch:write; no swap:write is needed. A Solana first buy is a creator bundle, signed by Candle. A Hood first buy is best effort after creation. TEE launches use /launch/self and require Pro or Max, launch:write, a bound key and verified authority, and a TEE first buy also needs swap:write. Solana buys also need Jito. Existing server gates and ceilings apply. The embedded path previews the launch before confirmation; --dry-run stops at the preview. No buy creates only the token. Local image and banner uploads happen before confirmation and are public and permanent even if the launch is declined; --dry-run checks the files and uploads nothing. Reuse --client-trade-id for recovery. On Solana, --fee-wallet <address> sets the wallet the launch's curve and pool fees earn to, an on-curve wallet by itself or a Squads v4 vault with --fee-wallet-multisig <address> and --fee-wallet-multisig-vault-index <n>; without it the fees earn to the wallet that launches the token (an embedded launch earns to its embedded wallet), and the preview, the confirm and --check all say which; a live launch also warns on stderr when it defaults, and --require-fee-wallet refuses the launch without one. On Solana, launch rules are fixed at launch and enforced by the curve program: --open-in delays the open (until then only the launching wallet may buy, up to --dev-buy-max, which defaults to the buy), --max-buy-per-wallet with --cap-window caps what each wallet spends on the curve after the open, and --allowlist <file> with --allowlist-window lets only the listed wallets buy; durations are seconds or 90m, 6h, 2d and amounts are whole quote units, each is checked here before any request, and the preview prints a Launch rules block. On Hood generation 2, the same launch-rule flags apply (allowlist up to 10,000 non-zero 0x EVM addresses) plus --snipe-fee-start-bps (0 to 2500) with --snipe-fee-decay (0 to 600s), --snipe-exempt (up to 32 comma-separated 0x bundle wallets), --fee-wallet (a non-zero 0x EOA or Safe earning the extra creator fee), --creator-fee-bps (whole bps up to the factory's maxCreatorFeeBps, with curve fee + creatorFeeBps + snipeFeeStartBps under 10000), and team vesting (--team-recipient, --team-percent up to 5%, --team-cliff-days 30 to 3650, optional --team-vesting-days 0 to 3650), sent as top-level request fields. Nobody can change the rules after the launch. --check answers first, before any of it: which launch path works on this key and server (embedded allowance, tier, allowLaunch) in one call, with nothing uploaded, built or sent; name a wallet with --wallet to narrow it, and it exits 1 when no path works. status reads one launch by its mint or clientLaunchId: build, signed, confirmed, trading, bonded, then migrated, with the market's lifecycle and migration fields. --wait follows it until the token is trading, the launch has failed, or ten minutes pass. An embedded Solana launch that Candle could not confirm in time is read on chain over the Solana RPC before anything is reported: finalized without an error prints status landed (exit 0), finalized with an error is LAUNCH_FAILED (exit 1), and anything else is LAUNCH_UNCONFIRMED (exit 3); never launch it again under a new id.",
@@ -867,7 +921,7 @@ export const HELP: Record<string, Topic> = {
   },
 
   image: {
-    group: "Trade",
+    group: "Account",
     summary: "Host an image file from this machine and print its https URL",
     description:
       "Uploads a PNG, JPEG, GIF or WebP file, at most 10MB, to Candle and prints the https URL it is hosted at, ready to be a launch's image. The type is read from the file's first bytes, not its name, and a file that is none of the four or is too large is refused before any request. The upload is a publication: Candle pins the file to public storage, the URL cannot be withdrawn, and whatever the file carries (metadata included) goes with it, so upload only an image meant to be public. It spends no funds and does not count against the daily launch cap; the key's uploads-per-minute limit applies. Needs an API key with the launch:write scope. candle launch --image <path> does this upload itself; use this command for the link alone, or to launch through the hosted connector, which cannot read a file on your machine. Without --banner Candle crops the image to a square, so it hosts a token image and not a banner: a banner sent that way comes back cropped. With --banner nothing is cropped: the image must be wider than 1.5:1 (for example 2171x724 or 1200x630) or the upload is refused with BANNER_WRONG_SHAPE, and the URL is for a launch's bannerUrl.",
@@ -888,7 +942,7 @@ export const HELP: Record<string, Topic> = {
   },
 
   scan: {
-    group: "Trade",
+    group: "Moving to MCP and the SDK",
     summary: "The token card for one contract: market, all-time high, safety facts, tracked wallets",
     intro: "The token card for one pasted contract",
     description:
@@ -1212,7 +1266,7 @@ export const HELP: Record<string, Topic> = {
     env: ["CANDLE_API_URL", "CANDLE_X402_NETWORK", "CANDLE_X402_PAY_TO"],
   },
   spend: {
-    group: "Account",
+    group: "Access",
     intro: "x402 payments: local log, daily limit, per-call ceiling",
     summary: "x402 per-use payments: the local log, the daily limit, the per-call ceiling, pause",
     description:
@@ -1235,9 +1289,8 @@ export const HELP: Record<string, Topic> = {
     env: ["CANDLE_CONFIG_DIR", "CANDLE_API_URL"],
   },
   quant: {
-    group: "Account",
-    intro: "Ask Quant from the terminal; accept its terms",
-    summary: "Quant over an API key: ask a question, accept the terms per-use answers need",
+    group: "Access",
+    summary: "Accept Quant's terms; asking is moving to the SDK",
     description:
       "ask sends one question to Quant through this profile's API key (or CANDLE_API_KEY; a Read key is enough, account:read or launch:write), follows the turn until it ends and prints the answer. --json prints {turnId, answer, remaining?, resetsAt?}, remaining being today's answers left. A refusal is a plain sentence and exit 1, and --json carries the route's code: limit_reached with resetsAt, turn_in_progress with turnId, text_too_long with limit, RATE_LIMITED, VALIDATION_FAILED, NO_IDENTITY_WALLET, TERMS_REQUIRED, and QUANT_AGENT_OFF when Quant for agent keys is off on the API. Past the daily limit an API with per-use payments answers with an offer: ask prints the price as PAYMENT_REQUIRED and stops, and pays nothing. Ctrl-C, or --timeout passing (default 300 s), cancels the turn. terms shows Quant's terms and Privacy Policy and records this account's acceptance through its API key. Quant accepts only its current version; the default is the version this release was built with, and --terms-version sends another. A paid Quant answer past the daily limit is refused until the terms are accepted, before any payment is asked for.",
     usage: [
@@ -1265,7 +1318,7 @@ export const HELP: Record<string, Topic> = {
     env: ENV_API,
   },
   lab: {
-    group: "Account",
+    group: "Moving to MCP and the SDK",
     intro: "Strategy replays, runners, edges and exports",
     summary: "Strategy lab: replay a definition, export datasets, and read measured runners and edges",
     description: `The Candle Data strategy lab, using this profile's production agent key. Access and daily caps come from the server; Pro access depends on admission. Replays wait by default, polling every ${LAB_REPLAY_INTERVAL_MS / 1000} seconds for up to ${LAB_REPLAY_TIMEOUT_MS / 60_000} minutes. The lead card compares random controls within the definition's priceable candidates, break-even cost and regime context. Its tick-mark limitations are printed with the card. Backtests are a model of the past. The lab never trades. export pulls filtered ledger rows (--ledger), ${HACC_EXPORT_MAX_DAYS}-day alpha-mining datasets (--alpha, ndjson or parquet) or launch marks with their outcomes (--launch-marks, NDJSON pages with an --after-at and --after-mint cursor) to stdout or --out. Replays (slice backtests among them) and export pages each have their own daily allowance, the same size; status shows both and when they reset (00:00 UTC). Past an allowance Candle Data answers 429 with the reset time and nothing is charged. Candle Data offers an x402 payment only when you pass --pay x402 (ledger export, replay), and the CLI then prints the offer: it never pays one. --json preserves the server's body. A device token or test key cannot use the lab.`,
@@ -1381,7 +1434,7 @@ export const HELP: Record<string, Topic> = {
     env: [...ENV_API, "CANDLE_HACC_URL"],
   },
   signals: {
-    group: "Account",
+    group: "Moving to MCP and the SDK",
     intro: "Candle Data's signal health, scorecard, tape and records",
     summary:
       "Candle Data's signal health, scorecard cube, live list/risk/scores/trade-calls/stream/catalog and records",
@@ -1586,7 +1639,7 @@ export const HELP: Record<string, Topic> = {
     env: [...ENV_API, "CANDLE_HACC_URL"],
   },
   slices: {
-    group: "Account",
+    group: "Moving to MCP and the SDK",
     intro: "Custom wallet slices on hacc",
     summary: "Custom wallet slices: create, coverage, scorecard, backtest, live group and stream",
     description: `A slice is a set of wallets on one chain: a list of up to ${HACC_SLICE_WALLET_CAP.toLocaleString("en-US")} addresses, or a typed predicate over Candle Data's point-in-time wallet attributes (GET /v1/pit/attributes), for example '["and",[">=","win_rate_lb_30d",0.6],[">=","round_trips_30d",20]]'. A predicate slice's members move with the attributes; get --at reads them as of a moment, and count says how many members a list or predicate would hold (and how many Candle Data does not track) without storing anything or counting a trial. coverage reports how much of the slice Candle Data ingested each day, so no signals can be told from no data. score reads the slice on the scorecard cube; every read is a counted trial of the round, at most 20 a day. backtest runs the slice's entry rule (default its confluence) over a window as a lab replay, which spends one of the plan's daily replays, waits for the result and prints each trade's held and 24-hour peaks and the slice's coverage; --max-concurrent and --usd-per-trade size it (default 5 open at once, $100 a trade). live saves the slice as your user group (candle groups mine lists it) and follows its members on your Candle account, naming each member it refused and why (known_infra, exchange, plumbing); stream then reads that group's signals from your personal stream. Uses this profile's production agent key. Backtests are a model of the past; nothing here trades.`,
@@ -1698,7 +1751,7 @@ export const HELP: Record<string, Topic> = {
     env: [...ENV_API, "CANDLE_HACC_URL"],
   },
   groups: {
-    group: "Account",
+    group: "Moving to MCP and the SDK",
     intro: "Candle Data's wallet groups, and your own",
     summary:
       "List and read Candle Data's wallet groups and your own user groups, the names signals and slices filter by",
@@ -1727,7 +1780,7 @@ export const HELP: Record<string, Topic> = {
     env: [...ENV_API, "CANDLE_HACC_URL"],
   },
   stream: {
-    group: "Trade",
+    group: "Moving to MCP and the SDK",
     intro: "Live Solana firehose and per-mint swap streams",
     summary: "Stream live Solana firehose events or per-mint swaps as NDJSON (--json) or compact text",
     description:
@@ -1798,7 +1851,7 @@ export const HELP: Record<string, Topic> = {
     env: [...ENV_API, "CANDLE_DATA_URL", "CANDLE_HACC_URL"],
   },
   monitor: {
-    group: "Account",
+    group: "Moving to MCP and the SDK",
     intro: "Watchlist webhooks and personal signal follows together",
     summary: "Inspect and manage Agent watchlist webhooks and Candle Data personal follows independently",
     description:
@@ -1853,7 +1906,7 @@ export const HELP: Record<string, Topic> = {
     env: [...ENV_API, "CANDLE_DATA_URL", "CANDLE_HACC_URL"],
   },
   pit: {
-    group: "Account",
+    group: "Moving to MCP and the SDK",
     intro: "Candle Data's point-in-time wallet data and first-buyer tape",
     summary: "Read a wallet's attributes as Candle Data knew them at a past moment, and the first-buyer tape",
     description: `Reads Candle Data's point-in-time wallet data with this profile's production agent key (Pro or Max). attributes is the catalogue a slices create --where predicate is written against: each attribute's type, unit, window and resolution, the quantile slice settings, and how far back each history reaches. Among them first20_hit_rate_2x_30d and first20_hit_rate_5x_30d, a Wilson 95% lower bound on the share of a wallet's first-20 entries that reached 2x or 5x, so many entries with few hits rank below fewer entries with more. wallet is one wallet's attributes and quantile slices as of --at, read from the latest daily cut at or before it, so a backtest sees only what was known then. first-buyers is the tape those attributes count: a launch's first 20 buyers by rank, or a trader's first-20 entries newest first, a page at a time (--cursor takes the previous page's next cursor). A peak shows once its launch settles, 24 hours after launch; launches live before 2026-12-08 01:33 UTC have no peak, by design, and their 2x and 5x times stand. The chain defaults from the address (0x is hood). --json prints the route's body unchanged. Read-only.`,
@@ -1958,7 +2011,7 @@ export const HELP: Record<string, Topic> = {
     env: [...ENV_API, "CANDLE_HACC_URL"],
   },
   preflight: {
-    group: "Account",
+    group: "Moving to MCP and the SDK",
     intro: "Single-call and batch execution & safety preflight on hacc",
     summary: "Run Candle Data's single-call or batch execution and safety preflight, read-only",
     description: `Calls Candle Data's single-call preflight endpoint (GET /v1/preflight/:chain/:mint) or batch endpoint (POST /v1/preflight/batch, up to ${HACC_BATCH_MAX} items) with this profile's production agent key. Combines executable two-sided quote impact, trade fees, launch forensics, holder quality and freshness in one request. Read-only; never signs or trades.`,
@@ -1991,7 +2044,7 @@ export const HELP: Record<string, Topic> = {
     env: [...ENV_API, "CANDLE_HACC_URL"],
   },
   runners: {
-    group: "Account",
+    group: "Moving to MCP and the SDK",
     intro: "Candle Data's runner ranks and runner hours",
     summary:
       "A day's runner ranking, one wallet's daily rank, recall of low-start runners, the weekly re-rank, and runner hours",
@@ -2064,7 +2117,7 @@ export const HELP: Record<string, Topic> = {
     env: [...ENV_API, "CANDLE_HACC_URL"],
   },
   flow: {
-    group: "Account",
+    group: "Moving to MCP and the SDK",
     intro: "Candle Data's SOL census: which tokens took SOL in and kept it",
     summary: "Tokens by the SOL they took in and kept, one token's SOL flow by the hour, and Candle Data's SOL recall",
     description: `Reads Candle Data's SOL census (Pro and Max, Solana) with this profile's production agent key. It is measured on every pool trade Candle Data's feed carried, on every venue and at every token age, not only on tokens Candle Data followed. Accumulated SOL is what came in and stayed: the smaller of traders' buys minus their sells (inflow) and the rise in the token's pool reserves (kept), never below 0. Broad SOL is that less what the token's top wallet supplied, the largest net buy of any one wallet, so a creator buying their own launch does not rank; several wallets of one person count apart. top ranks one period's tokens by broad SOL: the top 100 of an hour, or the top 1,000 of a UTC day or of any seven UTC days in a row, named by the first; its totals cover every stored rank whatever --limit is, and gaining the whole market, with the part one wallet a token supplied. A token one wallet funded has no rank. Buyers is the hour's distinct buyers; for a day or a week it is the distinct buyers of the token's busiest hour, so a floor, not a total. token is one mint's hourly rows over at most ${HACC_FLOW_TOKEN_MAX_DAYS} UTC days, the range measured as one period, and its places in the census. recall is SOL recall: the share of the broad SOL of each day's census tokens that came in after Candle Data's first live signal on the token, with the share that came before it and the share on tokens never flagged, by token age, by venue and by day, over at most ${HACC_FLOW_RECALL_MAX_DAYS} UTC days; beside it, the same share over all accumulated SOL, top wallets included (the _all fields in --json). It is not candle runners recall, which is launch-count recall: how many low-start runners Candle Data flagged in time, whatever SOL they took. Tokens priced outside their pools (stablecoins, staked SOL, other chains' coins, tokenized stocks) are left out and counted as pegged; a token given an impossible size by a pool quoted in another token is counted as unpriced. Provisional means an hour behind the numbers still waits to be redone by Candle Data's current reducer, so they can move; until then no broad figure or SOL recall is known, rank is by accumulated SOL, and the screen says so (token still shows broad SOL when none of the token's own hours waits). An age Candle Data does not know shows as unknown. Read-only. --json preserves Candle Data's body. A device token or test key cannot read them.`,
@@ -2115,7 +2168,7 @@ export const HELP: Record<string, Topic> = {
     env: [...ENV_API, "CANDLE_HACC_URL"],
   },
   intel: {
-    group: "Account",
+    group: "Moving to MCP and the SDK",
     intro: "Candle Data market, Hood alpha and wallet intelligence reads",
     summary:
       "Direct Candle Data market, regime, meta-clusters, Hood alpha, launch marks, holder quality and wallet PnL",
@@ -2256,7 +2309,7 @@ export const HELP: Record<string, Topic> = {
     env: [...ENV_API, "CANDLE_HACC_URL"],
   },
   plan: {
-    group: "Account",
+    group: "Access",
     intro: "Buy Pro or Max by x402; signup, renewal, auto-renew",
     summary: "Pro or Max for 30 days, paid by x402 from a vault key; signup and auto-renew",
     description:
@@ -2289,7 +2342,7 @@ export const HELP: Record<string, Topic> = {
     env: ["CANDLE_API_URL", "CANDLE_X402_NETWORK", "CANDLE_X402_PAY_TO", "CANDLE_CONFIG_DIR"],
   },
   plans: {
-    group: "Account",
+    group: "Access",
     intro: "API plans: prices, fees, limits and what each does",
     summary: "The plans this API serves: prices, fees, limits and what each can do",
     description:
@@ -2300,7 +2353,7 @@ export const HELP: Record<string, Topic> = {
     env: ["CANDLE_API_URL"],
   },
   keys: {
-    group: "Account",
+    group: "Access",
     summary: "API keys, and the wallets each key may use",
     description:
       "API keys are minted over the device token and shown exactly once. A key's wallet set and scope decide which wallets an agent holding it may act on. To give a key TEE wallets, move them to it with candle tee rebind; keys wallets set cannot widen a key's set from the CLI.",
@@ -2409,7 +2462,7 @@ export const HELP: Record<string, Topic> = {
     env: ENV_API,
   },
   wallets: {
-    group: "Account",
+    group: "Custody, on this machine",
     intro: "Launch and linked wallets; import or revoke one",
     display: "wallet",
     summary: "Launch and linked wallets; import or revoke one (wallets is an alias)",
@@ -2480,7 +2533,7 @@ export const HELP: Record<string, Topic> = {
     env: ENV_API,
   },
   profile: {
-    group: "Account",
+    group: "Access",
     summary: "Named profiles, one per account or environment",
     description:
       "A profile is a named set of credentials and an API URL: one per account, or one per environment. Every other command acts as the selected profile, and these manage the map itself.",
@@ -2846,7 +2899,7 @@ export const HELP: Record<string, Topic> = {
   },
 
   secrets: {
-    group: "Your own services",
+    group: "Custody, on this machine",
     summary: "Your third-party API keys, in their own keychain namespace",
     description:
       "Your own API keys, stored in a keychain namespace separate from Candle's credentials, typed on a hidden prompt and never shown again. A plug-in receives one as CANDLE_SECRET_<NAME> only when you name it with --secret.",
@@ -2862,7 +2915,7 @@ export const HELP: Record<string, Topic> = {
     examples: ["candle secrets set helius", "candle secrets list", "candle secrets remove helius"],
   },
   plugins: {
-    group: "Your own services",
+    group: "Setup",
     summary: "The candle-<name> executables on your PATH",
     description:
       "Git-style plug-ins: an executable candle-<name> on your PATH runs as candle <name>, with an environment built from empty. No parent CANDLE_* variable, no Candle credential and no private key ever reaches it.",
@@ -2872,7 +2925,7 @@ export const HELP: Record<string, Topic> = {
   },
 
   mcp: {
-    group: "Maintain",
+    group: "Access",
     summary: "Run the Candle MCP server with stored credentials",
     description:
       "Runs the Candle MCP server, which is built into this binary, with this CLI's stored API key and API URL in its environment. The host needs nothing else installed.",
@@ -2887,7 +2940,7 @@ export const HELP: Record<string, Topic> = {
     env: ENV_API,
   },
   tui: {
-    group: "Start here",
+    group: "Setup",
     intro: "Candle Harness: holdings, feed, agents, approvals",
     summary: "Candle Harness: holdings, the feed, your agents and approval cards, in the terminal",
     description:
@@ -2898,7 +2951,7 @@ export const HELP: Record<string, Topic> = {
     env: ["CANDLE_CONFIG_DIR", "CANDLE_PROFILE"],
   },
   core: {
-    group: "Maintain",
+    group: "Setup",
     summary: "Run the local Candle core for Candle Harness (preview)",
     description:
       "The local core: one process per profile, and the only thing on this machine that holds the profile's trading credentials once trading is on in Candle Harness. Views and harnesses attach to it on a local socket; every live money action becomes an approval card you approve in the TUI with your vault factor. Preview.",
@@ -2920,7 +2973,7 @@ export const HELP: Record<string, Topic> = {
     env: ["CANDLE_CONFIG_DIR", "CANDLE_PROFILE", "CANDLE_CORE_TOKEN"],
   },
   update: {
-    group: "Maintain",
+    group: "Setup",
     intro: "Update the CLI and its key helper to the latest release",
     summary: "Update the CLI and its security key helper to the latest signed release",
     description:
@@ -2935,7 +2988,7 @@ export const HELP: Record<string, Topic> = {
     env: ["CANDLE_NO_UPDATE_NOTIFIER"],
   },
   updates: {
-    group: "Maintain",
+    group: "Setup",
     intro: "Read recent verified Candle product updates",
     summary: "Show recent Candle product updates from candle.tv/updates.json",
     description:
@@ -2953,7 +3006,7 @@ export const HELP: Record<string, Topic> = {
     env: ["CANDLE_UPDATES_URL"],
   },
   verify: {
-    group: "Maintain",
+    group: "Setup",
     summary: "Verify a release asset's Sigstore bundle",
     description:
       "Verifies a release asset against the trusted root compiled into this binary. No network, no credentials, and nothing else installed: the bundle carries the certificate and the transparency-log entry.",
@@ -2971,7 +3024,7 @@ export const HELP: Record<string, Topic> = {
     examples: ["candle verify ./candle-darwin-arm64 --bundle ./candle-darwin-arm64.sigstore.json"],
   },
   completion: {
-    group: "Maintain",
+    group: "Setup",
     summary: "Shell completions for zsh, bash or fish",
     description:
       "Prints a completion script for one shell to stdout. The script is generated from this help, so it offers exactly the commands, subcommands and flags the help documents, and nothing that does not route.",
@@ -2988,7 +3041,7 @@ export const HELP: Record<string, Topic> = {
     examples: ["candle completion zsh", "candle completion bash", "candle completion fish"],
   },
   help: {
-    group: "Maintain",
+    group: "Setup",
     summary: "This screen, or a command's own: candle help vault",
     description:
       "The top-level screen, or one command's own: its subcommands, flags and examples. --more includes the full rules and row descriptions. Shared environment variables are listed once at the top level. Reads no config and makes no request, so it answers on a machine with no profile selected.",

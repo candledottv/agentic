@@ -13,7 +13,7 @@
  */
 import { afterEach, describe, expect, test } from "bun:test"
 import { generateKeyPairSync } from "node:crypto"
-import { readdirSync } from "node:fs"
+import { readdirSync, readFileSync } from "node:fs"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -43,6 +43,7 @@ import { pemToStoredSigner } from "../secret-store"
 import { createCapture, createFakeStore, createTestDeps } from "../test-support"
 import { type SequencedLeg, SignGate } from "../trading"
 import { launch } from "./launch"
+import { agentWalletRunner } from "./mcp-agent-wallets"
 import { transferLegMoves } from "./transfer"
 
 const pair = generateKeyPairSync("ec", { namedCurve: "P-256" })
@@ -457,7 +458,7 @@ async function fixture(opts: FixtureOptions = {}) {
     await writeFile(path, bytes)
     return path
   }
-  return { deps, calls, stdout, stderr, appended, file, createCurveHashes }
+  return { deps, calls, stdout, stderr, appended, file, createCurveHashes, dir }
 }
 
 function lastJson(text: string): Record<string, unknown> {
@@ -1342,5 +1343,133 @@ describe("3b: a Hood launch under candle mcp that its client cancelled before si
     const answer = lastJson(f.stdout.text)
     expect(answer).toMatchObject({ ok: false, code: "CANCELLED", details: { operationId: "op-1" } })
     expect(String(answer.message)).toContain("Operation op-1 holds this wallet until")
+  })
+})
+
+describe("Phase 4: candle_launch_token's allowlist from an agent wallet, handed to candle launch in memory", () => {
+  const A = "0x00000000000000000000000000000000000000aa"
+  const B = "0x00000000000000000000000000000000000000bb"
+  const RUNNER_LAUNCH = {
+    name: "Demo",
+    symbol: "DEMO",
+    imageUrl: "https://example.com/d.png",
+    clientLaunchId: "hl-1",
+    wallet: "hood",
+    chain: "hood",
+    dexVersion: "v4",
+  }
+  const viaRunner = (
+    f: Awaited<ReturnType<typeof fixture>>,
+    allowlist: unknown,
+    signal = new AbortController().signal,
+  ) =>
+    agentWalletRunner({ deps: f.deps, json: true, apiUrl: "https://api.candle.tv", verifyAccount: false })({
+      tool: "candle_launch_token",
+      args: { ...RUNNER_LAUNCH, launchRules: { allowlist, allowlistWindowSecs: 1_800 } },
+      signal,
+      hungUp: new AbortController().signal,
+      started: async () => {},
+    })
+  /** Every file under the config dir that holds an address of the list, in any case. */
+  const holding = (dir: string, addresses: string[]): string[] => {
+    const found: string[] = []
+    const walk = (at: string) => {
+      for (const entry of readdirSync(at, { withFileTypes: true })) {
+        const path = join(at, entry.name)
+        if (entry.isDirectory()) walk(path)
+        else if (addresses.some((address) => readFileSync(path, "utf8").toLowerCase().includes(address.slice(2))))
+          found.push(path)
+      }
+    }
+    walk(dir)
+    return found
+  }
+
+  test("the list reaches the build as the CLI's file does, deduplicated and checksummed, and is written nowhere", async () => {
+    const cli = await fixture({ appendEvmRecord: async () => ({ appended: true }) })
+    const path = await cli.file("allow.txt", new TextEncoder().encode(`${A}\n${B},${A}\n`))
+    expect(
+      await run(hoodLaunch(["--quote-asset", "eth", "--allowlist", path, "--allowlist-window", "30m"]), cli.deps),
+    ).toBe(0)
+    const mcp = await fixture({ appendEvmRecord: async () => ({ appended: true }) })
+    const outcome = await viaRunner(mcp, [A, B, A])
+    expect(outcome.exitCode).toBe(0)
+    const sent = builds(mcp.calls)[0]?.body
+    expect(sent).toEqual(builds(cli.calls)[0]?.body)
+    expect(sent?.launchRules).toEqual({
+      allowlist: [toChecksumAddress(A), toChecksumAddress(B)],
+      allowlistWindowSecs: 1_800,
+    })
+    expect(signs(mcp.calls)).toHaveLength(1)
+    expect(holding(mcp.dir, [A, B])).toEqual([])
+  })
+
+  test("a launch cancelled before it runs reads nothing and sends nothing; one cancelled at its signature signs nothing", async () => {
+    const early = await fixture()
+    const cancelled = new AbortController()
+    cancelled.abort()
+    const never = await viaRunner(early, [A], cancelled.signal)
+    expect(JSON.parse(never.output).code).toBe("CANCELLED")
+    expect(early.calls).toEqual([])
+    const late = await fixture()
+    const cancel = new AbortController()
+    const outcome = await agentWalletRunner({
+      deps: late.deps,
+      json: true,
+      apiUrl: "https://api.candle.tv",
+      verifyAccount: false,
+    })({
+      tool: "candle_launch_token",
+      args: { ...RUNNER_LAUNCH, launchRules: { allowlist: [A, B], allowlistWindowSecs: 1_800 } },
+      signal: cancel.signal,
+      hungUp: new AbortController().signal,
+      started: async () => cancel.abort(),
+    })
+    const answer = JSON.parse(outcome.output)
+    expect([outcome.exitCode, answer.code]).toEqual([5, "CANCELLED"])
+    expect(builds(late.calls)[0]?.body?.launchRules).toMatchObject({
+      allowlist: [toChecksumAddress(A), toChecksumAddress(B)],
+    })
+    expect(signs(late.calls)).toEqual([])
+    expect(late.calls.some((call) => call.path === "/api/v1/launch/self/confirm")).toBe(false)
+    for (const f of [early, late]) expect(holding(f.dir, [A, B])).toEqual([])
+  })
+
+  test("a list the CLI's file would refuse is refused in the same words, naming the field, before any build; a blank entry, which a file skips, is refused too", async () => {
+    const over = `0x${"a".repeat(1_000_001)}`
+    const many = Array.from({ length: 10_001 }, (_, index) => `0x${(index + 1).toString(16).padStart(40, "0")}`)
+    for (const [list, words] of [
+      [
+        [A, "not-an-address"],
+        "--allowlist launchRules.allowlist, line 2: not-an-address is not a non-zero 0x EVM address.",
+      ],
+      [
+        [A, "0x0000000000000000000000000000000000000000"],
+        "line 2: 0x0000000000000000000000000000000000000000 is not a non-zero 0x EVM address.",
+      ],
+      [many, "--allowlist holds 1 to 10000 distinct wallets; launchRules.allowlist has 10001."],
+      [[over], "--allowlist launchRules.allowlist is over 1MB, far more than 10000 addresses."],
+    ] as const) {
+      const cli = await fixture()
+      const path = await cli.file("allow.txt", new TextEncoder().encode(list.join("\n")))
+      expect(await run(hoodLaunch(["--allowlist", path, "--allowlist-window", "30m"]), cli.deps)).toBe(2)
+      const mcp = await fixture()
+      const outcome = await viaRunner(mcp, list)
+      const answer = JSON.parse(outcome.output.trim().split("\n").at(-1) as string)
+      expect([outcome.exitCode, answer.code]).toEqual([2, "USAGE"])
+      expect(answer.message).toContain(words)
+      expect(answer.message).toBe(String(lastJson(cli.stdout.text).message).replaceAll(path, "launchRules.allowlist"))
+      expect(builds(mcp.calls)).toEqual([])
+      expect(signs(mcp.calls)).toEqual([])
+    }
+    for (const list of ["0x00000000000000000000000000000000000000aa", [`${A},${B}`], [A, 7], [A, ""], [A, "   "]]) {
+      const mcp = await fixture()
+      const outcome = await viaRunner(mcp, list)
+      expect(JSON.parse(outcome.output)).toMatchObject({
+        code: "USAGE",
+        message: "launchRules.allowlist is a list of single wallet addresses.",
+      })
+      expect(mcp.calls).toEqual([])
+    }
   })
 })

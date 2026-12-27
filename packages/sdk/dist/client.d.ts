@@ -6,7 +6,7 @@ import { type DeviceAuthStartResult } from "./auth";
 import { type CandleDataClient, type CandleDataTransportOptions } from "./candle-data";
 import { type SignedTradeLeg } from "./errors";
 import { type AgentHolderExitRequest, type AgentHolderExitResult, type AgentHolderExitSubmitRequest, type HolderExit, type HolderExitBuild, type HolderExitBuildRequest, type HolderExitList, type HolderExitRead, type HolderExitRecord, type HolderExitRecordRequest } from "./holder-exit";
-import { type HyperliquidNetwork, type HyperliquidSubmitOutcome, type HyperliquidTypedData } from "./hyperliquid";
+import { type HyperliquidNetwork, type HyperliquidRefusedLeg, type HyperliquidSubmitOutcome, type HyperliquidTypedData } from "./hyperliquid";
 import { type PerpsBuildReview, type PerpsTpslParams, type PerpsWorkflowResult } from "./hyperliquid-manage";
 import { type PerpsBookOptions, type PerpsBookResult, type PerpsCandlesOptions, type PerpsCandlesResult, type PerpsMarketResult, type PerpsMarketsOptions, type PerpsMarketsResult } from "./hyperliquid-markets";
 import type { HyperliquidPnlSection } from "./hyperliquid-pnl";
@@ -3252,6 +3252,14 @@ export interface PerpsActionResult {
      * submitted.
      */
     outcome?: HyperliquidSubmitOutcome;
+    /**
+     * An open whose own order filled or rests while Hyperliquid refused its take-profit or stop-loss
+     * leg: `outcome` is still `rejected` (a leg carries an error), but the open landed. Do not open
+     * again; attach the legs in `refusedLegs` with `tpsl`, which is refused until a resting order has
+     * filled, or cancel a resting order. Absent for any other answer.
+     */
+    landed?: "filled" | "resting";
+    refusedLegs?: HyperliquidRefusedLeg[];
     /** A scheduled cancel: Candle recorded the venue's acknowledgement (not proof the timer will fire). */
     acknowledged?: boolean;
     /** A margin-mode change: the mode asked for, and the one Hyperliquid shows after the submit (null when unread). */

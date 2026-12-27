@@ -40,6 +40,7 @@ import {
   hyperliquidClosePct,
   hyperliquidExchangeBody,
   hyperliquidExchangeOutcome,
+  hyperliquidLandedWithRefusedLegs,
   hyperliquidRelayBody,
   hyperliquidSignatureHex,
   type PerpsIntentMethod,
@@ -64,7 +65,7 @@ import {
 } from "./hyperliquid-risk"
 import type { FetchLike, ToolText } from "./orchestrate"
 import { PERPS_HISTORY_MAX_LIMIT, PerpsHistoryError, readPerpsHistoryPage } from "./perps-history"
-import { hyperliquidLandedWithRefusedLegs, hyperliquidRefusedLegsMessage } from "./perps-legs"
+import { hyperliquidRefusedLegsMessage } from "./perps-legs"
 
 import { engineInputs, executePerpsRisk, positionsAdditions } from "./perps-risk"
 

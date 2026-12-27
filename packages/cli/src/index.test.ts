@@ -1129,13 +1129,13 @@ describe("the account guard at dispatch", () => {
     expect(badSub.text).toContain("Unknown command: vault bogus")
     expect(badSub.text).toContain("candle vault:")
     // The whole surface is what it used to print. It does not any more.
-    expect(badSub.text).not.toContain("Start here")
+    expect(badSub.text).not.toContain("\nSetup\n")
 
     for (const argv of [["bogus"], ["help", "bogus"]]) {
       const stderr = createCapture()
       expect(await run(argv, createTestDeps({ fetch: unusedFetch, stderr }))).toBe(1)
       expect(stderr.text).toContain("Unknown command: bogus")
-      expect(stderr.text).toContain("Start here")
+      expect(stderr.text).toContain("\nSetup\n")
     }
 
     // Same fixture as T5: `help bogus` is still the unknown-command path, not a profile refusal.

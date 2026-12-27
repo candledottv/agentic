@@ -153,7 +153,6 @@ const REFUSED: Partial<Record<AgentWalletTool, Record<string, string>>> = {
   },
   candle_launch_token: {
     check: "a check reads the embedded wallet; an agent wallet's is dryRun",
-    "launchRules.allowlist": "candle launch takes the allowlist as a file",
   },
   candle_lp_claim: { slippageBps: "a fee claim trades nothing, and candle lp claim takes no slippage" },
 }
@@ -227,9 +226,13 @@ function variantsOf(base: Args, leaf: Leaf): [Args, Args] {
   return [context, { ...base, [key]: { ...defaults, [leaf.key]: required ? second : first } }]
 }
 
-/** The runner as `candle mcp` builds it, its command replaced by one that prints the line it got. */
+/**
+ * The runner as `candle mcp` builds it, its command replaced by one that prints the line it got,
+ * with any file it was handed in memory (a launch's allowlist) as `path=text`.
+ */
 const recordArgv: AgentWalletExecute = async (_tool, argv, ctx) => {
-  ctx.deps.stdout.write(`${JSON.stringify({ ok: true, argv })}\n`)
+  const files = [...(ctx.deps.memoryFiles ?? [])].map(([path, text]) => `${path}=${text}`)
+  ctx.deps.stdout.write(`${JSON.stringify({ ok: true, argv: [...argv, ...files] })}\n`)
   return 0
 }
 

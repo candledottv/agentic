@@ -949,7 +949,10 @@ async function launchRulesFor(
   if (decimals === undefined || QUOTE_CHAIN[quote] !== chain)
     throw new Error(`--quote-asset ${safeText(quote)} is not a ${chainName(chain)} quote asset.`)
   const buy = launchBuy(flags, chain)
-  const allowlist = flags["--allowlist"] !== undefined ? await readAllowlist(flags["--allowlist"], chain) : undefined
+  const allowlist =
+    flags["--allowlist"] !== undefined
+      ? await readAllowlist(flags["--allowlist"], chain, ctx.deps.memoryFiles)
+      : undefined
   return launchRulesRequest(flags, {
     chain,
     quote,

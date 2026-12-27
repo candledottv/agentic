@@ -27,7 +27,7 @@
 
 import { randomUUID, sign } from "node:crypto"
 import { z } from "zod"
-import { hyperliquidLandedWithRefusedLegs, hyperliquidRefusedLegsMessage } from "../../../mcp/src/perps-legs"
+import { hyperliquidRefusedLegsMessage } from "../../../mcp/src/perps-legs"
 import { parseArgs } from "../args"
 import {
   BRIDGE_ASSETS,
@@ -52,6 +52,7 @@ import {
   hyperliquidClosePct,
   hyperliquidExchangeBody,
   hyperliquidExchangeOutcome,
+  hyperliquidLandedWithRefusedLegs,
   hyperliquidRelayBody,
   hyperliquidSignatureHex,
   type PerpsIntentMethod,

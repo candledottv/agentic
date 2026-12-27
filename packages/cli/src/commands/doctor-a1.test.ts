@@ -7,7 +7,7 @@ import { join } from "node:path"
 import { run } from "../index"
 import { keySignerFingerprint, keySignerRef, spkiSha256Of } from "../key-signers"
 import { SecretStoreLockedError } from "../keychain"
-import { pemToStoredSigner } from "../secret-store"
+import { pemToStoredSigner, walletSignerRef } from "../secret-store"
 import {
   createCapture,
   createFakeConfigStore,
@@ -325,14 +325,148 @@ test("R6.2 locked legacy credentials become diagnostic rows, before any migratio
   expect(row(f, "keychain")?.detail).toContain("security unlock-keychain")
 })
 
-test("R6.3 both exported credentials avoid all store reads even with legacy config", async () => {
+test("R6.3 both exported credentials read no credential from the store, even with legacy config: only the key's wallets' own signer slots are looked up", async () => {
   const f = fixture({ device: true, signers: false, embedded: true })
   Object.assign(f.deps, createFakeConfigStore({ apiUrl: "https://legacy.test" }))
-  f.deps.store.get = async () => {
+  const reads: string[] = []
+  f.deps.store.get = async (ref) => {
+    reads.push(ref)
     throw new Error("must not read store")
   }
   expect(await run(["doctor", "--json"], f.deps)).toBe(0)
   expect(row(f, "keychain")?.state).toBe("PASS")
+  expect(reads).toEqual([walletSignerRef(wallet.id)])
+})
+
+describe("Trade path counts every wallet localSignerFor finds a signer for that opens", () => {
+  const ownPair = generateKeyPairSync("ec", { namedCurve: "prime256v1" })
+  const ownSigner = pemToStoredSigner(ownPair.privateKey.export({ format: "pem", type: "pkcs8" }).toString())
+  const legacy = { id: "W2", address: "address2", chain: "evm", privyWalletId: "pw2", signerQuorumId: "q-W2" }
+  /** W1 on the local key signer, W2 on its own per-wallet signer: both on the key, both active. */
+  function bothWallets(f: ReturnType<typeof fixture>) {
+    const fetch = f.deps.fetch
+    f.deps.fetch = (async (input, init) => {
+      const url = new URL(String(input))
+      if (url.pathname.endsWith("/wallets/trading"))
+        return jsonResponse(200, {
+          scopes: ["swap:write"],
+          page: [
+            { ...wallet, active: true },
+            { ...legacy, active: true },
+          ],
+          isDone: true,
+        })
+      if (url.pathname.endsWith("/keys/self/signer"))
+        return jsonResponse(200, { ...view, wallets: { onSigner: [wallet], legacy: [legacy], moving: [] } })
+      return fetch(input, init)
+    }) as typeof fetch
+  }
+  const trade = (f: ReturnType<typeof fixture>) => row(f, "trade_path")
+  const noSignerValue = (f: ReturnType<typeof fixture>) => {
+    expect(f.stdout.text + f.stderr.text).not.toContain(ownSigner)
+    expect(f.stdout.text + f.stderr.text).not.toContain("PRIVATE KEY")
+  }
+
+  test.each(["bot", "owner"])(
+    "a per-wallet signer only, with no key signer here (%s): counted, PASS, with no signer request",
+    async (role) => {
+      const f = fixture({ signers: false, device: role === "owner", embedded: role === "owner" })
+      await f.deps.store.set(walletSignerRef(wallet.id), ownSigner)
+      expect(await run(["doctor", "--json"], f.deps)).toBe(0)
+      expect(f.body().role).toBe(role)
+      expect(trade(f)?.state).toBe("PASS")
+      expect(trade(f)?.detail).toStartWith("1 of 1 wallets on this key trade from this machine")
+      expect(f.calls.some((call) => call.url.endsWith("/keys/self/signer"))).toBe(false)
+      noSignerValue(f)
+    },
+  )
+
+  test("a key signer only: counted, PASS", async () => {
+    const f = fixture()
+    expect(await run(["doctor", "--json"], f.deps)).toBe(0)
+    expect(trade(f)).toMatchObject({ state: "PASS", detail: "1 of 1 wallets on this key trade from this machine" })
+    noSignerValue(f)
+  })
+
+  test("one of each: the key signer's wallet and the per-wallet signer's wallet both count", async () => {
+    const f = fixture()
+    bothWallets(f)
+    await f.deps.store.set(walletSignerRef(legacy.id), ownSigner)
+    expect(await run(["doctor", "--json"], f.deps)).toBe(0)
+    expect(trade(f)).toMatchObject({ state: "PASS", detail: "2 of 2 wallets on this key trade from this machine" })
+    noSignerValue(f)
+  })
+
+  test("neither: 0 counted, WARN for a bot, and still no row for an owner", async () => {
+    const bot = fixture({ signers: false })
+    expect(await run(["doctor", "--json"], bot.deps)).toBe(0)
+    expect(trade(bot)).toMatchObject({
+      state: "WARN",
+      detail: "0 of 1 wallets on this key trade from this machine; no reachable payer",
+    })
+    const owner = fixture({ signers: false, device: true, embedded: true })
+    expect(await run(["doctor", "--json"], owner.deps)).toBe(0)
+    expect(trade(owner)).toBeUndefined()
+  })
+
+  test("a per-wallet slot that is no signer is a FAIL row and is not counted", async () => {
+    const f = fixture({ signers: false })
+    await f.deps.store.set(walletSignerRef(wallet.id), "not a signer")
+    expect(await run(["doctor", "--json"], f.deps)).toBe(1)
+    expect(row(f, "signer_slot")).toMatchObject({
+      state: "FAIL",
+      detail: `${walletSignerRef(wallet.id)}: cannot be parsed as a private key`,
+    })
+    expect(trade(f)).toMatchObject({ state: "WARN" })
+    expect(trade(f)?.detail).toStartWith("0 of 1 wallets")
+  })
+
+  test("with no key signer here, the first store error ends the look-up: three wallets, one read", async () => {
+    const f = fixture({ signers: false, device: true, embedded: true })
+    const fetch = f.deps.fetch
+    f.deps.fetch = (async (input, init) => {
+      if (new URL(String(input)).pathname.endsWith("/wallets/trading"))
+        return jsonResponse(200, {
+          scopes: ["swap:write"],
+          page: ["W1", "W2", "W3"].map((id) => ({ ...wallet, id, active: true })),
+          isDone: true,
+        })
+      return fetch(input, init)
+    }) as typeof fetch
+    const reads: string[] = []
+    f.deps.store.get = async (ref) => {
+      reads.push(ref)
+      throw new Error("the keyring did not answer")
+    }
+    expect(await run(["doctor", "--role", "bot", "--json"], f.deps)).toBe(0)
+    expect(reads).toEqual([walletSignerRef("W1")])
+    expect(row(f, "signer_slot")).toBeUndefined()
+    expect(trade(f)?.detail).toStartWith("0 of 3 wallets")
+  })
+
+  test("a locked store is reported as before and counts nothing, with or without a key signer", async () => {
+    const lonely = fixture({ signers: false })
+    await lonely.deps.store.set(walletSignerRef(wallet.id), ownSigner)
+    lonely.deps.store.get = async () => {
+      throw new SecretStoreLockedError()
+    }
+    expect(await run(["doctor", "--json"], lonely.deps)).toBe(1)
+    expect(row(lonely, "keychain")?.detail).toContain("security unlock-keychain")
+    expect(row(lonely, "signer_slot")).toBeUndefined()
+    expect(trade(lonely)).toMatchObject({ state: "WARN" })
+    expect(trade(lonely)?.detail).toStartWith("0 of 1 wallets")
+
+    const both = fixture()
+    bothWallets(both)
+    both.deps.store.get = async () => {
+      throw new SecretStoreLockedError()
+    }
+    expect(await run(["doctor", "--json"], both.deps)).toBe(1)
+    expect(row(both, "keychain")?.detail).toContain("security unlock-keychain")
+    expect(row(both, "signer_slot")?.detail).toBe("cannot be opened: keychain locked")
+    expect(trade(both)).toMatchObject({ state: "WARN" })
+    expect(trade(both)?.detail).toStartWith("0 of 2 wallets")
+  })
 })
 
 test("R2.6 reach counts later pages and wallets on earlier local signers", async () => {
