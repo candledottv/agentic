@@ -283,9 +283,11 @@ export interface HyperliquidSnapshotPosition {
 /**
  * The wallet's main-perp state, read directly from Hyperliquid in one moment: the universe (with
  * each market's size precision), marks, positions and every open order including triggers.
- * `unsupported` names any row outside the main perp universe or that could not be classified;
- * flatten refuses on one rather than silently skip it (spec D, section 8). Throws on a failed or
- * malformed read: that is an error, never permission to trust a server's preview.
+ * `spotOrders` holds the resting spot orders Hyperliquid lists beside the main exchange's perp
+ * orders. `unsupported` names any other row outside the main perp universe, or any row that could
+ * not be classified; flatten refuses on one rather than silently skip it (spec D, section 8).
+ * Throws on a failed or malformed read: that is an error, never permission to trust a server's
+ * preview.
  */
 export interface HyperliquidWalletSnapshot {
     readAt: number;
@@ -303,6 +305,12 @@ export interface HyperliquidWalletSnapshot {
     marks: (string | null)[];
     positions: HyperliquidSnapshotPosition[];
     orders: HyperliquidSnapshotOrder[];
+    /** Resting spot orders, sorted by oid; only the main exchange's read lists them. */
+    spotOrders: {
+        coin: string;
+        oid: number;
+        cloid: string | null;
+    }[];
     unsupported: string[];
 }
 export declare function hyperliquidWalletSnapshot(fetcher: InfoFetcher, network: HyperliquidNetwork, address: string, now?: () => number, 

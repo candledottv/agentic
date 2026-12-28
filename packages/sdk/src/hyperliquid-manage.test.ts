@@ -672,23 +672,70 @@ describe("flatten", () => {
     expect(result.warnings.join(" ")).toContain("final read failed")
   })
 
-  test("rows off the main perp exchange refuse the whole plan before anything is built", async () => {
+  const spotOrder = (coin: string, oid: number, cloid: string | null = null): VenueOrder => ({
+    coin,
+    oid,
+    cloid,
+    side: "B",
+    sz: "1",
+    limitPx: "20",
+    reduceOnly: false,
+    isTrigger: false,
+    orderType: "Limit",
+  })
+
+  test("a resting spot order is left alone and named; every main-perp row is still cleared", async () => {
     const w = world()
-    w.orders = [
-      {
-        coin: "@107",
-        oid: 1,
-        cloid: null,
-        side: "B",
-        sz: "1",
-        limitPx: "1",
-        reduceOnly: false,
-        isTrigger: false,
-        orderType: "Limit",
-      },
-    ]
-    await expect(runPerpsFlatten(w.io)).rejects.toMatchObject({ code: "PERPS_MARKET_REFUSED" })
+    w.positions.set("BTC", "0.5")
+    leg(w, "BTC", "sl", "55000")
+    const spotCloid = `0x${"5".repeat(32)}`
+    w.orders = [...w.orders, spotOrder("@107", 2, spotCloid)]
+    const result = await runPerpsFlatten(w.io)
+    expect(result.complete).toBe(true)
+    expect(result.steps.map((s) => [s.kind, s.coin, s.status])).toEqual([
+      ["cancel", "BTC", "confirmed"],
+      ["close", "BTC", "confirmed"],
+    ])
+    expect(w.positions.size).toBe(0)
+    expect(w.orders).toEqual([spotOrder("@107", 2, spotCloid)])
+    expect(w.builds.map((b) => b.body.coin)).toEqual(["BTC", "BTC"])
+    expect(result.spotOrders).toEqual([{ coin: "@107", oid: 2, cloid: spotCloid }])
+    expect(result.remaining).toEqual([])
+    const note = result.warnings.filter((x) => x.includes("spot order"))
+    expect(note).toEqual([
+      `1 spot order(s) left resting; flatten does not reach spot: @107 order 2 (cloid ${spotCloid}). Cancel a spot order Candle built with spot cancel and its cloid (candle perps spot cancel <cloid>, candle_perps_spot_cancel, or the SDK's perpsSpotCancel); cancel any other where it was placed.`,
+    ])
+  })
+
+  test("spot orders alone: nothing is built or signed, the run is complete and names them", async () => {
+    for (const walletId of ["wallet", "embedded"]) {
+      const w = world()
+      w.orders = [spotOrder("PURR/USDC", 4), spotOrder("@107", 3)]
+      let signed = 0
+      const result = await runPerpsFlatten({ ...w.io, walletId, sign: async () => `${++signed}` })
+      expect(result).toMatchObject({ complete: true, steps: [], remaining: [] })
+      expect(result.spotOrders?.map((o) => o.oid)).toEqual([3, 4])
+      expect(w.builds).toHaveLength(0)
+      expect(w.submitted).toHaveLength(0)
+      expect(signed).toBe(0)
+      const note = result.warnings.find((x) => x.startsWith("2 spot order(s) left resting"))
+      expect(note).toContain("@107 order 3, PURR/USDC order 4.")
+      expect(note).toContain(
+        walletId === "embedded" ? "Candle trades no spot from the embedded wallet" : "candle perps spot cancel <cloid>",
+      )
+    }
+  })
+
+  test("a row it cannot classify refuses the whole plan before anything is built, with a spot row beside it too", async () => {
+    const w = world()
+    w.positions.set("BTC", "0.5")
+    w.orders = [spotOrder("@107", 1), spotOrder("#10", 2)]
+    const refused = await runPerpsFlatten(w.io).catch((err: unknown) => err)
+    expect(refused).toBeInstanceOf(PerpsWorkflowError)
+    expect(refused).toMatchObject({ code: "PERPS_MARKET_REFUSED", details: { unsupported: ["order #10 2"] } })
+    expect((refused as Error).message).toContain("Nothing was built")
     expect(w.builds).toHaveLength(0)
+    expect(w.submitted).toHaveLength(0)
   })
 
   test(`at most ${PERPS_FLATTEN_MAX_STEPS} signed steps a run; the rest is remaining`, async () => {

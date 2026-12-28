@@ -105,6 +105,14 @@ export interface CandleErrorPayload {
   programLogs?: string[]
   /** Epoch milliseconds after which a retryable refusal is worth retrying, when the server knows. */
   retryAfter?: number
+  /**
+   * The limit a refusal names, as the server names it. A perps `PERPS_UNAVAILABLE` names
+   * `accountRiskWeight` (this account's own minute of risk calls) or `hyperliquidWeight` (Candle's
+   * shared minute of Hyperliquid reads).
+   */
+  limit?: string
+  /** Milliseconds from the answer until a retryable refusal is worth retrying, when the server knows. */
+  retryAfterMs?: number
   /** The operation a sequenced Hood refusal is about. */
   operationId?: string
   /** BE-3072: confirmed legs, in order. Never an empty-list proof that nothing landed. */
@@ -256,6 +264,10 @@ export class CandleApiError extends Error {
   readonly programLogs?: string[]
   /** See `CandleErrorPayload.retryAfter`. */
   readonly retryAfter?: number
+  /** See `CandleErrorPayload.limit`. */
+  readonly limit?: string
+  /** See `CandleErrorPayload.retryAfterMs`. */
+  readonly retryAfterMs?: number
   /** BE-3072 recovery evidence; see `CandleErrorPayload`. Present only when the server sent it. */
   readonly operationKind?: WalletBusyDetails["operationKind"]
   readonly refId?: string
@@ -313,6 +325,8 @@ export class CandleApiError extends Error {
     if (args.simulationError !== undefined) this.simulationError = args.simulationError
     if (args.programLogs !== undefined) this.programLogs = args.programLogs
     if (args.retryAfter !== undefined) this.retryAfter = args.retryAfter
+    if (args.limit !== undefined) this.limit = args.limit
+    if (args.retryAfterMs !== undefined) this.retryAfterMs = args.retryAfterMs
     if (args.operationKind !== undefined) this.operationKind = args.operationKind
     if (args.refId !== undefined) this.refId = args.refId
     if (args.clearingCondition !== undefined) this.clearingCondition = args.clearingCondition
@@ -780,6 +794,10 @@ function envelopeError(body: unknown): CandleErrorPayload | null {
       ? { programLogs: error.programLogs as string[] }
       : {}),
     ...(typeof error.retryAfter === "number" ? { retryAfter: error.retryAfter } : {}),
+    ...(typeof error.limit === "string" ? { limit: error.limit } : {}),
+    ...(typeof error.retryAfterMs === "number" && Number.isFinite(error.retryAfterMs) && error.retryAfterMs >= 0
+      ? { retryAfterMs: error.retryAfterMs }
+      : {}),
     ...recoveryEvidenceOf(candidate, error),
   }
 }

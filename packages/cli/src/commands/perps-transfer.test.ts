@@ -1,6 +1,14 @@
 /** BE-3765: fixed protocol fixtures and hostile build mutations before local signing. */
 import { describe, expect, test } from "bun:test"
+import { generateKeyPairSync } from "node:crypto"
+import { run } from "../index"
+import { pemToStoredSigner } from "../secret-store"
+import { tempDirs } from "../temp-dirs.test-support"
+import { createCapture, createFakeStore, createTestDeps } from "../test-support"
+import { expectFactsDropped, expectFactsKept, lastAnswer, refusedWith } from "./perps-refusal.test-support"
 import { amountMicrosOf, fixed6Micros, type TransferBuild, verifyTransferBuild } from "./perps-transfer"
+
+const tempDir = tempDirs()
 
 const ID = "transfer-1"
 const ACCOUNT = "0x52908400098527886e0f7030069857d2e4169ee7"
@@ -37,7 +45,7 @@ function fixture(mode: "toDex" | "fromSpot" = "toDex"): TransferBuild {
     ...(dex ? { dex: "xyz" } : {}),
     nonce: 7,
     typedData: {
-      domain,
+      domain: { ...domain },
       types: {
         [primary]: names.map((name) => ({
           name,
@@ -102,5 +110,63 @@ describe("verifyTransferBuild", () => {
     expect(amountMicrosOf("5")).toBe(5_000_000n)
     expect(amountMicrosOf("0")).toBeNull()
     expect(fixed6Micros("5.000000")).toBe(5_000_000n)
+  })
+})
+
+describe("a transfer refusal's retry facts are kept only before anything was signed or sent", () => {
+  const pem = generateKeyPairSync("ec", { namedCurve: "P-256" })
+    .privateKey.export({ type: "pkcs8", format: "pem" })
+    .toString()
+  const SIGNATURE = `0x${"a".repeat(64)}${"b".repeat(64)}1b`
+  const TRANSFER = ["perps", "transfer", "--to-dex", "xyz", "5", "--id", ID, "--yes", "--json"]
+
+  function command(refuse: (path: string) => Response | undefined) {
+    const calls: { host: string; path: string }[] = []
+    const fetcher = (async (input: string | URL | Request) => {
+      const url = new URL(String(input))
+      calls.push({ host: url.host, path: url.pathname })
+      const refusal = refuse(url.pathname)
+      if (refusal) return refusal
+      const ok = (value: unknown) => Response.json(value)
+      if (url.host === "api.hyperliquid.xyz") return ok({ status: "ok", response: { type: "default" } })
+      if (url.pathname === "/api/v1/agent/wallets/trading")
+        return ok({
+          scopes: ["perps:write"],
+          privyAppId: "app",
+          page: [
+            { id: "wallet", address: ACCOUNT, chain: "evm", active: true, allowLaunch: false, privyWalletId: "p" },
+          ],
+          isDone: true,
+        })
+      if (url.pathname === "/api/v1/agent/perps/transfer") return ok({ success: true, ...fixture() })
+      if (url.pathname.endsWith("/sign")) return ok({ success: true, signature: SIGNATURE })
+      if (url.pathname === "/api/v1/agent/perps/transfer/submitted") return ok({ success: true, status: "submitted" })
+      throw new Error(`Unexpected ${url}`)
+    }) as typeof fetch
+    const stdout = createCapture()
+    const stderr = createCapture()
+    const deps = createTestDeps({
+      fetch: fetcher,
+      env: { CANDLE_CONFIG_DIR: tempDir("candle-perps-transfer-"), CANDLE_API_KEY: "bound-key" },
+      store: createFakeStore({ wallet_signer_wallet: pemToStoredSigner(pem) }),
+      stdout,
+      stderr,
+    })
+    return { deps, calls, stdout, stderr }
+  }
+  const sent = (calls: { host: string }[]) => calls.some((c) => c.host === "api.hyperliquid.xyz")
+
+  test("the build's refusal keeps limit, retryable, retryAfterMs and the hint, with the wait", async () => {
+    const f = command((path) => (path === "/api/v1/agent/perps/transfer" ? refusedWith() : undefined))
+    expect(await run(TRANSFER, f.deps)).toBe(1)
+    expectFactsKept(lastAnswer(f.stdout.text))
+    expect([f.calls.some((c) => c.path.endsWith("/sign")), sent(f.calls)]).toEqual([false, false])
+  })
+
+  test("refused at transfer/submitted, after Hyperliquid accepted it, it answers code and message only", async () => {
+    const f = command((path) => (path === "/api/v1/agent/perps/transfer/submitted" ? refusedWith() : undefined))
+    expect(await run(TRANSFER, f.deps)).toBe(1)
+    expect(sent(f.calls)).toBe(true)
+    expectFactsDropped(lastAnswer(f.stdout.text), f.stdout.text + f.stderr.text)
   })
 })

@@ -39,6 +39,13 @@ import {
 import { pemToStoredSigner } from "../secret-store"
 import { createCapture, createFakeStore, createTestDeps } from "../test-support"
 import type { SequencedLeg } from "../trading"
+import {
+  ACCOUNT_RISK_REFUSAL,
+  expectFactsDropped,
+  expectFactsKept,
+  lastAnswer,
+  refusedWith,
+} from "./perps-refusal.test-support"
 
 const pair = generateKeyPairSync("ec", { namedCurve: "P-256" })
 const pem = pair.privateKey.export({ type: "pkcs8", format: "pem" }).toString()
@@ -139,6 +146,10 @@ interface Options {
   spentLamports?: number
   /** An API that predates previews: `preview: true` is ignored and the deposit is built for real. */
   legacyApi?: boolean
+  /** The account has an embedded Solana wallet this key may spend. */
+  embedded?: boolean
+  /** Answers a request with this instead: its path, how many times that path was asked, and its body. */
+  refuse?: (path: string, nth: number, body: Record<string, unknown> | undefined) => Response | undefined
 }
 
 async function fixture(opts: Options = {}) {
@@ -172,6 +183,8 @@ async function fixture(opts: Options = {}) {
     const path = new URL(url).pathname
     const body = init?.body ? JSON.parse(String(init.body)) : undefined
     calls.push({ path, body })
+    const refusal = opts.refuse?.(path, calls.filter((c) => c.path === path).length, body)
+    if (refusal) return refusal
     const ok = (value: unknown) => Response.json(value)
     if (url.startsWith(SOLANA_RPC)) {
       if (body.method === "getMultipleAccounts")
@@ -219,7 +232,11 @@ async function fixture(opts: Options = {}) {
         })),
         isDone: true,
       })
-    if (path === "/api/v1/agent/wallets/embedded") return ok({ success: true, wallets: { solana: null, evm: null } })
+    if (path === "/api/v1/agent/wallets/embedded")
+      return ok({
+        success: true,
+        wallets: { solana: opts.embedded ? { address: embeddedSolana } : null, evm: null },
+      })
     if (path === "/api/v1/agent/keys/self/limits") return ok({ success: true, keyLimits: null })
     if (path === "/api/v1/agent/perps/deposit") {
       const hood = body.asset === "ETH" || body.asset === "USDG"
@@ -341,6 +358,7 @@ async function fixture(opts: Options = {}) {
 }
 
 const paths = (calls: { path: string }[]) => calls.map((c) => c.path)
+const embeddedSolana = Keypair.generate().publicKey.toBase58()
 
 describe("candle perps deposit from Hood", () => {
   test("builds to the wallet's own account, checks each leg, signs and submits them one at a time", async () => {
@@ -505,4 +523,58 @@ test("usage: an unknown asset or a bad id is exit 2", async () => {
   expect(await run(["perps", "deposit", "25", "CNDL", "--yes"], f.deps)).toBe(2)
   expect(await run(["perps", "deposit", "25", "USDG", "--id", "has space", "--yes"], f.deps)).toBe(2)
   expect(f.calls).toEqual([])
+})
+
+describe("a deposit refusal's retry facts are kept only before anything was signed or sent", () => {
+  const TEE = ["perps", "deposit", "20", "USDC", "--rpc-url", SOLANA_RPC, "--id", "dep-r", "--yes", "--json"]
+  const EMBEDDED = ["perps", "deposit", "20", "USDC", "--wallet", "embedded", "--id", "dep-e", "--yes", "--json"]
+  const build = "/api/v1/agent/perps/deposit"
+  const signed = (calls: { path: string }[]) => paths(calls).some((p) => p.endsWith("/sign"))
+
+  test("a TEE deposit's first build keeps limit, retryable, retryAfterMs and the hint, with the wait", async () => {
+    const f = await fixture({ refuse: (path) => (path === build ? refusedWith() : undefined) })
+    expect(await run(TEE, f.deps)).toBe(1)
+    expectFactsKept(lastAnswer(f.stdout.text))
+    expect(signed(f.calls)).toBe(false)
+  })
+
+  test("a TEE deposit refused at submit, its signed bytes handed over, answers code and message only", async () => {
+    const f = await fixture({ refuse: (path) => (path === `${build}/submit` ? refusedWith() : undefined) })
+    expect(await run(TEE, f.deps)).toBe(1)
+    expect(signed(f.calls)).toBe(true)
+    expectFactsDropped(lastAnswer(f.stdout.text), f.stdout.text + f.stderr.text)
+  })
+
+  test("an embedded deposit's preview keeps the facts", async () => {
+    const f = await fixture({
+      embedded: true,
+      refuse: (path, _nth, body) => (path === build && body?.preview === true ? refusedWith() : undefined),
+    })
+    expect(await run(EMBEDDED, f.deps)).toBe(1)
+    expectFactsKept(lastAnswer(f.stdout.text))
+    expect(f.calls.filter((c) => c.path === build)).toHaveLength(1)
+  })
+
+  test("an embedded deposit's executing request keeps them only for this account's spent risk minute", async () => {
+    const executing =
+      (error?: Record<string, unknown>, status?: number) =>
+      (path: string, _nth: number, body?: Record<string, unknown>) =>
+        path === build && body?.preview !== true ? refusedWith(error, status) : undefined
+    const budget = await fixture({ embedded: true, refuse: executing() })
+    expect(await run(EMBEDDED, budget.deps)).toBe(1)
+    expectFactsDropped(lastAnswer(budget.stdout.text), budget.stdout.text + budget.stderr.text)
+    const risk = await fixture({ embedded: true, refuse: executing(ACCOUNT_RISK_REFUSAL, 429) })
+    expect(await run(EMBEDDED, risk.deps)).toBe(1)
+    expectFactsKept(lastAnswer(risk.stdout.text), ACCOUNT_RISK_REFUSAL)
+  })
+
+  test("an embedded deposit's status read after it executed answers code and message only", async () => {
+    const f = await fixture({
+      embedded: true,
+      refuse: (path) => (path === `${build}/dep-e` ? refusedWith() : undefined),
+    })
+    expect(await run(EMBEDDED, f.deps)).toBe(1)
+    expect(f.calls.filter((c) => c.path === build && c.body?.preview !== true)).toHaveLength(1)
+    expectFactsDropped(lastAnswer(f.stdout.text), f.stdout.text + f.stderr.text)
+  })
 })

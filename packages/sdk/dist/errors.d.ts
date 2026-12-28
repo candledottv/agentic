@@ -101,6 +101,14 @@ export interface CandleErrorPayload {
     programLogs?: string[];
     /** Epoch milliseconds after which a retryable refusal is worth retrying, when the server knows. */
     retryAfter?: number;
+    /**
+     * The limit a refusal names, as the server names it. A perps `PERPS_UNAVAILABLE` names
+     * `accountRiskWeight` (this account's own minute of risk calls) or `hyperliquidWeight` (Candle's
+     * shared minute of Hyperliquid reads).
+     */
+    limit?: string;
+    /** Milliseconds from the answer until a retryable refusal is worth retrying, when the server knows. */
+    retryAfterMs?: number;
     /** The operation a sequenced Hood refusal is about. */
     operationId?: string;
     /** BE-3072: confirmed legs, in order. Never an empty-list proof that nothing landed. */
@@ -243,6 +251,10 @@ export declare class CandleApiError extends Error {
     readonly programLogs?: string[];
     /** See `CandleErrorPayload.retryAfter`. */
     readonly retryAfter?: number;
+    /** See `CandleErrorPayload.limit`. */
+    readonly limit?: string;
+    /** See `CandleErrorPayload.retryAfterMs`. */
+    readonly retryAfterMs?: number;
     /** BE-3072 recovery evidence; see `CandleErrorPayload`. Present only when the server sent it. */
     readonly operationKind?: WalletBusyDetails["operationKind"];
     readonly refId?: string;

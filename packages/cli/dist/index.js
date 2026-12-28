@@ -213,7 +213,7 @@ var init_api_key_file2 = __esm(() => {
 });
 
 // src/version.ts
-var CLI_VERSION = "0.13.111";
+var CLI_VERSION = "0.13.112";
 
 // src/client.ts
 function withCliClientSurface(doFetch) {
@@ -1408,10 +1408,11 @@ function writeLocalFailure(deps, failure2, json) {
 `);
     return;
   }
-  const separator = failure2.suggestion?.includes(`
-`) ? `
-` : " ";
-  deps.stderr.write(`${terminalLines(failure2.suggestion ? `${failure2.message}${separator}${failure2.suggestion}` : failure2.message)}
+  const block = failure2.suggestion?.includes(`
+`);
+  const ended = block || /[.!?:;]["')\]]*$/.test(failure2.message) ? "" : ".";
+  deps.stderr.write(`${terminalLines(failure2.suggestion ? `${failure2.message}${ended}${block ? `
+` : " "}${failure2.suggestion}` : failure2.message)}
 `);
 }
 function writeUsageFailure(deps, message, json) {
@@ -7536,6 +7537,9 @@ async function infoRead(fetcher, network, body) {
     throw new Error(`Hyperliquid returned an unreadable ${String(body.type)}`);
   }
 }
+function isSpotVenueCoin(coin) {
+  return SPOT_INDEX_COIN_RE.test(coin) || coin === "PURR/USDC";
+}
 async function hyperliquidWalletSnapshot(fetcher, network, address2, now = Date.now, dex = "") {
   const user = address2.toLowerCase();
   const withDex = (body) => dex === "" ? body : { ...body, dex };
@@ -7604,6 +7608,7 @@ async function hyperliquidWalletSnapshot(fetcher, network, address2, now = Date.
   if (!Array.isArray(open))
     throw new Error("Hyperliquid returned an unreadable order list");
   const orders = [];
+  const spotOrders = [];
   for (const raw of open) {
     const o = raw;
     const coin = o?.coin;
@@ -7613,7 +7618,8 @@ async function hyperliquidWalletSnapshot(fetcher, network, address2, now = Date.
     }
     const asset = assetOf(coin);
     const oid = o.oid;
-    if (asset < 0 || !Number.isSafeInteger(oid) || o.side !== "A" && o.side !== "B" || decimal2(o.sz) === null || decimal2(o.limitPx) === null) {
+    const spot = asset < 0 && dex === "" && isSpotVenueCoin(coin);
+    if (asset < 0 && !spot || !Number.isSafeInteger(oid) || o.side !== "A" && o.side !== "B" || decimal2(o.sz) === null || decimal2(o.limitPx) === null) {
       unsupported.push(`order ${coin}${Number.isSafeInteger(oid) ? ` ${oid}` : ""}`);
       continue;
     }
@@ -7624,11 +7630,16 @@ async function hyperliquidWalletSnapshot(fetcher, network, address2, now = Date.
       unsupported.push(`order ${coin} ${oid} (${orderType || "unknown trigger"})`);
       continue;
     }
+    const cloid = typeof o.cloid === "string" ? o.cloid.toLowerCase() : null;
+    if (spot) {
+      spotOrders.push({ coin, oid, cloid });
+      continue;
+    }
     orders.push({
       coin,
       asset,
       oid,
-      cloid: typeof o.cloid === "string" ? o.cloid.toLowerCase() : null,
+      cloid,
       isBuy: o.side === "B",
       sz: o.sz,
       limitPx: o.limitPx,
@@ -7639,6 +7650,7 @@ async function hyperliquidWalletSnapshot(fetcher, network, address2, now = Date.
     });
   }
   orders.sort((a, b) => a.asset - b.asset || a.oid - b.oid);
+  spotOrders.sort((a, b) => a.oid - b.oid);
   positions.sort((a, b) => a.asset - b.asset);
   return {
     readAt,
@@ -7647,6 +7659,7 @@ async function hyperliquidWalletSnapshot(fetcher, network, address2, now = Date.
     marks,
     positions,
     orders,
+    spotOrders,
     unsupported
   };
 }
@@ -7787,7 +7800,7 @@ function hyperliquidSpotPair(answer, market) {
       midPx: typeof ctx?.midPx === "string" ? ctx.midPx : null
     });
   }
-  if (/^@(0|[1-9][0-9]{0,5})$/.test(market))
+  if (SPOT_INDEX_COIN_RE.test(market))
     return pairs.find((p) => p.index === Number(market.slice(1))) ?? null;
   const venue = pairs.find((p) => p.name === market);
   if (venue)
@@ -7988,7 +8001,7 @@ function hyperliquidSignatureHex(value) {
     throw new Error("Invalid embedded Hyperliquid signature");
   return `${sig.r}${sig.s.slice(2)}${Number(sig.v).toString(16).padStart(2, "0")}`;
 }
-var HYPERLIQUID_ALLOWED_ACTION_TYPES, HYPERLIQUID_EXCHANGE_URLS, HYPERLIQUID_INFO_URLS, CANDLE_HYPERLIQUID_BUILDER_ADDRESS = "0xc43ff1f6ad9f93fc94558e07c2071b8458e7470b", HYPERLIQUID_MAX_BUILDER_FEE_TENTHS_BPS = 100, HYPERLIQUID_MAX_BUILDER_FEE_RATE = "0.1%", HYPERLIQUID_SIGNATURE_CHAIN_ID = "0xa4b1", ZERO_ADDRESS = "0x0000000000000000000000000000000000000000", UINT64_MAX, INT64_MIN, EVM_ADDRESS_RE, HYPERLIQUID_CLOID_RE, HYPERLIQUID_STANDARD_ACCOUNT_MODES, ACTION_KEYS, HYPERLIQUID_DEFAULT_SLIPPAGE_BPS = 100, HYPERLIQUID_MID_DRIFT_BPS = 100, HYPERLIQUID_TPSL_SLIPPAGE_BPS = 500, HYPERLIQUID_SCHEDULE_CANCEL_MIN_LEAD_MS = 5000, HYPERLIQUID_SCHEDULE_CANCEL_DRIFT_MS = 60000, HYPERLIQUID_SPOT_ASSET_OFFSET = 1e4;
+var HYPERLIQUID_ALLOWED_ACTION_TYPES, HYPERLIQUID_EXCHANGE_URLS, HYPERLIQUID_INFO_URLS, CANDLE_HYPERLIQUID_BUILDER_ADDRESS = "0xc43ff1f6ad9f93fc94558e07c2071b8458e7470b", HYPERLIQUID_MAX_BUILDER_FEE_TENTHS_BPS = 100, HYPERLIQUID_MAX_BUILDER_FEE_RATE = "0.1%", HYPERLIQUID_SIGNATURE_CHAIN_ID = "0xa4b1", ZERO_ADDRESS = "0x0000000000000000000000000000000000000000", UINT64_MAX, INT64_MIN, EVM_ADDRESS_RE, HYPERLIQUID_CLOID_RE, HYPERLIQUID_STANDARD_ACCOUNT_MODES, ACTION_KEYS, HYPERLIQUID_DEFAULT_SLIPPAGE_BPS = 100, HYPERLIQUID_MID_DRIFT_BPS = 100, HYPERLIQUID_TPSL_SLIPPAGE_BPS = 500, HYPERLIQUID_SCHEDULE_CANCEL_MIN_LEAD_MS = 5000, HYPERLIQUID_SCHEDULE_CANCEL_DRIFT_MS = 60000, SPOT_INDEX_COIN_RE, HYPERLIQUID_SPOT_ASSET_OFFSET = 1e4;
 var init_hyperliquid = __esm(() => {
   init_sha3();
   init_hyperliquid_markets();
@@ -8023,6 +8036,7 @@ var init_hyperliquid = __esm(() => {
     scheduleCancel: { required: ["type"], optional: ["time"] },
     agentSetAbstraction: { required: ["type", "abstraction"], optional: [] }
   };
+  SPOT_INDEX_COIN_RE = /^@(0|[1-9][0-9]{0,5})$/;
 });
 
 // ../mcp/src/hyperliquid-transfer.ts
@@ -8438,6 +8452,12 @@ function orderTarget(o) {
 function snapshotOrError(io) {
   return hyperliquidWalletSnapshot(io.fetcher, io.network, io.address, io.now);
 }
+function spotLeftWarning(io, spot) {
+  const named = spot.slice(0, 5).map((o) => `${o.coin} order ${o.oid}${o.cloid ? ` (cloid ${o.cloid})` : ""}`);
+  const more = spot.length > 5 ? `, and ${spot.length - 5} more` : "";
+  const how = io.walletId === "embedded" ? "Candle trades no spot from the embedded wallet; cancel them where they were placed." : "Cancel a spot order Candle built with spot cancel and its cloid (candle perps spot cancel <cloid>, candle_perps_spot_cancel, or the SDK's perpsSpotCancel); cancel any other where it was placed.";
+  return `${spot.length} spot order(s) left resting; flatten does not reach spot: ${named.join(", ")}${more}. ${how}`;
+}
 async function runPerpsFlatten(io) {
   let snapshot;
   try {
@@ -8473,6 +8493,17 @@ async function runPerpsFlatten(io) {
     warnings,
     scope: "main-perps"
   };
+  let spotNote = null;
+  const leaveSpot = (spot) => {
+    result2.spotOrders = spot;
+    const at2 = spotNote === null ? -1 : warnings.indexOf(spotNote);
+    if (at2 >= 0)
+      warnings.splice(at2, 1);
+    spotNote = spot.length > 0 ? spotLeftWarning(io, spot) : null;
+    if (spotNote !== null)
+      warnings.push(spotNote);
+  };
+  leaveSpot(snapshot.spotOrders);
   if (steps.length === 0) {
     result2.complete = true;
     return result2;
@@ -8577,6 +8608,7 @@ async function runPerpsFlatten(io) {
     if (s.status === "planned")
       result2.remaining.push({ step: s.step, kind: s.kind, coin: s.coin, target: s.target });
   if (final) {
+    leaveSpot(final.spotOrders);
     for (const p of final.positions)
       result2.remaining.push({ kind: "position", coin: p.coin, szi: p.szi });
     for (const o of final.orders)
@@ -12921,7 +12953,7 @@ var init_redirect_guard = __esm(() => {
 });
 
 // ../mcp/src/version.ts
-var SERVER_VERSION = "0.10.95";
+var SERVER_VERSION = "0.10.96";
 
 // ../mcp/src/client.ts
 function isLoopbackHost2(hostname) {
@@ -23462,7 +23494,7 @@ function registerToolSubset(server, options) {
   }, perpsTool("candle_perps_schedule_cancel"));
   register("candle_perps_flatten", {
     title: "Flatten perps",
-    description: "Cancel every open main-perp order on the wallet (protection included), then close every main-perp position " + "with a reduce-only IOC, then read again. complete is true only when that read shows nothing left. At most 100 " + "signed steps a call; call again for the rest. Spot, HIP-3 and vault exposure is not reached." + perpsWrite + perpsRunnerNote,
+    description: "Cancel every open main-perp order on the wallet (protection included), then close every main-perp position " + "with a reduce-only IOC, then read again. complete is true only when that read shows nothing left. At most 100 " + "signed steps a call; call again for the rest. Spot, HIP-3 and vault exposure is not reached: resting spot orders are " + "left alone and named in spotOrders and a warning, and any other order or position it cannot classify refuses " + "PERPS_MARKET_REFUSED before anything is built." + perpsWrite + perpsRunnerNote,
     inputSchema: perpsShapeFor(perpsShapes.candle_perps_flatten)
   }, perpsTool("candle_perps_flatten"));
   register("candle_perps_reduce_only", {
@@ -34727,12 +34759,15 @@ var init_trading = __esm(() => {
     suggestion;
     exitCode;
     details;
+    refusal;
     constructor(code, message, opts = {}) {
       super(message);
       this.code = code;
       this.suggestion = opts.suggestion;
       this.exitCode = opts.exitCode ?? 1;
       this.details = opts.details;
+      if (opts.refusal)
+        this.refusal = opts.refusal;
     }
   };
   SignCancelled = class SignCancelled extends TradingError {
@@ -36530,6 +36565,7 @@ function tradingFailure(ctx, error, id) {
   writeLocalFailure(ctx.deps, {
     code: error instanceof TradingError ? error.code : "TRADING_FAILED",
     message: `${error instanceof Error ? describeRpcFailure(error) : "Trading failed."}${id ? ` Operation ${id}; use candle swap status ${id} before another attempt.` : ""}`,
+    ...error instanceof TradingError && error.refusal ? error.refusal : {},
     ...error instanceof TradingError && error.suggestion ? { suggestion: error.suggestion } : {},
     ...error instanceof TradingError && error.details ? { details: error.details } : {}
   }, ctx.json);
@@ -36860,6 +36896,8 @@ async function swap2(args, ctx) {
   const hide = parsed.booleans.has("--hide");
   const waitSent = parsed.booleans.has("--wait-sent");
   const id = flags["--client-trade-id"] ?? `swap-${randomUUID5()}`;
+  const freshId2 = flags["--client-trade-id"] === undefined;
+  const attempt = { mayHaveBuilt: false };
   const slippage = Number(flags["--slippage-bps"] ?? "50");
   if (!Number.isInteger(slippage) || slippage < 0 || slippage > AGENT_MAX_SLIPPAGE_BPS) {
     writeUsageFailure(ctx.deps, SLIPPAGE_RANGE_MESSAGE, ctx.json);
@@ -36884,6 +36922,7 @@ async function swap2(args, ctx) {
         yes: parsed.booleans.has("--yes"),
         wait: parsed.booleans.has("--wait"),
         id,
+        attempt,
         slippage,
         ...bridge
       });
@@ -36902,6 +36941,7 @@ async function swap2(args, ctx) {
         yes: parsed.booleans.has("--yes"),
         hide,
         id,
+        attempt,
         slippage,
         from: fromAsset,
         to: toAsset
@@ -36967,6 +37007,7 @@ async function swap2(args, ctx) {
       amountRaw = rawAmount(flags["--amount"], decimals);
     if (BigInt(amountRaw) > BigInt(Number.MAX_SAFE_INTEGER))
       throw new TradingError("INVALID_AMOUNT", "Amount exceeds the venue's exact integer range.");
+    attempt.mayHaveBuilt = true;
     if (payerWallet.kind === "embedded" && kind === "trade")
       await assertDeferredExecuteSupported(ctx, key, id);
     if (!await claimOperation(ctx, key, id, kind))
@@ -37078,7 +37119,7 @@ async function swap2(args, ctx) {
       ...settled
     });
   } catch (error) {
-    return tradingFailure(ctx, error, id);
+    return tradingFailure(ctx, error, freshId2 && !attempt.mayHaveBuilt ? undefined : id);
   }
 }
 function lazyEvmRpc(ctx, flag) {
@@ -37174,6 +37215,7 @@ async function hoodSwap(ctx, args) {
       throw new TradingError("INVALID_AMOUNT", "The selected percentage rounds to zero raw units.");
   } else
     amountRaw = rawAmount(flags["--amount"], decimals);
+  args.attempt.mayHaveBuilt = true;
   if (payer2.kind === "embedded" && kind === "trade")
     await assertDeferredExecuteSupported(ctx, key, id);
   const payerBody = payer2.kind === "tee" ? { type: "linked", linkedWalletId: payer2.wallet.id } : { type: "main" };
@@ -37700,6 +37742,7 @@ async function bridgeSwap(ctx, args) {
       throw new TradingError("INVALID_AMOUNT", "The selected percentage rounds to zero raw units.");
   } else
     amountRaw = rawAmount(flags["--amount"], decimals);
+  args.attempt.mayHaveBuilt = true;
   if (!await claimOperation(ctx, key, id, "swap"))
     throw new TradingError("OPERATION_ALREADY_STARTED", "This machine already started this id; no write was resent.");
   writeFields(ctx.deps, "stderr", [["Operation", id]]);
@@ -90775,7 +90818,7 @@ var HELP = {
       },
       {
         invocation: "flatten [--wallet <tee>]",
-        description: "Cancel every open main-perp order, then close every main-perp position, then read again; at most 100 signed steps a run. Spot, HIP-3 and vaults are not reached"
+        description: "Cancel every open main-perp order, then close every main-perp position, then read again; at most 100 signed steps a run. Spot, HIP-3 and vaults are not reached; resting spot orders are left alone and named"
       },
       {
         invocation: "reduce-only [on|off] [--key <self|prefix|label>]",
@@ -114660,6 +114703,10 @@ async function infoRead2(fetcher, network2, body) {
     throw new Error(`Hyperliquid returned an unreadable ${String(body.type)}`);
   }
 }
+var SPOT_INDEX_COIN_RE2 = /^@(0|[1-9][0-9]{0,5})$/;
+function isSpotVenueCoin2(coin) {
+  return SPOT_INDEX_COIN_RE2.test(coin) || coin === "PURR/USDC";
+}
 async function hyperliquidWalletSnapshot2(fetcher, network2, address3, now = Date.now, dex = "") {
   const user = address3.toLowerCase();
   const withDex = (body) => dex === "" ? body : { ...body, dex };
@@ -114728,6 +114775,7 @@ async function hyperliquidWalletSnapshot2(fetcher, network2, address3, now = Dat
   if (!Array.isArray(open11))
     throw new Error("Hyperliquid returned an unreadable order list");
   const orders = [];
+  const spotOrders = [];
   for (const raw2 of open11) {
     const o = raw2;
     const coin = o?.coin;
@@ -114737,7 +114785,8 @@ async function hyperliquidWalletSnapshot2(fetcher, network2, address3, now = Dat
     }
     const asset = assetOf2(coin);
     const oid = o.oid;
-    if (asset < 0 || !Number.isSafeInteger(oid) || o.side !== "A" && o.side !== "B" || decimal5(o.sz) === null || decimal5(o.limitPx) === null) {
+    const spot = asset < 0 && dex === "" && isSpotVenueCoin2(coin);
+    if (asset < 0 && !spot || !Number.isSafeInteger(oid) || o.side !== "A" && o.side !== "B" || decimal5(o.sz) === null || decimal5(o.limitPx) === null) {
       unsupported2.push(`order ${coin}${Number.isSafeInteger(oid) ? ` ${oid}` : ""}`);
       continue;
     }
@@ -114748,11 +114797,16 @@ async function hyperliquidWalletSnapshot2(fetcher, network2, address3, now = Dat
       unsupported2.push(`order ${coin} ${oid} (${orderType || "unknown trigger"})`);
       continue;
     }
+    const cloid = typeof o.cloid === "string" ? o.cloid.toLowerCase() : null;
+    if (spot) {
+      spotOrders.push({ coin, oid, cloid });
+      continue;
+    }
     orders.push({
       coin,
       asset,
       oid,
-      cloid: typeof o.cloid === "string" ? o.cloid.toLowerCase() : null,
+      cloid,
       isBuy: o.side === "B",
       sz: o.sz,
       limitPx: o.limitPx,
@@ -114763,6 +114817,7 @@ async function hyperliquidWalletSnapshot2(fetcher, network2, address3, now = Dat
     });
   }
   orders.sort((a, b) => a.asset - b.asset || a.oid - b.oid);
+  spotOrders.sort((a, b) => a.oid - b.oid);
   positions.sort((a, b) => a.asset - b.asset);
   return {
     readAt,
@@ -114771,6 +114826,7 @@ async function hyperliquidWalletSnapshot2(fetcher, network2, address3, now = Dat
     marks,
     positions,
     orders,
+    spotOrders,
     unsupported: unsupported2
   };
 }
@@ -114912,7 +114968,7 @@ function hyperliquidSpotPair2(answer3, market) {
       midPx: typeof ctx?.midPx === "string" ? ctx.midPx : null
     });
   }
-  if (/^@(0|[1-9][0-9]{0,5})$/.test(market))
+  if (SPOT_INDEX_COIN_RE2.test(market))
     return pairs.find((p) => p.index === Number(market.slice(1))) ?? null;
   const venue = pairs.find((p) => p.name === market);
   if (venue)
@@ -117205,7 +117261,25 @@ function usage11(ctx, line) {
   writeUsageFailure(ctx.deps, line, ctx.json);
   return 2;
 }
+function refusalFacts(error2) {
+  if (!error2 || typeof error2 !== "object")
+    return;
+  const { limit, retryable, retryAfterMs: retryAfterMs2, uiHint } = error2;
+  const facts = {
+    ...typeof limit === "string" ? { limit } : {},
+    ...typeof retryable === "boolean" ? { retryable } : {},
+    ...typeof retryAfterMs2 === "number" && Number.isFinite(retryAfterMs2) && retryAfterMs2 >= 0 ? { retryAfterMs: retryAfterMs2 } : {},
+    ...typeof uiHint === "string" ? { uiHint } : {}
+  };
+  return Object.keys(facts).length > 0 ? facts : undefined;
+}
 async function perpsRequest(ctx, key, path, body) {
+  return perpsCall(ctx, key, path, body, () => false);
+}
+async function perpsRequestUnsent(ctx, key, path, body, only) {
+  return perpsCall(ctx, key, path, body, (facts) => only === undefined || facts.limit === only);
+}
+async function perpsCall(ctx, key, path, body, keep) {
   const result2 = await apiRequest(path, {
     apiUrl: ctx.apiUrl,
     credentials: { apiKey: key },
@@ -117218,9 +117292,13 @@ async function perpsRequest(ctx, key, path, body) {
   if (!result2.ok) {
     if (result2.status === 404 && !result2.code)
       throw new TradingError("PERPS_NOT_ENABLED", "This Candle deployment does not serve perps routes (the API predates them).");
-    throw Object.assign(new TradingError(result2.code ?? "REQUEST_FAILED", result2.message), {
-      httpStatus: result2.status
-    });
+    const facts = refusalFacts(result2.raw?.error);
+    const refusal8 = facts && keep(facts) ? facts : undefined;
+    const waitMs = refusal8?.retryAfterMs;
+    throw Object.assign(new TradingError(result2.code ?? "REQUEST_FAILED", result2.message, {
+      ...refusal8 ? { refusal: refusal8 } : {},
+      ...waitMs !== undefined ? { suggestion: `Wait ${Math.max(1, Math.ceil(waitMs / 1000))}s, then try again.` } : {}
+    }), { httpStatus: result2.status });
   }
   if (!result2.body || typeof result2.body !== "object")
     throw new TradingError("INVALID_RESPONSE", "Candle returned an invalid response.");
@@ -117412,7 +117490,7 @@ async function runPerpsWrite(ctx, opts) {
   const clientId2 = typeof opts.body.clientId === "string" ? opts.body.clientId : undefined;
   let build;
   try {
-    build = await perpsRequest(ctx, key, opts.path, { walletId: wallet3.id, ...opts.body });
+    build = await perpsRequestUnsent(ctx, key, opts.path, { walletId: wallet3.id, ...opts.body });
   } catch (error2) {
     const status = error2 instanceof TradingError ? Number(error2.httpStatus) : NaN;
     if (wallet3.id !== "embedded" || !clientId2 || status >= 400 && status < 500)
@@ -117809,7 +117887,7 @@ async function perpsPositions(args, ctx) {
   try {
     const key = await tradingKey(ctx);
     const { row: row2 } = await perpsWallet(ctx, key, parsed.values["--wallet"]);
-    const result2 = await perpsRequest(ctx, key, `/api/v1/agent/perps/positions?walletId=${encodeURIComponent(row2.id)}`);
+    const result2 = await perpsRequestUnsent(ctx, key, `/api/v1/agent/perps/positions?walletId=${encodeURIComponent(row2.id)}`);
     const additions = await positionsAdditions2(ctx, key, row2);
     if (ctx.json)
       return printTradingResult(ctx, { ...result2, ...additions });
@@ -117847,7 +117925,7 @@ async function perpsActivity(args, ctx) {
   try {
     const key = await tradingKey(ctx);
     const { row: row2 } = await perpsWallet(ctx, key, parsed.values["--wallet"]);
-    const result2 = await perpsRequest(ctx, key, `/api/v1/agent/perps/overview/activity?walletId=${encodeURIComponent(row2.id)}`);
+    const result2 = await perpsRequestUnsent(ctx, key, `/api/v1/agent/perps/overview/activity?walletId=${encodeURIComponent(row2.id)}`);
     if (ctx.json)
       return printTradingResult(ctx, result2);
     writeFields(ctx.deps, "stdout", [
@@ -117901,7 +117979,7 @@ async function perpsOrders(args, ctx) {
     const query3 = new URLSearchParams({ walletId: row2.id });
     if (limit !== undefined)
       query3.set("limit", limit);
-    const result2 = await perpsRequest(ctx, key, `/api/v1/agent/perps/orders?${query3}`);
+    const result2 = await perpsRequestUnsent(ctx, key, `/api/v1/agent/perps/orders?${query3}`);
     if (ctx.json)
       return printTradingResult(ctx, result2);
     const open11 = result2.open ?? [];
@@ -118036,7 +118114,7 @@ function depositBuildProblem(build, expect) {
 }
 async function perpsDepositStatus(ctx, id) {
   const key = await tradingKey(ctx);
-  const result2 = await perpsRequest(ctx, key, `/api/v1/agent/perps/deposit/${encodeURIComponent(id)}`);
+  const result2 = await perpsRequestUnsent(ctx, key, `/api/v1/agent/perps/deposit/${encodeURIComponent(id)}`);
   if (ctx.json)
     return printTradingResult(ctx, result2);
   const job = result2.job ?? {};
@@ -118093,7 +118171,7 @@ async function perpsDeposit(args, ctx) {
         amountRaw: rawAmount(amount, BRIDGE_ASSETS[asset].decimals),
         maxSlippageBps: slippageBps2
       };
-      const preview2 = await perpsRequest(ctx, key, "/api/v1/agent/perps/deposit", { ...body, preview: true });
+      const preview2 = await perpsRequestUnsent(ctx, key, "/api/v1/agent/perps/deposit", { ...body, preview: true });
       if (parsed.booleans.has("--no-submit"))
         return printTradingResult(ctx, preview2);
       writeFields(ctx.deps, "stderr", [
@@ -118103,7 +118181,7 @@ async function perpsDeposit(args, ctx) {
       ]);
       if (!parsed.booleans.has("--yes") && (await ctx.deps.promptLine("Send? [y/N] ")).trim().toLowerCase() !== "y")
         throw new TradingError("CANCELLED", "Deposit cancelled", { exitCode: CANCELLED_EXIT });
-      const result3 = await perpsRequest(ctx, key, "/api/v1/agent/perps/deposit", body);
+      const result3 = await perpsRequestUnsent(ctx, key, "/api/v1/agent/perps/deposit", body, "accountRiskWeight");
       const statusRead = `/api/v1/agent/perps/deposit/${encodeURIComponent(id)}`;
       const status = await perpsRequest(ctx, key, statusRead);
       return printTradingResult(ctx, { ...result3, ...status, statusRead });
@@ -118120,7 +118198,7 @@ async function perpsDeposit(args, ctx) {
     const amountRaw = rawAmount(amount, BRIDGE_ASSETS[asset].decimals);
     const noSubmit = parsed.booleans.has("--no-submit");
     writeFields(ctx.deps, "stderr", [["Deposit", id]]);
-    const build = await perpsRequest(ctx, key, "/api/v1/agent/perps/deposit", {
+    const build = await perpsRequestUnsent(ctx, key, "/api/v1/agent/perps/deposit", {
       clientDepositId: id,
       walletId: wallet3.id,
       asset,
@@ -118602,6 +118680,12 @@ function orderTarget2(o) {
 function snapshotOrError2(io) {
   return hyperliquidWalletSnapshot2(io.fetcher, io.network, io.address, io.now);
 }
+function spotLeftWarning2(io, spot) {
+  const named = spot.slice(0, 5).map((o) => `${o.coin} order ${o.oid}${o.cloid ? ` (cloid ${o.cloid})` : ""}`);
+  const more2 = spot.length > 5 ? `, and ${spot.length - 5} more` : "";
+  const how = io.walletId === "embedded" ? "Candle trades no spot from the embedded wallet; cancel them where they were placed." : "Cancel a spot order Candle built with spot cancel and its cloid (candle perps spot cancel <cloid>, candle_perps_spot_cancel, or the SDK's perpsSpotCancel); cancel any other where it was placed.";
+  return `${spot.length} spot order(s) left resting; flatten does not reach spot: ${named.join(", ")}${more2}. ${how}`;
+}
 async function runPerpsFlatten2(io) {
   let snapshot;
   try {
@@ -118637,6 +118721,17 @@ async function runPerpsFlatten2(io) {
     warnings,
     scope: "main-perps"
   };
+  let spotNote = null;
+  const leaveSpot = (spot) => {
+    result2.spotOrders = spot;
+    const at3 = spotNote === null ? -1 : warnings.indexOf(spotNote);
+    if (at3 >= 0)
+      warnings.splice(at3, 1);
+    spotNote = spot.length > 0 ? spotLeftWarning2(io, spot) : null;
+    if (spotNote !== null)
+      warnings.push(spotNote);
+  };
+  leaveSpot(snapshot.spotOrders);
   if (steps.length === 0) {
     result2.complete = true;
     return result2;
@@ -118741,6 +118836,7 @@ async function runPerpsFlatten2(io) {
     if (s.status === "planned")
       result2.remaining.push({ step: s.step, kind: s.kind, coin: s.coin, target: s.target });
   if (final) {
+    leaveSpot(final.spotOrders);
     for (const p of final.positions)
       result2.remaining.push({ kind: "position", coin: p.coin, szi: p.szi });
     for (const o of final.orders)
@@ -119048,7 +119144,7 @@ async function perpsReduceOnly(args, ctx) {
       if (!self)
         return usage12(ctx, "Reading names this key only: drop --key, or use candle keys show for another.");
       const key = await tradingKey(ctx);
-      const answer4 = await perpsRequest(ctx, key, "/api/v1/agent/keys/self/perps-reduce-only");
+      const answer4 = await perpsRequestUnsent(ctx, key, "/api/v1/agent/keys/self/perps-reduce-only");
       if (ctx.json)
         return printTradingResult(ctx, answer4);
       writeFields(ctx.deps, "stdout", [
@@ -119198,7 +119294,7 @@ async function spotMarkets(args, ctx) {
     query3.set("all", "true");
   try {
     const key = await tradingKey(ctx);
-    const result2 = await perpsRequest(ctx, key, `/api/v1/agent/perps/spot/markets${query3.size ? `?${query3}` : ""}`);
+    const result2 = await perpsRequestUnsent(ctx, key, `/api/v1/agent/perps/spot/markets${query3.size ? `?${query3}` : ""}`);
     if (ctx.json)
       return printTradingResult(ctx, result2);
     const rows = Array.isArray(result2.markets) ? result2.markets : [];
@@ -119228,7 +119324,7 @@ async function spotBalances(args, ctx) {
   try {
     const key = await tradingKey(ctx);
     const { row: row2 } = await perpsWallet(ctx, key, parsed.values["--wallet"]);
-    const result2 = await perpsRequest(ctx, key, `/api/v1/agent/perps/spot/balances?walletId=${encodeURIComponent(row2.id)}`);
+    const result2 = await perpsRequestUnsent(ctx, key, `/api/v1/agent/perps/spot/balances?walletId=${encodeURIComponent(row2.id)}`);
     if (ctx.json)
       return printTradingResult(ctx, result2);
     writeFields(ctx.deps, "stdout", [["Address", safeText(result2.address)]]);
@@ -120856,7 +120952,7 @@ async function read3(ctx, argv, command) {
       fetcher: ctx.deps.fetch,
       now: ctx.deps.now,
       cacheMs: 0,
-      readConfig: async () => perpsRequest(ctx, key, "/api/v1/agent/perps/config")
+      readConfig: async () => perpsRequestUnsent(ctx, key, "/api/v1/agent/perps/config")
     });
     const coin = parsed.positionals[0] ?? "";
     const result2 = command === "markets" ? await reader.markets({
@@ -121064,7 +121160,7 @@ var describe3 = {
 };
 async function transferStatus(ctx, id) {
   const key = await tradingKey(ctx);
-  const result2 = await perpsRequest(ctx, key, `/api/v1/agent/perps/transfer/${encodeURIComponent(id)}`);
+  const result2 = await perpsRequestUnsent(ctx, key, `/api/v1/agent/perps/transfer/${encodeURIComponent(id)}`);
   if (ctx.json)
     return printTradingResult(ctx, result2);
   writeFields(ctx.deps, "stdout", [
@@ -121117,7 +121213,7 @@ async function perpsTransfer(args, ctx) {
     ]);
     if (!args.includes("--yes") && (await ctx.deps.promptLine("Move? [y/N] ")).trim().toLowerCase() !== "y")
       throw new TradingError("CANCELLED", "Transfer cancelled", { exitCode: CANCELLED_EXIT });
-    const build = await perpsRequest(ctx, key, "/api/v1/agent/perps/transfer", body);
+    const build = await perpsRequestUnsent(ctx, key, "/api/v1/agent/perps/transfer", body);
     if (build.status !== "built" || !build.typedData)
       return printTradingResult(ctx, build);
     const problem = verifyTransferBuild(build, {
@@ -121375,7 +121471,7 @@ function withdrawPins(env) {
 }
 async function withdrawStatus(ctx, id) {
   const key = await tradingKey(ctx);
-  const result2 = await perpsRequest(ctx, key, `/api/v1/agent/perps/withdraw/${encodeURIComponent(id)}`);
+  const result2 = await perpsRequestUnsent(ctx, key, `/api/v1/agent/perps/withdraw/${encodeURIComponent(id)}`);
   if (ctx.json)
     return printTradingResult(ctx, result2);
   if (result2.status === "sweeping") {
@@ -121455,7 +121551,7 @@ async function perpsWithdraw(args, ctx) {
     if (ownDestinations.length === 0)
       throw new TradingError("TEE_WALLET_REQUIRED", "This key has no Solana TEE wallet, so --to solana has nowhere to land. Withdraw --to hood instead.");
     writeFields(ctx.deps, "stderr", [["Withdrawal", id]]);
-    let build = await perpsRequest(ctx, key, "/api/v1/agent/perps/withdraw", {
+    let build = await perpsRequestUnsent(ctx, key, "/api/v1/agent/perps/withdraw", {
       clientWithdrawalId: id,
       amountUsdc: amount,
       to,

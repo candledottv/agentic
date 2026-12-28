@@ -41,6 +41,7 @@ import {
   PERPS_SCOPE,
   perpsNetwork,
   perpsRequest,
+  perpsRequestUnsent,
   perpsWallet,
   runPerpsWrite,
   settleAfterSubmit,
@@ -381,7 +382,7 @@ export async function perpsTpsl(args: string[], ctx: CommandContext): Promise<nu
 /**
  * Cancel every open main-perp order on the wallet (protection included), then close every main-perp
  * position, then read again. At most 100 signed steps a run; run it again for the rest. Spot, HIP-3
- * and vault exposure is not reached.
+ * and vault exposure is not reached; resting spot orders are left alone and named.
  */
 export async function perpsFlatten(args: string[], ctx: CommandContext): Promise<number> {
   const parsed = parseArgs(args, { valueFlags: ["--wallet"], booleanFlags: WRITE_BOOLEANS })
@@ -416,7 +417,7 @@ export async function perpsReduceOnly(args: string[], ctx: CommandContext): Prom
     if (verb === undefined) {
       if (!self) return usage(ctx, "Reading names this key only: drop --key, or use candle keys show for another.")
       const key = await tradingKey(ctx)
-      const answer = await perpsRequest(ctx, key, "/api/v1/agent/keys/self/perps-reduce-only")
+      const answer = await perpsRequestUnsent(ctx, key, "/api/v1/agent/keys/self/perps-reduce-only")
       if (ctx.json) return printTradingResult(ctx, answer)
       writeFields(ctx.deps, "stdout", [
         ["Key", safeText(answer.keyPrefix)],

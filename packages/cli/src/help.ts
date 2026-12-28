@@ -571,7 +571,7 @@ export const HELP: Record<string, Topic> = {
       {
         invocation: "flatten [--wallet <tee>]",
         description:
-          "Cancel every open main-perp order, then close every main-perp position, then read again; at most 100 signed steps a run. Spot, HIP-3 and vaults are not reached",
+          "Cancel every open main-perp order, then close every main-perp position, then read again; at most 100 signed steps a run. Spot, HIP-3 and vaults are not reached; resting spot orders are left alone and named",
       },
       {
         invocation: "reduce-only [on|off] [--key <self|prefix|label>]",

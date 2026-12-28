@@ -45,7 +45,7 @@ import { writeUsageFailure } from "../render"
 import { CANCELLED_EXIT, type Json, listTradingWallets, safeText, TradingError, tradingKey } from "../trading"
 import { isVaultError } from "../vault/errors"
 import { closeVault } from "../vault/store"
-import { perpsRequest, perpsWallet, typedDataAuthorization, venueRefusal } from "./perps"
+import { perpsRequest, perpsRequestUnsent, perpsWallet, typedDataAuthorization, venueRefusal } from "./perps"
 import { submitTransferBuild, type TransferBuild, verifyTransferBuild } from "./perps-transfer"
 import { printTradingResult, tradingFailure } from "./swap"
 import {
@@ -108,7 +108,7 @@ export function withdrawPins(env: Record<string, string | undefined>): PerpsWith
 
 async function withdrawStatus(ctx: CommandContext, id: string): Promise<number> {
   const key = await tradingKey(ctx)
-  const result = await perpsRequest(ctx, key, `/api/v1/agent/perps/withdraw/${encodeURIComponent(id)}`)
+  const result = await perpsRequestUnsent(ctx, key, `/api/v1/agent/perps/withdraw/${encodeURIComponent(id)}`)
   if (ctx.json) return printTradingResult(ctx, result)
   if (result.status === "sweeping") {
     writeFields(ctx.deps, "stdout", [
@@ -197,7 +197,7 @@ export async function perpsWithdraw(args: string[], ctx: CommandContext): Promis
       )
 
     writeFields(ctx.deps, "stderr", [["Withdrawal", id]])
-    let build = (await perpsRequest(ctx, key, "/api/v1/agent/perps/withdraw", {
+    let build = (await perpsRequestUnsent(ctx, key, "/api/v1/agent/perps/withdraw", {
       clientWithdrawalId: id,
       amountUsdc: amount,
       to,

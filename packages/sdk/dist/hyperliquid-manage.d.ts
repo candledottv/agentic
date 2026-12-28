@@ -15,7 +15,7 @@
  * byte-identical copies of this file (drift tests enforce it). The signing and market helpers it
  * imports are copied the same way.
  */
-import { type HyperliquidNetwork, type HyperliquidTypedData } from "./hyperliquid";
+import { type HyperliquidNetwork, type HyperliquidTypedData, type HyperliquidWalletSnapshot } from "./hyperliquid";
 import type { PerpsDexTerms } from "./hyperliquid-markets";
 /** At most this many signed steps per invocation (spec D, section 8); the caller invokes again. */
 export declare const PERPS_FLATTEN_MAX_STEPS = 100;
@@ -71,6 +71,8 @@ export interface PerpsWorkflowResult {
         cloid: string | null;
         triggerPx: string | null;
     }[];
+    /** Flatten: the spot orders resting at the last read, left as they are. */
+    spotOrders?: HyperliquidWalletSnapshot["spotOrders"];
 }
 /** A refusal before anything was signed: the plan could not be made safely. */
 export declare class PerpsWorkflowError extends Error {
@@ -150,7 +152,8 @@ export declare function runPerpsTpsl(io: PerpsWorkflowIo, params: PerpsTpslParam
  * `PERPS_FLATTEN_MAX_STEPS` signed steps; stops on an unknown submit, a rate limit or a failed
  * cancel; continues past a known close rejection. An observed snapshot, not a guarantee against
  * another client opening exposure afterwards, and never the whole wallet: spot, HIP-3 and vaults are
- * out of scope.
+ * out of scope. Resting spot orders are left alone and named in `spotOrders` and one warning; any
+ * other row the snapshot cannot classify refuses the plan before anything is built.
  */
 export declare function runPerpsFlatten(io: PerpsWorkflowIo): Promise<PerpsWorkflowResult>;
 export {};

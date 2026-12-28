@@ -1182,9 +1182,11 @@ export interface HyperliquidSnapshotPosition {
 /**
  * The wallet's main-perp state, read directly from Hyperliquid in one moment: the universe (with
  * each market's size precision), marks, positions and every open order including triggers.
- * `unsupported` names any row outside the main perp universe or that could not be classified;
- * flatten refuses on one rather than silently skip it (spec D, section 8). Throws on a failed or
- * malformed read: that is an error, never permission to trust a server's preview.
+ * `spotOrders` holds the resting spot orders Hyperliquid lists beside the main exchange's perp
+ * orders. `unsupported` names any other row outside the main perp universe, or any row that could
+ * not be classified; flatten refuses on one rather than silently skip it (spec D, section 8).
+ * Throws on a failed or malformed read: that is an error, never permission to trust a server's
+ * preview.
  */
 export interface HyperliquidWalletSnapshot {
   readAt: number
@@ -1197,7 +1199,16 @@ export interface HyperliquidWalletSnapshot {
   marks: (string | null)[]
   positions: HyperliquidSnapshotPosition[]
   orders: HyperliquidSnapshotOrder[]
+  /** Resting spot orders, sorted by oid; only the main exchange's read lists them. */
+  spotOrders: { coin: string; oid: number; cloid: string | null }[]
   unsupported: string[]
+}
+
+/** A spot pair as Hyperliquid's order rows name it: `@<pair index>`, or `PURR/USDC` (docs, "Perpetuals vs Spot"). */
+const SPOT_INDEX_COIN_RE = /^@(0|[1-9][0-9]{0,5})$/
+
+function isSpotVenueCoin(coin: string): boolean {
+  return SPOT_INDEX_COIN_RE.test(coin) || coin === "PURR/USDC"
 }
 
 export async function hyperliquidWalletSnapshot(
@@ -1270,6 +1281,7 @@ export async function hyperliquidWalletSnapshot(
   }
   if (!Array.isArray(open)) throw new Error("Hyperliquid returned an unreadable order list")
   const orders: HyperliquidSnapshotOrder[] = []
+  const spotOrders: HyperliquidWalletSnapshot["spotOrders"] = []
   for (const raw of open) {
     const o = raw as Record<string, unknown>
     const coin = o?.coin
@@ -1279,8 +1291,10 @@ export async function hyperliquidWalletSnapshot(
     }
     const asset = assetOf(coin)
     const oid = o.oid
+    // Hyperliquid includes spot open orders only with the main exchange (docs, frontendOpenOrders).
+    const spot = asset < 0 && dex === "" && isSpotVenueCoin(coin)
     if (
-      asset < 0 ||
+      (asset < 0 && !spot) ||
       !Number.isSafeInteger(oid) ||
       (o.side !== "A" && o.side !== "B") ||
       decimal(o.sz) === null ||
@@ -1302,11 +1316,16 @@ export async function hyperliquidWalletSnapshot(
       unsupported.push(`order ${coin} ${oid} (${orderType || "unknown trigger"})`)
       continue
     }
+    const cloid = typeof o.cloid === "string" ? o.cloid.toLowerCase() : null
+    if (spot) {
+      spotOrders.push({ coin, oid: oid as number, cloid })
+      continue
+    }
     orders.push({
       coin,
       asset,
       oid: oid as number,
-      cloid: typeof o.cloid === "string" ? o.cloid.toLowerCase() : null,
+      cloid,
       isBuy: o.side === "B",
       sz: o.sz as string,
       limitPx: o.limitPx as string,
@@ -1318,6 +1337,7 @@ export async function hyperliquidWalletSnapshot(
   }
   // Deterministic order (spec D, section 8): asset, then oid.
   orders.sort((a, b) => a.asset - b.asset || a.oid - b.oid)
+  spotOrders.sort((a, b) => a.oid - b.oid)
   positions.sort((a, b) => a.asset - b.asset)
   return {
     readAt,
@@ -1326,6 +1346,7 @@ export async function hyperliquidWalletSnapshot(
     marks,
     positions,
     orders,
+    spotOrders,
     unsupported,
   }
 }
@@ -1534,7 +1555,7 @@ export function hyperliquidSpotPair(answer: unknown, market: string): SpotPairRe
       midPx: typeof ctx?.midPx === "string" ? ctx.midPx : null,
     })
   }
-  if (/^@(0|[1-9][0-9]{0,5})$/.test(market)) return pairs.find((p) => p.index === Number(market.slice(1))) ?? null
+  if (SPOT_INDEX_COIN_RE.test(market)) return pairs.find((p) => p.index === Number(market.slice(1))) ?? null
   const venue = pairs.find((p) => p.name === market)
   if (venue) return venue
   const exact = pairs.filter((p) => `${p.base}/${p.quote}` === market)

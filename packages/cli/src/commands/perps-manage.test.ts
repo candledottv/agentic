@@ -1035,6 +1035,92 @@ describe("3b: perps writes on candle mcp's keychain runner", () => {
       }
   })
 
+  const lastAnswer = (text: string) => JSON.parse(text.trim().split("\n").at(-1) as string)
+
+  test("a refused write keeps the API's limit, retryable, retryAfterMs and hint, and only those, under candle mcp and --json", async () => {
+    const refusals: [number, Record<string, unknown>][] = [
+      [
+        429,
+        {
+          code: "PERPS_UNAVAILABLE",
+          message: "This account's own minute of Hyperliquid reads for calls that add risk is spent",
+          retryable: true,
+          limit: "accountRiskWeight",
+          uiHint: "Wait for this account's minute to pass, then try again",
+          retryAfterMs: 12_400,
+          resetsAt: 1_790_000_060_000,
+        },
+      ],
+      [
+        503,
+        {
+          code: "PERPS_UNAVAILABLE",
+          message: "Candle's Hyperliquid read budget is spent for this minute; nothing was read or built",
+          retryable: true,
+          limit: "hyperliquidWeight",
+          retryAfterMs: 800,
+          uiHint: "Retry shortly",
+          stage: "unrelated",
+        },
+      ],
+    ]
+    for (const [status, error] of refusals)
+      for (const tool of RUNNER_TOOLS) {
+        const { argv, args, options } = caseOf(tool)
+        const refused = { ...options(), build: () => Response.json({ success: false, error }, { status }) }
+        const wait = `Wait ${Math.ceil(Number(error.retryAfterMs) / 1000)}s, then try again.`
+        const mcp = await fixture(refused)
+        const outcome = await viaRunner(mcp, tool, args)
+        const cli = await fixture(refused)
+        const cliArgv = ["--api-url", API, "--no-verify-account", "perps", ...argv, "--wallet", ADDRESS, "--yes"]
+        const code = await run([...cliArgv, "--json"], cli.deps)
+        const plain = await fixture(refused)
+        expect(await run(cliArgv, plain.deps)).toBe(1)
+        expect([outcome.exitCode, code]).toEqual([1, 1])
+        for (const answer of [lastAnswer(outcome.output), lastAnswer(cli.stdout.text)]) {
+          expect(answer).toMatchObject({
+            ok: false,
+            code: "PERPS_UNAVAILABLE",
+            message: error.message,
+            limit: error.limit,
+            retryable: true,
+            retryAfterMs: error.retryAfterMs,
+            uiHint: error.uiHint,
+            suggestion: wait,
+          })
+          expect(answer).not.toHaveProperty("resetsAt")
+          expect(answer).not.toHaveProperty("stage")
+          expect(answer).not.toHaveProperty("details")
+        }
+        expect(plain.stderr.text.replace(/\s+/g, " ")).toContain(`${error.message}. ${wait}`)
+        expect([signs(mcp), signs(cli), signs(plain)]).toEqual([0, 0, 0])
+      }
+  })
+
+  test("a refusal without those fields answers exactly as before", async () => {
+    for (const tool of RUNNER_TOOLS) {
+      const { argv, args, options } = caseOf(tool)
+      const refused = {
+        ...options(),
+        build: () =>
+          Response.json(
+            { success: false, error: { code: "PERPS_ORDER_NOT_FOUND", message: "No such order" } },
+            { status: 409 },
+          ),
+      }
+      const mcp = await fixture(refused)
+      const outcome = await viaRunner(mcp, tool, args)
+      const cli = await fixture(refused)
+      await run(
+        ["--api-url", API, "--no-verify-account", "perps", ...argv, "--wallet", ADDRESS, "--yes", "--json"],
+        cli.deps,
+      )
+      const plain = { ok: false, code: "PERPS_ORDER_NOT_FOUND", message: "No such order" }
+      expect(lastAnswer(cli.stdout.text)).toEqual(plain)
+      expect(lastAnswer(outcome.output)).toEqual({ ...plain, ...(NAMED.has(tool) ? { clientId: CLOID } : {}) })
+    }
+  })
+
   test("a wallet named by a label with a space or a quote is one quoted word in the setup command", async () => {
     const label = "cm o'sol $HOME"
     const f = await fixture({

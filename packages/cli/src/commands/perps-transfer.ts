@@ -26,7 +26,7 @@ import { verifyOwnTransferBuild } from "../hyperliquid-transfer"
 import { notice } from "../presentation"
 import { writeUsageFailure } from "../render"
 import { CANCELLED_EXIT, type Json, safeText, TradingError, tradingKey } from "../trading"
-import { perpsRequest, perpsWallet, typedDataAuthorization, venueRefusal } from "./perps"
+import { perpsRequest, perpsRequestUnsent, perpsWallet, typedDataAuthorization, venueRefusal } from "./perps"
 import { printTradingResult, tradingFailure } from "./swap"
 
 const TRANSFER_SCOPE = "perps:write"
@@ -136,7 +136,7 @@ const describe: Record<TransferMode, (dex?: string) => [string, string]> = {
 
 async function transferStatus(ctx: CommandContext, id: string): Promise<number> {
   const key = await tradingKey(ctx)
-  const result = await perpsRequest(ctx, key, `/api/v1/agent/perps/transfer/${encodeURIComponent(id)}`)
+  const result = await perpsRequestUnsent(ctx, key, `/api/v1/agent/perps/transfer/${encodeURIComponent(id)}`)
   if (ctx.json) return printTradingResult(ctx, result)
   writeFields(ctx.deps, "stdout", [
     ["Transfer", safeText(id)],
@@ -192,7 +192,7 @@ export async function perpsTransfer(args: string[], ctx: CommandContext): Promis
     if (!args.includes("--yes") && (await ctx.deps.promptLine("Move? [y/N] ")).trim().toLowerCase() !== "y")
       throw new TradingError("CANCELLED", "Transfer cancelled", { exitCode: CANCELLED_EXIT })
 
-    const build = (await perpsRequest(ctx, key, "/api/v1/agent/perps/transfer", body)) as unknown as TransferBuild
+    const build = (await perpsRequestUnsent(ctx, key, "/api/v1/agent/perps/transfer", body)) as unknown as TransferBuild
     if (build.status !== "built" || !build.typedData) return printTradingResult(ctx, build as unknown as Json)
     const problem = verifyTransferBuild(build, {
       id,

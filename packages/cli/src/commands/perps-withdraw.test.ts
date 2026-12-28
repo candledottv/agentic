@@ -18,6 +18,7 @@ import { pemToStoredSigner } from "../secret-store"
 import { createCapture, createFakeStore, createTestDeps } from "../test-support"
 import { closeVault } from "../vault/store"
 import { makeVault, useCheapKdf } from "../vault/test-vault"
+import { expectFactsDropped, expectFactsKept, lastAnswer, refusedWith } from "./perps-refusal.test-support"
 import { withdrawPins } from "./perps-withdraw"
 
 setDefaultTimeout(60_000)
@@ -107,6 +108,8 @@ interface Options {
   confirm?: string
   tty?: boolean
   positions?: unknown[]
+  /** Answers a request with this instead: its path, and how many times that path was asked. */
+  refuse?: (path: string, nth: number) => Response | undefined
 }
 
 async function fixture(opts: Options = {}) {
@@ -120,6 +123,8 @@ async function fixture(opts: Options = {}) {
     const url = new URL(String(input))
     const body = init?.body ? JSON.parse(String(init.body)) : undefined
     calls.push({ host: url.host, path: url.pathname, search: url.search, body })
+    const refusal = opts.refuse?.(url.pathname, calls.filter((c) => c.path === url.pathname).length)
+    if (refusal) return refusal
     const ok = (value: unknown) => Response.json(value)
     // What Relay answers a keyless read of its request record since 2026-10 (BE-1777). The client must not ask.
     if (url.host === "api.relay.link")
@@ -377,7 +382,7 @@ describe("candle perps withdraw status", () => {
   })
 })
 
-test("BE-3765 CLI sweeps own free balances before the withdrawal vault confirmation", async () => {
+function sweepTransfer() {
   const message = {
     hyperliquidChain: "Mainnet",
     destination: ACCOUNT,
@@ -388,7 +393,7 @@ test("BE-3765 CLI sweeps own free balances before the withdrawal vault confirmat
     fromSubAccount: "",
     nonce: 7,
   }
-  const nextTransfer = {
+  return {
     id: "child-xyz",
     walletId: "wallet",
     status: "built",
@@ -405,6 +410,11 @@ test("BE-3765 CLI sweeps own free balances before the withdrawal vault confirmat
     },
     action: { type: "sendAsset", signatureChainId: "0xa4b1", ...message },
   }
+}
+const sweeping = () => ({ id: "w-1", status: "sweeping", nextTransfer: sweepTransfer(), retained: [] })
+
+test("BE-3765 CLI sweeps own free balances before the withdrawal vault confirmation", async () => {
+  const nextTransfer = sweepTransfer()
   const f = await fixture({
     builds: [{ id: "w-1", status: "sweeping", nextTransfer, retained: [{ dex: "xyz", amountUsdc: "40" }] }, build()],
   })
@@ -415,4 +425,45 @@ test("BE-3765 CLI sweeps own free balances before the withdrawal vault confirmat
   )
   expect(relayCalls(f.calls)).toHaveLength(2)
   expect(f.events.filter((e) => e.startsWith("unlock:"))).toHaveLength(1)
+})
+
+describe("a refusal's retry facts are kept only before anything was signed or sent", () => {
+  const sent = (calls: { host: string }[]) => calls.some((c) => c.host === "api.hyperliquid.xyz")
+
+  test("the first build's refusal keeps limit, retryable, retryAfterMs and the hint, with the wait", async () => {
+    const f = await fixture({
+      refuse: (path, nth) => (path === "/api/v1/agent/perps/withdraw" && nth === 1 ? refusedWith() : undefined),
+    })
+    expect(await run([...WITHDRAW, "--json"], f.deps)).toBe(1)
+    expectFactsKept(lastAnswer(f.stdout.text))
+    expect([relayCalls(f.calls), sent(f.calls)]).toEqual([[], false])
+  })
+
+  test("refused after the SendAsset went out, the status read answers code and message only", async () => {
+    const f = await fixture({
+      refuse: (path) => (path === "/api/v1/agent/perps/withdraw/w-1" ? refusedWith() : undefined),
+    })
+    expect(await run([...WITHDRAW, "--json"], f.deps)).toBe(1)
+    expect(sent(f.calls)).toBe(true)
+    expectFactsDropped(lastAnswer(f.stdout.text), f.stdout.text + f.stderr.text)
+  })
+
+  test("refused at authorize, after the nonce mapping was signed, it answers code and message only", async () => {
+    const f = await fixture({
+      refuse: (path) => (path === "/api/v1/agent/perps/withdraw/authorize" ? refusedWith() : undefined),
+    })
+    expect(await run([...WITHDRAW, "--json"], f.deps)).toBe(1)
+    expect(relayCalls(f.calls)).toHaveLength(1)
+    expectFactsDropped(lastAnswer(f.stdout.text), f.stdout.text + f.stderr.text)
+  })
+
+  test("the build after a sweep was submitted answers code and message only", async () => {
+    const f = await fixture({
+      builds: [sweeping()],
+      refuse: (path, nth) => (path === "/api/v1/agent/perps/withdraw" && nth === 2 ? refusedWith() : undefined),
+    })
+    expect(await run([...WITHDRAW, "--json"], f.deps)).toBe(1)
+    expect(f.calls.some((c) => c.path === "/api/v1/agent/perps/transfer/submitted")).toBe(true)
+    expectFactsDropped(lastAnswer(f.stdout.text), f.stdout.text + f.stderr.text)
+  })
 })

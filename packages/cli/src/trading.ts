@@ -24,6 +24,7 @@ import {
   signedTransactionCovers,
 } from "./evm-lite"
 import { activeSigner, localSignerFor, readSigner, type SignerView } from "./key-signers"
+import type { RefusalFacts } from "./render"
 import { openSolanaClient, rateLimitedMessage, rateLimitedSuggestion, type SolanaClient } from "./solana-endpoint"
 import type { SolanaRpcError } from "./solana-lite"
 import { ownerOf, recoveryLine, repairLine, type WalletOwner } from "./wallet-owner"
@@ -50,15 +51,23 @@ export class TradingError extends Error {
    * operation's id, the legs that landed, and an uncertain leg's hash. The message says the same.
    */
   readonly details?: Record<string, unknown>
+  /** The API's own refusal facts (limit, retryable, retryAfterMs, uiHint), when a perps request kept them. */
+  readonly refusal?: RefusalFacts
   constructor(
     public code: string,
     message: string,
-    opts: { suggestion?: string; exitCode?: 1 | 3 | 5; details?: Record<string, unknown> } = {},
+    opts: {
+      suggestion?: string
+      exitCode?: 1 | 3 | 5
+      details?: Record<string, unknown>
+      refusal?: RefusalFacts
+    } = {},
   ) {
     super(message)
     this.suggestion = opts.suggestion
     this.exitCode = opts.exitCode ?? 1
     this.details = opts.details
+    if (opts.refusal) this.refusal = opts.refusal
   }
 }
 

@@ -4468,7 +4468,9 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
       description:
         "Cancel every open main-perp order on the wallet (protection included), then close every main-perp position " +
         "with a reduce-only IOC, then read again. complete is true only when that read shows nothing left. At most 100 " +
-        "signed steps a call; call again for the rest. Spot, HIP-3 and vault exposure is not reached." +
+        "signed steps a call; call again for the rest. Spot, HIP-3 and vault exposure is not reached: resting spot orders are " +
+        "left alone and named in spotOrders and a warning, and any other order or position it cannot classify refuses " +
+        "PERPS_MARKET_REFUSED before anything is built." +
         perpsWrite +
         perpsRunnerNote,
       inputSchema: perpsShapeFor(perpsShapes.candle_perps_flatten),

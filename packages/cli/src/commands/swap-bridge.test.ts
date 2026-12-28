@@ -157,6 +157,8 @@ interface Options {
   jobsDown?: boolean
   /** The one-shot candle_swap's row under any clientSwapId; absent, that ledger answers 404. */
   oneShot?: Record<string, unknown>
+  /** The submit never answers, so whether the deposit went out is not known. */
+  submitHangs?: boolean
 }
 
 async function fixture(opts: Options = {}) {
@@ -320,6 +322,7 @@ async function fixture(opts: Options = {}) {
       return ok({ success: true, signedTransaction: bytesToHex(signed.raw), encoding: "rlp" })
     }
     if (path === "/api/v1/agent/swap/submit") {
+      if (opts.submitHangs) throw new TypeError("socket hang up")
       if (body.signedTransactionsBase64)
         return ok({
           success: true,
@@ -450,6 +453,45 @@ describe("4c-ED-1: the destination is this key's own TEE wallet", () => {
     expect(await run(bridgeArgs("SOL", "ETH", "1", ["--to", "sol"]), unknown.deps)).toBe(1)
     expect(lastJson(unknown.stdout.text).code).toBe("BRIDGE_DESTINATION_MISSING")
     expect(apiPaths(unknown.calls)).not.toContain("/api/v1/agent/swap/build")
+  })
+
+  test("a refusal before any build under this run's own id names no operation and no status to read", async () => {
+    const foreign = "0x9999999999999999999999999999999999999999"
+    for (const json of [true, false]) {
+      const f = await fixture({ rows: ["sol", "hood"] })
+      const args = ["bridge", "SOL", "ETH", "--amount", "1", "--yes", "--to", foreign, ...(json ? ["--json"] : [])]
+      expect(await run(args, f.deps)).toBe(1)
+      if (json) expect(lastJson(f.stdout.text).code).toBe("BRIDGE_DESTINATION_MISSING")
+      const out = json ? String(lastJson(f.stdout.text).message) : `${f.stdout.text}${f.stderr.text}`
+      expect(out).toContain("is not a Hood TEE wallet on this key")
+      expect(out).toContain("Nothing was built.")
+      expect(out).not.toContain("swap status")
+      expect(out).not.toContain("Operation swap-")
+      expect(apiPaths(f.calls)).not.toContain("/api/v1/agent/swap/build")
+    }
+  })
+
+  test("the same refusal under a caller's own id still names it: an earlier run may have used it", async () => {
+    const f = await fixture({ rows: ["sol", "hood"] })
+    expect(
+      await run(bridgeArgs("SOL", "ETH", "1", ["--to", "0x9999999999999999999999999999999999999999"]), f.deps),
+    ).toBe(1)
+    expect(String(lastJson(f.stdout.text).message)).toContain(
+      "Operation b-1; use candle swap status b-1 before another attempt.",
+    )
+  })
+
+  test("a failure once the deposit may be out keeps the operation and the status to read first", async () => {
+    const f = await fixture({ submitHangs: true })
+    expect(await run(["bridge", "SOL", "ETH", "--amount", "1", "--yes", "--json"], f.deps)).not.toBe(0)
+    expect(apiPaths(f.calls).filter((path) => path.endsWith("/sign"))).toHaveLength(1)
+    const message = String(lastJson(f.stdout.text).message)
+    const id = /Operation (swap-[0-9a-f-]+); use candle swap status (swap-[0-9a-f-]+) before another attempt\./.exec(
+      message,
+    )
+    expect(id?.[1]).toBeDefined()
+    expect(id?.[2]).toBe(id?.[1])
+    expect(f.calls.find((call) => call.path === "/api/v1/agent/swap/build")?.body?.clientTradeId).toBe(id?.[1])
   })
 
   test("a recipient the key does not list is refused before anything is signed", async () => {

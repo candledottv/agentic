@@ -541,6 +541,14 @@ export function writeFailure(
   else deps.stderr.write(`${terminalLines(renderError(result, ctx))}\n`)
 }
 
+/** A refusal's own facts as the API named them, carried in the `--json` envelope beside `code`. */
+export interface RefusalFacts {
+  limit?: string
+  retryable?: boolean
+  retryAfterMs?: number
+  uiHint?: string
+}
+
 /**
  * A LOCAL failure, decided before any request was made: the command needs a credential the CLI
  * does not have, or dispatch will not let it act (an unresolved profile, a mismatched account).
@@ -551,25 +559,27 @@ export function writeFailure(
  * would then print INSTEAD of the message this failure carries).
  *
  * A one-line suggestion reads as the tail of the sentence and is joined to it with a space ("No
- * API key available. Run: candle auth login"). A suggestion that is ITSELF several lines (the
- * guard's three repairs, a list of profiles to pick from) is its own block and keeps the newline:
- * gluing a list onto the end of a sentence produces a first line that is neither.
+ * API key available. Run: candle auth login"), after a period when the message ends without one
+ * ("... nothing was signed. Wait 13s, then try again."). A suggestion that is ITSELF several
+ * lines (the guard's three repairs, a list of profiles to pick from) is its own block and keeps
+ * the newline: gluing a list onto the end of a sentence produces a first line that is neither.
  */
 export function writeLocalFailure(
   deps: ModeWriters,
   // `details` (D3, BE-241) is an optional nested object of facts the caller can act on, spread
   // into the `--json` envelope by whoever builds `failure` and deliberately absent from the human
   // rendering: the same facts are already in `message`, written as a sentence.
-  failure: { code: string; message: string; suggestion?: string; details?: Record<string, unknown> },
+  failure: { code: string; message: string; suggestion?: string; details?: Record<string, unknown> } & RefusalFacts,
   json: boolean,
 ): void {
   if (json) {
     deps.stdout.write(`${JSON.stringify({ ok: false, ...failure })}\n`)
     return
   }
-  const separator = failure.suggestion?.includes("\n") ? "\n" : " "
+  const block = failure.suggestion?.includes("\n")
+  const ended = block || /[.!?:;]["')\]]*$/.test(failure.message) ? "" : "."
   deps.stderr.write(
-    `${terminalLines(failure.suggestion ? `${failure.message}${separator}${failure.suggestion}` : failure.message)}\n`,
+    `${terminalLines(failure.suggestion ? `${failure.message}${ended}${block ? "\n" : " "}${failure.suggestion}` : failure.message)}\n`,
   )
 }
 

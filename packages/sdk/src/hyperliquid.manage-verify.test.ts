@@ -387,13 +387,13 @@ describe("the wallet snapshot and the one-call venue check", () => {
     ...over,
   })
 
-  test("orders sorted by asset then oid; triggers classed tp/sl; anything off the main exchange is unsupported", async () => {
+  test("orders sorted by asset then oid; triggers classed tp/sl; spot rows apart; anything else is unsupported", async () => {
     const snapshot = await hyperliquidWalletSnapshot(
       venue([
         o({ coin: "ETH", oid: 5 }),
         o({ oid: 9, isTrigger: true, orderType: "Stop Market", triggerPx: "55000", reduceOnly: true }),
         o({ oid: 3, isTrigger: true, orderType: "Take Profit Limit", triggerPx: "70000" }),
-        o({ coin: "@107", oid: 2 }),
+        o({ coin: "@107", oid: 2, cloid: "0xABC" }),
         o({ oid: 4, isTrigger: true, orderType: "Something New" }),
       ]),
       "mainnet",
@@ -405,8 +405,43 @@ describe("the wallet snapshot and the one-call venue check", () => {
       [0, 9, "sl"],
       [1, 5, null],
     ])
-    expect(snapshot.unsupported).toEqual(["order @107 2", "order BTC 4 (Something New)"])
+    expect(snapshot.spotOrders).toEqual([{ coin: "@107", oid: 2, cloid: "0xabc" }])
+    expect(snapshot.unsupported).toEqual(["order BTC 4 (Something New)"])
     expect(snapshot.readAt).toBe(NONCE)
+  })
+
+  test("spot is only Hyperliquid's own forms, readable, on the main exchange's read", async () => {
+    const rows = [
+      o({ coin: "PURR/USDC", oid: 8 }),
+      o({ coin: "@0", oid: 7 }),
+      o({ coin: "HYPE/USDC", oid: 11 }),
+      o({ coin: "#10", oid: 12 }),
+      o({ coin: "@01", oid: 13 }),
+      o({ coin: "@107", oid: 14, sz: "x" }),
+      o({ coin: "@107", oid: 15, isTrigger: true, orderType: "Something New" }),
+    ]
+    const main = await hyperliquidWalletSnapshot(venue(rows), "mainnet", ADDRESS, () => NONCE)
+    expect(main.spotOrders.map((x) => [x.coin, x.oid])).toEqual([
+      ["@0", 7],
+      ["PURR/USDC", 8],
+    ])
+    expect(main.orders).toEqual([])
+    expect(main.unsupported).toEqual([
+      "order HYPE/USDC 11",
+      "order #10 12",
+      "order @01 13",
+      "order @107 14",
+      "order @107 15 (Something New)",
+    ])
+    const dexVenue = (async (url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body))
+      if (body.type === "perpDexs")
+        return { ok: true, text: async () => JSON.stringify([null, { name: "xyz", deployer: `0x${"1".repeat(40)}` }]) }
+      return (venue(rows) as (u: string, i?: RequestInit) => Promise<unknown>)(url, init)
+    }) as never
+    const builder = await hyperliquidWalletSnapshot(dexVenue, "mainnet", ADDRESS, () => NONCE, "xyz")
+    expect(builder.spotOrders).toEqual([])
+    expect(builder.unsupported).toHaveLength(rows.length)
   })
 
   test("a failed or malformed read is a refusal, never permission to trust the build", async () => {

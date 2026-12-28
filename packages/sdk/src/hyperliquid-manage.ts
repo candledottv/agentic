@@ -82,6 +82,8 @@ export interface PerpsWorkflowResult {
   scope?: "main-perps"
   /** Take-profit / stop-loss legs on the venue that Candle did not build: listed, never touched. */
   unowned?: { leg: "tp" | "sl"; oid: number; cloid: string | null; triggerPx: string | null }[]
+  /** Flatten: the spot orders resting at the last read, left as they are. */
+  spotOrders?: HyperliquidWalletSnapshot["spotOrders"]
 }
 
 /** A refusal before anything was signed: the plan could not be made safely. */
@@ -545,6 +547,16 @@ function snapshotOrError(io: PerpsWorkflowIo): Promise<HyperliquidWalletSnapshot
   return hyperliquidWalletSnapshot(io.fetcher, io.network, io.address, io.now)
 }
 
+function spotLeftWarning(io: PerpsWorkflowIo, spot: HyperliquidWalletSnapshot["spotOrders"]): string {
+  const named = spot.slice(0, 5).map((o) => `${o.coin} order ${o.oid}${o.cloid ? ` (cloid ${o.cloid})` : ""}`)
+  const more = spot.length > 5 ? `, and ${spot.length - 5} more` : ""
+  const how =
+    io.walletId === "embedded"
+      ? "Candle trades no spot from the embedded wallet; cancel them where they were placed."
+      : "Cancel a spot order Candle built with spot cancel and its cloid (candle perps spot cancel <cloid>, candle_perps_spot_cancel, or the SDK's perpsSpotCancel); cancel any other where it was placed."
+  return `${spot.length} spot order(s) left resting; flatten does not reach spot: ${named.join(", ")}${more}. ${how}`
+}
+
 /**
  * Cancel every open main-perp order on the wallet (triggers and reducing orders included), then
  * close every main-perp position with a full reducing IOC, re-reading before each close, then read
@@ -552,7 +564,8 @@ function snapshotOrError(io: PerpsWorkflowIo): Promise<HyperliquidWalletSnapshot
  * `PERPS_FLATTEN_MAX_STEPS` signed steps; stops on an unknown submit, a rate limit or a failed
  * cancel; continues past a known close rejection. An observed snapshot, not a guarantee against
  * another client opening exposure afterwards, and never the whole wallet: spot, HIP-3 and vaults are
- * out of scope.
+ * out of scope. Resting spot orders are left alone and named in `spotOrders` and one warning; any
+ * other row the snapshot cannot classify refuses the plan before anything is built.
  */
 export async function runPerpsFlatten(io: PerpsWorkflowIo): Promise<PerpsWorkflowResult> {
   let snapshot: HyperliquidWalletSnapshot
@@ -592,6 +605,15 @@ export async function runPerpsFlatten(io: PerpsWorkflowIo): Promise<PerpsWorkflo
     warnings,
     scope: "main-perps",
   }
+  let spotNote: string | null = null
+  const leaveSpot = (spot: HyperliquidWalletSnapshot["spotOrders"]) => {
+    result.spotOrders = spot
+    const at = spotNote === null ? -1 : warnings.indexOf(spotNote)
+    if (at >= 0) warnings.splice(at, 1)
+    spotNote = spot.length > 0 ? spotLeftWarning(io, spot) : null
+    if (spotNote !== null) warnings.push(spotNote)
+  }
+  leaveSpot(snapshot.spotOrders)
   if (steps.length === 0) {
     result.complete = true
     return result
@@ -717,6 +739,7 @@ export async function runPerpsFlatten(io: PerpsWorkflowIo): Promise<PerpsWorkflo
   for (const s of steps)
     if (s.status === "planned") result.remaining.push({ step: s.step, kind: s.kind, coin: s.coin, target: s.target })
   if (final) {
+    leaveSpot(final.spotOrders)
     for (const p of final.positions) result.remaining.push({ kind: "position", coin: p.coin, szi: p.szi })
     for (const o of final.orders) result.remaining.push({ kind: "order", coin: o.coin, oid: o.oid })
   }

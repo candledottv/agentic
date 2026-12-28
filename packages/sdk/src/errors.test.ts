@@ -107,6 +107,51 @@ describe("BE-902 stage, signature and fee details survive the parser", () => {
   })
 })
 
+describe("a perps refusal's limit and retryAfterMs survive the parser", () => {
+  const parse = (status: number, error: Record<string, unknown>) =>
+    candleApiErrorFromResponse(status, JSON.stringify({ success: false, error }))
+
+  test("this account's risk minute (429) and Candle's Hyperliquid minute (503)", () => {
+    const risk = parse(429, {
+      code: "PERPS_UNAVAILABLE",
+      message: "This account's own minute of Hyperliquid reads for calls that add risk is spent",
+      retryable: true,
+      limit: "accountRiskWeight",
+      uiHint: "Wait for this account's minute to pass, then try again",
+      retryAfterMs: 12_400,
+    })
+    expect(risk).toMatchObject({
+      status: 429,
+      code: "PERPS_UNAVAILABLE",
+      retryable: true,
+      limit: "accountRiskWeight",
+      retryAfterMs: 12_400,
+      uiHint: "Wait for this account's minute to pass, then try again",
+    })
+    expect(risk.retryAfter).toBeUndefined()
+    const budget = parse(503, {
+      code: "PERPS_UNAVAILABLE",
+      message: "Candle's Hyperliquid read budget is spent for this minute",
+      retryable: true,
+      limit: "hyperliquidWeight",
+      retryAfterMs: 0,
+    })
+    expect(budget).toMatchObject({ status: 503, retryable: true, limit: "hyperliquidWeight", retryAfterMs: 0 })
+  })
+
+  test("an error without them, or with them mistyped, leaves them undefined", () => {
+    for (const error of [
+      { code: "PERPS_ORDER_NOT_FOUND", message: "No such order" },
+      { code: "PERPS_UNAVAILABLE", message: "x", limit: 7, retryAfterMs: "12400" },
+      { code: "PERPS_UNAVAILABLE", message: "x", retryAfterMs: -1 },
+      { code: "PERPS_UNAVAILABLE", message: "x", retryAfterMs: null },
+    ]) {
+      const parsed = parse(503, error)
+      expect([parsed.limit, parsed.retryAfterMs, parsed.retryAfter]).toEqual([undefined, undefined, undefined])
+    }
+  })
+})
+
 test("T21: Hood reason, retryAfter and legs survive the envelope parser", () => {
   const legs = [{ leg: "trade", hash: "0xhash", nonce: 8, outcome: "pending" }]
   const error = candleApiErrorFromResponse(

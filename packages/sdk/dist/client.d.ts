@@ -5964,7 +5964,8 @@ export declare class CandleClient {
     /**
      * Cancel every open main-perp order on the wallet, then close every main-perp position (spec D,
      * section 8). At most 100 signed steps per call; `complete` only when a final read shows nothing
-     * left. Spot, HIP-3 and vault exposure is out of scope (`scope: "main-perps"`).
+     * left. Spot, HIP-3 and vault exposure is out of scope (`scope: "main-perps"`): resting spot orders
+     * are left alone and named in `spotOrders`.
      */
     perpsFlatten(params: PerpsWalletRef): Promise<PerpsWorkflowResult>;
     private perpsWorkflowIo;

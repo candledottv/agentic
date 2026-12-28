@@ -213,6 +213,31 @@ describe("writeLocalFailure", () => {
     expect(err.join("")).toBe("Refusing: x.\nFirst repair\nSecond repair\n")
   })
 
+  test("human mode ends an unpunctuated message with a period before a one-line suggestion; json keeps the message as sent", () => {
+    const cases: [string, string | undefined, string][] = [
+      [
+        "Nothing was recorded, reserved or signed",
+        "Wait 13s, then try again.",
+        "Nothing was recorded, reserved or signed. Wait 13s, then try again.\n",
+      ],
+      ["Nothing was signed.", "Retry.", "Nothing was signed. Retry.\n"],
+      ["Is this yours?", "Check it.", "Is this yours? Check it.\n"],
+      ['It said "no."', "Ask again.", 'It said "no." Ask again.\n'],
+      ["Pick one:", "a, b or c", "Pick one: a, b or c\n"],
+      ["Refusing", "First repair\nSecond repair", "Refusing\nFirst repair\nSecond repair\n"],
+      ["No API key", undefined, "No API key\n"],
+    ]
+    for (const [message, suggestion, plain] of cases) {
+      const failure = { code: "X", message, ...(suggestion ? { suggestion } : {}) }
+      const human = ioPair()
+      writeLocalFailure(human.deps, failure, false)
+      expect(human.err.join("")).toBe(plain)
+      const json = ioPair()
+      writeLocalFailure(json.deps, failure, true)
+      expect(json.out.join("")).toBe(`${JSON.stringify({ ok: false, ...failure })}\n`)
+    }
+  })
+
   // The reason this helper exists rather than reusing writeFailure with a synthetic status: 0
   // means "could not reach the server" to renderError, which would print THAT instead of the
   // message this failure carries.

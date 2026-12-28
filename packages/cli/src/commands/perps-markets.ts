@@ -23,7 +23,7 @@ import { formatTime, renderTable, writeFailure, writeLocalFailure, writeUsageFai
 import { terminalLines } from "../terminal-text"
 import { safeText } from "../trading"
 import { formatUsd } from "../usd"
-import { perpsRequest } from "./perps"
+import { perpsRequestUnsent } from "./perps"
 import { tradingFailure } from "./swap"
 
 function marketUsd(value: string | null, missing: string, compact: boolean): string {
@@ -288,7 +288,7 @@ async function read(ctx: CommandContext, argv: string[], command: Command): Prom
       fetcher: ctx.deps.fetch,
       now: ctx.deps.now,
       cacheMs: 0,
-      readConfig: async () => perpsRequest(ctx, key as string, "/api/v1/agent/perps/config"),
+      readConfig: async () => perpsRequestUnsent(ctx, key as string, "/api/v1/agent/perps/config"),
     })
     const coin = parsed.positionals[0] ?? ""
     const result =

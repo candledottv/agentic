@@ -72,7 +72,7 @@ import {
   readPerpsHistoryPage,
 } from "../perps-history"
 import { notice } from "../presentation"
-import { writeUsageFailure } from "../render"
+import { type RefusalFacts, writeUsageFailure } from "../render"
 import { solanaSpendProblem } from "../solana-verify"
 import {
   assertHideEchoed,
@@ -110,12 +110,52 @@ function usage(ctx: CommandContext, line: string): number {
   return 2
 }
 
+/** The API's named refusal facts, each only as the type it documents; nothing else of its body. */
+function refusalFacts(error: unknown): RefusalFacts | undefined {
+  if (!error || typeof error !== "object") return undefined
+  const { limit, retryable, retryAfterMs, uiHint } = error as Record<string, unknown>
+  const facts: RefusalFacts = {
+    ...(typeof limit === "string" ? { limit } : {}),
+    ...(typeof retryable === "boolean" ? { retryable } : {}),
+    ...(typeof retryAfterMs === "number" && Number.isFinite(retryAfterMs) && retryAfterMs >= 0 ? { retryAfterMs } : {}),
+    ...(typeof uiHint === "string" ? { uiHint } : {}),
+  }
+  return Object.keys(facts).length > 0 ? facts : undefined
+}
+
 /**
  * One perps request. An API that predates the perps router answers a bare 404 with no Candle
  * error code; naming it separates "this deployment does not serve perps" from "something broke".
- * A refusal keeps the server's `limit`, the limit that refused (R3).
+ * A refusal answers its code and message only: once this run signed or sent anything, a retry
+ * under a new id could send it twice. A request that provably comes first is `perpsRequestUnsent`.
  */
 export async function perpsRequest(ctx: CommandContext, key: string, path: string, body?: Json): Promise<Json> {
+  return perpsCall(ctx, key, path, body, () => false)
+}
+
+/**
+ * A perps request this run makes before it has signed or sent anything: a read command, a preview,
+ * or the first build of a write. A refusal also keeps the API's `limit`, `retryable`, `retryAfterMs`
+ * and `uiHint`, and a wait becomes its suggestion, because acting on them cannot send twice. With
+ * `only`, they are kept for that limit's refusal alone.
+ */
+export async function perpsRequestUnsent(
+  ctx: CommandContext,
+  key: string,
+  path: string,
+  body?: Json,
+  only?: "accountRiskWeight",
+): Promise<Json> {
+  return perpsCall(ctx, key, path, body, (facts) => only === undefined || facts.limit === only)
+}
+
+async function perpsCall(
+  ctx: CommandContext,
+  key: string,
+  path: string,
+  body: Json | undefined,
+  keep: (facts: RefusalFacts) => boolean,
+): Promise<Json> {
   const result = await apiRequest(path, {
     apiUrl: ctx.apiUrl,
     credentials: { apiKey: key },
@@ -131,9 +171,18 @@ export async function perpsRequest(ctx: CommandContext, key: string, path: strin
         "PERPS_NOT_ENABLED",
         "This Candle deployment does not serve perps routes (the API predates them).",
       )
-    throw Object.assign(new TradingError(result.code ?? "REQUEST_FAILED", result.message), {
-      httpStatus: result.status,
-    })
+    const facts = refusalFacts((result.raw as { error?: unknown } | null)?.error)
+    const refusal = facts && keep(facts) ? facts : undefined
+    const waitMs = refusal?.retryAfterMs
+    throw Object.assign(
+      new TradingError(result.code ?? "REQUEST_FAILED", result.message, {
+        ...(refusal ? { refusal } : {}),
+        ...(waitMs !== undefined
+          ? { suggestion: `Wait ${Math.max(1, Math.ceil(waitMs / 1000))}s, then try again.` }
+          : {}),
+      }),
+      { httpStatus: result.status },
+    )
   }
   if (!result.body || typeof result.body !== "object")
     throw new TradingError("INVALID_RESPONSE", "Candle returned an invalid response.")
@@ -404,7 +453,7 @@ export async function runPerpsWrite(
   const clientId = typeof opts.body.clientId === "string" ? opts.body.clientId : undefined
   let build: Json
   try {
-    build = await perpsRequest(ctx, key, opts.path, { walletId: wallet.id, ...opts.body })
+    build = await perpsRequestUnsent(ctx, key, opts.path, { walletId: wallet.id, ...opts.body })
   } catch (error) {
     const status =
       error instanceof TradingError ? Number((error as TradingError & { httpStatus?: number }).httpStatus) : NaN
@@ -892,7 +941,11 @@ export async function perpsPositions(args: string[], ctx: CommandContext): Promi
   try {
     const key = await tradingKey(ctx)
     const { row } = await perpsWallet(ctx, key, parsed.values["--wallet"])
-    const result = await perpsRequest(ctx, key, `/api/v1/agent/perps/positions?walletId=${encodeURIComponent(row.id)}`)
+    const result = await perpsRequestUnsent(
+      ctx,
+      key,
+      `/api/v1/agent/perps/positions?walletId=${encodeURIComponent(row.id)}`,
+    )
     // BE-1582 (spec A-3): every field the server sends, unchanged, plus `rows`, `accountLine` and
     // `risk` from a direct read of Hyperliquid on this machine. The two reads are separate requests
     // (the server caches for about 2 s); the three additions all come from the direct one.
@@ -940,7 +993,7 @@ export async function perpsActivity(args: string[], ctx: CommandContext): Promis
   try {
     const key = await tradingKey(ctx)
     const { row } = await perpsWallet(ctx, key, parsed.values["--wallet"])
-    const result = await perpsRequest(
+    const result = await perpsRequestUnsent(
       ctx,
       key,
       `/api/v1/agent/perps/overview/activity?walletId=${encodeURIComponent(row.id)}`,
@@ -998,7 +1051,7 @@ export async function perpsOrders(args: string[], ctx: CommandContext): Promise<
     const { row } = await perpsWallet(ctx, key, parsed.values["--wallet"])
     const query = new URLSearchParams({ walletId: row.id })
     if (limit !== undefined) query.set("limit", limit)
-    const result = await perpsRequest(ctx, key, `/api/v1/agent/perps/orders?${query}`)
+    const result = await perpsRequestUnsent(ctx, key, `/api/v1/agent/perps/orders?${query}`)
     if (ctx.json) return printTradingResult(ctx, result)
     const open = (result.open ?? []) as Record<string, unknown>[]
     writeFields(ctx.deps, "stdout", [["Orders", open.length]], "Open on Hyperliquid")
@@ -1172,7 +1225,7 @@ function depositBuildProblem(
 
 async function perpsDepositStatus(ctx: CommandContext, id: string): Promise<number> {
   const key = await tradingKey(ctx)
-  const result = await perpsRequest(ctx, key, `/api/v1/agent/perps/deposit/${encodeURIComponent(id)}`)
+  const result = await perpsRequestUnsent(ctx, key, `/api/v1/agent/perps/deposit/${encodeURIComponent(id)}`)
   if (ctx.json) return printTradingResult(ctx, result)
   const job = (result.job ?? {}) as Record<string, unknown>
   const destination = (job.destination ?? {}) as Record<string, unknown>
@@ -1234,7 +1287,7 @@ export async function perpsDeposit(args: string[], ctx: CommandContext): Promise
         amountRaw: rawAmount(amount, BRIDGE_ASSETS[asset].decimals),
         maxSlippageBps: slippageBps,
       }
-      const preview = await perpsRequest(ctx, key, "/api/v1/agent/perps/deposit", { ...body, preview: true })
+      const preview = await perpsRequestUnsent(ctx, key, "/api/v1/agent/perps/deposit", { ...body, preview: true })
       if (parsed.booleans.has("--no-submit")) return printTradingResult(ctx, preview)
       writeFields(ctx.deps, "stderr", [
         ["Deposit", id],
@@ -1243,7 +1296,9 @@ export async function perpsDeposit(args: string[], ctx: CommandContext): Promise
       ])
       if (!parsed.booleans.has("--yes") && (await ctx.deps.promptLine("Send? [y/N] ")).trim().toLowerCase() !== "y")
         throw new TradingError("CANCELLED", "Deposit cancelled", { exitCode: CANCELLED_EXIT })
-      const result = await perpsRequest(ctx, key, "/api/v1/agent/perps/deposit", body)
+      // Candle refuses this account's spent risk minute before it records the job; any other
+      // refusal may follow a recorded, executing deposit, so it answers code and message only.
+      const result = await perpsRequestUnsent(ctx, key, "/api/v1/agent/perps/deposit", body, "accountRiskWeight")
       const statusRead = `/api/v1/agent/perps/deposit/${encodeURIComponent(id)}`
       // Poll the durable job once; later pending legs progress only through the same-id POST.
       const status = await perpsRequest(ctx, key, statusRead)
@@ -1267,7 +1322,7 @@ export async function perpsDeposit(args: string[], ctx: CommandContext): Promise
     // records no id; an API that predates previews builds for real, and that is reported below.
     const noSubmit = parsed.booleans.has("--no-submit")
     writeFields(ctx.deps, "stderr", [["Deposit", id]])
-    const build = await perpsRequest(ctx, key, "/api/v1/agent/perps/deposit", {
+    const build = await perpsRequestUnsent(ctx, key, "/api/v1/agent/perps/deposit", {
       clientDepositId: id,
       walletId: wallet.id,
       asset,

@@ -338,7 +338,7 @@ function findTokenRequest(text, limit) {
 init_api_key_file();
 
 // src/version.ts
-var SDK_VERSION = "0.6.78";
+var SDK_VERSION = "0.6.79";
 
 // src/auth.ts
 var AUTH_DEFAULT_API_URL = "https://api.alpha.candle.tv";
@@ -5133,6 +5133,8 @@ class CandleApiError extends Error {
   simulationError;
   programLogs;
   retryAfter;
+  limit;
+  retryAfterMs;
   operationKind;
   refId;
   clearingCondition;
@@ -5193,6 +5195,10 @@ class CandleApiError extends Error {
       this.programLogs = args.programLogs;
     if (args.retryAfter !== undefined)
       this.retryAfter = args.retryAfter;
+    if (args.limit !== undefined)
+      this.limit = args.limit;
+    if (args.retryAfterMs !== undefined)
+      this.retryAfterMs = args.retryAfterMs;
     if (args.operationKind !== undefined)
       this.operationKind = args.operationKind;
     if (args.refId !== undefined)
@@ -5415,6 +5421,8 @@ function envelopeError(body) {
     ...typeof error.simulationError === "string" ? { simulationError: error.simulationError } : {},
     ...Array.isArray(error.programLogs) && error.programLogs.every((l) => typeof l === "string") ? { programLogs: error.programLogs } : {},
     ...typeof error.retryAfter === "number" ? { retryAfter: error.retryAfter } : {},
+    ...typeof error.limit === "string" ? { limit: error.limit } : {},
+    ...typeof error.retryAfterMs === "number" && Number.isFinite(error.retryAfterMs) && error.retryAfterMs >= 0 ? { retryAfterMs: error.retryAfterMs } : {},
     ...recoveryEvidenceOf(candidate, error)
   };
 }
@@ -7280,6 +7288,10 @@ async function infoRead(fetcher, network, body) {
     throw new Error(`Hyperliquid returned an unreadable ${String(body.type)}`);
   }
 }
+var SPOT_INDEX_COIN_RE = /^@(0|[1-9][0-9]{0,5})$/;
+function isSpotVenueCoin(coin) {
+  return SPOT_INDEX_COIN_RE.test(coin) || coin === "PURR/USDC";
+}
 async function hyperliquidWalletSnapshot(fetcher, network, address2, now = Date.now, dex = "") {
   const user = address2.toLowerCase();
   const withDex = (body) => dex === "" ? body : { ...body, dex };
@@ -7348,6 +7360,7 @@ async function hyperliquidWalletSnapshot(fetcher, network, address2, now = Date.
   if (!Array.isArray(open))
     throw new Error("Hyperliquid returned an unreadable order list");
   const orders = [];
+  const spotOrders = [];
   for (const raw of open) {
     const o = raw;
     const coin = o?.coin;
@@ -7357,7 +7370,8 @@ async function hyperliquidWalletSnapshot(fetcher, network, address2, now = Date.
     }
     const asset = assetOf(coin);
     const oid = o.oid;
-    if (asset < 0 || !Number.isSafeInteger(oid) || o.side !== "A" && o.side !== "B" || decimal2(o.sz) === null || decimal2(o.limitPx) === null) {
+    const spot = asset < 0 && dex === "" && isSpotVenueCoin(coin);
+    if (asset < 0 && !spot || !Number.isSafeInteger(oid) || o.side !== "A" && o.side !== "B" || decimal2(o.sz) === null || decimal2(o.limitPx) === null) {
       unsupported.push(`order ${coin}${Number.isSafeInteger(oid) ? ` ${oid}` : ""}`);
       continue;
     }
@@ -7368,11 +7382,16 @@ async function hyperliquidWalletSnapshot(fetcher, network, address2, now = Date.
       unsupported.push(`order ${coin} ${oid} (${orderType || "unknown trigger"})`);
       continue;
     }
+    const cloid = typeof o.cloid === "string" ? o.cloid.toLowerCase() : null;
+    if (spot) {
+      spotOrders.push({ coin, oid, cloid });
+      continue;
+    }
     orders.push({
       coin,
       asset,
       oid,
-      cloid: typeof o.cloid === "string" ? o.cloid.toLowerCase() : null,
+      cloid,
       isBuy: o.side === "B",
       sz: o.sz,
       limitPx: o.limitPx,
@@ -7383,6 +7402,7 @@ async function hyperliquidWalletSnapshot(fetcher, network, address2, now = Date.
     });
   }
   orders.sort((a, b) => a.asset - b.asset || a.oid - b.oid);
+  spotOrders.sort((a, b) => a.oid - b.oid);
   positions.sort((a, b) => a.asset - b.asset);
   return {
     readAt,
@@ -7391,6 +7411,7 @@ async function hyperliquidWalletSnapshot(fetcher, network, address2, now = Date.
     marks,
     positions,
     orders,
+    spotOrders,
     unsupported
   };
 }
@@ -7532,7 +7553,7 @@ function hyperliquidSpotPair(answer, market) {
       midPx: typeof ctx?.midPx === "string" ? ctx.midPx : null
     });
   }
-  if (/^@(0|[1-9][0-9]{0,5})$/.test(market))
+  if (SPOT_INDEX_COIN_RE.test(market))
     return pairs.find((p) => p.index === Number(market.slice(1))) ?? null;
   const venue = pairs.find((p) => p.name === market);
   if (venue)
@@ -8093,6 +8114,12 @@ function orderTarget(o) {
 function snapshotOrError(io) {
   return hyperliquidWalletSnapshot(io.fetcher, io.network, io.address, io.now);
 }
+function spotLeftWarning(io, spot) {
+  const named = spot.slice(0, 5).map((o) => `${o.coin} order ${o.oid}${o.cloid ? ` (cloid ${o.cloid})` : ""}`);
+  const more = spot.length > 5 ? `, and ${spot.length - 5} more` : "";
+  const how = io.walletId === "embedded" ? "Candle trades no spot from the embedded wallet; cancel them where they were placed." : "Cancel a spot order Candle built with spot cancel and its cloid (candle perps spot cancel <cloid>, candle_perps_spot_cancel, or the SDK's perpsSpotCancel); cancel any other where it was placed.";
+  return `${spot.length} spot order(s) left resting; flatten does not reach spot: ${named.join(", ")}${more}. ${how}`;
+}
 async function runPerpsFlatten(io) {
   let snapshot;
   try {
@@ -8128,6 +8155,17 @@ async function runPerpsFlatten(io) {
     warnings,
     scope: "main-perps"
   };
+  let spotNote = null;
+  const leaveSpot = (spot) => {
+    result.spotOrders = spot;
+    const at2 = spotNote === null ? -1 : warnings.indexOf(spotNote);
+    if (at2 >= 0)
+      warnings.splice(at2, 1);
+    spotNote = spot.length > 0 ? spotLeftWarning(io, spot) : null;
+    if (spotNote !== null)
+      warnings.push(spotNote);
+  };
+  leaveSpot(snapshot.spotOrders);
   if (steps.length === 0) {
     result.complete = true;
     return result;
@@ -8232,6 +8270,7 @@ async function runPerpsFlatten(io) {
     if (s.status === "planned")
       result.remaining.push({ step: s.step, kind: s.kind, coin: s.coin, target: s.target });
   if (final) {
+    leaveSpot(final.spotOrders);
     for (const p of final.positions)
       result.remaining.push({ kind: "position", coin: p.coin, szi: p.szi });
     for (const o of final.orders)

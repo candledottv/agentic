@@ -125,6 +125,7 @@ export function tradingFailure(ctx: CommandContext, error: unknown, id?: string)
       code: error instanceof TradingError ? error.code : "TRADING_FAILED",
       // BE-355 (invariant 1): a connect failure's message may carry the endpoint URL; strip it.
       message: `${error instanceof Error ? describeRpcFailure(error) : "Trading failed."}${id ? ` Operation ${id}; use candle swap status ${id} before another attempt.` : ""}`,
+      ...(error instanceof TradingError && error.refusal ? error.refusal : {}),
       ...(error instanceof TradingError && error.suggestion ? { suggestion: error.suggestion } : {}),
       // Phase 4b (D4): a sequenced failure's operation id, landed legs, and an uncertain leg's hash.
       ...(error instanceof TradingError && error.details ? { details: error.details } : {}),
@@ -670,6 +671,14 @@ async function assertDeferredExecuteSupported(ctx: CommandContext, key: string, 
 /** A bridge's legs cross two chains and cannot be hidden; the API refuses it, so it is refused here first. */
 const HIDE_NOT_A_BRIDGE = "--hide applies to a swap on one chain. A bridge cannot be hidden; remove --hide."
 
+/**
+ * Whether this run may have built under its id: false only until it sends the first request that can
+ * build, hold or execute under it. Every earlier request is a read.
+ */
+interface SwapAttempt {
+  mayHaveBuilt: boolean
+}
+
 export async function swap(args: string[], ctx: CommandContext): Promise<number> {
   if (args.includes("--dry-run")) return swapCheck(args, ctx)
   const parsed = parseArgs(args, {
@@ -684,6 +693,8 @@ export async function swap(args: string[], ctx: CommandContext): Promise<number>
   const hide = parsed.booleans.has("--hide")
   const waitSent = parsed.booleans.has("--wait-sent")
   const id = flags["--client-trade-id"] ?? `swap-${randomUUID()}`
+  const freshId = flags["--client-trade-id"] === undefined
+  const attempt: SwapAttempt = { mayHaveBuilt: false }
   const slippage = Number(flags["--slippage-bps"] ?? "50")
   if (!Number.isInteger(slippage) || slippage < 0 || slippage > AGENT_MAX_SLIPPAGE_BPS) {
     writeUsageFailure(ctx.deps, SLIPPAGE_RANGE_MESSAGE, ctx.json)
@@ -727,6 +738,7 @@ export async function swap(args: string[], ctx: CommandContext): Promise<number>
         yes: parsed.booleans.has("--yes"),
         wait: parsed.booleans.has("--wait"),
         id,
+        attempt,
         slippage,
         ...bridge,
       })
@@ -744,6 +756,7 @@ export async function swap(args: string[], ctx: CommandContext): Promise<number>
         yes: parsed.booleans.has("--yes"),
         hide,
         id,
+        attempt,
         slippage,
         from: fromAsset,
         to: toAsset,
@@ -814,6 +827,7 @@ export async function swap(args: string[], ctx: CommandContext): Promise<number>
     } else amountRaw = rawAmount(flags["--amount"] as string, decimals)
     if (BigInt(amountRaw) > BigInt(Number.MAX_SAFE_INTEGER))
       throw new TradingError("INVALID_AMOUNT", "Amount exceeds the venue's exact integer range.")
+    attempt.mayHaveBuilt = true
     if (payerWallet.kind === "embedded" && kind === "trade") await assertDeferredExecuteSupported(ctx, key, id)
     if (!(await claimOperation(ctx, key, id, kind)))
       throw new TradingError("OPERATION_ALREADY_STARTED", "This machine already started this id; no write was resent.")
@@ -988,7 +1002,8 @@ export async function swap(args: string[], ctx: CommandContext): Promise<number>
       ...settled,
     })
   } catch (error) {
-    return tradingFailure(ctx, error, id)
+    // A fresh id that nothing was built under has no operation to name and no status to read.
+    return tradingFailure(ctx, error, freshId && !attempt.mayHaveBuilt ? undefined : id)
   }
 }
 
@@ -1088,6 +1103,7 @@ async function hoodSwap(
     /** BE-3673: token trades only; a Hood base swap refuses it before this runs. */
     hide?: boolean
     id: string
+    attempt: SwapAttempt
     slippage: number
     from: TradeAsset
     to: TradeAsset
@@ -1137,6 +1153,7 @@ async function hoodSwap(
     amountRaw = ((balance * percent) / 100_000_000n).toString()
     if (amountRaw === "0") throw new TradingError("INVALID_AMOUNT", "The selected percentage rounds to zero raw units.")
   } else amountRaw = rawAmount(flags["--amount"] as string, decimals)
+  args.attempt.mayHaveBuilt = true
   if (payer.kind === "embedded" && kind === "trade") await assertDeferredExecuteSupported(ctx, key, id)
   const payerBody = payer.kind === "tee" ? { type: "linked", linkedWalletId: payer.wallet.id } : { type: "main" }
   const base = from.base ?? to.base
@@ -1943,6 +1960,7 @@ async function bridgeSwap(
     yes: boolean
     wait: boolean
     id: string
+    attempt: SwapAttempt
     slippage: number
     from: BridgeAsset
     to: BridgeAsset
@@ -2020,6 +2038,7 @@ async function bridgeSwap(
     amountRaw = ((balance * percent) / 100_000_000n).toString()
     if (amountRaw === "0") throw new TradingError("INVALID_AMOUNT", "The selected percentage rounds to zero raw units.")
   } else amountRaw = rawAmount(flags["--amount"] as string, decimals)
+  args.attempt.mayHaveBuilt = true
   if (!(await claimOperation(ctx, key, id, "swap")))
     throw new TradingError("OPERATION_ALREADY_STARTED", "This machine already started this id; no write was resent.")
   writeFields(ctx.deps, "stderr", [["Operation", id]])

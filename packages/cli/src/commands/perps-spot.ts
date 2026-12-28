@@ -18,7 +18,7 @@ import type { CommandContext } from "../deps"
 import { writeFields } from "../human-output"
 import { writeUsageFailure } from "../render"
 import { type Json, safeText, tradingKey } from "../trading"
-import { perpsRequest, perpsWallet, runPerpsWrite, sharedWrite, slippage } from "./perps"
+import { perpsRequestUnsent, perpsWallet, runPerpsWrite, sharedWrite, slippage } from "./perps"
 import { printTradingResult, tradingFailure } from "./swap"
 
 const DEC_RE = /^(0|[1-9][0-9]*)(\.[0-9]+)?$/
@@ -67,7 +67,11 @@ async function spotMarkets(args: string[], ctx: CommandContext): Promise<number>
   if (parsed.booleans.has("--all")) query.set("all", "true")
   try {
     const key = await tradingKey(ctx)
-    const result = await perpsRequest(ctx, key, `/api/v1/agent/perps/spot/markets${query.size ? `?${query}` : ""}`)
+    const result = await perpsRequestUnsent(
+      ctx,
+      key,
+      `/api/v1/agent/perps/spot/markets${query.size ? `?${query}` : ""}`,
+    )
     if (ctx.json) return printTradingResult(ctx, result)
     const rows = Array.isArray(result.markets) ? (result.markets as Json[]) : []
     for (const m of rows) {
@@ -95,7 +99,7 @@ async function spotBalances(args: string[], ctx: CommandContext): Promise<number
   try {
     const key = await tradingKey(ctx)
     const { row } = await perpsWallet(ctx, key, parsed.values["--wallet"])
-    const result = await perpsRequest(
+    const result = await perpsRequestUnsent(
       ctx,
       key,
       `/api/v1/agent/perps/spot/balances?walletId=${encodeURIComponent(row.id)}`,
