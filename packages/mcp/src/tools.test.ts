@@ -434,6 +434,12 @@ describe("buildRequest", () => {
       { apiUrl: "https://api.test", apiKey: "cndl_live_k" },
     )
     expect(JSON.parse(hood.init.body as string)).toMatchObject({ quoteAsset: "usdg", includeRoundTrip: true })
+    const sellCheck = buildRequest(
+      "candle_quote",
+      { chain: "solana", mint: "M1", side: "buy", amountRaw: "1000", simulateSell: true },
+      { apiUrl: "https://api.test", apiKey: "cndl_live_k" },
+    )
+    expect(JSON.parse(sellCheck.init.body as string)).toMatchObject({ simulateSell: true })
   })
   test("candle_quote needs a key", () => {
     expect(() =>

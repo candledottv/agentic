@@ -102,6 +102,19 @@ export interface CandleErrorPayload {
     /** Epoch milliseconds after which a retryable refusal is worth retrying, when the server knows. */
     retryAfter?: number;
     /**
+     * `INSUFFICIENT_OWNER_BALANCE` from a close-empty or a Solana bridge build: the wallet that
+     * cannot pay, what it holds and what it needs, in the asset's base units (lamports for SOL).
+     */
+    shortfall?: {
+        asset: string;
+        heldRaw: string;
+        neededRaw: string;
+        amountRaw: string;
+        networkFeeRaw: string;
+        rentReserveRaw: string;
+        walletAddress: string;
+    };
+    /**
      * The limit a refusal names, as the server names it. A perps `PERPS_UNAVAILABLE` names
      * `accountRiskWeight` (this account's own minute of risk calls) or `hyperliquidWeight` (Candle's
      * shared minute of Hyperliquid reads).
@@ -251,6 +264,8 @@ export declare class CandleApiError extends Error {
     readonly programLogs?: string[];
     /** See `CandleErrorPayload.retryAfter`. */
     readonly retryAfter?: number;
+    /** See `CandleErrorPayload.shortfall`. */
+    readonly shortfall?: CandleErrorPayload["shortfall"];
     /** See `CandleErrorPayload.limit`. */
     readonly limit?: string;
     /** See `CandleErrorPayload.retryAfterMs`. */

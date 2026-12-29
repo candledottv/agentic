@@ -405,6 +405,15 @@ export async function tradingKey(ctx: CommandContext): Promise<string> {
     )
   return key
 }
+/**
+ * BE-4461: a pre-sign or preflight refusal (`PRESIGN_SIMULATION_REFUSED`, or `SWAP_FAILED` with
+ * `reason: "presign_refused"`) names the check that fired and why, the simulation's error and the
+ * tail of its program logs, and whether a retry can help (a frozen account cannot). Kept on every
+ * path so a `--json` caller reads them instead of parsing the message. The server redacts them.
+ * Off the swap and broadcast paths a `shortfall` is kept too: a close-empty wallet that cannot pay
+ * the fee names its address and the lamports it needs.
+ */
+const REFUSAL_EVIDENCE = ["reason", "refusal", "detail", "cause", "simulationError", "programLogs", "retryable"]
 const SWAP_SUBMIT_EVIDENCE = [
   "field",
   "stage",
@@ -412,19 +421,14 @@ const SWAP_SUBMIT_EVIDENCE = [
   "leg",
   "legs",
   "hashes",
-  "retryable",
   "evidenceStored",
   "terminal",
+  ...REFUSAL_EVIDENCE,
 ]
-/**
- * BE-4461: a swap build's pre-sign refusal (`PRESIGN_SIMULATION_REFUSED`, or `SWAP_FAILED` with
- * `reason: "presign_refused"`) names the check that fired and why. Kept so a `--json` caller reads
- * the structured reason instead of parsing the message. `detail` is already redacted by the server.
- */
-const SWAP_BUILD_EVIDENCE = ["field", "stage", "reason", "refusal", "detail", "cause", "retryable"]
+const SWAP_BUILD_EVIDENCE = ["field", "stage", ...REFUSAL_EVIDENCE]
 /** The token-trade calls that sign and broadcast, so the only ones whose refusal can name a stage. */
 const TRADE_BROADCAST_PATHS = new Set(["/api/v1/trade/agent/execute", "/api/v1/trade/agent/submit"])
-const TRADE_BROADCAST_EVIDENCE = ["field", "stage", "signature", "priorSignatures", "retryable"]
+const TRADE_BROADCAST_EVIDENCE = ["field", "stage", "signature", "priorSignatures", ...REFUSAL_EVIDENCE]
 /**
  * BE-1397: the two stages a token trade's refusal names when the trade is, or may be, on chain.
  * `unconfirmed` was broadcast and its outcome was not seen; `executed` landed and a later step
@@ -455,7 +459,7 @@ export async function request(ctx: CommandContext, key: string, path: string, bo
           ? SWAP_BUILD_EVIDENCE
           : TRADE_BROADCAST_PATHS.has(path)
             ? TRADE_BROADCAST_EVIDENCE
-            : ["field"]
+            : ["field", "shortfall", ...REFUSAL_EVIDENCE]
     for (const field of kept) {
       if (error?.[field] !== undefined) details[field] = error[field]
     }

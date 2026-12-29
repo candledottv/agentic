@@ -106,6 +106,19 @@ export interface CandleErrorPayload {
   /** Epoch milliseconds after which a retryable refusal is worth retrying, when the server knows. */
   retryAfter?: number
   /**
+   * `INSUFFICIENT_OWNER_BALANCE` from a close-empty or a Solana bridge build: the wallet that
+   * cannot pay, what it holds and what it needs, in the asset's base units (lamports for SOL).
+   */
+  shortfall?: {
+    asset: string
+    heldRaw: string
+    neededRaw: string
+    amountRaw: string
+    networkFeeRaw: string
+    rentReserveRaw: string
+    walletAddress: string
+  }
+  /**
    * The limit a refusal names, as the server names it. A perps `PERPS_UNAVAILABLE` names
    * `accountRiskWeight` (this account's own minute of risk calls) or `hyperliquidWeight` (Candle's
    * shared minute of Hyperliquid reads).
@@ -264,6 +277,8 @@ export class CandleApiError extends Error {
   readonly programLogs?: string[]
   /** See `CandleErrorPayload.retryAfter`. */
   readonly retryAfter?: number
+  /** See `CandleErrorPayload.shortfall`. */
+  readonly shortfall?: CandleErrorPayload["shortfall"]
   /** See `CandleErrorPayload.limit`. */
   readonly limit?: string
   /** See `CandleErrorPayload.retryAfterMs`. */
@@ -325,6 +340,7 @@ export class CandleApiError extends Error {
     if (args.simulationError !== undefined) this.simulationError = args.simulationError
     if (args.programLogs !== undefined) this.programLogs = args.programLogs
     if (args.retryAfter !== undefined) this.retryAfter = args.retryAfter
+    if (args.shortfall !== undefined) this.shortfall = args.shortfall
     if (args.limit !== undefined) this.limit = args.limit
     if (args.retryAfterMs !== undefined) this.retryAfterMs = args.retryAfterMs
     if (args.operationKind !== undefined) this.operationKind = args.operationKind
@@ -794,12 +810,21 @@ function envelopeError(body: unknown): CandleErrorPayload | null {
       ? { programLogs: error.programLogs as string[] }
       : {}),
     ...(typeof error.retryAfter === "number" ? { retryAfter: error.retryAfter } : {}),
+    ...(shortfallOf(error.shortfall) ? { shortfall: shortfallOf(error.shortfall) } : {}),
     ...(typeof error.limit === "string" ? { limit: error.limit } : {}),
     ...(typeof error.retryAfterMs === "number" && Number.isFinite(error.retryAfterMs) && error.retryAfterMs >= 0
       ? { retryAfterMs: error.retryAfterMs }
       : {}),
     ...recoveryEvidenceOf(candidate, error),
   }
+}
+
+function shortfallOf(value: unknown): CandleErrorPayload["shortfall"] {
+  if (typeof value !== "object" || value === null) return undefined
+  const fields = ["asset", "heldRaw", "neededRaw", "amountRaw", "networkFeeRaw", "rentReserveRaw", "walletAddress"]
+  const record = value as Record<string, unknown>
+  if (!fields.every((field) => typeof record[field] === "string")) return undefined
+  return Object.fromEntries(fields.map((field) => [field, record[field]])) as CandleErrorPayload["shortfall"]
 }
 
 /**

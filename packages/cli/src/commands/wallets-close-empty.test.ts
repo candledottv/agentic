@@ -58,7 +58,7 @@ async function fixture(
     embedded?: string | null
     /** What the jobs route answers for a named id; absent is JOB_NOT_FOUND. */
     job?: Record<string, unknown>
-    execute?: Record<string, unknown> | { error: { code: string; message: string } }
+    execute?: Record<string, unknown> | { error: { code: string; message: string; [key: string]: unknown } }
   } = {},
 ) {
   const dir = await mkdtemp(join(tmpdir(), "candle-close-empty-"))
@@ -348,6 +348,32 @@ describe("candle wallet close-empty (BE-418)", () => {
     const code = await run(["wallet", "close-empty", "--yes", "--json"], f.deps)
     expect(code).toBe(1)
     expect(JSON.parse(f.stdout.text).code).toBe("CLOSE_FAILED")
+  })
+
+  test("a wallet that cannot pay the fee keeps the address and lamports it needs in --json", async () => {
+    const shortfall = {
+      asset: "SOL",
+      heldRaw: "0",
+      neededRaw: "5000",
+      amountRaw: "0",
+      networkFeeRaw: "5000",
+      rentReserveRaw: "0",
+      walletAddress: EMBEDDED,
+    }
+    const f = await fixture({
+      execute: {
+        error: {
+          code: "INSUFFICIENT_OWNER_BALANCE",
+          message: "The wallet holds 0 lamports",
+          retryable: false,
+          shortfall,
+        },
+      },
+    })
+    expect(await run(["wallet", "close-empty", "--yes", "--json"], f.deps)).toBe(1)
+    const out = JSON.parse(f.stdout.text)
+    expect(out.code).toBe("INSUFFICIENT_OWNER_BALANCE")
+    expect(out.details).toMatchObject({ shortfall, retryable: false })
   })
 
   test("bad flags are usage errors with exit 2 and no request", async () => {

@@ -32,6 +32,24 @@ describe("BE-4292 presign_refused fields", () => {
     expect(parsed.reason).toBe("presign_refused")
     expect(parsed.retryable).toBe(true)
   })
+
+  test("a close-empty wallet that cannot pay the fee keeps its shortfall", () => {
+    const shortfall = {
+      asset: "SOL",
+      heldRaw: "0",
+      neededRaw: "5000",
+      amountRaw: "0",
+      networkFeeRaw: "5000",
+      rentReserveRaw: "0",
+      walletAddress: "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM",
+    }
+    const error = { code: "INSUFFICIENT_OWNER_BALANCE", message: "short", retryable: false, shortfall }
+    expect(candleApiErrorFromResponse(402, JSON.stringify({ success: false, error })).shortfall).toEqual(shortfall)
+    const partial = { ...error, shortfall: { asset: "SOL" } }
+    expect(
+      candleApiErrorFromResponse(402, JSON.stringify({ success: false, error: partial })).shortfall,
+    ).toBeUndefined()
+  })
 })
 
 describe("Release A structured failures", () => {

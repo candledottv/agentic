@@ -803,6 +803,25 @@ describe("TEE CLI trading", () => {
     expect(f.calls.filter((call) => call.path === "/api/v1/agent/swap/build")).toHaveLength(1)
     expect(f.calls.some((call) => call.path.endsWith("/submit") || call.path.endsWith("/sign"))).toBe(false)
   })
+  test("a frozen account's refusal keeps its simulation error, program logs and retryable false", async () => {
+    const refusal = {
+      code: "PRESIGN_SIMULATION_REFUSED",
+      message:
+        "The built transaction failed the pre-sign safety check (simulation_failed); nothing was signed or sent.",
+      retryable: false,
+      stage: "not_broadcast",
+      reason: "presign_refused",
+      refusal: "simulation_failed",
+      cause: "account_frozen",
+      detail: '{"InstructionError":[2,{"Custom":17}]}',
+      simulationError: '{"InstructionError":[2,{"Custom":17}]}',
+      programLogs: ["Program [redacted address] failed: custom program error: 0x11"],
+    }
+    const f = await fixture({ swapBuildStatus: 422, swapBuildError: refusal })
+    expect(await run(swapArgs, f.deps)).toBe(1)
+    const { code: _code, message: _message, ...evidence } = refusal
+    expect(JSON.parse(f.stdout.text).details).toMatchObject(evidence)
+  })
   test("a lost build response never triggers a second build under the same local id", async () => {
     const f = await fixture({ failure: "/api/v1/agent/swap/build" })
     expect(await run(swapArgs, f.deps)).toBe(1)

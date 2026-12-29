@@ -1015,6 +1015,20 @@ export interface MarketState {
   launchpad?: string | null
   venue?: "candle-curve" | "jupiter" | "dex" | "hood-dex" | null
   trade?: { endpoint: "POST /api/v1/trade/agent/quote"; routable: boolean; reason?: string }
+  /**
+   * Price on a Solana read: all six keys are present there, each null when unknown and never 0.
+   * Optional because a Hood read and an older API carry none of the four price keys; on Hood,
+   * `priceUsd` and `liquidityUsd` come from the feed row when present. `priceObservedAt` is epoch
+   * milliseconds (a Jupiter price is aged by its block). `priceStatus`: `ok` was observed within
+   * 60 seconds, `stale` is older or of unknown age, `held` is a more than 10x rise waiting for a
+   * second source (`priceUsd` is then the last accepted price), `unavailable` has no price.
+   */
+  priceUsd?: number | null
+  priceSol?: number | null
+  liquidityUsd?: number | null
+  priceObservedAt?: number | null
+  priceSource?: "feed" | "curve" | "jupiter" | null
+  priceStatus?: "ok" | "stale" | "held" | "unavailable"
   /** Legacy lifecycle/curve/fee fields are non-authoritative for external tokens. */
   external?: boolean
   decimals?: number

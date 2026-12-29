@@ -656,7 +656,10 @@ export function buildRequest(name: RestToolName, args: Record<string, unknown>, 
       // Moves nothing, but the route is keyed and needs swap:write: a read-only key is refused by
       // the API, and the tool description says so rather than this server pre-judging scopes.
       const apiKey = requireApiKey(cfg)
-      const { chain, mint, side, amountRaw, quoteAsset, poolKey, includeRoundTrip } = args as Record<string, unknown>
+      const { chain, mint, side, amountRaw, quoteAsset, poolKey, includeRoundTrip, simulateSell } = args as Record<
+        string,
+        unknown
+      >
       return {
         url: `${base}/api/v1/trade/agent/quote`,
         init: {
@@ -670,6 +673,7 @@ export function buildRequest(name: RestToolName, args: Record<string, unknown>, 
             ...(quoteAsset !== undefined && quoteAsset !== "" ? { quoteAsset } : {}),
             ...(poolKey !== undefined ? { poolKey } : {}),
             ...(includeRoundTrip !== undefined ? { includeRoundTrip } : {}),
+            ...(simulateSell !== undefined ? { simulateSell } : {}),
           }),
         },
       }
@@ -1644,6 +1648,12 @@ const quoteShape = {
     .describe('Asset to price in, e.g. "sol" or "usdc" on Solana, "eth" or "usdg" on Hood'),
   poolKey: z.unknown().optional().describe("Hood only: a pool hint for a pool nobody has indexed yet"),
   includeRoundTrip: z.boolean().optional().describe("Hood only: also return the buy-then-sell cost in basis points"),
+  simulateSell: z
+    .boolean()
+    .optional()
+    .describe(
+      "Solana buy only: also simulate selling what this buy would receive, as sellCheck. Signs and sends nothing; adds up to 2.5 s",
+    ),
 }
 
 const executionStatusShape = {
@@ -2809,7 +2819,11 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
         "the same market decimals candle_trade uses, so the same amount trades the same raw size, and too many " +
         "fraction digits are refused. Its answer carries resolved {amountDecimal, decimals, amountRaw}, the API's " +
         "quote under api, and on a buy funding: whether the embedded wallet can pay it now (state enough, short or " +
-        "unknown), the shortfall and a fundUrl when it cannot. An amountRaw answer is the API's quote unchanged.",
+        "unknown), the shortfall and a fundUrl when it cannot. An amountRaw answer is the API's quote unchanged. " +
+        "With simulateSell on a Solana buy, the quote also carries sellCheck {sellable, reason, simErr, contextSlot}: " +
+        'one unsigned simulation of this buy and then selling its minimum out. sellable "no" only when the token\'s own ' +
+        'rules refused the sell (reason account_frozen or transfer_hook_refused); "unknown" is never clean, and its ' +
+        "reason says what could not be checked (no_sell_route, too_large, buy_failed, slippage, timeout, ...).",
       inputSchema: quoteShape,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     },
@@ -2827,7 +2841,7 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
     {
       title: "Token forensics",
       description:
-        "Gate a buy before making it: who launched it (resolved on-chain; pump.fun's shared updateAuthority is never the developer; when no developer is on chain, deployer.attribution names the launchpad or issuer instead, e.g. launched via stonk.fun or issued by xStocks), their went-to-zero rate and last coins, who bought in the deploy window (the creator's own wallets are marked disclosed; strangers in the same slot are the bundle signal), same-funder insider share, same-funder deployer cluster, and safety.summary over sourced flags (mintAuthority, freezeAuthority, tokenExtensions, lpLock, sellability, liquidityDrain; on Hood also buyability, taxes, ownerControl, contractRisk, creatorHistory). Refuse an unprompted buy when flagged; incomplete or unknown is not clearance. On Hood, safety.evm carries hacc's 21 EVM contract-security fields as reported (null means not known), their provenance and observedAt, and a reason when no read ran (no_key, hacc_forbidden, stale, ...); a stale reading is never clear. deployer.priorLaunches is counted (pump.fun curves for a curve creator; record.count says the source); deployer.launcher is the wallet that sent the launch, often a launch tool's signer, never the developer; launch.deployerLaunches is that wallet's inclusive informational count, never a warning. Every measurement carries a coverage note -- 'unavailable' is not 'clean'. No key needed; with a key, Hood contract safety reads hacc on that key's research plan (hacc admits and charges it; researchCredits shows the cost). The key is sent on Hood only.\n\nMARKET_NOT_FOUND means Candle has no market for that token and this could not run. That is also not 'clean': report that you could not check it, rather than reporting the token as safe. That refusal now carries error.coverage -- covered:false, a reason ('external_launchpad' when the token launched somewhere else, 'unknown_mint' when nobody has indexed it), the launchpad when known, and every check that consequently did not run. Read it instead of guessing. Most of the feed, and any Solana mint Jupiter's index knows, now answers with a partial report instead. On Hood, a token Candle did not launch names its launch account (deployer.method cvc_launch_account) for pons.family and pools.trade launches, with no record of earlier coins; other Hood launchpads return no developer.",
+        "Gate a buy before making it: who launched it (resolved on-chain; pump.fun's shared updateAuthority is never the developer; when no developer is on chain, deployer.attribution names the launchpad or issuer instead, e.g. launched via stonk.fun or issued by xStocks), their went-to-zero rate and last coins, who bought in the deploy window (the creator's own wallets are marked disclosed; strangers in the same slot are the bundle signal), same-funder insider share, same-funder deployer cluster, and safety.summary over sourced flags (mintAuthority, freezeAuthority, tokenExtensions, lpLock, sellability, liquidityDrain; on Hood also buyability, taxes, ownerControl, contractRisk, creatorHistory). Refuse an unprompted buy when flagged; incomplete or unknown is not clearance. On Hood, safety.evm carries hacc's 21 EVM contract-security fields as reported (null means not known), their provenance and observedAt, and a reason when no read ran (no_key, hacc_forbidden, stale, ...); a stale reading is never clear. deployer.priorLaunches is counted (pump.fun curves for a curve creator; record.count says the source), or null when nobody could count it, which is unknown and never zero; deployer.launcher is the wallet that sent the launch, often a launch tool's signer, never the developer; launch.deployerLaunches is that wallet's inclusive informational count, never a warning. Every measurement carries a coverage note -- 'unavailable' is not 'clean'. No key needed; with a key, Hood contract safety reads hacc on that key's research plan (hacc admits and charges it; researchCredits shows the cost). The key is sent on Hood only.\n\nMARKET_NOT_FOUND means Candle has no market for that token and this could not run. That is also not 'clean': report that you could not check it, rather than reporting the token as safe. That refusal now carries error.coverage -- covered:false, a reason ('external_launchpad' when the token launched somewhere else, 'unknown_mint' when nobody has indexed it), the launchpad when known, and every check that consequently did not run. Read it instead of guessing. Most of the feed, and any Solana mint Jupiter's index knows, now answers with a partial report instead. On Hood, a token Candle did not launch names its launch account (deployer.method cvc_launch_account) for pons.family and pools.trade launches, with no record of earlier coins; other Hood launchpads return no developer.",
       inputSchema: tokenForensicsShape,
     },
     async (args) => callAndRelay("candle_token_forensics", args, getConfig(), doFetch),

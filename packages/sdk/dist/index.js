@@ -338,7 +338,7 @@ function findTokenRequest(text, limit) {
 init_api_key_file();
 
 // src/version.ts
-var SDK_VERSION = "0.6.79";
+var SDK_VERSION = "0.6.80";
 
 // src/auth.ts
 var AUTH_DEFAULT_API_URL = "https://api.alpha.candle.tv";
@@ -5133,6 +5133,7 @@ class CandleApiError extends Error {
   simulationError;
   programLogs;
   retryAfter;
+  shortfall;
   limit;
   retryAfterMs;
   operationKind;
@@ -5195,6 +5196,8 @@ class CandleApiError extends Error {
       this.programLogs = args.programLogs;
     if (args.retryAfter !== undefined)
       this.retryAfter = args.retryAfter;
+    if (args.shortfall !== undefined)
+      this.shortfall = args.shortfall;
     if (args.limit !== undefined)
       this.limit = args.limit;
     if (args.retryAfterMs !== undefined)
@@ -5421,10 +5424,20 @@ function envelopeError(body) {
     ...typeof error.simulationError === "string" ? { simulationError: error.simulationError } : {},
     ...Array.isArray(error.programLogs) && error.programLogs.every((l) => typeof l === "string") ? { programLogs: error.programLogs } : {},
     ...typeof error.retryAfter === "number" ? { retryAfter: error.retryAfter } : {},
+    ...shortfallOf(error.shortfall) ? { shortfall: shortfallOf(error.shortfall) } : {},
     ...typeof error.limit === "string" ? { limit: error.limit } : {},
     ...typeof error.retryAfterMs === "number" && Number.isFinite(error.retryAfterMs) && error.retryAfterMs >= 0 ? { retryAfterMs: error.retryAfterMs } : {},
     ...recoveryEvidenceOf(candidate, error)
   };
+}
+function shortfallOf(value) {
+  if (typeof value !== "object" || value === null)
+    return;
+  const fields = ["asset", "heldRaw", "neededRaw", "amountRaw", "networkFeeRaw", "rentReserveRaw", "walletAddress"];
+  const record2 = value;
+  if (!fields.every((field) => typeof record2[field] === "string"))
+    return;
+  return Object.fromEntries(fields.map((field) => [field, record2[field]]));
 }
 function recoveryEvidenceOf(top, error) {
   const pick = (key) => error[key] !== undefined ? error[key] : top[key];
