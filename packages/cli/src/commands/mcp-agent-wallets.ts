@@ -197,7 +197,7 @@ function slippage(value: unknown): string[] {
   return ["--slippage-bps", text("maxSlippageBps", value ?? MCP_DEFAULT_SLIPPAGE_BPS)]
 }
 
-function refuseUnaccepted(tool: FlagTool, args: Args, command: string): void {
+function refuseUnaccepted(tool: FlagTool, args: Args): void {
   if (tool === "candle_lp_claim" && args.slippageBps !== undefined)
     throw new Unsupported(
       "slippageBps does not apply to a fee claim from an agent wallet: candle lp claim trades nothing. Omit it.",
@@ -205,12 +205,11 @@ function refuseUnaccepted(tool: FlagTool, args: Args, command: string): void {
   if (tool === "candle_trade" && args.paper !== undefined && !paperIsOff(args.paper))
     throw new Unsupported("paper is retired: an agent wallet trade is always real. Omit paper.")
   const unknown = Object.keys(args).filter((key) => args[key] !== undefined && !ACCEPTED[tool].includes(key))
-  if (unknown.length > 0)
-    throw new Unsupported(`${unknown.join(", ")} cannot be sent from an agent wallet here; use ${command}.`)
+  if (unknown.length > 0) throw new Unsupported(`${unknown.join(", ")} cannot be sent from an agent wallet here.`)
 }
 
 function tradeArgv(args: Args): string[] {
-  refuseUnaccepted("candle_trade", args, "candle swap")
+  refuseUnaccepted("candle_trade", args)
   if (args.deferExecution === true)
     throw new Unsupported(
       "deferExecution is for the embedded wallet. An agent wallet trade builds, signs and sends in one call.",
@@ -241,7 +240,7 @@ function tradeArgv(args: Args): string[] {
 }
 
 function swapArgv(args: Args): string[] {
-  refuseUnaccepted("candle_swap", args, "candle swap")
+  refuseUnaccepted("candle_swap", args)
   const from = text("from", args.from)
   const to = text("to", args.to)
   if ([args.amount, args.amountRaw, args.percent].filter((value) => value !== undefined).length !== 1)
@@ -338,7 +337,7 @@ function launchArgv(args: Args): string[] {
     )
   if (args.imageChecked === true || args.bannerChecked === true)
     throw new Unsupported(
-      "A dry run from an agent wallet takes imageUrl and bannerUrl. A local image is checked by the embedded wallet's dry run (omit wallet) or by candle launch --image --dry-run.",
+      "A dry run from an agent wallet takes imageUrl and bannerUrl. A local image is checked by the embedded wallet's dry run: omit wallet.",
     )
   const argv: string[] = []
   const used = new Set<string>(["chain", "check", "imageChecked", "bannerChecked"])
@@ -356,8 +355,7 @@ function launchArgv(args: Args): string[] {
       argv.push(field.cli.flag, ALLOWLIST_IN_MEMORY)
       continue
     }
-    if (field.type === "file")
-      throw new Unsupported(`${key} from an agent wallet: run candle launch ${field.cli.flag} <file> instead.`)
+    if (field.type === "file") throw new Unsupported(`${key} cannot be sent from an agent wallet.`)
     if (key.endsWith("Raw")) {
       const decimal = rawAsDecimal(key, value, args)
       if (decimal !== undefined) argv.push(field.cli.flag, decimal)
@@ -378,14 +376,13 @@ function launchArgv(args: Args): string[] {
     if (buy !== undefined) argv.push("--buy", buy)
   }
   const unknown = leaves(args).filter((key) => !used.has(key))
-  if (unknown.length > 0)
-    throw new Unsupported(`${unknown.join(", ")} cannot be sent from an agent wallet here; use candle launch.`)
+  if (unknown.length > 0) throw new Unsupported(`${unknown.join(", ")} cannot be sent from an agent wallet here.`)
   if (!argv.includes(ID_FLAG)) argv.push(ID_FLAG, `launch-${randomUUID()}`)
   return argv
 }
 
 async function lpArgv(tool: FlagTool, args: Args, ctx: CommandContext): Promise<string[]> {
-  refuseUnaccepted(tool, args, "candle lp")
+  refuseUnaccepted(tool, args)
   const shared = [
     "--wallet",
     text("wallet", args.wallet),
@@ -411,19 +408,6 @@ async function lpArgv(tool: FlagTool, args: Args, ctx: CommandContext): Promise<
   return [text("position", args.position), ...shared]
 }
 
-const PERPS_COMMANDS: Record<AgentWalletPerpsTool, string> = {
-  candle_perps_open: "open",
-  candle_perps_close: "close",
-  candle_perps_cancel: "cancel",
-  candle_perps_modify: "modify",
-  candle_perps_leverage: "leverage",
-  candle_perps_tpsl: "tpsl",
-  candle_perps_schedule_cancel: "schedule-cancel",
-  candle_perps_flatten: "flatten",
-  candle_perps_spot_order: "spot buy|sell",
-  candle_perps_spot_cancel: "spot cancel",
-}
-
 /** A fresh Hyperliquid client order id, as `candle perps` takes one: 0x and 32 hex digits. */
 const freshCloid = () => `0x${randomBytes(16).toString("hex")}`
 
@@ -432,7 +416,7 @@ const freshCloid = () => `0x${randomBytes(16).toString("hex")}`
  * gets one, so its answer names it and a retry under it never places a second order.
  */
 function perpsArgv(tool: AgentWalletPerpsTool, args: Args): string[] {
-  refuseUnaccepted(tool, args, `candle perps ${PERPS_COMMANDS[tool]}`)
+  refuseUnaccepted(tool, args)
   const flag = (name: string, value: unknown) => (value === true ? [name] : [])
   const shared = ["--wallet", text("wallet", args.wallet), ...(args.submit === false ? ["--no-submit"] : [])]
   const order = [
@@ -686,7 +670,7 @@ export function agentWalletSwapJobReader(ctx: CommandContext, execute: Command =
         output: JSON.stringify({
           ok: false,
           code: "JOB_NOT_FOUND",
-          message: "candle swap refuses this id, so no swap it sent is recorded under it.",
+          message: "candle_swap refuses this id, so no swap it sent is recorded under it.",
         }),
       }
     const stdout: string[] = []

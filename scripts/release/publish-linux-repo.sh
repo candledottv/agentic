@@ -42,7 +42,7 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' \
+grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' <<<"$version" \
   || { echo "publish-linux-repo.sh: version must be X.Y.Z, got '${version}'" >&2; exit 1; }
 [ -d "$dist" ] || { echo "publish-linux-repo.sh: dist dir not found: ${dist}" >&2; exit 1; }
 
@@ -202,10 +202,10 @@ PYEOF
       fi
       echo "publish-linux-repo.sh: waiting for R2 publish lock held by ${lock_owner} (age ${lock_age}s)" >&2
     else
-      if printf '%s' "$put_err" | grep -Eqi 'PreconditionFailed|412|ConditionalRequestConflict|EntityAlreadyExists'; then
+      if grep -Eqi 'PreconditionFailed|412|ConditionalRequestConflict|EntityAlreadyExists' <<<"$put_err"; then
         continue
       fi
-      if printf '%s' "$get_meta" | grep -Eqi 'NoSuchKey|404|Not Found'; then
+      if grep -Eqi 'NoSuchKey|404|Not Found' <<<"$get_meta"; then
         continue
       fi
       echo "publish-linux-repo.sh: failed to acquire R2 publish lock: ${put_err}" >&2
@@ -625,7 +625,7 @@ export AWS_REGION=auto AWS_DEFAULT_REGION=auto
 tmp_key="\$(mktemp)"
 trap 'rm -f "\$tmp_key"' EXIT
 curl -fsSL "${pkg_base_url}/arch/candle-repo.asc" -o "\$tmp_key"
-key_fpr="\$(gpg --show-keys --with-colons "\$tmp_key" | awk -F: '\$1 == "fpr" {print \$10; exit}')"
+key_fpr="\$(gpg --show-keys --with-colons "\$tmp_key" | awk -F: '\$1 == "fpr" && !seen {print \$10; seen = 1}')"
 [ -n "\$key_fpr" ] || { echo "candle arch setup: failed to read GPG fingerprint from candle-repo.asc" >&2; exit 1; }
 pacman-key --add "\$tmp_key"
 pacman-key --lsign-key "\$key_fpr"
@@ -977,13 +977,13 @@ if [ -n "${PKG_GPG_PASSPHRASE:-}" ]; then
   printf 'passphrase-file %s\n' "$passfile" >> "${gnupg_home}/gpg.conf"
 fi
 
-if printf '%s' "$PKG_GPG_PRIVATE_KEY" | grep -q "BEGIN PGP PRIVATE KEY BLOCK"; then
+if [[ "$PKG_GPG_PRIVATE_KEY" == *"BEGIN PGP PRIVATE KEY BLOCK"* ]]; then
   printf '%s\n' "$PKG_GPG_PRIVATE_KEY" | gpg --import
 else
   printf '%s' "$PKG_GPG_PRIVATE_KEY" | base64 --decode | gpg --import
 fi
 
-key_fpr="$(gpg --list-secret-keys --with-colons | awk -F: '$1 == "fpr" {print $10; exit}')"
+key_fpr="$(gpg --list-secret-keys --with-colons | awk -F: '$1 == "fpr" && !seen {print $10; seen = 1}')"
 [ -n "$key_fpr" ] || { echo "publish-linux-repo.sh: no secret GPG key imported" >&2; exit 1; }
 
 gpg_sign() {

@@ -205,7 +205,7 @@ function keyedRedirectGuard(doFetch) {
 }
 
 // src/version.ts
-var SERVER_VERSION = "0.10.97";
+var SERVER_VERSION = "0.10.98";
 
 // src/client.ts
 var DEFAULT_API_URL = "https://api.alpha.candle.tv";
@@ -13296,7 +13296,7 @@ function createLabClient(options) {
           return answer;
         await sleep(Math.min(intervalMs, Math.max(0, deadline - now())));
       }
-      return transportRefusal("REPLAY_TIMEOUT", `Replay ${id} is still pending or running. Read it with candle lab replay get ${id}.`);
+      return transportRefusal("REPLAY_TIMEOUT", `Replay ${id} is still pending or running. Read it again with replayGet("${id}").`);
     }
   };
 }
@@ -13309,7 +13309,7 @@ var costBps = z12.number().int().min(0).max(1000);
 var labShapes = {
   candle_lab_status: {},
   candle_lab_replay: {
-    definition: z12.record(z12.unknown()).describe("The strategy definition as a JSON object, the same one `candle lab replay --definition` reads"),
+    definition: z12.record(z12.unknown()).describe("The strategy definition as a JSON object"),
     from: z12.string().min(1).describe("Window start, ISO 8601 with a zone, e.g. 2026-10-20T00:00:00Z"),
     to: z12.string().min(1).describe("Window end, ISO 8601 with a zone, after from; at most 14 days after it"),
     asset_ids: z12.array(z12.number().int().positive()).min(1).max(50).optional().describe("Up to 50 asset ids to overlay on the replay"),
@@ -13335,7 +13335,7 @@ var LAB_DESCRIPTIONS = {
   candle_lab_status: "Your strategy lab access: plan, allowed, replays and export pages each used of today's allowance (the " + "same size) and when each resets (00:00 UTC), the active job, the longest window. Call it first. Past an " + "allowance Candle Data answers 429 lab_quota with allowance, cap, used and resets_at, and charges nothing. allowed false means this key's plan does not include the " + `lab (yet); that is the answer, not a fault.${LAB_KEY}`,
   candle_lab_replay: "Submit a strategy replay (backtest) over a window of at most 14 days and return its job_id at once; it " + "never waits. A replay runs up to ten minutes: read it with candle_lab_replay_result, no more often than " + "every 5 seconds. Every submission counts against today's cap whatever becomes of it, and one job runs at a " + "time (lab_active names it). lab_quota carries resets_at; lab_busy carries retry_after_s. " + `${LAB_DISCLOSURE} Nothing is promoted to paper or live.${LAB_KEY}`,
   candle_lab_replay_result: "Read one replay job once: status pending, running, done or failed, and when done the result. Read " + "result.lead_card first when present: did the strategy beat the random-entry control arms, then is " + "break_even.cost_bps_per_side above your real cost a side, then the regime label (context only). Report its " + "evidence_limitations with any figure. An older result has no lead card; read the summary. Each trade " + "carries peak_multiple_held (highest mark from entry to exit, over entry) and peak_multiple_24h (highest " + "within 24 hours of entry); peak_multiple_by_entry_bucket groups them by entry multiple, and caught_by_tier " + "appears only for ladder exits. " + `${LAB_DISCLOSURE}${LAB_KEY}`,
-  candle_lab_replay_cancel: "Cancel a replay that is pending or running, by the job_id candle_lab_replay returned, the same as " + "`candle lab replay cancel`. A cancelled replay still counts against today's allowance. " + `${LAB_DISCLOSURE}${LAB_KEY}`,
+  candle_lab_replay_cancel: "Cancel a replay that is pending or running, by the job_id candle_lab_replay returned. " + "A cancelled replay still counts against today's allowance. " + `${LAB_DISCLOSURE}${LAB_KEY}`,
   candle_lab_runners: `The lab's runners table: tokens tracked wallets bought that ran, with peak and current gain; age_s says how old the snapshot is (0 when this read computed it).${LAB_KEY}`,
   candle_lab_edges: "The lab's edges table: entry patterns with sample counts and median returns, already net of the round-trip " + `cost the table states (cost_pct).${LAB_KEY}`
 };
@@ -16588,7 +16588,7 @@ function operationNotFoundNext(clientId2, kind) {
   const others = ["trade", "swap", "launch"].filter((k) => k !== kind).join(" or ");
   return `No ${kind} record under id "${clientId2}" yet. That does not prove the write did not run: a ` + "write that is still starting has no record yet. If a write was sent with this id, send the " + `SAME request again with the SAME id ("${clientId2}"). It returns the stored outcome, or reports ` + "the one still running. It never executes a second time. A refusal of that resend (a conflict " + "or a limit) is an answer about the resend, not about the write: read candle_get_operation " + `again before reporting an outcome. Never send it under a new id: a new id is a second ${kind}. ` + `This read asked kind "${kind}": a ${others} id has no record there.`;
 }
-var BUILD_SUBMIT_RECEIPT_NEXT = "This swap ran on the build/submit rail (candle swap, an agent wallet's swap or bridge), which writes no " + "receipt: this is its job, remeasured on each read. Read it again with candle_get_operation (kind swap). " + "Do not resend it.";
+var BUILD_SUBMIT_RECEIPT_NEXT = "This swap ran on the build/submit rail (an agent wallet's swap or bridge, or candle swap in CLI 0.13.113 and older), which writes no " + "receipt: this is its job, remeasured on each read. Read it again with candle_get_operation (kind swap). " + "Do not resend it.";
 function swapJobUnreadNext(clientSwapId) {
   return `No candle_swap record under id "${clientSwapId}", and this key's build/submit swap job under it could ` + "not be read just now (jobRead says why). An agent-wallet swap or bridge under this id would be recorded " + 'there. Read candle_get_operation again (kind "swap") before anything else. Do not resend it.';
 }
@@ -17577,7 +17577,7 @@ function registerToolSubset(server, options) {
   }, async () => callAndRelay("candle_get_wallets", {}, getConfig(), doFetch));
   register("candle_get_trading_wallets", {
     title: "List the TEE wallets bound to this key",
-    description: "The TEE wallets bound to THIS key, on Solana (`chain: solana`) and Hood (`chain: evm`): the wallets " + "it may pay from beside the embedded ones in candle_get_wallets. Each row has its id, address, label, " + "`active` (true when the wallet's signing authority is verified active; a false row cannot pay) and " + "`allowLaunch`. The body also carries this key's `scopes` and `paused` (true while the owner has paused " + "the key, which then spends from nothing; spending also needs one of the spend scopes — " + "swap:write, transfer:write or launch:write — and `scopes` says which this key holds). A TEE wallet is signed on your own machine with the key " + "signer: the perps tools here and the candle CLI (`candle swap --wallet <id|address|label>`) pay from " + "it, while candle_trade and candle_swap spend the embedded wallet. Answers for any scope and on a " + "paused key. Paged: pass `continueCursor` back as `cursor` until `isDone`. Reads only; moves nothing.",
+    description: "The TEE wallets bound to THIS key, on Solana (`chain: solana`) and Hood (`chain: evm`): the wallets " + "it may pay from beside the embedded ones in candle_get_wallets. Each row has its id, address, label, " + "`active` (true when the wallet's signing authority is verified active; a false row cannot pay) and " + "`allowLaunch`. The body also carries this key's `scopes` and `paused` (true while the owner has paused " + "the key, which then spends from nothing; spending also needs one of the spend scopes — " + "swap:write, transfer:write or launch:write — and `scopes` says which this key holds). A TEE wallet is signed on your own machine with the key " + "signer: the perps tools pay from it, and under `candle mcp` so do the trade, swap, launch and LP tools " + "when `wallet` names it, as does `candle bridge --wallet`; otherwise candle_trade and candle_swap spend the embedded wallet. Answers for any scope and on a " + "paused key. Paged: pass `continueCursor` back as `cursor` until `isDone`. Reads only; moves nothing.",
     inputSchema: tradingWalletsShape
   }, async (args) => callAndRelay("candle_get_trading_wallets", args, getConfig(), doFetch));
   register("candle_get_spendable_balances", {
@@ -17658,7 +17658,7 @@ function registerToolSubset(server, options) {
 
 ` + (agentWallets ? "This tool spends the embedded wallets unless `wallet` names an agent wallet. An agent wallet " + "also bridges, from SOL or USDC to ETH or USDG or back, but only into the same key's agent " + "wallet on the other chain (`toWallet`), with no Candle fee. From an agent wallet, `percent` " + `sizes a swap or bridge from its balance.
 
-` : "This tool spends the embedded wallets. A TEE wallet also bridges, from SOL or USDC to ETH " + "or USDG or back, but only into the same key's TEE wallet on the other chain, with no Candle " + "fee: that runs through `candle swap` with the wallet's bound key, not this tool.\n\n") + SWAP_SETTLEMENT_REREAD + (agentWallets ? AGENT_WALLET_SWAP_REREAD : "") + agentWalletNote,
+` : "This tool spends the embedded wallets. A TEE wallet also bridges, from SOL or USDC to ETH " + "or USDG or back, but only into the same key's TEE wallet on the other chain, with no Candle " + "fee: that runs through this tool under `candle mcp`, the server the Candle CLI starts, or through " + "`candle bridge`, with the wallet's bound key.\n\n") + SWAP_SETTLEMENT_REREAD + (agentWallets ? AGENT_WALLET_SWAP_REREAD : "") + agentWalletNote,
     inputSchema: agentWallets ? { ...swapShape, percent: swapPercentSchema, wallet: agentWalletSchema, toWallet: bridgeDestinationSchema } : swapShape
   }, async (args, extra) => {
     const viaAgent = viaAgentWallet("candle_swap", args, extra);

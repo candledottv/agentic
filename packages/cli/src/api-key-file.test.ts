@@ -210,7 +210,7 @@ describe("file credentials across CLI consumers", () => {
     expect(out.includes(KEY)).toBe(false)
     expect(keyRotationRow("2026-11-11T12:00:00Z", "CANDLE_API_KEY_FILE").detail).toContain("restart MCP")
   })
-  test("trading/vault diagnostic wrappers and public perps configuration preserve stable file codes", async () => {
+  test("trading/vault diagnostic wrappers preserve stable file codes", async () => {
     for (const render of [tradingFailure, writeVaultFailure]) {
       const deps = createTestDeps({ fetch: unused })
       expect(render(context(deps, true), new ApiKeyFileError("API_KEY_FILE_INVALID", "Invalid credential file."))).toBe(
@@ -218,15 +218,6 @@ describe("file credentials across CLI consumers", () => {
       )
       expect(JSON.parse((deps.stdout as ReturnType<typeof createCapture>).text).code).toBe("API_KEY_FILE_INVALID")
     }
-    const deps = createTestDeps({
-      fetch: unused,
-      store: forbiddenStore(),
-      env: { CANDLE_API_KEY_FILE: `/missing/${KEY}` },
-    })
-    expect(await run(["perps", "markets", "--json"], deps)).toBe(1)
-    const out = (deps.stdout as ReturnType<typeof createCapture>).text
-    expect(JSON.parse(out).code).toBe("API_KEY_FILE_UNREADABLE")
-    expect(out.includes(KEY)).toBe(false)
   })
   test("vault controlling/imported-under metadata reports file, B, and no profile name", async () => {
     const deps = createTestDeps({

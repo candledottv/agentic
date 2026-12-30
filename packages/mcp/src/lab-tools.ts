@@ -1,7 +1,6 @@
 /**
  * The strategy lab tools (BE-2039, strategy lab spec R25): Candle Data's lab, read with the
- * configured agent key through `../../sdk/src/lab`, the shared dependency-free lab client that the
- * CLI's `candle lab` also uses.
+ * configured agent key through `../../sdk/src/lab`, the shared dependency-free lab client.
  *
  * Stdio only. The hosted server never registers these: it would make Candle's API call Candle Data for
  * the member, which is a proxy Candle does not run (spec 1, non-goals).
@@ -38,7 +37,7 @@ export interface LabToolResult {
   isError: boolean
 }
 
-/** The same sentence `candle lab` prints (spec R22). */
+/** The lab's answer to a key that is not a production key (spec R22). */
 export const LAB_PRODUCTION_KEY_MESSAGE = "The lab needs a production agent key. Create one with `candle keys create`."
 
 /** Said by every lab tool: the lab models the past and moves nothing. */
@@ -53,9 +52,7 @@ const costBps = z.number().int().min(0).max(1000)
 export const labShapes = {
   candle_lab_status: {},
   candle_lab_replay: {
-    definition: z
-      .record(z.unknown())
-      .describe("The strategy definition as a JSON object, the same one `candle lab replay --definition` reads"),
+    definition: z.record(z.unknown()).describe("The strategy definition as a JSON object"),
     from: z.string().min(1).describe("Window start, ISO 8601 with a zone, e.g. 2026-10-20T00:00:00Z"),
     to: z.string().min(1).describe("Window end, ISO 8601 with a zone, after from; at most 14 days after it"),
     asset_ids: z
@@ -115,8 +112,8 @@ export const LAB_DESCRIPTIONS: Record<LabToolName, string> = {
     "appears only for ladder exits. " +
     `${LAB_DISCLOSURE}${LAB_KEY}`,
   candle_lab_replay_cancel:
-    "Cancel a replay that is pending or running, by the job_id candle_lab_replay returned, the same as " +
-    "`candle lab replay cancel`. A cancelled replay still counts against today's allowance. " +
+    "Cancel a replay that is pending or running, by the job_id candle_lab_replay returned. " +
+    "A cancelled replay still counts against today's allowance. " +
     `${LAB_DISCLOSURE}${LAB_KEY}`,
   candle_lab_runners: `The lab's runners table: tokens tracked wallets bought that ran, with peak and current gain; age_s says how old the snapshot is (0 when this read computed it).${LAB_KEY}`,
   candle_lab_edges:

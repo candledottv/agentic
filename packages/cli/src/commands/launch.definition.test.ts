@@ -40,17 +40,12 @@ describe("CLI launch definition conformance in both directions", () => {
       expected,
     )
   })
-  test("usage and help list every definition flag and its exact help sentence", () => {
+  test("usage lists every definition flag, and launch help, which documents only status, none", () => {
     const topic = HELP.launch
     if (!topic) throw new Error("Missing launch help")
     for (const field of launchFlagFields) {
       expect(USAGE).toContain(field.cli.flag)
-      expect(topic.usage.join("\n")).toContain(field.cli.flag)
-      expect(topic.flags).toContainEqual({
-        invocation: `${field.cli.flag}${"value" in field.cli ? ` ${field.cli.value}` : ""}`,
-        description: field.help,
-        ...("more" in field ? { more: field.more } : {}),
-      })
+      expect((topic.flags ?? []).map((flag) => flag.invocation.split(" ")[0])).not.toContain(field.cli.flag)
     }
   })
 })

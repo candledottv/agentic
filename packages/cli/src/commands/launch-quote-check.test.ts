@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { run } from "../index"
+import { runRetired as run } from "../retired-commands.test-support"
 import { createCapture, createTestDeps } from "../test-support"
 
 const STOCK = "0xd0601ce157db5bdc3162bbac2a2c8af5320d9eec"

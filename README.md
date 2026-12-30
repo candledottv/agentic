@@ -223,9 +223,7 @@ signs up.
 | | `candle_wallet_monitor` | yes | read-time aggregated wallet monitoring and single-writer management across Agent watchlist webhooks and Candle Data personal follows (local server only, moves no funds, unreleased local source) |
 
 The three signal record tools are source only until the next release and are absent from the hosted
-connector. The CLI equivalents are `candle signals scorecard [--date YYYY-MM-DD]`,
-`candle signals records [--source <source>] [--before <id>] [--limit 1-100]` and
-`candle signals record <source> <source-id>`. They read hacc directly with a production agent key.
+connector. They read hacc directly with a production agent key.
 Every result, including errors and empty results, carries `measure: "Measured record, not a forecast."`.
 Quote the exact sentence with any figure: Measured record, not a forecast.
 

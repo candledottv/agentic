@@ -273,7 +273,7 @@ export function createLabClient(options: LabClientOptions): LabClient {
       }
       return transportRefusal(
         "REPLAY_TIMEOUT",
-        `Replay ${id} is still pending or running. Read it with candle lab replay get ${id}.`,
+        `Replay ${id} is still pending or running. Read it again with replayGet("${id}").`,
       )
     },
   }

@@ -4,11 +4,11 @@
  * builds it, this machine checks the build against its own read of Hyperliquid
  * (`verifySpotBuildAgainstVenue`), the relay signs, and this machine submits.
  *
- *   candle perps spot markets [--all] [--limit <n>]
  *   candle perps spot balances [--wallet tee]
- *   candle perps spot buy <pair> <size> [--price <px>] [--tif Gtc|Alo|Ioc] [--slippage-bps <n>] [--client-id <id>] [--hide]
- *   candle perps spot sell <pair> <size> [...same]
  *   candle perps spot cancel <cloid>
+ *
+ * Buy and sell run only under `candle mcp`, whose runner calls `perpsSpot` with them (surface roles
+ * Phase 5).
  *
  * `<pair>` is the pair name (`HYPE/USDC`) or Hyperliquid's index (`@107`); `<size>` is in the base
  * token. Spot and perps balances are separate on Hyperliquid: a buy spends the wallet's spot USDC.
@@ -26,12 +26,10 @@ const CLOID_RE = /^0x[0-9a-fA-F]{32}$/
 const PAIR_RE = /^([A-Za-z0-9]{1,20}\/[A-Za-z0-9]{1,20}|@(0|[1-9][0-9]{0,5}))$/
 
 export const SPOT_USAGE = [
-  "Usage: candle perps spot <markets|balances|buy|sell|cancel>",
-  "  candle perps spot markets [--all] [--limit <n>]",
+  "Usage: candle perps spot <balances|cancel>",
   "  candle perps spot balances [--wallet tee]",
-  "  candle perps spot buy|sell <pair> <size> [--price <px>] [--tif Gtc|Alo|Ioc] [--slippage-bps <n>] [--client-id <0x+32 hex>] [--hide] [--yes]",
   "  candle perps spot cancel <cloid> [--yes]",
-  "  <pair> is HYPE/USDC or @107; <size> is in the base token. Spot pairs quoted in USDC only.",
+  "  Spot orders are placed with the MCP tool candle_perps_spot_order under candle mcp.",
 ].join("\n")
 
 function usage(ctx: CommandContext, line: string): number {
@@ -42,8 +40,6 @@ function usage(ctx: CommandContext, line: string): number {
 export async function perpsSpot(args: string[], ctx: CommandContext): Promise<number> {
   const [sub, ...rest] = args
   switch (sub) {
-    case "markets":
-      return spotMarkets(rest, ctx)
     case "balances":
       return spotBalances(rest, ctx)
     case "buy":
@@ -53,40 +49,6 @@ export async function perpsSpot(args: string[], ctx: CommandContext): Promise<nu
       return spotCancel(rest, ctx)
     default:
       return usage(ctx, SPOT_USAGE)
-  }
-}
-
-async function spotMarkets(args: string[], ctx: CommandContext): Promise<number> {
-  const parsed = parseArgs(args, { valueFlags: ["--limit"], booleanFlags: ["--all"] })
-  if ("error" in parsed) return usage(ctx, parsed.error)
-  if (parsed.positionals.length !== 0) return usage(ctx, "Usage: candle perps spot markets [--all] [--limit <n>]")
-  const limit = parsed.values["--limit"]
-  if (limit !== undefined && !/^[1-9][0-9]{0,2}$/.test(limit)) return usage(ctx, "--limit must be from 1 to 500.")
-  const query = new URLSearchParams()
-  if (limit !== undefined) query.set("limit", limit)
-  if (parsed.booleans.has("--all")) query.set("all", "true")
-  try {
-    const key = await tradingKey(ctx)
-    const result = await perpsRequestUnsent(
-      ctx,
-      key,
-      `/api/v1/agent/perps/spot/markets${query.size ? `?${query}` : ""}`,
-    )
-    if (ctx.json) return printTradingResult(ctx, result)
-    const rows = Array.isArray(result.markets) ? (result.markets as Json[]) : []
-    for (const m of rows) {
-      const terms = (m.terms ?? {}) as Json
-      writeFields(ctx.deps, "stdout", [
-        ["Market", `${safeText(m.market)} (${safeText(m.coin)}, asset ${safeText(m.asset)})`],
-        ["Mid", m.midPx == null ? "none" : `${safeText(m.midPx)} ${safeText(m.quote ?? "")}`.trim()],
-        ["24h volume", m.dayVolumeUsd == null ? "unknown" : `${safeText(m.dayVolumeUsd)} USD`],
-        ["Fee", m.terms ? `taker ${safeText(terms.takerFeePct)}%, maker ${safeText(terms.makerFeePct)}%` : undefined],
-        ["Refused", m.tradable === false ? safeText((m.refusal as Json | null)?.message ?? "yes") : undefined],
-      ])
-    }
-    return 0
-  } catch (error) {
-    return tradingFailure(ctx, error)
   }
 }
 

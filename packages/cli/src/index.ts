@@ -41,28 +41,8 @@ import { dataList, dataPull } from "./commands/data"
 import { doctor } from "./commands/doctor"
 import { externalList, externalNew, externalSweep } from "./commands/external"
 import { feesClaim, feesList } from "./commands/fees"
-import { flowRecall, flowToken, flowTop } from "./commands/flow"
 import { help } from "./commands/help"
 import { imageUpload } from "./commands/image"
-import {
-  intelClusters,
-  intelDevTrades,
-  intelHolderQuality,
-  intelHoodEquities,
-  intelHoodFlows,
-  intelHoodPayerBursts,
-  intelHoodVenues,
-  intelLaunchMarks,
-  intelLeaderboard,
-  intelMetaClusters,
-  intelPrices,
-  intelRegime,
-  intelRisk,
-  intelTokenPnl,
-  intelTokens,
-  intelTradeFee,
-  intelWalletClusters,
-} from "./commands/intel"
 import { keysSigner, teeSigner } from "./commands/key-signer"
 import { keysCreate, keysList, keysRevoke } from "./commands/keys"
 import { keysAccess } from "./commands/keys-access"
@@ -72,20 +52,9 @@ import { keysLimits } from "./commands/keys-limits"
 import { keysRotate } from "./commands/keys-rotate"
 import { keysResume, keysStop } from "./commands/keys-stop"
 import { keysWallets } from "./commands/keys-wallets"
-import { labEdges, labExport, labReplay, labRunners, labStatus } from "./commands/lab"
-import { launch } from "./commands/launch"
 import { launchStatus } from "./commands/launch-status"
-import { lpAdd, lpClaim, lpPools, lpPositions, lpRemove, lpStatus } from "./commands/lp"
+import { lpClaim, lpPositions, lpRemove, lpStatus } from "./commands/lp"
 import { mcp, mcpActsAsIdentity } from "./commands/mcp"
-import {
-  monitorFollow,
-  monitorFromHoldings,
-  monitorImport,
-  monitorList,
-  monitorUnfollow,
-  monitorUnwatch,
-  monitorWatch,
-} from "./commands/monitor"
 import {
   perpsActivity,
   perpsCancel,
@@ -93,77 +62,31 @@ import {
   perpsDeposit,
   perpsFills,
   perpsFunding,
-  perpsLeverage,
-  perpsOpen,
   perpsOrders,
   perpsPositions,
   perpsSetup,
 } from "./commands/perps"
-import {
-  perpsFlatten,
-  perpsMargin,
-  perpsModify,
-  perpsReduceOnly,
-  perpsScheduleCancel,
-  perpsTpsl,
-} from "./commands/perps-manage"
-import { perpsBook, perpsCandles, perpsMarket, perpsMarkets } from "./commands/perps-markets"
+import { perpsFlatten, perpsMargin, perpsReduceOnly, perpsScheduleCancel, perpsTpsl } from "./commands/perps-manage"
 import { perpsAccount, perpsRisk, perpsThresholds, perpsWatch } from "./commands/perps-risk"
 import { perpsSpot } from "./commands/perps-spot"
 import { perpsTransfer } from "./commands/perps-transfer"
 import { perpsWithdraw } from "./commands/perps-withdraw"
-import { pitAttributes, pitFirstBuyers, pitWallet } from "./commands/pit"
 import { maybeAutoRenew, planAutoRenew, planBuy, planRenew, planStatus } from "./commands/plan"
 import { plans } from "./commands/plans"
 import { plugins, runPlugin } from "./commands/plugins"
 import { pnl } from "./commands/pnl"
 import { portfolio } from "./commands/portfolio"
-import { preflight } from "./commands/preflight"
 import { profileAdd, profileList, profileRemove, profileRename, profileSet, profileUse } from "./commands/profile"
-import { quantAsk } from "./commands/quant-ask"
 import { quantTerms } from "./commands/quant-terms"
-import { runnersHours } from "./commands/runner-hours"
-import { runnersRecall, runnersRerank, runnersTop, runnersWallet } from "./commands/runners"
-import { scan } from "./commands/scan"
 import { secretsList, secretsRemove, secretsSet } from "./commands/secrets"
 import { setup } from "./commands/setup"
 import { sign, signMessage } from "./commands/sign"
-import {
-  signalsCatalog,
-  signalsHealth,
-  signalsList,
-  signalsRecord,
-  signalsRecords,
-  signalsRisk,
-  signalsScorecard,
-  signalsScores,
-  signalsStream,
-  signalsTradeCalls,
-} from "./commands/signals"
-import {
-  groupsGet,
-  groupsList,
-  groupsMine,
-  slicesBacktest,
-  slicesCount,
-  slicesCoverage,
-  slicesCreate,
-  slicesDelete,
-  slicesGet,
-  slicesList,
-  slicesLive,
-  slicesScore,
-  slicesStream,
-} from "./commands/slices"
 import { spendLimit, spendMaxPerCall, spendPause, spendResume, spendShow } from "./commands/spend"
 import { stake, stakeAdd, stakeClaim, stakeFinish, stakeRemove } from "./commands/stake"
-import { streamFirehose, streamSwaps } from "./commands/stream"
 import { swap, swapCancel, swapReceipt, swapRecover, swapStatus } from "./commands/swap"
 import { teeDisable, teeEnable, teeFund, teeNew, teeStatus, teeSweep } from "./commands/tee"
 import { teeRebind, teeRebinds } from "./commands/tee-rebind"
 import { teeRename } from "./commands/tee-rename"
-import { tokenClusters } from "./commands/token-clusters"
-import { tokenEvents } from "./commands/token-events"
 import { tokenExit } from "./commands/token-exit"
 import { tokenEdit, tokenHistory } from "./commands/token-metadata"
 import {
@@ -217,9 +140,19 @@ import {
   ProfileCoreOwnedError,
   profileNamesTouched,
 } from "./core/ownership"
-import { beginCredentialInvocation, type CommandContext, type Deps } from "./deps"
+import { beginCredentialInvocation, type CommandContext, type Deps, resolveApiKey } from "./deps"
 import { ConfigDirUnwritableError } from "./file-lock"
-import { goingFor, goingNotice, UNTIL_STOPPED } from "./going"
+import {
+  type Going,
+  goingFor,
+  goingNotice,
+  KEYLESS_ONLY,
+  REMOVED,
+  REMOVED_WORDS,
+  removedFor,
+  removedMessage,
+  replacementText,
+} from "./going"
 import { verifyProfileAccount } from "./guard"
 import { renderTopic, renderTopLevel } from "./help"
 import {
@@ -348,7 +281,7 @@ const COMMANDS: Record<string, CommandRoute> = {
   // Transfer (BE-332 PR C): move funds out of a TEE wallet through its bound key, to
   // the account's own wallets or the wallet's vault. Server-built, relay-signed, never a vault key.
   transfer: { bare: transfer },
-  launch: { bare: launch, subcommands: { status: launchStatus } },
+  launch: { subcommands: { status: launchStatus } },
   // BE-1283: host an image file from this machine and print its URL. `launch --image` uploads
   // through the same code; this is the upload alone, for a launch made somewhere else.
   image: { subcommands: { upload: imageUpload } },
@@ -383,12 +316,10 @@ const COMMANDS: Record<string, CommandRoute> = {
   // `history <mint>` without a section is that edit history, with one the About section history.
   token: {
     subcommands: {
-      clusters: tokenClusters,
-      events: tokenEvents,
       // BE-3794: Hood holder exits. The read is public; --recover, --enter-recovery and --claim-team act on the key.
       exit: tokenExit,
-      forensics: tokenForensics,
-      "vamp-candidates": tokenVampCandidates,
+      forensics: keylessOnly("token forensics", tokenForensics),
+      "vamp-candidates": keylessOnly("token vamp-candidates", tokenVampCandidates),
       about: tokenAbout,
       claim: tokenClaim,
       section: tokenSection,
@@ -401,8 +332,6 @@ const COMMANDS: Record<string, CommandRoute> = {
       post: tokenPost,
     },
   },
-  // BE-2119 (Quant in groups 6.8): the token card for one pasted contract. Public and keyless.
-  scan: { bare: scan },
   // x402 C4: the local payment log and the limits every per-use payment is checked against.
   spend: {
     bare: spendShow,
@@ -414,108 +343,9 @@ const COMMANDS: Record<string, CommandRoute> = {
     },
   },
   // x402 C4 (spec 7.3): Quant's terms over the key route, which a paid Quant turn needs first.
-  quant: { subcommands: { ask: quantAsk, terms: quantTerms } },
-  lab: {
-    subcommands: {
-      status: labStatus,
-      replay: labReplay,
-      runners: labRunners,
-      edges: labEdges,
-      export: labExport,
-    },
-  },
-  // BE-3411 + Waves 2 & 3: hacc's public signal records, live tape list/risk/scores/trade-calls/catalog/stream. Read-only.
-  signals: {
-    subcommands: {
-      health: signalsHealth,
-      scorecard: signalsScorecard,
-      records: signalsRecords,
-      record: signalsRecord,
-      list: signalsList,
-      risk: signalsRisk,
-      scores: signalsScores,
-      "trade-calls": signalsTradeCalls,
-      catalog: signalsCatalog,
-      stream: signalsStream,
-    },
-  },
-  // Phase 4: live Solana firehose and per-mint swap streams (NDJSON with --json). Read-only.
-  stream: {
-    subcommands: {
-      firehose: streamFirehose,
-      swaps: streamSwaps,
-    },
-  },
-  // hacc custom wallet slices: list or predicate, coverage, scorecard, backtest, live group and stream.
-  slices: {
-    subcommands: {
-      create: slicesCreate,
-      count: slicesCount,
-      list: slicesList,
-      get: slicesGet,
-      coverage: slicesCoverage,
-      score: slicesScore,
-      backtest: slicesBacktest,
-      live: slicesLive,
-      stream: slicesStream,
-      delete: slicesDelete,
-    },
-  },
-  // hacc wallet groups, and the caller's own user groups. Read-only.
-  groups: { subcommands: { list: groupsList, get: groupsGet, mine: groupsMine } },
-  // Phase 3A: unified read-time wallet monitoring across Agent watchlist and Candle Data follows.
-  monitor: {
-    bare: monitorList,
-    subcommands: {
-      list: monitorList,
-      watch: monitorWatch,
-      unwatch: monitorUnwatch,
-      import: monitorImport,
-      "from-holdings": monitorFromHoldings,
-      follow: monitorFollow,
-      unfollow: monitorUnfollow,
-    },
-  },
-  // hacc's point-in-time wallet data. Read-only.
-  pit: { subcommands: { attributes: pitAttributes, wallet: pitWallet, "first-buyers": pitFirstBuyers } },
+  quant: { subcommands: { terms: quantTerms } },
   // hacc's history as Parquet files, per settled day or per tape hour: the manifest, and a pull that resumes by sha256.
   data: { subcommands: { list: dataList, pull: dataPull } },
-  // hacc's runner scores: a day's ranking, one wallet's days, recall and the weekly re-rank. Read-only.
-  runners: {
-    subcommands: {
-      top: runnersTop,
-      wallet: runnersWallet,
-      recall: runnersRecall,
-      rerank: runnersRerank,
-      hours: runnersHours,
-    },
-  },
-  // hacc's SOL census over the flow tape: tokens by SOL kept, one token's hours, SOL recall. Read-only.
-  flow: { subcommands: { top: flowTop, token: flowToken, recall: flowRecall } },
-  // Wave 2 PR 4: single-call and batch execution & safety preflight on hacc. Read-only.
-  preflight: { bare: preflight },
-  // Waves 2 & 3: direct hacc market, Hood alpha and wallet intelligence reads. Read-only.
-  intel: {
-    subcommands: {
-      prices: intelPrices,
-      tokens: intelTokens,
-      "dev-trades": intelDevTrades,
-      risk: intelRisk,
-      "trade-fee": intelTradeFee,
-      clusters: intelClusters,
-      "wallet-clusters": intelWalletClusters,
-      leaderboard: intelLeaderboard,
-      "token-pnl": intelTokenPnl,
-      regime: intelRegime,
-      "meta-clusters": intelMetaClusters,
-      "hood-equities": intelHoodEquities,
-      "hood-flows": intelHoodFlows,
-      "hood-venues": intelHoodVenues,
-      "hood-payer-bursts": intelHoodPayerBursts,
-      "launch-marks": intelLaunchMarks,
-      "holder-quality": intelHolderQuality,
-    },
-  },
   // x402 C7 (BE-1878): Pro or Max by x402 from a vault key, the wallet-as-identity signup, and the
   // local auto-renew flag. Plan payments are outside the per-use limits (spec 10.3).
   plan: {
@@ -525,8 +355,6 @@ const COMMANDS: Record<string, CommandRoute> = {
   // rail under the bound key's `lp:write`. Server-built, relay-signed, never a vault key.
   lp: {
     subcommands: {
-      pools: lpPools,
-      add: lpAdd,
       positions: lpPositions,
       remove: lpRemove,
       claim: lpClaim,
@@ -537,13 +365,8 @@ const COMMANDS: Record<string, CommandRoute> = {
   // `perps:write`. Server-built, checked here before signing, relay-signed, submitted here.
   perps: {
     subcommands: {
-      markets: perpsMarkets,
-      market: perpsMarket,
-      book: perpsBook,
-      candles: perpsCandles,
       setup: perpsSetup,
       deposit: perpsDeposit,
-      open: perpsOpen,
       close: perpsClose,
       cancel: perpsCancel,
       orders: perpsOrders,
@@ -551,9 +374,7 @@ const COMMANDS: Record<string, CommandRoute> = {
       fills: perpsFills,
       funding: perpsFunding,
       positions: perpsPositions,
-      leverage: perpsLeverage,
       // Phase 1 D (BE-1584): management actions, all through the same build/check/sign/submit path.
-      modify: perpsModify,
       margin: perpsMargin,
       tpsl: perpsTpsl,
       "schedule-cancel": perpsScheduleCancel,
@@ -811,8 +632,6 @@ export const NEVER_GUARDED = new Set([
   // BE-723: `GET /agent/plans` is public; the command acts as no identity.
   "plans",
   "token",
-  // BE-2119: the token card route is public and reads no key; `scan` acts as no identity.
-  "scan",
   // x402 C4: local limits and the local log. `spend pause` must work offline and before any
   // login, since it is how a person stops payments; the credit read is the key's own account.
   "spend",
@@ -829,28 +648,13 @@ export const NEVER_GUARDED = new Set([
   "plugins",
   // BE-1665: `tui` acts as no identity; the core it starts guards itself.
   "tui",
-  // Phase 4: `stream swaps` is keyless public FeedHub; `stream firehose` hits Candle Data directly.
-  "stream",
 ])
 
 /**
  * hacc commands send no Candle request: hacc names the account from the key itself, so the guard's
- * account lookup (about 2.5 s) would be their only Candle call. A lab replay and a slice backtest
- * spend the account's daily replay quota and `slices live` follows wallets on it, so those keep
- * the check.
+ * account lookup (about 2.5 s) would be their only Candle call.
  */
-export const HACC_COMMANDS: ReadonlySet<string> = new Set([
-  "signals",
-  "intel",
-  "preflight",
-  "groups",
-  "slices",
-  "lab",
-  "pit",
-  "data",
-  "runners",
-  "flow",
-])
+export const HACC_COMMANDS: ReadonlySet<string> = new Set(["data"])
 
 /**
  * The handler dispatch runs for `word sub`, and the tokens it is handed: a subcommand's handler
@@ -869,17 +673,10 @@ export function routedHandler(
   return route?.bare ? { handler: route.bare, args: tokens.slice(1) } : undefined
 }
 
-export function haccSkipsAccountCheck(word: string, sub: string | undefined): boolean {
-  if (!HACC_COMMANDS.has(word)) return false
-  if (word === "lab") return sub !== "replay"
-  if (word === "slices") return sub !== "backtest" && sub !== "live"
-  return true
-}
-
 /**
  * BE-2948 (owner confirm 7.1): `--open` and `--no-wait` belong to the browser confirm, for any command that
  * reaches a gated owner step. Taken out of argv before the command parses it, except for the commands that
- * already own a `--no-wait` of their own (`tee signer new`, `lab`, `wallets authorize`).
+ * already own a `--no-wait` of their own (`tee signer new`, `wallets authorize`).
  */
 function extractOwnerConfirmFlags(argv: string[]): { argv: string[]; open: boolean; noWait: boolean } {
   const end = argv.indexOf("--")
@@ -894,7 +691,63 @@ function extractOwnerConfirmFlags(argv: string[]): { argv: string[]; open: boole
   return { argv: [...kept, ...tail], open, noWait }
 }
 
+/**
+ * Surface roles Phase 5: the removed form `argv` names, read the way dispatch routes it, and
+ * `help <word>` for a removed word. Decided from argv alone, so a removed command reads no config,
+ * credential or file and sends no request. `--help` on one is the same answer, except on a word
+ * that still runs typed alone. A keyless-only form is left to its handler, which answers this way
+ * only for a caller with a Candle key.
+ */
+export function removedInvocation(argv: string[]): Removed | undefined {
+  const extracted = extractGlobalFlags(argv)
+  if ("error" in extracted) return undefined
+  const tokens = extracted.rest[0] === "candle" ? extracted.rest.slice(1) : extracted.rest
+  const [rawCmd, sub, ...cmdArgs] = tokens
+  const cmd = canonicalCommand(rawCmd)
+  if (cmd === undefined) return undefined
+  const json = extracted.flags.json
+  if (cmd === "help") {
+    const found = sub !== undefined && REMOVED_WORDS.has(sub) ? removedFor(sub, undefined, []) : undefined
+    return found && { ...found, json }
+  }
+  const route = routeFor(cmd)
+  const found = subHandlerFor(route, sub)
+    ? removedFor(cmd, sub, cmdArgs)
+    : route?.bare
+      ? removedFor(cmd, undefined, tokens.slice(1))
+      : (removedFor(cmd, sub, cmdArgs) ?? removedFor(cmd, undefined, tokens.slice(1)))
+  if (!found || KEYLESS_ONLY.has(found.path)) return undefined
+  // `candle swap --help` is the help screen, as `candle help swap` is, for a word that still runs.
+  if (route && extracted.flags.help && tokens.length === 1) return undefined
+  return { ...found, json, ...(route && found.path === cmd ? { stillRuns: cmd } : {}) }
+}
+
+type Removed = { path: string; going: Going; json: boolean; stillRuns?: string }
+
+/** A removed command's one answer: the line naming its replacement, or with --json the failure shape. Exit 1. */
+function writeRemoved(writers: Pick<Deps, "stdout" | "stderr">, { path, going, json, stillRuns }: Removed): number {
+  const message = removedMessage(path, going, stillRuns)
+  if (json) {
+    const failure = { ok: false, code: "COMMAND_REMOVED", message, replacement: replacementText(going) }
+    writers.stdout.write(`${JSON.stringify(failure)}\n`)
+  } else writers.stderr.write(`${terminalLines(message)}\n`)
+  return 1
+}
+
+/**
+ * A removed form that still runs for a caller with no Candle key (`KEYLESS_ONLY`): with one, it
+ * answers as removed before it parses its arguments or sends a request.
+ */
+function keylessOnly(path: string, handler: CommandHandler): CommandHandler {
+  return async (args, ctx) => {
+    if (!(await resolveApiKey(ctx.deps, ctx.profile))) return handler(args, ctx)
+    return writeRemoved(ctx.deps, { path, going: REMOVED[path] as Going, json: ctx.json })
+  }
+}
+
 export async function run(argv: string[], deps: Deps): Promise<number> {
+  const removed = removedInvocation(argv)
+  if (removed) return writeRemoved(deps, removed)
   deps = beginCredentialInvocation(deps)
   const confirmFlags = extractOwnerConfirmFlags(argv)
   argv = confirmFlags.argv
@@ -1015,7 +868,10 @@ async function runCommand(argv: string[], deps: Deps): Promise<number> {
 
   // A plug-in (R6) takes the rest of the command line verbatim, so it is recognized on the raw argv
   // before the global-flag handling below can claim a `--json` or `--help` that belongs to it.
-  const plugin = pluginInvocation(argv, deps.env, (word) => ROUTED_COMMANDS.has(canonicalCommand(word) ?? ""))
+  const plugin = pluginInvocation(argv, deps.env, (word) => {
+    const known = canonicalCommand(word) ?? ""
+    return ROUTED_COMMANDS.has(known) || REMOVED_WORDS.has(known)
+  })
   if (plugin !== undefined) {
     const leading = extractGlobalFlags(argv.slice(0, argv.length - plugin.args.length - 1))
     const pluginFlags = "error" in leading ? flags : leading.flags
@@ -1211,14 +1067,10 @@ async function runCommand(argv: string[], deps: Deps): Promise<number> {
   // parse them, and guessing at them here is how the gate would come to disagree with the command
   // about whether it was going to run.
   const word = cmd ?? ""
-  // Spec B: these key-required reads expose no account data and act as no profile. The config
-  // read is their only Candle request; an account lookup would violate that public-read contract.
-  const publicPerpsRead = word === "perps" && ["markets", "market", "book", "candles"].includes(sub ?? "")
   // BE-1665 (A-5): `core mcp` talks to the local core with a harness token and makes no Candle request.
   const coreFace = word === "core" && sub === "mcp"
-  const haccRead = haccSkipsAccountCheck(word, sub)
-  const actsAsIdentity =
-    !publicPerpsRead && !coreFace && !haccRead && (word !== "mcp" || mcpActsAsIdentity(tokens.slice(1)))
+  const haccRead = HACC_COMMANDS.has(word)
+  const actsAsIdentity = !coreFace && !haccRead && (word !== "mcp" || mcpActsAsIdentity(tokens.slice(1)))
   // BE-1959: `token` is unguarded for its reads, but a token page write (and the private
   // capabilities read) acts as the key's account, so it pays for the same check. BE-2140: so does
   // `token edit`, the creator metadata write.
@@ -1252,14 +1104,11 @@ async function runCommand(argv: string[], deps: Deps): Promise<number> {
   // Reads one local file and returns at once otherwise; never fails the command.
   if (ROUTED_COMMANDS.has(word) && routesToCommand(cmd, sub)) await maybeAutoRenew(word, ctx)
 
-  // Surface roles Phase 4: a going command runs as before, and one that exits 0 then names its
-  // replacement on stderr. A failure's stderr stays its own: callers read it as the reason.
+  // Surface roles Phase 4: a going command that still runs, and exits 0, then names its replacement
+  // on stderr. A failure's stderr stays its own: callers read it as the reason.
   const going = goingInvocation(cmd, sub, cmdArgs, tokens)
-  const notice = going ? `${goingNotice(going.path, going.going)}\n` : undefined
-  const untilStopped = going !== undefined && UNTIL_STOPPED.has(going.path)
-  if (notice && untilStopped) deps.stderr.write(notice)
   const code = await dispatch(cmd, sub, cmdArgs, tokens, ctx)
-  if (notice && !untilStopped && code === 0) deps.stderr.write(notice)
+  if (going && code === 0) deps.stderr.write(`${goingNotice(going.path, going.going)}\n`)
   return code
 }
 
@@ -1611,6 +1460,13 @@ async function main(): Promise<void> {
   if ("error" in taken || refusal !== undefined) {
     process.stderr.write(`${terminalText(refusal ?? "")}\n`)
     process.exitCode = 2
+    return
+  }
+  // Surface roles Phase 5: a removed command answers before the real deps exist, whose secret store
+  // probes the keychain as it is built.
+  const removed = removedInvocation(taken.argv)
+  if (removed) {
+    process.exitCode = writeRemoved({ stdout: process.stdout, stderr: process.stderr }, removed)
     return
   }
   const deps = await buildRealDeps()

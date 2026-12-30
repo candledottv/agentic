@@ -4,8 +4,7 @@
  * The file is checked on this machine before any request: its type comes from its first bytes and
  * never from its name, and a file over 10MB is refused unread past the ceiling. What does reach
  * Candle is the raw bytes under the sniffed content type and the key, and a refusal from the route
- * comes back with the server's own code and message. `candle launch --image` runs the same read and
- * the same upload; its tests are beside the launch's (swap.test.ts, launch-transfer-hood.test.ts).
+ * comes back with the server's own code and message.
  */
 import { afterEach, describe, expect, test } from "bun:test"
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"

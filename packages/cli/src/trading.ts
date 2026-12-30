@@ -228,22 +228,6 @@ export const lpPositionsSchema = z.object({
       .passthrough(),
   ),
 })
-export const lpPoolsSchema = z.object({
-  page: z.number().int(),
-  pages: z.number().int(),
-  pools: z.array(
-    z
-      .object({
-        pool: z.string(),
-        tokens: z.array(z.string()),
-        liquidityUsd: z.number().nullable().optional(),
-        baseFeePercent: z.number().nullable().optional(),
-        volume24hUsd: z.number().nullable().optional(),
-        estimatedAprPercent: z.number().nullable().optional(),
-      })
-      .passthrough(),
-  ),
-})
 export interface QuoteDisplay {
   intent?: string
   wallet?: string

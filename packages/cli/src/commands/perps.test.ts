@@ -19,7 +19,7 @@ import {
   hyperliquidCanonicalJson,
   hyperliquidL1TypedData,
 } from "../hyperliquid"
-import { run } from "../index"
+import { runRetired as run } from "../retired-commands.test-support"
 import { pemToStoredSigner } from "../secret-store"
 import { createCapture, createFakeStore, createTestDeps } from "../test-support"
 

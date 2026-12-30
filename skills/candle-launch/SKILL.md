@@ -58,25 +58,24 @@ point at a different deployment.
    minus `devBuy` (it also accepts `dryRun: true`).
 5. Need a bigger seed than the dev-buy ceiling allows? Launch first, then top up with the
    candle-trade skill's `candle_trade` buy.
-6. Two other launch paths exist, both for the Pro or Max plan and neither an MCP tool. The SDK's
-   `launch()` with a TEE `wallet` launches from a linked or TEE wallet the agent signs for locally (the CLI's
-   `candle launch --wallet <tee name>` is this path, from a TEE wallet; `--buy <amount>` adds a first buy from the
-   same wallet unless the server turns it off with `TEE_LAUNCH_BUYS_ENABLED=0` (on by default), and
-   without it the first buy is a separate swap). On Solana the CLI can also set where the launch's
-   curve and pool fees earn with `--fee-wallet <address>` (an on-curve wallet, or a Squads v4 vault
-   named by `--fee-wallet-multisig <address>` with `--fee-wallet-multisig-vault-index <n>`, CLI
-   0.13.9 or later); without it they earn to the wallet that launches the token where the server
-   has `LAUNCH_FEE_WALLET_FROM_LAUNCHER` on, otherwise to the account wallet, and the CLI's
-   preview, confirm and `--check` all say which is in force. The SDK's `launchAtomic`
+6. Two other launch paths exist, both for the Pro or Max plan. The SDK's
+   `launch()` with a TEE `wallet` launches from a linked or TEE wallet the agent signs for locally
+   (under `candle mcp`, `candle_launch_token` with `wallet` naming a TEE wallet is this path;
+   `buyAmount` adds a first buy from the same wallet unless the server turns it off with
+   `TEE_LAUNCH_BUYS_ENABLED=0` (on by default), and without it the first buy is a separate swap).
+   On Solana, `feeWallet` sets where the launch's curve and pool fees earn (an on-curve wallet, or
+   a Squads v4 vault named by `feeWalletMultisig`); without it they earn to the wallet that
+   launches the token where the server has `LAUNCH_FEE_WALLET_FROM_LAUNCHER` on, otherwise to the
+   account wallet. The SDK's `launchAtomic`
    lands the launch and 1 to 4 first buys in one bundle (payers are the embedded or linked wallets and may repeat). On Solana,
    where the server has `CURVE_LAUNCH_RULES_ENABLED` on, every launch path can also fix launch
    rules the curve program enforces: an open delay, a per-wallet cap and an allowlist, each with
    its window from the open (`launchRules` on both MCP launch tools and the SDK, in seconds and raw
-   units; `--open-in`, `--max-buy-per-wallet`, `--cap-window`, `--allowlist`,
-   `--allowlist-window` and `--dev-buy-max` on the CLI). Dry-run first: the preview names the
+   units). Dry-run first: the preview names the
    resolved times. Neither is needed
    for a launch with a dev buy: steps 1 to 3 above do that on any plan. The MCP server never
-   handles private key material by design, so both stay SDK routes.
+   handles private key material by design: under `candle mcp` the CLI signs a TEE launch from this
+   machine's keychain, and the linked-wallet launch and `launchAtomic` stay SDK routes.
 7. Attribute it: on `candle mcp`, once the launch confirms, call `candle_report_activity` with `{ "chain": "solana",
    "signature": "<the launch's signature>" }` (or `chain: "hood"` for a Hood launch) so Candle
    records and verifies it under your account's activity. `activity:write` is already in the
@@ -122,9 +121,8 @@ so dry-run first. Launch only with an image that is meant to be public. The file
   is not uploaded a second time. A path outside the directory is refused with "Image files must be
   inside the configured CANDLE_IMAGE_DIR." If the tool has no `imagePath` argument, the directory
   is not configured; only the operator can set it, so use one of the ways below instead.
-- **CLI:** `candle image upload <path>` prints the hosted URL; pass it as `imageUrl`.
-  `candle launch --image <path>` uploads and launches in one command, on the TEE-wallet path of
-  step 6. Both need CLI 0.11.24 or later.
+- **CLI:** `candle image upload <path>` prints the hosted URL; pass it as `imageUrl`. It needs
+  CLI 0.11.24 or later.
 - **Hosted MCP server:** it runs on Candle's machines, cannot read a file on your computer and has
   no `imagePath`. Ask the user to install the Candle CLI 0.11.24 or later, configure an agent key
   with `launch:write`, run `candle image upload <path>` in a terminal, and give you the URL it
@@ -137,7 +135,7 @@ so dry-run first. Launch only with an image that is meant to be public. The file
 
 ## Keep a launch out of the public stream
 
-`hide: true` on a launch (CLI `--hide`) keeps the launch and its dev buy out of the activity stream
+`hide: true` on a launch keeps the launch and its dev buy out of the activity stream
 and Discord, and removes Candle's name for the creator (handle, agent name, badge, profile link)
 from public readers. The token stays listed and tradable, and hidden launches still count in
 totals. The creator wallet is public on chain and can be traced to its owner, so hide removes

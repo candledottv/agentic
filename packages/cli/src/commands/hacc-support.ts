@@ -1,15 +1,13 @@
 /**
- * Shared helpers for direct Candle Data CLI commands (`signals list|catalog|stream`, `preflight`,
- * `lab export`, `intel ...`). Keeps production-key checks, HTTPS URL overrides, and error/x402
- * reporting consistent across every Candle Data command.
+ * Shared helpers for the direct Candle Data CLI commands (`data list|pull`). Keeps production-key
+ * checks, HTTPS URL overrides, and error reporting consistent across them.
  *
- * Payment: a Candle Data client here never carries `onPaymentRequired`, so the CLI settles no 402. It
- * sends `X-Hacc-Pay: x402` only when the user passed `--pay x402`; without it a plan past a daily
- * cap gets Candle Data's 429 `lab_quota`, printed with its reset time.
+ * Payment: a Candle Data client here never carries `onPaymentRequired` or `pay`, so the CLI asks for
+ * and settles no 402; a plan past a daily cap gets Candle Data's 429 `lab_quota`, printed with its
+ * reset time.
  */
 import {
   createHaccClient,
-  HACC_PAY_X402,
   HaccApiError,
   type HaccClient,
   type HaccLabQuota,
@@ -35,17 +33,6 @@ export function haccCell(value: unknown): string {
   if (typeof value === "boolean") return value ? "yes" : "no"
   if (typeof value === "object") return terminalText(JSON.stringify(value))
   return terminalText(String(value))
-}
-
-/** `--pay x402` asks Candle Data for a payment offer past a cap; the CLI still pays nothing. */
-export type HaccPay = { pay?: typeof HACC_PAY_X402 }
-
-export const PAY_USAGE = `--pay takes only ${HACC_PAY_X402}: it asks Candle Data for an x402 offer past your daily cap; the CLI never pays one.`
-
-/** The `--pay` flag: `{}` when absent, `{ pay: "x402" }`, or null for any other value. */
-export function payFlag(value: string | undefined): HaccPay | null {
-  if (value === undefined) return {}
-  return value === HACC_PAY_X402 ? { pay: HACC_PAY_X402 } : null
 }
 
 /** A moment read plainly: local time first, UTC beside it, and how far off it is from now. */
@@ -94,7 +81,7 @@ export function offerMessage(offer: unknown): string {
   )
 }
 
-export async function resolveHaccClient(ctx: CommandContext, opts: HaccPay = {}): Promise<HaccClient | undefined> {
+export async function resolveHaccClient(ctx: CommandContext): Promise<HaccClient | undefined> {
   const apiKey = await resolveApiKey(ctx.deps, ctx.profile)
   if (!apiKey?.startsWith("cndl_live_")) {
     writeLocalFailure(
@@ -104,10 +91,10 @@ export async function resolveHaccClient(ctx: CommandContext, opts: HaccPay = {})
     )
     return undefined
   }
-  return haccClientFor(ctx, apiKey, opts)
+  return haccClientFor(ctx, apiKey)
 }
 
-export function haccClientFor(ctx: CommandContext, apiKey: string, opts: HaccPay = {}): HaccClient | undefined {
+export function haccClientFor(ctx: CommandContext, apiKey: string): HaccClient | undefined {
   try {
     return createHaccClient({
       apiKey,
@@ -115,7 +102,6 @@ export function haccClientFor(ctx: CommandContext, apiKey: string, opts: HaccPay
       fetch: ctx.deps.fetch,
       sleep: ctx.deps.sleep,
       now: ctx.deps.now,
-      ...(opts.pay ? { pay: opts.pay } : {}),
     })
   } catch {
     writeLocalFailure(
@@ -166,25 +152,4 @@ export function handleHaccFailure(ctx: CommandContext, err: unknown): number {
   const message = err instanceof Error ? err.message : "Unexpected Candle Data error."
   writeLocalFailure(ctx.deps, { code: "HACC_ERROR", message: terminalText(message) }, ctx.json)
   return 1
-}
-
-export function parseCsvList(raw: string): string[] {
-  return raw
-    .split(",")
-    .map((part) => part.trim())
-    .filter((part) => part.length > 0)
-}
-
-export function parseStrictInt(value: string | undefined, min: number, max: number): number | undefined | null {
-  if (value === undefined) return undefined
-  if (!/^\d+$/.test(value)) return null
-  const n = Number(value)
-  return Number.isSafeInteger(n) && n >= min && n <= max ? n : null
-}
-
-export function parseStrictFloat(value: string | undefined, min: number, max: number): number | undefined | null {
-  if (value === undefined) return undefined
-  if (value.trim() === "") return null
-  const n = Number(value)
-  return Number.isFinite(n) && n >= min && n <= max ? n : null
 }

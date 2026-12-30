@@ -126,7 +126,7 @@ handle. Do not log content bodies, credentials or creator signatures.
 ## Quote admission checks (source only)
 
 `await candle.launch({ check: true, quote: "NVDA", chain: "hood", mode: "open" })`
-reads the same preflight as `candle launch --quote NVDA --check`. No token name,
+reads the same preflight as `candle_launch_token` with `check: true`. No token name,
 image, launch id or signer is needed. `checkLaunch()` accepts the same request.
 The result includes `quote.checks`, raw curve figures, graduation raise,
 `economicsDigest`, issuer disclosure and `executionEnabled`. `works` combines
@@ -559,6 +559,60 @@ A same-id rebuild can take up to about 95 seconds to answer, because the server 
 chain, and a submit can take up to about 160 seconds. Set no client-side timeout shorter than
 that on these calls.
 
+## Ask Quant
+
+`createQuantKeyClient()` sends Quant, Candle's research assistant, one question over an agent key and reads the answer. It replaces the CLI's `candle quant ask`, which `@candledottv/cli` 0.14.0 removed. Any key with `account:read` (a Read key is enough) or `launch:write` can call it; the key's account needs an identity wallet. `status()` says whether Quant takes questions from this account (`allowed`), how many answers are left today (`remaining`) and the longest question (`maxTextChars`).
+
+```ts
+import { createQuantKeyClient, newClientTurnId } from "@candledottv/agent-sdk"
+
+const apiKey = process.env.CANDLE_AGENT_API_KEY
+if (!apiKey) throw new Error("Set CANDLE_AGENT_API_KEY to a Read key.")
+const quant = createQuantKeyClient({ apiUrl: "https://api.alpha.candle.tv", apiKey })
+
+const status = await quant.status()
+if (!status.ok) throw new Error(`Status refused: ${status.refusal.code} (HTTP ${status.refusal.status})`)
+if (!status.body.allowed) throw new Error("Quant does not take questions from this account.")
+console.log(`Answers left today: ${status.body.remaining ?? "unknown"}`)
+
+const text = "What moved on Candle in the last hour?"
+const clientTurnId = newClientTurnId()
+let sent = await quant.sendTurn({ text, clientTurnId })
+// No answer arrived: send the same clientTurnId again. Quant returns the same turn and spends nothing more.
+for (let tries = 1; !sent.ok && sent.refusal.shape === "transport" && tries < 3; tries++) {
+  sent = await quant.sendTurn({ text, clientTurnId })
+}
+if (!sent.ok) throw new Error(`Quant refused the question: ${sent.refusal.code} (HTTP ${sent.refusal.status})`)
+
+const { turnId } = sent.body
+let after = sent.body.cursor ?? 0
+let misses = 0
+let ended = false
+const paragraphs: string[] = []
+while (!ended) {
+  const page = await quant.events(turnId, after)
+  if (!page.ok) {
+    const again = page.refusal.code === "too_many_polls" || page.refusal.shape === "transport"
+    if (!again || ++misses > 10) throw new Error(`Lost the answer: ${page.refusal.code}`)
+    await new Promise((resolve) => setTimeout(resolve, 2_000))
+    continue
+  }
+  misses = 0
+  for (const event of page.body.events) {
+    if (event.seq <= after) continue
+    after = event.seq
+    if (event.kind === "text" && typeof event.data.text === "string") paragraphs.push(event.data.text)
+    if (event.kind === "error") throw new Error(`Quant could not answer: ${String(event.data.code)}`)
+    if (event.kind === "done") ended = true
+  }
+  after = Math.max(after, page.body.next)
+  if (page.body.status !== "queued" && page.body.status !== "running") ended = true
+}
+console.log(paragraphs.join("\n\n"))
+```
+
+Every method answers `{ ok: true, status, body }` or `{ ok: false, refusal }` and never throws. Only `createQuantKeyClient()` throws, for an `http://` API URL that is not this machine. A refusal carries `code`, the HTTP `status` and `shape`: `relay` or `envelope` when the API answered, `transport` when no answer arrived (`TIMEOUT`, `NETWORK_ERROR`) or it could not be read (`BAD_RESPONSE`). It also carries `retryable`, `resetsAt`, `turnId` or `limit` when the API sent them. Branch on `code`: The codes are on [the SDK page](https://docs.candle.tv/developers/sdk#ask-quant).
+
 ## Candle Data client (signals, preflight, intel, exports)
 
 From `@candledottv/agent-sdk` 0.6.66, `CANDLE_DATA_DEFAULT_URL` defaults to `https://data.candle.tv`. Use `createCandleDataClient` or `CandleClient.data` (which default to `x-api-key`) for new code, or the legacy `createHaccClient` / `createLabClient` / `createSignalRecordsClient` entry points (which preserve `Authorization: Bearer` by default). The constructors do not read the environment implicitly: pass `apiUrl: resolveCandleDataUrl({ env: process.env })` (or `resolveHaccApiUrl(process.env)`) to honour `CANDLE_DATA_URL`, `CANDLE_HACC_URL`, or `HACC_API_URL`. To target the legacy host explicitly or roll back, pass `apiUrl: "https://api.hacc.fun"` or set `CANDLE_DATA_URL=https://api.hacc.fun`. All Candle Data calls require a production agent key (`cndl_live_`), are read-only for market/signal data, and never sign or trade.
@@ -582,7 +636,7 @@ const pre = await hacc.preflight.get("solana", mint, { usd: 500 })
 | `wallet` | `leaderboardPnl`, `tokenPnl` (up to 50 wallets) |
 | `lab` | `ledgerExport` (paged, 1 to 500 rows), `alphaExport` (90-day dataset, ndjson or parquet), `alphaExportLines` (streaming line iterator) |
 
-Batch limits and chain names are checked before any request (`HaccValidationError`). On HTTP 402 the client throws `PaymentRequiredError`, unless you pass `onPaymentRequired`: it receives the parsed x402 offer and may return a payment proof, and the request is retried once with `X-PAYMENT`. The CLI (`candle signals list|catalog|stream`, `candle preflight`, `candle intel`) and the stdio MCP server (`candle_signals`, `candle_signal_catalog`, `candle_preflight`, `candle_market_intel`) carry the same reads.
+Batch limits and chain names are checked before any request (`HaccValidationError`). On HTTP 402 the client throws `PaymentRequiredError`, unless you pass `onPaymentRequired`: it receives the parsed x402 offer and may return a payment proof, and the request is retried once with `X-PAYMENT`. The stdio MCP server (`candle_signals`, `candle_signal_catalog`, `candle_preflight`, `candle_market_intel`) carries the same reads.
 
 ## Importing a wallet
 

@@ -270,7 +270,7 @@ before installed-package support can be claimed.
 | `candle_close_empty_accounts` | Close the embedded Solana wallet's empty token accounts and return their rent to it (`preview: true` closes nothing; `keep` leaves mints open; a `clientTradeId` that already ran answers with its report) | `GET .../close-empty/jobs/:id` for a named id, `GET /api/v1/agent/wallets/embedded`, `POST /api/v1/agent/wallets/embedded/close-empty/preview`, then `POST .../close-empty` | `CANDLE_AGENT_API_KEY` (`swap:write` or `transfer:write`) |
 | `candle_resolve_token` | Turn a bare mint or contract address into Candle's market for it | `GET /api/v1/markets/:chain/:mint` | none |
 | `candle_get_wallets` | The account's embedded wallets, one per chain, with delegation state | `GET /api/v1/agent/wallets/embedded` | `CANDLE_AGENT_API_KEY` |
-| `candle_get_trading_wallets` | The TEE wallets bound to this key, on Solana and Hood (`chain: evm`), each with `active` (a false row cannot pay) and `allowLaunch`, plus the key's `scopes` and `paused`; paged by `cursor`. Signed locally (the perps tools, `candle swap --wallet`); `candle_trade` and `candle_swap` spend the embedded wallet | `GET /api/v1/agent/wallets/trading` | `CANDLE_AGENT_API_KEY` (any scope) |
+| `candle_get_trading_wallets` | The TEE wallets bound to this key, on Solana and Hood (`chain: evm`), each with `active` (a false row cannot pay) and `allowLaunch`, plus the key's `scopes` and `paused`; paged by `cursor`. Signed locally (the perps tools; under `candle mcp`, the trade, swap, launch and LP tools when `wallet` names it; `candle bridge --wallet`); otherwise `candle_trade` and `candle_swap` spend the embedded wallet | `GET /api/v1/agent/wallets/trading` | `CANDLE_AGENT_API_KEY` (any scope) |
 | `candle_get_spendable_balances` | Every wallet this key may spend from and no other (embedded when allowed, its active TEE wallets, linked wallets its scope admits), with raw base-asset balances plus up to 10 `mints`; a failed read is in `unavailable`, never zero; no spend scope is an empty page; 50 wallets a page | `GET /api/v1/agent/wallets/self/balances` | `CANDLE_AGENT_API_KEY` |
 | `candle_get_profile_wallets` | Which wallets an agent profile may spend from, and whether it is scoped | `GET /api/v1/agent/keys/:prefix/wallets` | `CANDLE_AGENT_API_KEY` |
 | `candle_set_profile_wallets` | Replace the wallets an agent profile may spend from | `PUT /api/v1/agent/keys/:prefix/wallets` | `CANDLE_AGENT_API_KEY` |
@@ -409,7 +409,7 @@ it: a same-id resend replays the stored first answer.
   where the funds are), and an in-flight one has no hash yet (`receipt: "no_hash"`). Neither costs a
   second read.
 - Each call remeasures for up to 8 seconds. Poll no faster than every 15 seconds.
-- A swap made with `candle_trade`, or a build/submit swap (`candle swap` in the CLI), is read with
+- A swap made with `candle_trade`, or a build/submit swap (an agent wallet's swap or bridge, or `candle swap` in CLI 0.13.113 and older), is read with
   `candle_get_operation` instead. The CLI reads a one-shot swap with `candle swap receipt`.
 
 ## Errors
@@ -577,22 +577,22 @@ Public page editing is on by default for new keys and existing absent-field keys
 
 ## Hyperliquid market reads (local clients)
 
-These are in `@candledottv/mcp` 0.10.19, `@candledottv/cli` 0.11.33 and `@candledottv/agent-sdk` 0.6.3.
+These are in `@candledottv/mcp` 0.10.19 and `@candledottv/agent-sdk` 0.6.3. `@candledottv/cli` carried them as `candle perps markets`, `market`, `book` and `candles` from 0.11.33 until 0.14.0, which removed them.
 
 A configured Candle agent key of any scope is required; no wallet, signer, or `perps:write` is needed. Without a key, these reads fail with `PERPS_KEY_REQUIRED` before any request. Market data goes directly from your machine to Hyperliquid's public `/info`; only the gate configuration is read from Candle's `/api/v1/agent/perps/config`.
 
-| CLI (all support `--json`) | Local MCP tool | SDK method |
-| --- | --- | --- |
-| `candle perps markets [--sort <metric>] [--limit <1-500>] [--all]` | `candle_perps_markets({ sort?, limit?, all? })` | `client.perpsMarkets(opts)` |
-| `candle perps market <coin>` | `candle_perps_market({ coin })` | `client.perpsMarket(coin)` |
-| `candle perps book <coin> [--depth <1-20>] [--sig-figs <2-5>]` | `candle_perps_book({ coin, depth?, sigFigs? })` | `client.perpsBook(coin, opts)` |
-| `candle perps candles <coin> [--interval <i>] [--count <1-5000>] [--end <time>]` | `candle_perps_candles({ coin, interval?, count?, end? })` | `client.perpsCandles(coin, opts)` |
+| SDK method | Local MCP tool |
+| --- | --- |
+| `client.perpsMarkets(opts)` | `candle_perps_markets({ sort?, limit?, all? })` |
+| `client.perpsMarket(coin)` | `candle_perps_market({ coin })` |
+| `client.perpsBook(coin, opts)` | `candle_perps_book({ coin, depth?, sigFigs? })` |
+| `client.perpsCandles(coin, opts)` | `candle_perps_candles({ coin, interval?, count?, end? })` |
 
-`markets` defaults to all markets Candle's build gate allows, descending by 24-hour notional volume; `--all` includes refused markets with reasons. `--sort` accepts `volume`, `oi`, `funding`, `change` or `name`. Name sorting is ascending; the other sorts are descending. Funding is hourly (four decimal places for %/h); APR is a simple annualization, not a forecast. OI caps are reported separately: Hyperliquid can reject OI-increasing or overly aggressive orders at the cap even when `candle.tradeable` is true. Tradeability is the build gate at read time, not a promise of execution. On a server/client network mismatch it is `null` (`networkMismatch`), and rows remain visible so you can inspect the selected network.
+`markets` defaults to all markets Candle's build gate allows, descending by 24-hour notional volume; `all` includes refused markets with reasons. `sort` accepts `volume`, `oi`, `funding`, `change` or `name`. Name sorting is ascending; the other sorts are descending. Funding is hourly (four decimal places for %/h); APR is a simple annualization, not a forecast. OI caps are reported separately: Hyperliquid can reject OI-increasing or overly aggressive orders at the cap even when `candle.tradeable` is true. Tradeability is the build gate at read time, not a promise of execution. On a server/client network mismatch it is `null` (`networkMismatch`), and rows remain visible so you can inspect the selected network.
 
 `market` adds margin tiers, impact prices and size/price rules. `book` defaults to 20 levels per side and reports spread and mid; aggregation passes `nSigFigs` to Hyperliquid. `candles` defaults to `1h` and 100 candles, oldest first. Intervals: `1m 3m 5m 15m 30m 1h 2h 4h 8h 12h 1d 3d 1w 1M`. End time is ISO 8601 or epoch milliseconds, no later than now. The requested window is `[end - count * interval, end]`, using 31 days per `1M` step, trimmed to the newest count. Returned volume is base volume.
 
-Every JSON result carries `network`, epoch-ms `readAt`, `gate: { minOpenInterestUsd, source }`, and `warnings`. Decimals are strings; USD display values use two decimals. The config is read once per SDK client/local MCP configuration (once per CLI command). If unavailable, the OI floor falls back to 1,000,000 USD, labeled `gate.source: "default"` with a warning. Predicted-funding or OI-cap failures produce null fields and warnings; core Hyperliquid failures give retryable `PERPS_UNAVAILABLE`. Unknown or ambiguous coins give `PERPS_MARKET_NOT_FOUND`. The CLI exits 0 on success (including warnings), 1 on runtime failure, 2 on usage error.
+Every JSON result carries `network`, epoch-ms `readAt`, `gate: { minOpenInterestUsd, source }`, and `warnings`. Decimals are strings; USD display values use two decimals. The config is read once per SDK client/local MCP configuration. If unavailable, the OI floor falls back to 1,000,000 USD, labeled `gate.source: "default"` with a warning. Predicted-funding or OI-cap failures produce null fields and warnings; core Hyperliquid failures give retryable `PERPS_UNAVAILABLE`. Unknown or ambiguous coins give `PERPS_MARKET_NOT_FOUND`.
 
 SDK and local MCP cache market reads for five seconds; book and candle snapshots are never cached. CLI/MCP select testnet with `CANDLE_HYPERLIQUID_NETWORK=testnet`; SDK uses `hyperliquidNetwork: "testnet"`. These four tools are local-only and are absent from hosted MCP tool sets. MCP uses the existing `CANDLE_API_KEY` or `CANDLE_AGENT_API_KEY` configuration, with no signer PEM required. No signing, relay or `/exchange` request occurs.
 

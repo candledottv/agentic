@@ -19,27 +19,26 @@ Every surface needs a production agent key (`cndl_live_`). A device token or a t
 the local MCP server (`candle mcp`) or the SDK; hosted MCP has no lab tools. The SDK column is `createLabClient` from
 `@candledottv/agent-sdk`, except the export, which is on the Candle Data client (`client.data`).
 
-| Step | MCP (local server, `candle mcp`) | SDK | CLI |
-| --- | --- | --- | --- |
-| Check plan, cap and active job | `candle_lab_status` | `status()` | `candle lab status` |
-| Submit a replay | `candle_lab_replay` (returns a job id at once) | `replay(body)` | `candle lab replay --definition <file\|-> --from <iso> --to <iso>` |
-| Read or wait for a job | `candle_lab_replay_result` (poll no faster than every 5 seconds) | `replayGet(id)`, or `waitForReplay(id)` to poll | `candle lab replay get <job-id>` |
-| Cancel | none; use the SDK or the CLI | `replayCancel(id)` | `candle lab replay cancel <job-id>` |
-| Measured runners | `candle_lab_runners` | `runners()` | `candle lab runners [--hours n] [--min-wallets n]` |
-| Signal edges | `candle_lab_edges` | `edges()` | `candle lab edges [--days n] [--min-n n]` |
-| Per-signal forward returns | `candle_lab_export` (`mode: "ledger"`) | `client.data.lab.ledgerExport` | `candle lab export --ledger` |
+| Step | MCP (local server, `candle mcp`) | SDK |
+| --- | --- | --- |
+| Check plan, cap and active job | `candle_lab_status` | `status()` |
+| Submit a replay | `candle_lab_replay` (returns a job id at once) | `replay(body)` |
+| Read or wait for a job | `candle_lab_replay_result` (poll no faster than every 5 seconds) | `replayGet(id)`, or `waitForReplay(id)` to poll |
+| Cancel | `candle_lab_replay_cancel` | `replayCancel(id)` |
+| Measured runners | `candle_lab_runners` | `runners()` |
+| Signal edges | `candle_lab_edges` | `edges()` |
+| Per-signal forward returns | `candle_lab_export` (`mode: "ledger"`) | `client.data.lab.ledgerExport` |
+
+CLI 0.14.0 removed the CLI's lab commands; older CLIs keep them.
 
 Over HTTP the export is `GET https://data.candle.tv/v1/strategy-lab/ledger-export?days=&limit=&after_at=&after_key=` with
 `x-api-key: <cndl_live_ key>`.
 
-Run `status` first. MCP and the SDK's `replay` return a job id at once; read it until it finishes. The CLI waits for a
-replay by default (5 second polls, up to 11 minutes); `--no-wait` prints the job id instead. `--json` keeps the server's
-body unchanged. Cost: pass `--fee-bps` and `--slippage-bps` for your own tier; without them the CLI reads your fee from
-Candle and falls back to the lab's default if that read fails.
+Run `status` first. MCP and the SDK's `replay` return a job id at once; read it until it finishes.
 
 The export returns up to 500 signals a page, resumable with `next_after_at` plus `next_after_key` while `truncated` is true. Pro may pull 5 pages a day and Max 20, drawn from the same daily ceiling as replays; a refusal is 429 `lab_quota` with `resets_at`. Full fields, limits and a resumable script: the Data and strategy API page, "Per-signal forward returns export".
 
-The CLI and MCP use the same lab client as the SDK.
+MCP uses the same lab client as the SDK.
 
 ## Caps and refusals
 

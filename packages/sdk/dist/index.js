@@ -338,7 +338,7 @@ function findTokenRequest(text, limit) {
 init_api_key_file();
 
 // src/version.ts
-var SDK_VERSION = "0.6.80";
+var SDK_VERSION = "0.6.81";
 
 // src/auth.ts
 var AUTH_DEFAULT_API_URL = "https://api.alpha.candle.tv";
@@ -4601,7 +4601,7 @@ function createLabClient(options) {
           return answer;
         await sleep(Math.min(intervalMs, Math.max(0, deadline - now())));
       }
-      return transportRefusal("REPLAY_TIMEOUT", `Replay ${id} is still pending or running. Read it with candle lab replay get ${id}.`);
+      return transportRefusal("REPLAY_TIMEOUT", `Replay ${id} is still pending or running. Read it again with replayGet("${id}").`);
     }
   };
 }

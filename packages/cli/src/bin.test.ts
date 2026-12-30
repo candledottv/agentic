@@ -8,7 +8,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { spawnSync } from "node:child_process"
-import { readFileSync, symlinkSync } from "node:fs"
+import { chmodSync, existsSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import pkg from "../package.json"
 import { tempDirs } from "./temp-dirs.test-support"
@@ -121,6 +121,94 @@ describe("the built bin entry", () => {
       const res = runNode(link, ["candle", "--help"])
       expect(res.status).toBe(0)
       expect(res.stdout).toContain("Usage:")
+    },
+    TEST_TIMEOUT_MS,
+  )
+})
+
+// Surface roles Phase 5: a removed command answers from the bundle's main() before it builds its
+// deps, so it probes no keychain, sends no request and writes no file. `which`, `secret-tool` and
+// `security` on PATH log every call; `--version`, which builds the deps, is the control.
+describe("the built bin entry, for a removed command", () => {
+  test(
+    "answers naming the replacement and exits 1, with no keychain probe, no request and no file",
+    async () => {
+      const bin = tempDir("candle-bin-trap-")
+      const log = join(bin, "calls.log")
+      for (const [name, code] of [
+        ["which", 0],
+        ["secret-tool", 1],
+        ["security", 1],
+      ] as const) {
+        writeFileSync(join(bin, name), `#!/bin/sh\necho "${name} $*" >> "${log}"\nexit ${code}\n`)
+        chmodSync(join(bin, name), 0o755)
+      }
+      let requests = 0
+      const api = Bun.serve({
+        port: 0,
+        hostname: "127.0.0.1",
+        fetch: () => {
+          requests++
+          return Response.json({ success: false }, { status: 500 })
+        },
+      })
+      const home = tempDir("candle-bin-trap-home-")
+      const env = {
+        PATH: bin,
+        HOME: home,
+        CANDLE_CONFIG_DIR: home,
+        CANDLE_API_URL: `http://127.0.0.1:${api.port}`,
+        CANDLE_DATA_URL: `http://127.0.0.1:${api.port}`,
+      }
+      const spawn = async (args: string[]) => {
+        const child = Bun.spawn([node, bundle, ...args], { env, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
+        const [stdout, stderr, code] = await Promise.all([
+          new Response(child.stdout).text(),
+          new Response(child.stderr).text(),
+          child.exited,
+        ])
+        return { stdout, stderr, code }
+      }
+      try {
+        const forms = [
+          ["signals", "health"],
+          ["slices", "list", "--json"],
+          ["lab", "status"],
+          ["groups", "list", "--json"],
+          ["stream", "swaps"],
+          ["monitor"],
+          ["pit", "wallet", "w", "--json"],
+          ["preflight", "solana", "m"],
+          ["runners", "top", "--json"],
+          ["flow", "top"],
+          ["intel", "prices", "--json"],
+          ["scan", "m"],
+          ["swap", "SOL", "USDC", "--amount", "1", "--json"],
+          ["launch", "--name", "Token"],
+          ["lp", "add", "pool", "--json"],
+          ["perps", "open", "BTC", "long", "0.01"],
+          ["perps", "spot", "buy", "HYPE/USDC", "1", "--json"],
+          ["quant", "ask", "hi"],
+          ["token", "clusters", "m", "--json"],
+          ["help", "intel"],
+          ["signals", "--help"],
+        ]
+        const answers = await Promise.all(forms.map(spawn))
+        const problems = answers.flatMap((answer, i) => {
+          const args = forms[i] as string[]
+          const text = args.includes("--json") ? JSON.parse(answer.stdout).message : answer.stderr
+          const named = /has been removed\. Instead, (use|call) /.test(text)
+          return answer.code === 1 && named ? [] : [{ args, ...answer }]
+        })
+        expect(problems).toEqual([])
+        expect(existsSync(log) ? readFileSync(log, "utf8") : "").toBe("")
+        expect(requests).toBe(0)
+        expect(readdirSync(home)).toEqual([])
+        expect((await spawn(["--version"])).code).toBe(0)
+        expect(readFileSync(log, "utf8")).toContain("which ")
+      } finally {
+        api.stop(true)
+      }
     },
     TEST_TIMEOUT_MS,
   )

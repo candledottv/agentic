@@ -29,9 +29,9 @@ import { VAULT_ERROR_CODES } from "./vault/errors"
 const tempDir = tempDirs()
 
 /**
- * Every failure `code` the CLI could put in a `--json` envelope on the baseline. `COMMAND_REMOVED`
- * is deliberately absent: BE-238 removed the 0.10.0 tombstone that threw it (D6) before this PR
- * branched, and nobody ran the releases in between, so no script outside Candle can switch on it.
+ * Every failure `code` the CLI could put in a `--json` envelope on the baseline, and the codes added
+ * since. `COMMAND_REMOVED` was absent from the baseline (BE-238 removed the 0.10.0 tombstone that
+ * threw it, D6) and came back in surface roles Phase 5 as a removed command's answer.
  */
 const FROZEN_CODES: readonly string[] = [
   "ACCOUNT_MISMATCH",
@@ -39,6 +39,7 @@ const FROZEN_CODES: readonly string[] = [
   "BAD_REQUEST",
   "BUNDLE_UNREADABLE",
   "CHAIN_NOT_OFFERED",
+  "COMMAND_REMOVED",
   "DESTINATION_NOT_CONFIRMED",
   "DEVICE_NOT_READABLE",
   "DEVICE_TOKEN_INVALID",

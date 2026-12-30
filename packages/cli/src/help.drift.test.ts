@@ -62,10 +62,11 @@ test("Hood CLI README says what staging does: tee check, --wait, preview, swap c
   expect(readme).toContain("[--chain solana\\|hood]")
   expect(readme).toContain("tee check` never takes a Hood wallet lock")
   expect(readme).toContain("swap status --operation <operationId> [--wait]")
-  expect(readme).toContain("the quote is a read-only preview and the operation is built only after you confirm")
+  // CLI 0.14.0: a Hood TEE swap runs under candle mcp; only the base-asset dry run stays a command.
+  expect(readme).toContain("Candle first answers a read-only preview that takes no lock")
   expect(readme).toContain("`QUOTE_MOVED`")
   expect(readme).toContain("| `candle swap cancel --operation <operationId>` |")
-  expect(readme).toContain("On a Hood TEE swap and on every bridge pair it reads Candle's previews only")
+  expect(readme).toContain("on Hood it reads Candle's preview, so it builds nothing")
   // The pre-BE-3369/BE-3363 wording must not come back.
   expect(readme).not.toContain("still holds the wallet for 30 minutes")
   expect(readme).not.toContain("refuses embedded, Hood and bridge payers")
@@ -74,103 +75,6 @@ test("Hood CLI README says what staging does: tee check, --wait, preview, swap c
 })
 
 describe("the help data stays in step with dispatch", () => {
-  test("lab help and completion expose the five routed operations and hacc override", () => {
-    const topic = HELP.lab as Topic
-    expect(documentedSubcommands(topic)).toEqual(["status", "replay", "runners", "edges", "export"])
-    expect(topic.examples).toContain("candle lab replay get <job-id> --json")
-    expect(topic.examples).toContain("candle lab replay cancel <job-id>")
-    expect(documentedFlags(topic)).toEqual(
-      expect.arrayContaining([
-        "--definition",
-        "--from",
-        "--to",
-        "--asset-ids",
-        "--fee-bps",
-        "--slippage-bps",
-        "--no-wait",
-        "--hours",
-        "--min-wallets",
-        "--days",
-        "--min-n",
-        "--format",
-        "--alpha",
-        "--ledger",
-        "--out",
-      ]),
-    )
-    expect(topic.env).toContain("CANDLE_HACC_URL")
-    expect(ENVIRONMENT.find((e) => e.name === "CANDLE_HACC_URL")?.description).toContain("HTTPS only")
-    expect(topic.description).toContain("The lab never trades")
-  })
-
-  test("signals help documents health, the cube, measured records, live list/risk/scores/trade-calls/catalog/stream, the fixed line and hacc override", () => {
-    const topic = HELP.signals as Topic
-    expect(documentedSubcommands(topic)).toEqual([
-      "health",
-      "scorecard",
-      "records",
-      "record",
-      "list",
-      "risk",
-      "scores",
-      "trade-calls",
-      "catalog",
-      "stream",
-    ])
-    expect(documentedFlags(topic)).toEqual(
-      expect.arrayContaining([
-        "--date",
-        "--source",
-        "--before",
-        "--limit",
-        "--chain",
-        "--pattern",
-        "--group",
-        "--min-score",
-        "--exclude-flags",
-        "--severity",
-        "--signal-id",
-        "--status",
-        "--side",
-        "--after-id",
-        "--me",
-        "--max-events",
-      ]),
-    )
-    expect(topic.description).toContain('"Measured record, not a forecast."')
-    expect(topic.description).toContain("Read-only")
-    expect(topic.env).toContain("CANDLE_HACC_URL")
-    expect(ENVIRONMENT.find((e) => e.name === "CANDLE_HACC_URL")?.description).toContain("signal records")
-  })
-
-  test("preflight and intel help document the Wave 2 + Wave 3 hacc commands and flags", () => {
-    const preflightTopic = HELP.preflight as Topic
-    expect(documentedFlags(preflightTopic)).toEqual(expect.arrayContaining(["--usd", "--fresh", "--batch"]))
-    expect(preflightTopic.env).toContain("CANDLE_HACC_URL")
-
-    const intelTopic = HELP.intel as Topic
-    expect(documentedSubcommands(intelTopic)).toEqual([
-      "prices",
-      "tokens",
-      "dev-trades",
-      "risk",
-      "trade-fee",
-      "clusters",
-      "wallet-clusters",
-      "leaderboard",
-      "token-pnl",
-      "regime",
-      "meta-clusters",
-      "hood-equities",
-      "hood-flows",
-      "hood-venues",
-      "hood-payer-bursts",
-      "launch-marks",
-      "holder-quality",
-    ])
-    expect(intelTopic.env).toContain("CANDLE_HACC_URL")
-  })
-
   test("T1: every routed word has a topic, and every topic routes", () => {
     const documented = Object.keys(HELP).map((word) => ALIASES[word] ?? word)
     expect(sorted(documented)).toEqual(sorted([...ROUTED_COMMANDS]))

@@ -267,7 +267,7 @@ describe("terminal presentation", () => {
     expect(text).toContain("\nCustody, on this machine\n")
     expect(text).toContain("\nTransfers\n")
     expect(text).toContain("\nAccount\n")
-    expect(text).toContain("\nMoving to MCP and the SDK\n")
+    expect(text).toContain("\nFinishing what is open\n")
   })
   // The public agentic export carries the CLI without packages/tui, so the TUI entry is absent there.
   test.skipIf(!existsSync(TUI_BIN))(

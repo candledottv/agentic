@@ -871,7 +871,7 @@ function seedCeilingRefusal(
 const MAIN_PAYER = { type: "main" } as const
 
 /**
- * BE-1849: a Solana launch and its seed as one atomic launch, on the route `candle launch --buy`
+ * BE-1849: a Solana launch and its seed as one atomic launch, on the route a TEE launch with a buy
  * takes. The embedded wallet is the creator and the only first buyer. A dry run goes to
  * `/launch/atomic/dry-run`, which writes nothing. A launch is `/launch/atomic/build`, then one
  * `/launch/atomic/submit` with no client legs: Candle signs both and relays them to Jito, so the

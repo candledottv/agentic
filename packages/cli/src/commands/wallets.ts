@@ -230,7 +230,7 @@ const NONE_HINT =
 
 /** The line printed under the table when any row is a TEE trading wallet. */
 const TEE_HINT =
-  "A wallet marked tee is a TEE trading wallet: pass its id, address or label to candle swap --wallet.\n" +
+  "A wallet marked tee is a TEE trading wallet: name it by id, address or label as wallet under candle mcp, or as candle bridge --wallet.\n" +
   "This account's embedded wallet, shown above, can pay for a token trade too.\n"
 
 /** The line printed under the table when any active row is not trusted (BE-329). */

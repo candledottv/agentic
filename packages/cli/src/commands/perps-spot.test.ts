@@ -11,7 +11,7 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { hyperliquidActionHash, hyperliquidL1TypedData } from "../hyperliquid"
-import { run } from "../index"
+import { runRetired as run } from "../retired-commands.test-support"
 import { pemToStoredSigner } from "../secret-store"
 import { createCapture, createFakeStore, createTestDeps } from "../test-support"
 
@@ -97,6 +97,15 @@ async function fixture(build: Record<string, unknown> = buildFor(buyAction())) {
       })
     if (url.pathname === "/api/v1/agent/perps/spot/markets")
       return ok({ success: true, markets: [{ market: "HYPE/USDC", coin: "@107", asset: 10_107, midPx: "68.8" }] })
+    if (url.pathname === "/api/v1/agent/perps/spot/balances")
+      return ok({
+        success: true,
+        address: ADDRESS,
+        balances: [
+          { coin: "USDC", total: "12.5", hold: "0.0" },
+          { coin: "HYPE", total: "1", hold: "0.5" },
+        ],
+      })
     if (url.pathname.startsWith("/api/v1/agent/perps/")) return ok(build)
     if (url.pathname.endsWith("/sign")) return ok({ success: true, signature: SIGNATURE })
     throw new Error(`Unexpected ${url}`)
@@ -196,19 +205,35 @@ describe("BE-4215: --hide on spot orders", () => {
       expect(signedOrPosted(f)).toBe(false)
     }
   })
-
-  test("the usage line names --hide", async () => {
-    const f = await fixture()
-    expect(await run(["perps", "spot", "--json"], f.deps)).toBe(2)
-    expect(`${f.stdout.text}${f.stderr.text}`).toContain("[--hide]")
-  })
 })
 
-describe("candle perps spot reads and cancel", () => {
-  test("markets reads the server's spot market list", async () => {
+describe("candle perps spot balances and cancel", () => {
+  test("the usage names balances and cancel, the spot forms the CLI still runs", async () => {
     const f = await fixture()
-    expect(await run(["perps", "spot", "markets", "--json"], f.deps)).toBe(0)
-    expect(JSON.parse(f.stdout.text.trim()).markets[0]).toMatchObject({ market: "HYPE/USDC", asset: 10_107 })
+    expect(await run(["perps", "spot", "--json"], f.deps)).toBe(2)
+    expect(f.stdout.text).toContain("candle perps spot balances [--wallet tee]")
+    expect(f.stdout.text).toContain("candle perps spot cancel <cloid>")
+    expect(f.stdout.text).not.toContain("buy|sell")
+    expect(f.calls).toEqual([])
+  })
+
+  test("balances reads the key's EVM TEE wallet's spot balances and signs nothing", async () => {
+    const json = await fixture()
+    expect(await run(["perps", "spot", "balances", "--json"], json.deps)).toBe(0)
+    expect(JSON.parse(json.stdout.text.trim())).toMatchObject({
+      address: ADDRESS,
+      balances: [{ coin: "USDC" }, { coin: "HYPE" }],
+    })
+    expect(json.calls.map((c) => c.path)).toContain("/api/v1/agent/perps/spot/balances")
+    expect(json.calls.some((c) => c.path.endsWith("/sign") || c.host === "api.hyperliquid.xyz")).toBe(false)
+    const text = await fixture()
+    expect(await run(["perps", "spot", "balances", "--wallet", "perps"], text.deps)).toBe(0)
+    expect(text.stdout.text).toContain(ADDRESS)
+    expect(text.stdout.text).toContain("(0.5 on hold)")
+    expect(text.stderr.text).not.toContain("removed")
+    const embedded = await fixture()
+    expect(await run(["perps", "spot", "balances", "--wallet", "embedded", "--json"], embedded.deps)).toBe(2)
+    expect(embedded.calls).toEqual([])
   })
 
   test("cancel checks the target against Hyperliquid's orderStatus before signing", async () => {

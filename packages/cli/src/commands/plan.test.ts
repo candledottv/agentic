@@ -526,8 +526,8 @@ describe("candle plan buy with an API key, and the refusals", () => {
 })
 
 describe("auto-renew (spec 6.3)", () => {
-  const CLUSTERS = `/api/v1/tokens/${MINT}/clusters`
-  const clusters: RouteHandler = () => jsonResponse(200, { success: true, available: false, reason: "unavailable" })
+  const ABOUT = `/api/v1/token-pages/solana/${MINT}`
+  const about: RouteHandler = () => jsonResponse(404, { success: false, error: "TOKEN_NOT_FOUND" })
 
   async function armed(
     routes: Record<string, RouteHandler | RouteHandler[]>,
@@ -551,11 +551,11 @@ describe("auto-renew (spec 6.3)", () => {
   test("within 3 days of the period end, another command renews first, with no typed confirm, once", async () => {
     const f = await armed({
       [RENEW]: [quote(RENEW), (req) => jsonResponse(200, receipt(bodyOf(req).payer as string), settled)],
-      [CLUSTERS]: clusters,
+      [ABOUT]: about,
     })
     expect(await run(["plans", "--help"], f.deps)).toBe(0)
     expect(planCalls(f.routed, RENEW)).toHaveLength(0)
-    await run(["token", "clusters", MINT], f.deps)
+    await run(["token", "about", MINT], f.deps)
     const calls = planCalls(f.routed, RENEW)
     expect(calls).toHaveLength(2)
     expect(headerOf(calls[0], "x-api-key")).toBe("cndl_live_x")
@@ -564,43 +564,40 @@ describe("auto-renew (spec 6.3)", () => {
     expect(f.unlocks()).toBe(1)
     expect(f.stderr.text).toContain("Auto-renew")
     expect(await readPlanState(f.paths())).toMatchObject({ periodEnd: PERIOD_END, autoRenew: true })
-    expect(planCalls(f.routed, CLUSTERS)).toHaveLength(1)
+    expect(planCalls(f.routed, ABOUT)).toHaveLength(1)
     // The period moved out of the window: the next command renews nothing.
-    await run(["token", "clusters", MINT], f.deps)
+    await run(["token", "about", MINT], f.deps)
     expect(planCalls(f.routed, RENEW)).toHaveLength(2)
   })
 
   test("a renewal above the price last confirmed is shown and not paid, and not asked again for 12 hours", async () => {
-    const f = await armed({ [RENEW]: quote(RENEW, { amount: "60000000" }), [CLUSTERS]: clusters })
-    await run(["token", "clusters", MINT], f.deps)
+    const f = await armed({ [RENEW]: quote(RENEW, { amount: "60000000" }), [ABOUT]: about })
+    await run(["token", "about", MINT], f.deps)
     expect(f.stderr.text.replace(/\s+/g, " ")).toContain("more than the 50 USDC last confirmed here")
     expect(f.unlocks()).toBe(0)
-    await run(["token", "clusters", MINT], f.deps)
+    await run(["token", "about", MINT], f.deps)
     expect(planCalls(f.routed, RENEW)).toHaveLength(1)
     f.setNow(NOW + 13 * 60 * 60 * 1000)
-    await run(["token", "clusters", MINT], f.deps)
+    await run(["token", "about", MINT], f.deps)
     expect(planCalls(f.routed, RENEW)).toHaveLength(2)
   })
 
   test("paused payments, a period not yet in the window, --json and a non-terminal never renew", async () => {
-    const paused = await armed({ [RENEW]: quote(RENEW), [CLUSTERS]: clusters })
+    const paused = await armed({ [RENEW]: quote(RENEW), [ABOUT]: about })
     expect(await run(["spend", "pause"], paused.deps)).toBe(0)
-    await run(["token", "clusters", MINT], paused.deps)
+    await run(["token", "about", MINT], paused.deps)
     expect(paused.stderr.text.replace(/\s+/g, " ")).toContain("payments are paused")
     expect(paused.unlocks()).toBe(0)
 
-    const early = await armed(
-      { [RENEW]: quote(RENEW), [CLUSTERS]: clusters },
-      { periodEnd: "2026-11-10T10:00:00.000Z" },
-    )
-    await run(["token", "clusters", MINT], early.deps)
-    await run(["token", "clusters", MINT, "--json"], early.deps)
+    const early = await armed({ [RENEW]: quote(RENEW), [ABOUT]: about }, { periodEnd: "2026-11-10T10:00:00.000Z" })
+    await run(["token", "about", MINT], early.deps)
+    await run(["token", "about", MINT, "--json"], early.deps)
     expect(planCalls(early.routed, RENEW)).toHaveLength(0)
 
-    const json = await armed({ [RENEW]: quote(RENEW), [CLUSTERS]: clusters })
-    await run(["token", "clusters", MINT, "--json"], json.deps)
+    const json = await armed({ [RENEW]: quote(RENEW), [ABOUT]: about })
+    await run(["token", "about", MINT, "--json"], json.deps)
     json.deps.isTTY = { stdin: false, stdout: false, stderr: false }
-    await run(["token", "clusters", MINT], json.deps)
+    await run(["token", "about", MINT], json.deps)
     expect(planCalls(json.routed, RENEW)).toHaveLength(0)
   })
 

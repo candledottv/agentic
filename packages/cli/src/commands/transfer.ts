@@ -440,7 +440,7 @@ const NO_WITHDRAW_KEY = new Set(["API_KEY_REQUIRED", "SCOPE_MISSING"])
 /**
  * The payer as the key chooses it, unchanged; or, when this profile holds no key that may move funds and
  * the run names no wallet but the embedded one, the owner's sign-in (D3). The owner path moves only the
- * embedded wallet, so a named TEE wallet keeps the key's own refusal, and so does a profile with no sign-in.
+ * embedded wallet, so a named TEE wallet keeps the key's own refusal. A profile with no sign-in is told to sign in.
  */
 async function payerOrOwner(
   ctx: CommandContext,
@@ -454,9 +454,19 @@ async function payerOrOwner(
     if (!(error instanceof TradingError) || !NO_WITHDRAW_KEY.has(error.code)) throw error
     if (walletName !== undefined && !namesEmbeddedWallet(walletName)) throw error
     const deviceToken = await resolveDeviceToken(ctx.deps, ctx.profile)
-    if (!deviceToken) throw error
+    if (!deviceToken) throw embeddedNeedsSignIn(ctx, error.code)
     return { via: "owner", deviceToken }
   }
+}
+
+/** No key that may move funds and no sign-in, for the embedded wallet: what is missing, and what to run. */
+function embeddedNeedsSignIn(ctx: CommandContext, code: string): TradingError {
+  const profile = ctx.profile === undefined ? "This profile" : `Profile ${ctx.profile}`
+  const key = code === "SCOPE_MISSING" ? "its API key cannot move funds" : "it holds no API key"
+  const login = `candle auth login${ctx.profile === undefined ? "" : ` --profile ${ctx.profile}`}`
+  return new TradingError(code, `${profile} cannot move the embedded wallet: it is not signed in, and ${key}.`, {
+    suggestion: `Run ${login}, then run this again: Candle asks you to approve the transfer in the browser.`,
+  })
 }
 
 function writeTransferLines(ctx: CommandContext, lines: string[]): void {

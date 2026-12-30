@@ -16,7 +16,7 @@ import type { AgentWalletOutcome, AgentWalletPerpsTool } from "../../../mcp/src/
 import type { CommandContext } from "../deps"
 import { humanText } from "../human-output.test-support"
 import { hyperliquidActionHash, hyperliquidL1TypedData } from "../hyperliquid"
-import { run } from "../index"
+import { runRetired as run } from "../retired-commands.test-support"
 import { pemToStoredSigner } from "../secret-store"
 import { createCapture, createFakeStore, createTestDeps } from "../test-support"
 import { agentWalletRunner } from "./mcp-agent-wallets"

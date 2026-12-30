@@ -33,13 +33,13 @@ import {
   hexToBytes,
   signTransaction,
 } from "../evm-lite"
-import { run } from "../index"
 import {
   RELAY_HOOD_DEPOSIT_ERC20_SELECTOR,
   RELAY_HOOD_DEPOSIT_NATIVE_SELECTOR,
   RELAY_HOOD_DEPOSITORY,
   RELAY_SOLANA_DEPOSITORY_PROGRAM,
 } from "../relay-constants"
+import { runRetired as run } from "../retired-commands.test-support"
 import { pemToStoredSigner } from "../secret-store"
 import { createCapture, createFakeStore, createTestDeps } from "../test-support"
 import type { SequencedLeg } from "../trading"
@@ -1027,16 +1027,14 @@ describe("surface roles Phase 4: candle bridge is candle swap's bridge, by its o
     ["an id already built", { built: true }, bridgeArgs("SOL", "ETH", "1")],
   ]
   for (const [label, opts, args] of cases)
-    test(`${label}: the same requests, output and exit code as candle swap, which alone adds the notice after exit 0`, async () => {
+    test(`${label}: the same requests, output and exit code as the swap command candle mcp runs`, async () => {
       const bySwap = await fixture(opts)
       const byBridge = await fixture(opts)
       const swapCode = await run(args, bySwap.deps)
       expect(await run(asBridge(args), byBridge.deps)).toBe(swapCode)
       expect(sent(byBridge.calls)).toEqual(sent(bySwap.calls))
       expect(byBridge.stdout.text).toBe(bySwap.stdout.text)
-      const notice =
-        "Notice: candle swap is being retired. Instead, use candle bridge. This command still works for now.\n"
-      expect(bySwap.stderr.text).toBe(`${byBridge.stderr.text}${swapCode === 0 ? notice : ""}`)
+      expect(bySwap.stderr.text).toBe(byBridge.stderr.text)
     })
 
   test("a destination this key does not hold is refused before anything is built or signed", async () => {

@@ -992,12 +992,25 @@ describe("candle transfer by the owner's sign-in (D3)", () => {
     }
   })
 
-  test("no key and no sign-in: the key's refusal, unchanged", async () => {
-    const f = await ownerFixture({ deviceToken: null })
-    const code = await run(["transfer", "--to", TREASURY, "--asset", "SOL", "--amount", "1", "--json"], f.deps)
-    expect(code).toBe(1)
-    expect(JSON.parse(f.stdout.text).code).toBe("API_KEY_REQUIRED")
-    expect(f.routed.calls).toHaveLength(0)
+  test("no key, or one that cannot move funds, and no sign-in: says so and names the sign-in to run, sending no transfer", async () => {
+    const cases: [{ apiKey?: string; scopes?: string[] }, string, string][] = [
+      [{}, "API_KEY_REQUIRED", "it holds no API key"],
+      [{ apiKey: "read-key", scopes: ["account:read"] }, "SCOPE_MISSING", "its API key cannot move funds"],
+    ]
+    for (const [keyed, code, key] of cases) {
+      for (const wallet of [[], ["--wallet", "embedded"]]) {
+        const f = await ownerFixture({ ...keyed, deviceToken: null })
+        const argv = ["transfer", ...wallet, "--to", TREASURY, "--asset", "SOL", "--amount", "1", "--json"]
+        expect(await run(argv, f.deps)).toBe(1)
+        const failure = JSON.parse(f.stdout.text)
+        expect(failure.code).toBe(code)
+        expect(`${failure.message} ${failure.suggestion}`).toBe(
+          `This profile cannot move the embedded wallet: it is not signed in, and ${key}. Run candle auth login, then run this again: Candle asks you to approve the transfer in the browser.`,
+        )
+        expect(failure.message).not.toContain("TEE wallet")
+        expect(f.paths().filter((path) => path.includes("transfer"))).toEqual([])
+      }
+    }
   })
 
   test("denied in the browser: exit 1, nothing resent", async () => {

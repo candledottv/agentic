@@ -5,7 +5,7 @@
  * upload, build, reservation or id claim happens.
  */
 import { describe, expect, test } from "bun:test"
-import { run } from "../index"
+import { runRetired as run } from "../retired-commands.test-support"
 import { createCapture, createTestDeps } from "../test-support"
 
 const EMBEDDED = "11111111111111111111111111111111"

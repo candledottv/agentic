@@ -73,14 +73,14 @@ const MARKERS: Marker[] = ["intact", "deleted", "edited", "marker-only"]
 describe("T-18: a core-owned profile gives a same-user shell no write credential", () => {
   for (const marker of MARKERS) {
     describe(`coreOwned marker ${marker}`, () => {
-      test("candle swap (the trade), keys create, auth login, transfer and perps open are refused before any request", async () => {
+      test("candle bridge, keys create, auth login, transfer and perps close are refused before any request", async () => {
         const { deps, requests } = await coreOwnedDeps(marker)
         for (const argv of [
-          ["swap", "--from", "SOL", "--to", "BONK", "--amount", "0.1"],
+          ["bridge", "SOL", "ETH", "--amount", "0.1"],
           ["keys", "create", "--access", "write"],
           ["auth", "login"],
           ["transfer", "--to", "x", "--amount", "1"],
-          ["perps", "open", "BTC", "--side", "long"],
+          ["perps", "close", "BTC"],
         ]) {
           const { code, body } = await runJson(deps, argv)
           expect(`${argv.join(" ")}: ${code} ${body.code}`).toBe(`${argv.join(" ")}: 1 PROFILE_CORE_OWNED`)
@@ -147,7 +147,7 @@ describe("T-18: a core-owned profile gives a same-user shell no write credential
       if (body.code !== "PROFILE_CORE_OWNED") expect(`${cmd} ${sub ?? ""}: ${code}`).toMatch(/: [12]$/)
       else refused.push(`${cmd}${sub ? ` ${sub}` : ""}`)
     }
-    expect(refused).toContain("swap")
+    expect(refused).toContain("bridge")
     expect(refused).toContain("keys create")
     expect(refused).toContain("vault transfer")
     // The sweep reached the gate for most of the surface, not a handful of words.

@@ -38,7 +38,7 @@ import {
   SPLITTER_PLATFORM_VAULT_SELECTOR,
 } from "../hood-legs"
 import { humanText } from "../human-output.test-support"
-import { run } from "../index"
+import { runRetired as run } from "../retired-commands.test-support"
 import { pemToStoredSigner } from "../secret-store"
 import { createCapture, createFakeStore, createTestDeps } from "../test-support"
 import { type SequencedLeg, SignGate } from "../trading"
@@ -548,7 +548,7 @@ describe("H11: candle launch from a Hood TEE wallet", () => {
     expect(await run(hoodLaunch(["--quote-asset", "USDG"]), f.deps)).toBe(0)
     expect(builds(f.calls)[0]?.body).toMatchObject({ buyAmount: 0, quoteAsset: "usdg" })
     expect(paths(f.calls).some((path) => path.includes("/trade/") || path.includes("/swap/"))).toBe(false)
-    expect(f.stderr.text).toContain("Make the first buy with a separate candle swap")
+    expect(f.stderr.text).toContain("Make the first buy with a separate candle_trade")
     expect(f.stderr.text).toContain("Legs, signed one at a time: create curve\n")
     expect(f.stderr.text).toContain("Gas: the createCurve leg up to 0.0006 ETH")
     expect(f.stderr.text).not.toContain("Candle fee")
@@ -575,7 +575,7 @@ describe("H11: candle launch from a Hood TEE wallet", () => {
     expect(f.stderr.text).toContain("spends 0.001000000000000000 ETH on a first buy on the new curve")
     expect(f.stderr.text).toContain("the later legs are priced by Candle")
     expect(f.stderr.text).toContain("If the buy leg never lands, the token exists with no first buy")
-    expect(f.stderr.text).not.toContain("separate candle swap")
+    expect(f.stderr.text).not.toContain("separate candle_trade")
     const signed = signs(f.calls)
     expect(signed).toHaveLength(3)
     const last = (signed[2]?.body as { body: { params: { transaction: Record<string, unknown> } } }).body.params

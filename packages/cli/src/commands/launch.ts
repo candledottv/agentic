@@ -197,7 +197,7 @@ function launchCurveFields(flags: Record<string, string>): Json {
 /** The line printed before the confirm: what the launch does about a first buy. */
 function buyNotice(buy: LaunchBuy | undefined, chain: TradeChain): string {
   if (!buy)
-    return "Launch creates the token only. Make the first buy with a separate candle swap. Price impact does not apply to creation.\n"
+    return "Launch creates the token only. Make the first buy with a separate candle_trade. Price impact does not apply to creation.\n"
   return chain === "hood"
     ? `Launch creates the token, then spends ${buy.display} on a first buy on the new curve, as the last leg. Candle reserves the buy against this key's spend window before any leg is signed. If the buy leg never lands, the token exists with no first buy. Price impact does not apply to creation.\n`
     : `Launch creates the token, then spends ${buy.display} on a first buy from the same wallet as its own transaction. Both go to Candle as one Jito bundle: the launch and the first buy land together or not at all. The bundle pays a Jito tip from this wallet, inside the first buy's transaction (or the launch transaction when the first buy is not server-signed). Candle reserves both against this key's spend window before anything is signed. Price impact does not apply to creation.\n`
@@ -273,7 +273,7 @@ export async function launch(args: string[], ctx: CommandContext): Promise<numbe
       if (flags["--buy"]?.trim() && !/^0+(\.0+)?$/.test(flags["--buy"])) {
         writeUsageFailure(
           ctx.deps,
-          "--buy is not available on a launch against a new quote yet: launch first, then buy the token with candle swap. Nothing was built.",
+          "--buy is not available on a launch against a new quote yet: launch first, then buy the token with candle_trade. Nothing was built.",
           ctx.json,
         )
         return 2
@@ -368,7 +368,7 @@ export async function launch(args: string[], ctx: CommandContext): Promise<numbe
         ctx,
         new TradingError(
           "QUOTE_LAUNCH_UNAVAILABLE",
-          "Launching against this quote is not enabled: only a Solana token mint or a listed pair can launch today. Run candle launch --quote <symbol|address> --check to inspect admission and economics; nothing was uploaded or built.",
+          "Launching against this quote is not enabled: only a Solana token mint or a listed pair can launch today. Call candle_launch_token with quote and check: true to inspect admission and economics; nothing was uploaded or built.",
         ),
       )
     if (!check && hinted === "hood" && flags["--dex-version"] === undefined) {

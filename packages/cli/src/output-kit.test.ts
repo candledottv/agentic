@@ -37,7 +37,7 @@ import {
   suggestionFor,
 } from "./render"
 import { createCapture, createFakeStore, createRoutedFetch, createTestDeps, jsonResponse } from "./test-support"
-import { formatUsd, shortAddress } from "./usd"
+import { formatUsd } from "./usd"
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: the escape codes are what is asserted.
 const SGR = /\x1b\[[0-9;]*m/g
@@ -456,11 +456,6 @@ describe("shortId and --full", () => {
     expect(shortId("Ab3dEf9h")).toBe("Ab3dEf9h")
     expect(shortId("123456789012")).toBe("123456789012")
     expect(shortId("1234567890123")).toBe("1234…0123")
-  })
-
-  test("usd.ts's shortAddress is the same helper, so pnl and portfolio print what they did", () => {
-    expect(shortAddress(id)).toBe(shortId(id))
-    expect(shortAddress("short")).toBe("short")
   })
 
   test("--full is a global flag: read anywhere on the line, never passed to the command", async () => {

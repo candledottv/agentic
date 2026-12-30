@@ -46,7 +46,7 @@ import {
   PERMIT2_APPROVE_SELECTOR,
 } from "../hood-legs"
 import { humanText } from "../human-output.test-support"
-import { run } from "../index"
+import { runRetired as run } from "../retired-commands.test-support"
 import { pemToStoredSigner } from "../secret-store"
 import {
   kyberSwap,

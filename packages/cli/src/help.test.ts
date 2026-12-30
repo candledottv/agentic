@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { ENVIRONMENT, GROUPS, HELP, renderTopic, renderTopLevel } from "./help"
 import { run } from "./index"
-import { LAUNCH_DEFINITION } from "./launch-definition"
 import { displayWidth, terminalStyle } from "./presentation"
 import { createCapture, createTestDeps } from "./test-support"
 
@@ -15,7 +14,7 @@ const styleAt = (width: number) =>
 describe("release B help", () => {
   test("Hood wait help names all legs, timeout, exit codes and explicit status lookup", () => {
     const screen = normalize(renderTopic("swap", styleAt(100), true) ?? "")
-    expect(screen).toContain("--wait follows the trade and fee legs for up to ten minutes")
+    expect(screen).toContain("status follows a bridge, or a Hood TEE swap's trade and fee legs for up to ten minutes")
     expect(screen).toContain("candle swap status --operation <id>")
     expect(screen).toContain(
       "exit 0 means completed, 1 failed, and 3 partial execution, unresolved settlement or timeout",
@@ -140,17 +139,6 @@ describe("release B help", () => {
       }
       expect(texts[0]).toBe(texts[1])
       expect(texts[0]).toContain("\nRules\n")
-    }
-  })
-
-  test("launch help retains the generated ranges, pool choices and dev-buy cap", () => {
-    const full = normalize(renderTopic("launch", undefined, true) ?? "")
-    for (const key of ["curve.virtualQuote", "curve.threshold", "poolOpen", "expPoolShape", "buy"]) {
-      const field = LAUNCH_DEFINITION.fields.find((field) => field.key === key)
-      expect(field).toBeDefined()
-      if (!field) continue
-      expect(full).toContain(field.help)
-      if ("more" in field) expect(full).toContain(field.more)
     }
   })
 })

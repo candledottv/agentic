@@ -13,7 +13,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { base58 } from "@scure/base"
 import { humanText } from "../human-output.test-support"
-import { run } from "../index"
+import { runRetired as run } from "../retired-commands.test-support"
 import { pemToStoredSigner } from "../secret-store"
 import { createCapture, createFakeStore, createTestDeps } from "../test-support"
 import { callThroughCandleMcp } from "./mcp-agent-wallets.test-support"
@@ -239,20 +239,7 @@ test.each([true, false])(
   },
 )
 
-describe("candle lp: the reads", () => {
-  test("pools <token> reads the pools route with the bound key and prints one JSON document", async () => {
-    const f = await fixture()
-    expect(await run(["lp", "pools", "USDC", "--json"], f.deps)).toBe(0)
-    expect(f.calls.map((c) => c.path)).toEqual([`/api/v1/agent/lp/pools/${USDC_MINT}`])
-    expect(f.calls[0]?.query).toBe("?page=1")
-    const out = JSON.parse(f.stdout.text.trim())
-    expect(out.pools[0]).toMatchObject({ pool: POOL, estimatedAprPercent: 12.3 })
-    const text = await fixture()
-    expect(await run(["lp", "pools", USDC_MINT, "--page", "2"], text.deps)).toBe(0)
-    expect(text.calls[0]?.query).toBe("?page=2")
-    expect(humanText(text.stdout.text)).toContain(humanText("Estimated APR 12.30% (indexed, not a quote)"))
-  })
-
+describe("candle lp positions", () => {
   test("positions lists every TEE wallet on the key without demanding lp:write, and --wallet narrows it", async () => {
     const f = await fixture({ scopes: ["account:read"] })
     expect(await run(["lp", "positions", "--json"], f.deps)).toBe(0)
@@ -277,10 +264,12 @@ describe("candle lp: the reads", () => {
     expect(await run(["lp", "positions", "--wallet", "nobody", "--json"], unknown.deps)).toBe(1)
     expect(JSON.parse(unknown.stdout.text.trim()).code).toBe("TEE_WALLET_REQUIRED")
   })
+})
 
+describe("candle lp: a deployment without LP routes", () => {
   test("a deployment without LP routes is named, not reported as a generic failure", async () => {
     const f = await fixture({ lpDisabled: true })
-    expect(await run(["lp", "pools", "USDC", "--json"], f.deps)).toBe(1)
+    expect(await run(addArgs, f.deps)).toBe(1)
     expect(JSON.parse(f.stdout.text.trim())).toMatchObject({ ok: false, code: "LP_NOT_ENABLED" })
   })
 })
@@ -517,7 +506,6 @@ describe("candle lp: the writes", () => {
       ["lp", "add", "--amount", "1", "--wallet", "tee"],
       ["lp", "remove", "--percent", "100"],
       ["lp", "claim"],
-      ["lp", "pools"],
       ["lp", "positions", "extra"],
     ]) {
       const f = await fixture()

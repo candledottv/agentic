@@ -1,7 +1,7 @@
 /**
  * What an open whose own order landed while Hyperliquid refused a take-profit or stop-loss leg of
- * the same action says. Both clients that submit an open (`candle perps open` and
- * `candle_perps_open`) answer it in these words, never as a refused open, so the caller attaches
+ * the same action says. Both paths that submit an open (`candle_perps_open`, and the CLI's own open,
+ * which `candle mcp` runs for an agent wallet) answer it in these words, never as a refused open, so the caller attaches
  * the leg instead of opening again. The SDK reports the same legs as `landed` and `refusedLegs`.
  */
 import type { HyperliquidLandedOpen } from "./hyperliquid"

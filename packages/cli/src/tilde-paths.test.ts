@@ -16,7 +16,7 @@ import { readdir, readFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { parseArgs, refuseUnexpandedTilde, SHORT_FLAGS } from "./args"
 import type { Deps } from "./deps"
-import { run } from "./index"
+import { runRetired as run } from "./retired-commands.test-support"
 import { tempDirs } from "./temp-dirs.test-support"
 import { createCapture, createTestDeps } from "./test-support"
 

@@ -1,15 +1,13 @@
 /**
- * The CLI never pays hacc, and asks for an offer only when told to.
+ * The CLI never pays hacc, and never asks for an offer.
  *
  * Every hacc invocation runs through its real handler against a seeded hacc that answers each
  * request with a 200, a 202, the plan's 429 `lab_quota`, a 402 x402 offer, a 401 or a 500. Held on
  * every request of every seed:
  *
- * - without `--pay x402` no request carries `X-Hacc-Pay`, and no request ever carries a payment
- *   (`X-PAYMENT`, `PAYMENT-SIGNATURE`), with or without it;
- * - with `--pay x402` only hacc requests carry `X-Hacc-Pay: x402`, never a Candle API request;
+ * - no request carries `X-Hacc-Pay` or a payment (`X-PAYMENT`, `PAYMENT-SIGNATURE`);
  * - a hacc 402 never ends in success, nothing opens the vault and nothing is written to the spend log;
- * - `--pay` takes only `x402`, and a command hacc does not price refuses it, before any request.
+ * - no hacc command takes `--pay`: each refuses it before any request.
  *
  * A failing seed replays exactly: the answers are fixed by the seed and the request's order.
  */
@@ -30,7 +28,6 @@ const KEY = "cndl_live_pay_dst_fixture"
 const SEEDS = 60
 const REQUEST_BUDGET = 12
 const HACC_HOST = new URL(CANDLE_DATA_DEFAULT_URL).host
-const PRICED = new Set(["lab replay", "lab export --ledger", "slices backtest", "preflight"])
 const PAYMENT_HEADERS = ["x-payment", "payment-signature", "x-payment-signature"]
 
 function mulberry32(seed: number): () => number {
@@ -140,33 +137,23 @@ const invocations = Object.entries(BASE).map(([prefix, args]) => {
 describe("hacc payment is opt-in and never settled by the CLI", () => {
   test("every hacc invocation keeps the invariants on every seeded answer", async () => {
     for (const { prefix, tokens } of invocations) {
-      const modes = PRICED.has(prefix) ? [false, true] : [false]
-      for (const pay of modes)
-        for (let seed = 1; seed <= SEEDS; seed++) {
-          const argv = pay ? [...tokens, "--pay", "x402"] : tokens
-          const run = await runSeeded(argv, seed)
-          const where = { prefix, pay, seed }
-          for (const request of run.sent) {
-            for (const name of PAYMENT_HEADERS)
-              expect([where, name, request.headers.get(name)]).toEqual([where, name, null])
-            const asked = request.headers.get("x-hacc-pay")
-            expect([where, request.host, asked]).toEqual([
-              where,
-              request.host,
-              pay && request.host === HACC_HOST ? "x402" : null,
-            ])
-          }
-          if (run.sent.some((r) => r.host === HACC_HOST && r.status === 402))
-            expect([where, run.code === 0]).toEqual([where, false])
-          expect([where, run.vaultReads, run.spendLog]).toEqual([where, 0, false])
+      for (let seed = 1; seed <= SEEDS; seed++) {
+        const run = await runSeeded(tokens, seed)
+        const where = { prefix, seed }
+        for (const request of run.sent) {
+          for (const name of [...PAYMENT_HEADERS, "x-hacc-pay"])
+            expect([where, name, request.headers.get(name)]).toEqual([where, name, null])
         }
+        if (run.sent.some((r) => r.host === HACC_HOST && r.status === 402))
+          expect([where, run.code === 0]).toEqual([where, false])
+        expect([where, run.vaultReads, run.spendLog]).toEqual([where, 0, false])
+      }
     }
   })
 
-  test("--pay takes only x402, and a command hacc does not price refuses it, before any request", async () => {
+  test("no hacc command takes --pay: each refuses it before any request", async () => {
     for (const { prefix, tokens } of invocations) {
-      const values = PRICED.has(prefix) ? ["card", "X402", ""] : ["x402"]
-      for (const value of values) {
+      for (const value of ["x402", "card"]) {
         const run = await runSeeded([...tokens, "--pay", value], 1)
         expect([prefix, value, run.code, run.sent.length]).toEqual([prefix, value, 2, 0])
       }

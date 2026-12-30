@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { humanText } from "../human-output.test-support"
-import { run } from "../index"
+import { runRetired as run } from "../retired-commands.test-support"
 import { createCapture, createTestDeps } from "../test-support"
 
 const DIGEST = `0x${"ab".repeat(32)}`

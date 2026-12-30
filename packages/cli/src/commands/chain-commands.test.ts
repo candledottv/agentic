@@ -32,7 +32,6 @@ function setup() {
 describe("testevm disabled: every command refuses it and reads nothing", () => {
   const argvs: string[][] = [
     ["portfolio", "--chain", "testevm"],
-    ["token", "events", ADDR, "--chain", "testevm"],
     ["agent", "post", "create", "--text", "x", "--chain", "testevm", "--mint", ADDR],
   ]
   for (const argv of argvs) {
@@ -47,15 +46,6 @@ describe("testevm disabled: every command refuses it and reads nothing", () => {
 })
 
 describe("testevm enabled", () => {
-  test("token events takes it and asks the API for testevm, never hood", async () => {
-    __setChainRegistryForTest(registryWithTestevm("enabled"))
-    const f = setup()
-    expect(await run(["token", "events", ADDR, "--chain", "testevm"], f.deps)).toBe(0)
-    expect(f.seen).toHaveLength(1)
-    expect(f.seen[0]?.url).toContain(`/api/v1/tokens/testevm/${ADDR}/events`)
-    expect(f.seen[0]?.url).not.toContain("/hood/")
-  })
-
   test("agent post create sends token.chain testevm", async () => {
     __setChainRegistryForTest(registryWithTestevm("enabled"))
     const f = setup()

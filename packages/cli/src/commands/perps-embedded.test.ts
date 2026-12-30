@@ -7,7 +7,7 @@ import {
   hyperliquidActionHash,
   hyperliquidL1TypedData,
 } from "../hyperliquid"
-import { run } from "../index"
+import { runRetired as run } from "../retired-commands.test-support"
 import { createCapture, createFakeStore, createTestDeps } from "../test-support"
 
 const ADDRESS = `0x${"1".repeat(40)}`

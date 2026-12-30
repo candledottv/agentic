@@ -2,8 +2,8 @@
  * `candle_token_clusters` (BE-2006): the optional third-party cluster read,
  * `GET /api/v1/tokens/:mint/clusters`. Unlike the relayed tools, this one never reports an error:
  * the API's availability union is the answer, and a request or response this server cannot use
- * becomes the same union with reason `transport_error`. The CLI (`candle token clusters`) and the
- * SDK (`getTokenClusters`) map failures the same way. Sends no key; nothing is cached here.
+ * becomes the same union with reason `transport_error`. The SDK (`getTokenClusters`) maps failures
+ * the same way. Sends no key; nothing is cached here.
  */
 import { z } from "zod"
 import { type ClusterResult, clusterUnavailable, readClusterResult } from "../../sdk/src/token-clusters"

@@ -574,7 +574,7 @@ export async function swapCheck(args: string[], ctx: CommandContext): Promise<nu
     )
       throw new TradingError("VALIDATION_FAILED", "--dry-run refuses --yes, --client-trade-id and --percent.")
     if (parsed.positionals.length !== 2 || !parsed.values["--amount"]) {
-      writeUsageFailure(ctx.deps, "Usage: candle swap <from> <to> --amount <n> [--wallet <w>] --dry-run", ctx.json)
+      writeUsageFailure(ctx.deps, "Usage: candle swap <base> <base> --amount <n> [--wallet <w>] --dry-run", ctx.json)
       return 2
     }
     const slippage = Number(parsed.values["--slippage-bps"] ?? "50")

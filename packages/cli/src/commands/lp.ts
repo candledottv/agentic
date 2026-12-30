@@ -39,7 +39,6 @@ import {
   type Json,
   listTradingWallets,
   lpBuildSchema,
-  lpPoolsSchema,
   lpPositionsSchema,
   rawAmount,
   relaySign,
@@ -115,55 +114,6 @@ function usage(ctx: CommandContext, line: string): number {
 function amountLine(amount: { mint: string; raw: string; decimals: number }): string {
   const base = Object.entries(BASES).find(([, asset]) => asset.mint === amount.mint)?.[0]
   return `${decimalAmount(amount.raw, amount.decimals)} ${base ?? amount.mint}`
-}
-
-// ── pools ─────────────────────────────────────────────────────────────────────────────────────
-
-export async function lpPools(args: string[], ctx: CommandContext): Promise<number> {
-  const parsed = parseArgs(args, { valueFlags: ["--page"] })
-  const page = Number(parsed && !("error" in parsed) ? (parsed.values["--page"] ?? "1") : "1")
-  if ("error" in parsed) return usage(ctx, parsed.error)
-  if (parsed.positionals.length !== 1 || !Number.isSafeInteger(page) || page < 1)
-    return usage(ctx, "Usage: candle lp pools <token> [--page <n>]")
-  try {
-    const token = poolToken(parsed.positionals[0] as string)
-    const key = await tradingKey(ctx)
-    const pools = lpPoolsSchema.parse(
-      await lpRequest(ctx, key, `/api/v1/agent/lp/pools/${encodeURIComponent(token)}?page=${page}`),
-    )
-    if (ctx.json) return printTradingResult(ctx, { success: true, token, ...pools })
-    const out = ctx.deps.stdout
-    if (pools.pools.length === 0) {
-      out.write(`No DAMM v2 pool lists ${token} (page ${pools.page} of ${pools.pages}).\n`)
-      return 0
-    }
-    const usd = (value: number | null | undefined) =>
-      value === null || value === undefined ? "unavailable" : formatUsd(value)
-    const pct = (value: number | null | undefined) =>
-      value === null || value === undefined ? "unavailable" : `${value.toFixed(2)}%`
-    writeFields(
-      ctx.deps,
-      "stdout",
-      [
-        ["Token", token],
-        ["Page", `${pools.page} of ${pools.pages}`],
-      ],
-      "DAMM v2 pools",
-    )
-    for (const pool of pools.pools) {
-      writeFields(ctx.deps, "stdout", [
-        ["Pool", safeText(pool.pool)],
-        ["Pair", pool.tokens.map(safeText).join(" / ")],
-        ["Liquidity", usd(pool.liquidityUsd)],
-        ["Fee", pct(pool.baseFeePercent)],
-        ["24h volume", usd(pool.volume24hUsd)],
-        ["Estimated APR", `${pct(pool.estimatedAprPercent)} (indexed, not a quote)`],
-      ])
-    }
-    return 0
-  } catch (error) {
-    return tradingFailure(ctx, error)
-  }
 }
 
 // ── positions ─────────────────────────────────────────────────────────────────────────────────

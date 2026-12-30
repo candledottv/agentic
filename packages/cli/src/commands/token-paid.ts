@@ -5,15 +5,15 @@
  * spending rules or prints the price and stops (`packages/cli/src/x402/pay.ts`). Without a 402 nothing
  * is ever charged and these behave as plain reads.
  *
- * A configured API key is sent when there is one: the key's account is credited for the payment and
- * its credits are drawn first (5.1 rule 1, 3.7).
+ * They run only for a caller with no Candle key (surface roles Phase 5: with one, `run` answers them
+ * as removed), so no key is sent.
  */
 
 import { randomUUID } from "node:crypto"
 import { parseArgs } from "../args"
 import { isEvmChainSlug } from "../chain-registry"
 import type { ApiResult } from "../client"
-import { type CommandContext, resolveApiKey } from "../deps"
+import type { CommandContext } from "../deps"
 import { writeFailure, writeLocalFailure, writeUsageFailure } from "../render"
 import { resolveSolanaEndpoint, solanaClientFor } from "../solana-endpoint"
 import { createSolanaRpc } from "../solana-lite"
@@ -60,14 +60,13 @@ async function runPaidRead(
   ctx: CommandContext,
   input: { path: string; kind: string; wallet?: string; yes: boolean },
 ): Promise<number> {
-  const apiKey = await resolveApiKey(ctx.deps, ctx.profile)
   return runVaultCommand(ctx, async () => {
     const paid = await paidRequest({
       path: input.path,
       request: {
         apiUrl: ctx.apiUrl,
-        auth: apiKey ? "key" : "none",
-        credentials: apiKey ? { apiKey } : {},
+        auth: "none",
+        credentials: {},
         env: ctx.deps.env,
         fetch: ctx.deps.fetch,
       },
@@ -101,7 +100,7 @@ async function runPaidRead(
           `${JSON.stringify({ ok: false, code: result.code ?? `HTTP_${result.status}`, status: result.status, message: result.message, payment: paid.payment })}\n`,
         )
       } else {
-        writeFailure(ctx.deps, result, { apiUrl: ctx.apiUrl, authType: apiKey ? "key" : "none" }, ctx.json)
+        writeFailure(ctx.deps, result, { apiUrl: ctx.apiUrl, authType: "none" }, ctx.json)
       }
       return 1
     }

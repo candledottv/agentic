@@ -7,8 +7,6 @@
  * from "nobody priced it" (the same discipline the books apply to unmarked positions).
  */
 
-import { shortId } from "./render"
-
 export interface UsdOptions {
   /** A million and up as `$3.52M`, `$1.77B`, `$1.20T`; below a million as usual. */
   compact?: boolean
@@ -63,10 +61,4 @@ export function formatAmount(raw: string, decimals: number): string {
 export function formatQuantity(value: number): string {
   if (!Number.isFinite(value)) return "?"
   return value.toLocaleString("en-US", { maximumFractionDigits: 6 })
-}
-
-/** `7xKX…9fQa`: enough of an address to tell rows apart without widening every table. The kit's
- * `shortId` (render.ts) is the one copy; this name stays for the commands that call it. */
-export function shortAddress(address: string): string {
-  return shortId(address)
 }

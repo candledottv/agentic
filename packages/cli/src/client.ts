@@ -91,8 +91,7 @@ export interface ApiRequestOptions {
   body?: unknown
   /**
    * Raw bytes sent as the request body under their own content type, instead of a JSON `body`
-   * (`candle image upload` and `candle launch --image`: `POST /api/v1/uploads/agent-image` takes
-   * the image itself). Through this function rather than a second `fetch` call so the cleartext
+   * (`candle image upload`: `POST /api/v1/uploads/agent-image` takes the image itself). Through this function rather than a second `fetch` call so the cleartext
    * refusal and the credential headers stay in one place.
    */
   raw?: { bytes: Uint8Array; contentType: string }

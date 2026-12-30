@@ -490,7 +490,7 @@ describe("wallets signer column", () => {
     expect(cellsFor(stdout.text, "lw_tee02")?.[4]).toBe("tee")
     expect(cellsFor(stdout.text, "lw_future")?.[4]).toBe("linked")
     expect(cellsFor(stdout.text, "lw_plain1")?.[4]).toBe("linked")
-    expect(stdout.text.replace(/\s+/g, " ")).toContain("candle swap --wallet")
+    expect(stdout.text.replace(/\s+/g, " ")).toContain("as wallet under candle mcp, or as candle bridge --wallet")
   })
 
   test("an all-linked listing says nothing about TEE wallets", async () => {
@@ -503,7 +503,7 @@ describe("wallets signer column", () => {
     expect(
       await run(["wallets"], createTestDeps({ fetch, store: createFakeStore({ api_key: "ck_live_x" }), stdout })),
     ).toBe(0)
-    expect(stdout.text).not.toContain("candle swap --wallet")
+    expect(stdout.text).not.toContain("candle bridge --wallet")
   })
 
   test("a row without an _id is printed as - and never probed for, in either mode", async () => {

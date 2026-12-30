@@ -1,5 +1,5 @@
 /**
- * The keychain DST's claim on real processes: 20 `candle lab status` processes started at once, on
+ * The keychain DST's claim on real processes: 20 `candle data list` processes started at once, on
  * Linux's `secret-tool` path, all read the stored key and succeed.
  *
  * `secret-tool` here is a script with libsecret's exit protocol over one file per item, a random
@@ -86,9 +86,13 @@ beforeAll(() => {
       authorized++
       return Response.json({
         plan: "max",
-        allowed: true,
-        replays: { used: 0, cap: 20, resets_at: null },
-        active_job_id: null,
+        window_days: 90,
+        today: "2026-12-08",
+        oldest_day: "2026-09-09",
+        newest_settled_day: "2026-12-06",
+        issues_per_file_per_day: 3,
+        export_pages_spent: 0,
+        datasets: [],
       })
     },
   })
@@ -98,7 +102,7 @@ afterAll(() => {
   server?.stop(true)
 })
 
-test(`${PROCESSES} parallel lab status calls on a flaky, slow secret-tool all read the stored key`, async () => {
+test(`${PROCESSES} parallel data list calls on a flaky, slow secret-tool all read the stored key`, async () => {
   const bin = tempDir("candle-parallel-bin-")
   writeFileSync(join(bin, "secret-tool"), FAKE_SECRET_TOOL)
   chmodSync(join(bin, "secret-tool"), 0o755)
@@ -118,7 +122,7 @@ test(`${PROCESSES} parallel lab status calls on a flaky, slow secret-tool all re
   }
   const runs = await Promise.all(
     Array.from({ length: PROCESSES }, async () => {
-      const child = Bun.spawn([process.execPath, entry, "lab", "status", "--json"], {
+      const child = Bun.spawn([process.execPath, entry, "data", "list", "--json"], {
         env,
         stdin: "ignore",
         stdout: "pipe",

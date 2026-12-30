@@ -11,7 +11,7 @@ import type { Deps } from "./deps"
 export const EXIT_OWNER_CONFIRM_PENDING = 7
 
 /** The commands that already own a `--no-wait` of their own; the global one is not taken from them. */
-export const OWN_NO_WAIT_COMMANDS: ReadonlyArray<readonly string[]> = [["tee"], ["lab"], ["wallets", "authorize"]]
+export const OWN_NO_WAIT_COMMANDS: ReadonlyArray<readonly string[]> = [["tee"], ["wallets", "authorize"]]
 
 export interface OwnerConfirmRunState {
   /** A challenge was shown under `--no-wait`: the run exits {@link EXIT_OWNER_CONFIRM_PENDING}. */

@@ -4795,7 +4795,7 @@ export declare class CandleClient {
     verify(chain: Chain, mint: string): Promise<VerifyResult>;
     /**
      * BE-2006: optional third-party cluster analysis for a Solana token. Resolves the same
-     * `ClusterResult` union as the API and `candle token clusters`, and never throws for an
+     * `ClusterResult` union as the API and `candle_token_clusters`, and never throws for an
      * unavailable analysis: unavailable is a normal result with a `reason`, not zero clustered supply.
      * A request that fails, times out or returns an unusable body resolves reason `transport_error`.
      * One request, no retry, no key sent, nothing cached here. Hood resolves `unsupported_chain`.

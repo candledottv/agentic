@@ -1,7 +1,8 @@
 /**
  * Surface roles 2.2: for the same input, the CLI's own commands, the SDK and the local MCP tools send
  * the same method, path and body bytes for an agent's LP, transfers, account clean-up, limit orders,
- * lab cancel and token reads. One fake serves all three; each case runs every surface that offers the action
+ * lab cancel and token reads. Since Phase 5 the CLI offers only LP positions, remove, claim and
+ * status, and the token reads without a Candle key. One fake serves all three; each case runs every surface that offers the action
  * and compares what reached the wire, so a builder that drifts on any surface fails here.
  */
 import { afterEach, describe, expect, test } from "bun:test"
@@ -123,7 +124,7 @@ function server() {
 const matching = (sent: Sent[], pattern: RegExp) =>
   sent.filter((request) => pattern.test(request.path)).map(({ method, path, body }) => ({ method, path, body }))
 
-async function cli(args: string[]): Promise<{ code: number; sent: Sent[] }> {
+async function cli(args: string[], withKey = true): Promise<{ code: number; sent: Sent[] }> {
   const dir = await mkdtemp(join(tmpdir(), "candle-parity-"))
   folders.push(dir)
   const s = server()
@@ -131,7 +132,7 @@ async function cli(args: string[]): Promise<{ code: number; sent: Sent[] }> {
     fetch: s.fetch,
     env: {
       CANDLE_CONFIG_DIR: dir,
-      CANDLE_API_KEY: KEY,
+      ...(withKey ? { CANDLE_API_KEY: KEY } : {}),
       CANDLE_API_URL: API,
       CANDLE_SOLANA_RPC_URL: "http://localhost/rpc",
     },
@@ -170,16 +171,13 @@ const mcpRead = (name: Parameters<typeof buildRequest>[0], args: Record<string, 
 describe("LP: CLI, SDK and MCP send the same requests", () => {
   const LP = /^\/api\/v1\/agent\/lp\//
 
-  test("pools, the first page by default and a named page", async () => {
+  test("pools, the first page by default and a named page (the CLI no longer reads pools)", async () => {
     for (const page of [undefined, 2]) {
-      const fromCli = await cli(["lp", "pools", USDC, ...(page ? ["--page", String(page)] : []), "--json"])
-      expect(fromCli.code).toBe(0)
-      const want = matching(fromCli.sent, LP)
+      const want = matching(await lpTool("candle_lp_pools", { token: USDC, ...(page ? { page } : {}) }), LP)
       expect(want).toEqual([
         { method: "GET", path: `/api/v1/agent/lp/pools/${USDC}?page=${page ?? 1}`, body: undefined },
       ])
       expect(matching(await sdk((c) => c.getLpPools(USDC, page ? { page } : {})), LP)).toEqual(want)
-      expect(matching(await lpTool("candle_lp_pools", { token: USDC, ...(page ? { page } : {}) }), LP)).toEqual(want)
     }
   })
 
@@ -193,37 +191,19 @@ describe("LP: CLI, SDK and MCP send the same requests", () => {
   })
 
   const ADDS = [
-    { name: "a new position at the default slippage", cli: [], input: {} },
+    { name: "a new position at the default slippage", input: {} },
     {
       name: "an existing position at a named slippage",
-      cli: ["--position", POSITION, "--slippage-bps", "50"],
       input: { position: POSITION, slippageBps: 50 },
     },
   ]
   for (const add of ADDS)
-    test(`add from the embedded wallet: ${add.name}`, async () => {
-      const fromCli = await cli([
-        "lp",
-        "add",
-        POOL,
-        "--amount",
-        "1.5",
-        "USDC",
-        "--wallet",
-        "embedded",
-        ...add.cli,
-        "--client-trade-id",
-        "e-1",
-        "--yes",
-        "--json",
-      ])
-      expect(fromCli.code).toBe(0)
-      const want = matching(fromCli.sent, LP)
+    test(`add from the embedded wallet: ${add.name} (the CLI no longer adds)`, async () => {
+      const input = { clientTradeId: "e-1", pool: POOL, token: USDC, amountRaw: "1500000", ...add.input }
+      const want = matching(await lpTool("candle_lp_add", input), LP)
       expect(want).toHaveLength(1)
       expect(want[0]?.method).toBe("POST")
-      const input = { clientTradeId: "e-1", pool: POOL, token: USDC, amountRaw: "1500000", ...add.input }
       expect(matching(await sdk((c) => c.addLiquidity(input)), LP)).toEqual(want)
-      expect(matching(await lpTool("candle_lp_add", input), LP)).toEqual(want)
     })
 
   for (const percent of ["100", "50.25"])
@@ -380,9 +360,9 @@ describe("closing the embedded wallet's empty token accounts: CLI and MCP send t
 })
 
 describe("reads: the same path on every surface that offers them", () => {
-  test("forensics", async () => {
+  test("forensics (the CLI's, with no Candle key)", async () => {
     const FORENSICS = /\/forensics$/
-    const fromCli = await cli(["token", "forensics", MINT, "--json"])
+    const fromCli = await cli(["token", "forensics", MINT, "--json"], false)
     expect(fromCli.code).toBe(0)
     const want = matching(fromCli.sent, FORENSICS)
     expect(want).toEqual([{ method: "GET", path: `/api/v1/markets/solana/${MINT}/forensics`, body: undefined }])
@@ -398,9 +378,9 @@ describe("reads: the same path on every surface that offers them", () => {
     },
   ]
   for (const { knobs, flags } of COPYCAT_CASES)
-    test(`copycats with ${flags.length ? "every knob" : "the API's defaults"}`, async () => {
+    test(`copycats with ${flags.length ? "every knob" : "the API's defaults"} (the CLI's, with no Candle key)`, async () => {
       const COPYCATS = /vamp-candidates/
-      const fromCli = await cli(["token", "vamp-candidates", ...flags, "--json"])
+      const fromCli = await cli(["token", "vamp-candidates", ...flags, "--json"], false)
       expect(fromCli.code).toBe(0)
       const want = matching(fromCli.sent, COPYCATS)
       expect(want).toHaveLength(1)
@@ -422,17 +402,14 @@ describe("reads: the same path on every surface that offers them", () => {
     expect(matching(await sdk((c) => c.getPriceHistory(input)), CANDLES)).toEqual(fromMcp)
   })
 
-  test("lab replay cancel: one POST to the job's cancel route on every surface", async () => {
+  test("lab replay cancel: one POST to the job's cancel route from the SDK and MCP", async () => {
     const LAB = /^data:/
-    const fromCli = await cli(["lab", "replay", "cancel", "42", "--json"])
-    expect(fromCli.code).toBe(0)
-    const want = matching(fromCli.sent, LAB)
-    expect(want).toEqual([{ method: "POST", path: "data:/v1/strategy-lab/replay/42/cancel", body: undefined }])
-    expect(matching(await sdk((c) => c.data.lab.replayCancel("42")), LAB)).toEqual(want)
     const fromMcp = await mcp((cfg, fetch) =>
       executeLabTool("candle_lab_replay_cancel", { job_id: "42" }, cfg, {}, fetch as never),
     )
-    expect(matching(fromMcp, LAB)).toEqual(want)
+    const want = matching(fromMcp, LAB)
+    expect(want).toEqual([{ method: "POST", path: "data:/v1/strategy-lab/replay/42/cancel", body: undefined }])
+    expect(matching(await sdk((c) => c.data.lab.replayCancel("42")), LAB)).toEqual(want)
   })
 })
 

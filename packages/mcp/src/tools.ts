@@ -1371,7 +1371,7 @@ export type SwapRail = "one_shot" | "build_submit"
 
 /** Where `candle_get_swap_receipt` points a build/submit swap, which has a job and no receipt. */
 export const BUILD_SUBMIT_RECEIPT_NEXT =
-  "This swap ran on the build/submit rail (candle swap, an agent wallet's swap or bridge), which writes no " +
+  "This swap ran on the build/submit rail (an agent wallet's swap or bridge, or candle swap in CLI 0.13.113 and older), which writes no " +
   "receipt: this is its job, remeasured on each read. Read it again with candle_get_operation (kind swap). " +
   "Do not resend it."
 
@@ -3635,8 +3635,8 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
         "`allowLaunch`. The body also carries this key's `scopes` and `paused` (true while the owner has paused " +
         "the key, which then spends from nothing; spending also needs one of the spend scopes — " +
         "swap:write, transfer:write or launch:write — and `scopes` says which this key holds). A TEE wallet is signed on your own machine with the key " +
-        "signer: the perps tools here and the candle CLI (`candle swap --wallet <id|address|label>`) pay from " +
-        "it, while candle_trade and candle_swap spend the embedded wallet. Answers for any scope and on a " +
+        "signer: the perps tools pay from it, and under `candle mcp` so do the trade, swap, launch and LP tools " +
+        "when `wallet` names it, as does `candle bridge --wallet`; otherwise candle_trade and candle_swap spend the embedded wallet. Answers for any scope and on a " +
         "paused key. Paged: pass `continueCursor` back as `cursor` until `isDone`. Reads only; moves nothing.",
       inputSchema: tradingWalletsShape,
     },
@@ -3915,7 +3915,8 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
             "sizes a swap or bridge from its balance.\n\n"
           : "This tool spends the embedded wallets. A TEE wallet also bridges, from SOL or USDC to ETH " +
             "or USDG or back, but only into the same key's TEE wallet on the other chain, with no Candle " +
-            "fee: that runs through `candle swap` with the wallet's bound key, not this tool.\n\n") +
+            "fee: that runs through this tool under `candle mcp`, the server the Candle CLI starts, or through " +
+            "`candle bridge`, with the wallet's bound key.\n\n") +
         SWAP_SETTLEMENT_REREAD +
         (agentWallets ? AGENT_WALLET_SWAP_REREAD : "") +
         agentWalletNote,

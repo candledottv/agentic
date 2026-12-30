@@ -6,7 +6,7 @@
  * catalog's; the descriptions are the catalog's with the key requirement appended.
  *
  * Read with the configured production key through `../../sdk/src/signal-records`, the shared
- * dependency-free client that `candle signals` also uses. Three GETs; nothing written, traded or moved.
+ * dependency-free client. Three GETs; nothing written, traded or moved.
  *
  * Stdio sends the member's own key. The hosted server reuses these handlers through Candle's
  * delegate to hacc (`apps/api/src/mcp/candle-data.ts`); the member's key never leaves.
@@ -37,7 +37,7 @@ export interface SignalRecordToolResult {
   isError: boolean
 }
 
-/** The same sentence `candle signals` prints. */
+/** The answer to a key that is not a production key. */
 export const SIGNAL_RECORDS_PRODUCTION_KEY_MESSAGE =
   "Signal records need a production agent key. Create one with `candle keys create`."
 
