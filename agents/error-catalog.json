@@ -135,7 +135,7 @@
     },
     "sizing": {
       "retryable": true,
-      "action": "Retry only after changing the amount or slippage. Re-quote first: repeating the same size reproduces the same failure. PRESIGN_SIMULATION_REFUSED: the chain refused the built transaction in simulation and nothing was signed; read error.cause (insufficient_lamports: fund the wallet with SOL or trade less; slippage_exceeded: rebuild at once or raise maxSlippageBps) and error.detail before building again. INSUFFICIENT_OWNER_BALANCE from a Solana bridge build: the paying wallet cannot cover the bridge and nothing was sent; error.shortfall names the asset, what the wallet holds (heldRaw) and what the bridge needs (neededRaw, fees and rent included); fund that wallet or bridge less.",
+      "action": "Retry only after changing the amount or slippage. Re-quote first: repeating the same size reproduces the same failure. PRESIGN_SIMULATION_REFUSED: the chain refused the built transaction in simulation and nothing was signed; read error.cause (insufficient_lamports: fund the wallet with SOL or trade less; slippage_exceeded: rebuild at once or raise maxSlippageBps) and error.detail before building again; with error.refusal tip_exceeds_ceiling or fee_amount_mismatch the built transaction's tip or Candle's fee was wrong, not the size, so build again unchanged. INSUFFICIENT_OWNER_BALANCE from a Solana bridge build: the paying wallet cannot cover the bridge and nothing was sent; error.shortfall names the asset, what the wallet holds (heldRaw) and what the bridge needs (neededRaw, fees and rent included); fund that wallet or bridge less.",
       "codes": [
         "AMOUNT_TOO_LOW",
         "DEV_BUY_TOO_HIGH",
