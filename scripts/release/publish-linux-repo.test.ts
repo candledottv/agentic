@@ -225,7 +225,29 @@ printf '<repomd xmlns="http://linux.duke.edu/metadata/repo">\\n  <data type="pri
 `,
   )
   writeStub("mergerepo_c", MERGEREPO_STUB)
-  writeStub("rpmsign", "#!/usr/bin/env bash\nexit 0\n")
+  // rpmsign as RPM 6 has it (offering --rpmv4) when MOCK_RPMSIGN_RPMV4=1, else as rpm 4.x has it.
+  writeStub(
+    "rpmsign",
+    `#!/usr/bin/env bash
+if [ "$1" = --help ]; then
+  echo "      --addsign                    sign package(s)"
+  if [ "\${MOCK_RPMSIGN_RPMV4:-}" = 1 ]; then echo "      --rpmv4                      request legacy rpm v4 header signatures on v6 packages"; fi
+  exit 0
+fi
+printf '%s\\n' "$*" >> "\${MOCK_RPMSIGN_LOG:-/dev/null}"
+`,
+  )
+  // rpm -qp answers the RSAHEADER and DSAHEADER lines: a v4 EdDSA signature by the stub key, or MOCK_RPM_V4_SIG's.
+  writeStub(
+    "rpm",
+    `#!/usr/bin/env bash
+case "\${MOCK_RPM_V4_SIG:-ours}" in
+  ours) printf '(none)\\nEdDSA/SHA256, Wed Dec 30 12:00:00 2026, Key ID adbeef1234567890\\n' ;;
+  other) printf '(none)\\nEdDSA/SHA256, Wed Dec 30 12:00:00 2026, Key ID 1111222233334444\\n' ;;
+  none) printf '(none)\\n(none)\\n' ;;
+esac
+`,
+  )
   writeStub(
     "gpg",
     `#!/usr/bin/env bash
@@ -396,6 +418,50 @@ describe("publish-linux-repo.sh (#4572)", () => {
       expect(remaining.owner).toBe("candle-desktop-0.1.15-other")
     } finally {
       fx.cleanup()
+    }
+  })
+})
+
+describe("publish-linux-repo.sh signs each rpm so rpm 4.x reads the signature", () => {
+  test("an RPM 6 rpmsign is asked for the v4 header signature too; an rpm 4.x one, which has no --rpmv4, is not", () => {
+    for (const rpmv4 of ["1", ""]) {
+      const fx = makeFixture()
+      try {
+        const log = join(fx.root, "rpmsign.log")
+        const res = spawnSync("bash", [SCRIPT, VERSION, fx.dist], {
+          env: fx.env({ MOCK_RPMSIGN_RPMV4: rpmv4, MOCK_RPMSIGN_LOG: log }),
+          encoding: "utf8",
+        })
+        expect(res.status).toBe(0)
+        const signs = readFileSync(log, "utf8").trim().split("\n")
+        expect(signs).toHaveLength(2)
+        for (const call of signs) {
+          expect(call).toContain("--addsign")
+          expect(call.split(" ").includes("--rpmv4")).toBe(rpmv4 === "1")
+        }
+      } finally {
+        fx.cleanup()
+      }
+    }
+  })
+
+  test("an rpm with no v4 header signature by the release key stops the publish before anything is uploaded", () => {
+    for (const sig of ["none", "other"]) {
+      const fx = makeFixture()
+      try {
+        const res = spawnSync("bash", [SCRIPT, VERSION, fx.dist], {
+          env: fx.env({ MOCK_RPMSIGN_RPMV4: "1", MOCK_RPM_V4_SIG: sig }),
+          encoding: "utf8",
+        })
+        expect(res.status).toBe(1)
+        expect(res.stderr).toContain(
+          "-x86_64.rpm has no header signature by DEADBEEF1234567890 that rpm 4.x can read; nothing was uploaded",
+        )
+        expect(fx.uploaded()).toEqual([])
+        expect(existsSync(fx.lockPath)).toBe(false)
+      } finally {
+        fx.cleanup()
+      }
     }
   })
 })

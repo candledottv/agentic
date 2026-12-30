@@ -418,15 +418,31 @@ describe("install.sh", () => {
     await rm(stubDir, { recursive: true, force: true })
   })
 
-  test("a failing verifier stops the install", async () => {
+  test("a signature cosign refuses stops the install", async () => {
     const stubDir = await mkdtemp(join(tmpdir(), "candle-stub-"))
-    await writeFile(join(stubDir, "cosign"), "#!/bin/sh\nexit 1\n")
+    // A cosign that runs, and refuses this bundle as a wrong signature.
+    await writeFile(
+      join(stubDir, "cosign"),
+      '#!/bin/sh\n[ "$1" = version ] && exit 0\necho "error: none of the expected identities matched" >&2\nexit 1\n',
+    )
     await chmod(join(stubDir, "cosign"), 0o755)
-    const r = await runInstaller([], {}, stubDir)
-    expect(r.code).toBe(1)
-    expect(r.stderr).toContain("signature")
-    await expect(readFile(join(r.binDir, "candle"), "utf8")).rejects.toThrow()
-    await rm(r.home, { recursive: true, force: true })
+    // A pinned verifier that would pass is served too: a refusal from a cosign that runs is final.
+    verifierFixtures = { [ASSET]: FAKE_VERIFIER }
+    try {
+      for (const allowUnsigned of ["", "1"]) {
+        requestPaths = []
+        const r = await runInstaller([], { CANDLE_INSTALL_ALLOW_UNSIGNED: allowUnsigned }, stubDir)
+        expect(r.code).toBe(1)
+        expect(r.stderr).toContain(`signature verification failed for ${ASSET}; nothing installed`)
+        expect(r.stderr).toContain("none of the expected identities matched")
+        expect(r.stdout).not.toContain("can't run")
+        expect(requestPaths.some((path) => path.includes(VERIFIER_TAG))).toBe(false)
+        await expect(readFile(join(r.binDir, "candle"), "utf8")).rejects.toThrow()
+        await rm(r.home, { recursive: true, force: true })
+      }
+    } finally {
+      verifierFixtures = {}
+    }
     await rm(stubDir, { recursive: true, force: true })
   })
 
@@ -821,6 +837,67 @@ describe("install.sh with no cosign and no gh: the pinned candle verify", () => 
     expect(r.stdout).not.toContain("fetching Candle's CLI")
     await rm(r.home, { recursive: true, force: true })
     await rm(logDir, { recursive: true, force: true })
+  })
+
+  /** A cosign as a mise shim with no version chosen leaves it: on PATH, and failing whatever it is asked. */
+  async function cosignThatCannotRun(): Promise<{ stubDir: string; log: string }> {
+    const stubDir = await mkdtemp(join(tmpdir(), "candle-stub-"))
+    const log = join(stubDir, "cosign.log")
+    await writeFile(
+      join(stubDir, "cosign"),
+      `#!/bin/sh\necho "$@" >> "${log}"\necho "mise ERROR No version is set for shim: cosign" >&2\necho "mise ERROR Run with --verbose for more information" >&2\nexit 1\n`,
+    )
+    await chmod(join(stubDir, "cosign"), 0o755)
+    return { stubDir, log }
+  }
+
+  test("a cosign that can't run counts as none: the pinned verifier checks the signature, and the note says why", async () => {
+    const { stubDir, log } = await cosignThatCannotRun()
+    const verifierLog = join(stubDir, "verify.log")
+    const r = await withVerifier(FAKE_VERIFIER, () =>
+      runInstaller([], { CANDLE_INSTALL_ALLOW_UNSIGNED: "", CANDLE_TEST_VERIFIER_LOG: verifierLog }, stubDir),
+    )
+    expect(r.stderr).toBe("")
+    expect(r.code).toBe(0)
+    // Asked once whether it runs, never asked to verify.
+    expect((await readFile(log, "utf8")).trim().split("\n")).toEqual(["version"])
+    expect(r.stdout).toContain(
+      `Note: cosign at ${join(stubDir, "cosign")} can't run, so it isn't used to check the signature (cosign version said: mise ERROR No version is set for shim: cosign).`,
+    )
+    expect(r.stdout.split("can't run")).toHaveLength(2)
+    expect(r.stdout).toContain(`Signature checked by candle verify from ${VERIFIER_TAG}`)
+    expect((await verifyCalls(verifierLog)).map((argv) => argv[1]?.split("/").pop())).toEqual([ASSET, HELPER])
+    expect(await readFile(join(r.binDir, "candle"), "utf8")).toBe(FAKE_BINARY)
+    await rm(r.home, { recursive: true, force: true })
+    await rm(stubDir, { recursive: true, force: true })
+  })
+
+  test("a cosign that can't run, and a signature the pinned verifier refuses: nothing installed, escape hatch or not", async () => {
+    const { stubDir } = await cosignThatCannotRun()
+    for (const allowUnsigned of ["", "1"]) {
+      const r = await withVerifier(FAKE_VERIFIER, () =>
+        runInstaller([], { CANDLE_INSTALL_ALLOW_UNSIGNED: allowUnsigned, CANDLE_TEST_VERIFIER_EXIT: "1" }, stubDir),
+      )
+      expect(r.code).toBe(1)
+      expect(r.stderr).toContain(
+        `signature verification failed for ${ASSET} (candle verify, from ${VERIFIER_TAG}); nothing installed`,
+      )
+      await expect(readFile(join(r.binDir, "candle"), "utf8")).rejects.toThrow()
+      await rm(r.home, { recursive: true, force: true })
+    }
+    await rm(stubDir, { recursive: true, force: true })
+  })
+
+  test("a cosign that can't run and no other verifier fails closed, naming no usable cosign", async () => {
+    const { stubDir } = await cosignThatCannotRun()
+    const r = await runInstaller([], { CANDLE_INSTALL_ALLOW_UNSIGNED: "" }, stubDir)
+    expect(r.code).toBe(1)
+    expect(r.stdout).toContain("can't run, so it isn't used to check the signature")
+    expect(r.stderr).toContain("there is no usable cosign or signed-in gh here")
+    expect(r.stderr).not.toContain("signature verification failed")
+    await expect(readFile(join(r.binDir, "candle"), "utf8")).rejects.toThrow()
+    await rm(r.home, { recursive: true, force: true })
+    await rm(stubDir, { recursive: true, force: true })
   })
 
   test("with cosign on PATH the pinned verifier is never fetched", async () => {

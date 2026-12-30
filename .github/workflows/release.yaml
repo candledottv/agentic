@@ -925,7 +925,7 @@ jobs:
             echo "PKG_R2_BUCKET or PKG_GPG_PRIVATE_KEY is not set; skipping static APT/RPM/Arch repo publish"
             exit 0
           fi
-          # rpm is here for rpmsign: the packages themselves are built in the pack job, on another runner.
+          # rpm is here for rpmsign and its signature check: the packages themselves are built in the pack job, on another runner.
           sudo apt-get update && sudo apt-get install -y dpkg-dev apt-utils createrepo-c rpm zstd
           bash scripts/release/publish-linux-repo.sh "${VERSION}" packages/cli/dist-bin
       - name: Publish AUR package

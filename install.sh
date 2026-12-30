@@ -2,7 +2,7 @@
 # Candle CLI installer. Downloads the signed release binary for this machine into ~/.local/bin,
 # checks its SHA-256 against the release's SHA256SUMS and manifest (consistency), verifies its
 # Sigstore signature (the actual verification), and prepends the bin dir to PATH. The signature is
-# checked by cosign or a signed-in gh when one is installed, and otherwise by Candle's own
+# checked by cosign or a signed-in gh when one is installed and runs, and otherwise by Candle's own
 # `candle verify`, offline, run from the CLI release at VERIFIER_TAG below: this script carries that
 # release's SHA-256s, so the verifier itself is checked before it runs and nothing else needs to be
 # installed. Without any of the three the install fails closed unless
@@ -244,8 +244,26 @@ identity_exact="https://github.com/${release_repository}/.github/workflows/relea
 # the two cannot drift apart in what they check.
 curl "${CURL_OPTS[@]+"${CURL_OPTS[@]}"}" -fsSL "${download_base}/SHA256SUMS" -o "$tmp/SHA256SUMS" || fail "could not fetch SHA256SUMS"
 
-# The pinned verifier, fetched at most once per run and only when neither cosign nor a signed-in gh
-# is there. Sets verifier to an executable path and returns 0, or returns 1 when this run cannot
+# A cosign on PATH that can't run (a mise or asdf shim with no version chosen, a broken link) is no
+# verifier: the install goes on as it does with no cosign, and says why. Asked once per run.
+cosign_state="unset"
+cosign_usable() {
+  case "$cosign_state" in usable) return 0 ;; absent | broken) return 1 ;; esac
+  cosign_state="absent"
+  command -v cosign >/dev/null 2>&1 || return 1
+  local problem
+  if problem="$(cosign version 2>&1)"; then
+    cosign_state="usable"
+    return 0
+  fi
+  cosign_state="broken"
+  problem="${problem%%$'\n'*}"
+  echo "Note: cosign at $(command -v cosign) can't run, so it isn't used to check the signature (cosign version said: ${problem:-nothing, and failed})."
+  return 1
+}
+
+# The pinned verifier, fetched at most once per run and only when neither a cosign that runs nor a
+# signed-in gh is there. Sets verifier to an executable path and returns 0, or returns 1 when this run cannot
 # have one (no pin for this platform, or the download failed), which leaves the install to the
 # fail-closed rule below. A download whose SHA-256 differs from the pin is not "unavailable": it is
 # a file that is not Candle's, and the install stops even with CANDLE_INSTALL_ALLOW_UNSIGNED=1.
@@ -265,7 +283,7 @@ obtain_verifier() {
     # its own verifier and nothing more is downloaded.
     source="$tmp/$asset"
   else
-    echo "No cosign or signed-in gh found: fetching Candle's CLI ${VERIFIER_TAG#cli-v} to check the signature with candle verify (pinned by this installer)..."
+    echo "No usable cosign or signed-in gh found: fetching Candle's CLI ${VERIFIER_TAG#cli-v} to check the signature with candle verify (pinned by this installer)..."
     # curl's own complaint is kept for the fail-closed message rather than printed here: with
     # CANDLE_INSTALL_ALLOW_UNSIGNED=1 an unreachable verifier is a warning, not an error.
     verifier_problem="$(curl "${CURL_OPTS[@]+"${CURL_OPTS[@]}"}" -fsSL "${VERIFIER_BASE}/releases/download/${VERIFIER_TAG}/${asset}" -o "$tmp/verifier" 2>&1)" || return 1
@@ -300,7 +318,7 @@ verify_asset() {
   [ "$actual" = "$expected_manifest" ] || fail "checksum mismatch between SHA256SUMS and latest.json for $name; nothing installed"
 
   verified=0
-  if command -v cosign >/dev/null 2>&1; then
+  if cosign_usable; then
     # --new-bundle-format says "expect a Sigstore protobuf bundle", which is what the release
     # workflow signs and the only shape candle's own in-process verifier reads. Without the flag
     # cosign also accepts its legacy {"base64Signature","cert","rekorBundle"} shape, so a release
@@ -344,13 +362,13 @@ verify_asset() {
   fi
   if [ "$verified" -eq 0 ]; then
     if [ "${CANDLE_INSTALL_ALLOW_UNSIGNED:-}" != "1" ]; then
-      # Reached only when cosign and gh are absent AND the pinned verifier could not be had (a
+      # Reached only when no cosign runs, gh is absent, AND the pinned verifier could not be had (a
       # failed download, or a platform this script carries no pin for). Named per platform, and only
       # ways that work: cosign is packaged in neither Debian/Ubuntu nor Fedora, so "apt/dnf install
       # cosign" could only fail. Upstream ships a single static binary, and gh is the other route.
-      fail "the signature could not be checked, so nothing was installed: there is no cosign or signed-in gh here, and Candle's pinned verifier (${VERIFIER_TAG}) could not be downloaded from ${VERIFIER_BASE} (${verifier_problem:-no reason given}). This binary will hold API keys and wallet signers, so the installer stops here by default. Rerun once GitHub is reachable, or install a verifier and rerun: on macOS, brew install cosign; on Linux, download cosign from https://github.com/sigstore/cosign/releases (a single binary) or run gh auth login for the GitHub CLI. To install on the checksum alone: CANDLE_INSTALL_ALLOW_UNSIGNED=1 curl -fsSL https://candle.tv/install.sh | bash"
+      fail "the signature could not be checked, so nothing was installed: there is no usable cosign or signed-in gh here, and Candle's pinned verifier (${VERIFIER_TAG}) could not be downloaded from ${VERIFIER_BASE} (${verifier_problem:-no reason given}). This binary will hold API keys and wallet signers, so the installer stops here by default. Rerun once GitHub is reachable, or install a verifier and rerun: on macOS, brew install cosign; on Linux, download cosign from https://github.com/sigstore/cosign/releases (a single binary) or run gh auth login for the GitHub CLI. To install on the checksum alone: CANDLE_INSTALL_ALLOW_UNSIGNED=1 curl -fsSL https://candle.tv/install.sh | bash"
     fi
-    echo "Warning: signature not verified for $name (CANDLE_INSTALL_ALLOW_UNSIGNED=1; no cosign or signed-in gh, and the pinned verifier ${VERIFIER_TAG} was not available: ${verifier_problem:-no reason given}); the checksum matched. To verify later:"
+    echo "Warning: signature not verified for $name (CANDLE_INSTALL_ALLOW_UNSIGNED=1; no usable cosign or signed-in gh, and the pinned verifier ${VERIFIER_TAG} was not available: ${verifier_problem:-no reason given}); the checksum matched. To verify later:"
     echo "  cosign verify-blob --new-bundle-format --bundle ${name}.sigstore.json --certificate-identity-regexp '${identity_regex}' --certificate-oidc-issuer ${ISSUER} ${name}"
   fi
 }

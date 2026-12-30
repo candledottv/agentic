@@ -560,7 +560,7 @@ mkdir -p \
   "${repo_root}/arch/aarch64"
 
 if [ "$stage_only" -eq 0 ]; then
-  for tool in aws dpkg-scanpackages apt-ftparchive createrepo_c mergerepo_c rpmsign gpg gzip zstd python3; do
+  for tool in aws dpkg-scanpackages apt-ftparchive createrepo_c mergerepo_c rpmsign rpm gpg gzip zstd python3; do
     command -v "$tool" >/dev/null 2>&1 || { echo "publish-linux-repo.sh: ${tool} is required" >&2; exit 1; }
   done
   acquire_r2_lock
@@ -1048,15 +1048,31 @@ PYEOF
 gpg_sign --armor --detach-sign --output "${repo_root}/apt/dists/stable/Release.gpg" "${repo_root}/apt/dists/stable/Release"
 gpg_sign --clearsign --output "${repo_root}/apt/dists/stable/InRelease" "${repo_root}/apt/dists/stable/Release"
 
+# RPM 6 signs a v6 package with its OpenPGP header tag alone, which rpm 4.x (EL9, Fedora 42 and older)
+# can't read, so dnf there calls the package unsigned. --rpmv4 adds the v4 header signature beside it.
+# rpm 4.x's rpmsign signs v4 only and has no such flag.
+rpmsign_v4=()
+rpmsign_help="$(rpmsign --help 2>&1 || true)"
+case "$rpmsign_help" in *--rpmv4*) rpmsign_v4=(--rpmv4) ;; esac
+
+# rpm 4.x reads a header signature from RSAHEADER or DSAHEADER only (RPM 6 writes EdDSA to DSAHEADER).
+require_rpm_v4_signature() {
+  local sigs
+  sigs="$(rpm -qp --nosignature --nodigest --qf '%{RSAHEADER:pgpsig}\n%{DSAHEADER:pgpsig}\n' "$1")"
+  grep -Fqi "Key ID ${key_fpr: -16}" <<<"$sigs" \
+    || { echo "publish-linux-repo.sh: $(basename "$1") has no header signature by ${key_fpr} that rpm 4.x can read; nothing was uploaded" >&2; exit 1; }
+}
+
 # Sign RPM package headers (using RPM's native %__gpg_sign_cmd + $GNUPGHOME/gpg.conf), then
 # generate and sign RPM metadata.
 for rpm_arch in x86_64 aarch64; do
-  rpmsign \
+  rpmsign ${rpmsign_v4[@]+"${rpmsign_v4[@]}"} \
     --define "_gpg_path ${gnupg_home}" \
     --define "_gpg_name ${key_fpr}" \
     --define "_openpgp_sign_id ${key_fpr}" \
     --define "_gpg_digest_algo sha256" \
     --addsign "${repo_root}/rpm/${rpm_arch}/candle-${version}-${rpm_arch}.rpm"
+  require_rpm_v4_signature "${repo_root}/rpm/${rpm_arch}/candle-${version}-${rpm_arch}.rpm"
   createrepo_c --update "${repo_root}/rpm/${rpm_arch}"
   merge_rpm_repodata "$rpm_arch"
   gpg_sign --armor --detach-sign --output "${repo_root}/rpm/${rpm_arch}/repodata/repomd.xml.asc" "${repo_root}/rpm/${rpm_arch}/repodata/repomd.xml"
