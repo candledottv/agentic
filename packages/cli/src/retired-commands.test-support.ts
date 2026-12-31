@@ -1,16 +1,18 @@
 /**
- * Surface roles Phase 5: `run` answers `candle swap`, `launch`, `lp add`, `perps open|modify|leverage`
- * and `perps spot buy|sell` as removed, but `candle mcp`'s runner still calls their functions. A
- * test of one drives it here: the global flags read, the profile resolved and the owner-confirm
- * hooks installed the way `run` did, then the function itself. Every other command goes to `run`.
+ * Surface roles Phase 5: `run` answers `candle swap`, `launch`, `lp add|remove|claim`, `perps
+ * open|close|cancel|modify|leverage|margin|tpsl|schedule-cancel` and `perps spot buy|sell|cancel` as
+ * removed, but `candle mcp`'s runner still calls their functions, and `candle bridge status|recover|
+ * cancel` calls swap's. A test of one drives it here: the global flags read, the profile resolved and
+ * the owner-confirm hooks installed the way `run` did, then the function itself. Every other command
+ * goes to `run`.
  */
 import { resolveApiUrl, setOwnerConfirmHooks } from "./client"
 import { launch } from "./commands/launch"
-import { lpAdd } from "./commands/lp"
-import { perpsLeverage, perpsOpen } from "./commands/perps"
-import { perpsModify } from "./commands/perps-manage"
+import { lpAdd, lpClaim, lpRemove } from "./commands/lp"
+import { perpsCancel, perpsClose, perpsLeverage, perpsOpen } from "./commands/perps"
+import { perpsMargin, perpsModify, perpsScheduleCancel, perpsTpsl } from "./commands/perps-manage"
 import { perpsSpot } from "./commands/perps-spot"
-import { swap } from "./commands/swap"
+import { swap, swapCancel, swapRecover, swapStatus } from "./commands/swap"
 import { beginCredentialInvocation, type CommandContext, type Deps } from "./deps"
 import { run } from "./index"
 import { cliOwnerConfirmHooks, EXIT_OWNER_CONFIRM_PENDING, type OwnerConfirmRunState } from "./owner-confirm"
@@ -20,12 +22,22 @@ type Handler = (args: string[], ctx: CommandContext) => Promise<number>
 
 const BARE: Record<string, Handler> = { swap, launch }
 const SUB: Record<string, Handler> = {
+  "swap status": swapStatus,
+  "swap recover": swapRecover,
+  "swap cancel": swapCancel,
   "lp add": lpAdd,
+  "lp remove": lpRemove,
+  "lp claim": lpClaim,
   "perps open": perpsOpen,
+  "perps close": perpsClose,
+  "perps cancel": perpsCancel,
   "perps modify": perpsModify,
   "perps leverage": perpsLeverage,
+  "perps margin": perpsMargin,
+  "perps tpsl": perpsTpsl,
+  "perps schedule-cancel": perpsScheduleCancel,
 }
-const SPOT = new Set(["buy", "sell"])
+const SPOT = new Set(["buy", "sell", "cancel"])
 
 interface Flags {
   json: boolean
@@ -67,7 +79,7 @@ function retired(rest: string[]): { handler: Handler; args: string[] } | undefin
   if (word === "perps" && sub === "spot" && SPOT.has(rest[2] ?? "")) return { handler: perpsSpot, args: rest.slice(2) }
   const handler = SUB[`${word} ${sub}`]
   if (handler) return { handler, args: rest.slice(2) }
-  if (word === "swap" && !["status", "recover", "cancel", "receipt"].includes(sub ?? "")) {
+  if (word === "swap" && sub !== "receipt") {
     return { handler: swap, args: rest.slice(1) }
   }
   const bare = BARE[word]

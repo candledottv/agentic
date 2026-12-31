@@ -160,6 +160,7 @@ const PERPS_CALLS: Record<(typeof AGENT_WALLET_PERPS_TOOLS)[number], Record<stri
   candle_perps_cancel: { cloid: CLOID, wallet: "tee" },
   candle_perps_modify: { cloid: CLOID, price: "90000", wallet: "tee" },
   candle_perps_leverage: { coin: "BTC", leverage: 3, wallet: "tee" },
+  candle_perps_margin: { coin: "BTC", amount: "5", wallet: "tee" },
   candle_perps_tpsl: { coin: "BTC", stopLoss: "90000", wallet: "tee" },
   candle_perps_schedule_cancel: { seconds: 60, wallet: "tee" },
   candle_perps_flatten: { wallet: "tee" },
@@ -220,7 +221,7 @@ function registerPerps(agentWallets: AgentWalletOptions | undefined, env: Record
       },
     } as unknown as Parameters<typeof registerToolSubset>[0],
     {
-      tools: [...AGENT_WALLET_PERPS_TOOLS, "candle_perps_margin"],
+      tools: [...AGENT_WALLET_PERPS_TOOLS, "candle_perps_setup"],
       getConfig: () => ({ apiUrl: "https://api.test", apiKey: "cndl_live_key" }),
       env,
       fetch: async (url) => {
@@ -284,9 +285,7 @@ test("3b: under candle mcp, a TEE wallet chosen with none named is refused with 
     expect(await answerOf(standalone.tool(name), omitted)).toEqual(refused(PEM_UNSET))
   }
   // A perps write the runner does not take keeps the PEM's text under candle mcp too.
-  expect(await answerOf(keychain.tool("candle_perps_margin"), { coin: "BTC", mode: "isolated" })).toEqual(
-    refused(PEM_UNSET),
-  )
+  expect(await answerOf(keychain.tool("candle_perps_setup"), {})).toEqual(refused(PEM_UNSET))
 })
 
 test("a runner that prints no JSON is an error that says to read the operation before retrying", async () => {

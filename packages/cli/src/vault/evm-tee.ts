@@ -260,11 +260,11 @@ export async function readHoodTeeServer(ctx: CommandContext, entry: KeyEntry): P
 }
 
 /**
- * The command that can see this holder. `swap status` covers trade, swap and launch. A transfer
- * (or any later kind) is not one of those, so the hint does not name that command.
+ * Where this holder is read: candle mcp's candle_get_operation, or `candle bridge status --operation`,
+ * which reads any Hood TEE operation, trade, swap and launch included.
  */
 export function busyStatusHint(_kind: string, operationId: string): string {
-  return `candle swap status --operation ${operationId}`
+  return `candle_get_operation with operationId ${operationId}, or candle bridge status --operation ${operationId}`
 }
 
 /**

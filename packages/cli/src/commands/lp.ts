@@ -16,8 +16,8 @@
  * BE-3406: `--wallet embedded` runs the same commands from the account's embedded Solana wallet. There
  * the server builds, signs (Privy), broadcasts and confirms in one call (`POST /agent/lp/{action}`),
  * so this machine signs and sends nothing, and `--rpc-url` is ignored. An uncertain outcome
- * (`LP_UNCONFIRMED`) exits 3 with the signature; `candle lp status <clientTradeId>` reads and settles
- * it without a second write. A `remove` or `claim` with no `--wallet` and no Solana TEE wallet on the
+ * (`LP_UNCONFIRMED`) exits 3 with the signature; candle_lp_operation reads and settles it without a
+ * second write. A `remove` or `claim` with no `--wallet` and no Solana TEE wallet on the
  * key uses the embedded wallet and says so (spec D5); `add` names its wallet, as before.
  */
 import { randomUUID } from "node:crypto"
@@ -40,6 +40,7 @@ import {
   listTradingWallets,
   lpBuildSchema,
   lpPositionsSchema,
+  operationReadWords,
   rawAmount,
   relaySign,
   safeText,
@@ -239,7 +240,7 @@ function embeddedFailure(result: Extract<ApiResult, { ok: false }>, id: string):
       `${result.message}${signature && !result.message.includes(signature) ? ` Signature: ${signature}.` : ""}`,
       {
         exitCode: 3,
-        suggestion: `candle lp status ${id}`,
+        suggestion: `Read it with ${operationReadWords(id, "lp")}; rerun with the same clientTradeId on this machine to finish it.`,
         details: { clientTradeId: id, ...(signature ? { signature } : {}), ...(stage ? { stage } : {}) },
       },
     )
@@ -295,44 +296,6 @@ async function runEmbeddedLp(ctx: CommandContext, plan: EmbeddedLp): Promise<num
   if (!ctx.json && typeof body.signature === "string")
     ctx.deps.stderr.write(`LP ${plan.action} signature: ${body.signature}\n`)
   return printTradingResult(ctx, { ...body, clientTradeId: plan.id, kind: "lp", action: plan.action })
-}
-
-// ── status ────────────────────────────────────────────────────────────────────────────────────
-
-/**
- * `candle lp status <clientTradeId>`: the operation's state, settled from the chain by the server when
- * an embedded operation may still land. Exit 3 while it is still unconfirmed, 0 otherwise.
- */
-export async function lpStatus(args: string[], ctx: CommandContext): Promise<number> {
-  const parsed = parseArgs(args, {})
-  if ("error" in parsed) return usage(ctx, parsed.error)
-  const id = parsed.positionals[0]
-  if (parsed.positionals.length !== 1 || !id || !validClientId(id))
-    return usage(ctx, "Usage: candle lp status <clientTradeId>")
-  try {
-    const key = await tradingKey(ctx)
-    const read = await lpRequest(ctx, key, `/api/v1/agent/lp/operations/${encodeURIComponent(id)}`)
-    const state = typeof read.state === "string" ? read.state : "unknown"
-    if (ctx.json) printTradingResult(ctx, { ...read, kind: "lp" })
-    else
-      writeFields(ctx.deps, "stdout", [
-        ["Operation", id],
-        ["State", safeText(state)],
-        ["Action", typeof read.action === "string" ? safeText(read.action) : undefined],
-        ["Position", typeof read.position === "string" ? safeText(read.position) : undefined],
-        [
-          "Signature",
-          typeof read.signature === "string"
-            ? safeText(read.signature)
-            : typeof read.submittedSignature === "string"
-              ? `${safeText(read.submittedSignature)} (not confirmed)`
-              : undefined,
-        ],
-      ])
-    return state === "unconfirmed" || state === "signed" ? 3 : 0
-  } catch (error) {
-    return tradingFailure(ctx, error, id)
-  }
 }
 
 // ── the shared write path ─────────────────────────────────────────────────────────────────────
@@ -608,7 +571,7 @@ export async function lpAdd(args: string[], ctx: CommandContext): Promise<number
       body,
     })
   } catch (error) {
-    return tradingFailure(ctx, error, id)
+    return tradingFailure(ctx, error, id, "lp")
   }
 }
 
@@ -666,7 +629,7 @@ export async function lpRemove(args: string[], ctx: CommandContext): Promise<num
       body,
     })
   } catch (error) {
-    return tradingFailure(ctx, error, id)
+    return tradingFailure(ctx, error, id, "lp")
   }
 }
 
@@ -712,6 +675,6 @@ export async function lpClaim(args: string[], ctx: CommandContext): Promise<numb
       body: { position },
     })
   } catch (error) {
-    return tradingFailure(ctx, error, id)
+    return tradingFailure(ctx, error, id, "lp")
   }
 }

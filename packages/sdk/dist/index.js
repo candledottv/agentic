@@ -338,7 +338,7 @@ function findTokenRequest(text, limit) {
 init_api_key_file();
 
 // src/version.ts
-var SDK_VERSION = "0.6.82";
+var SDK_VERSION = "0.6.83";
 
 // src/auth.ts
 var AUTH_DEFAULT_API_URL = "https://api.alpha.candle.tv";
@@ -8130,7 +8130,7 @@ function snapshotOrError(io) {
 function spotLeftWarning(io, spot) {
   const named = spot.slice(0, 5).map((o) => `${o.coin} order ${o.oid}${o.cloid ? ` (cloid ${o.cloid})` : ""}`);
   const more = spot.length > 5 ? `, and ${spot.length - 5} more` : "";
-  const how = io.walletId === "embedded" ? "Candle trades no spot from the embedded wallet; cancel them where they were placed." : "Cancel a spot order Candle built with spot cancel and its cloid (candle perps spot cancel <cloid>, candle_perps_spot_cancel, or the SDK's perpsSpotCancel); cancel any other where it was placed.";
+  const how = io.walletId === "embedded" ? "Candle trades no spot from the embedded wallet; cancel them where they were placed." : "Cancel a spot order Candle built with candle mcp's candle_perps_spot_cancel and its cloid (or the SDK's perpsSpotCancel); cancel any other where it was placed.";
   return `${spot.length} spot order(s) left resting; flatten does not reach spot: ${named.join(", ")}${more}. ${how}`;
 }
 async function runPerpsFlatten(io) {

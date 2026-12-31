@@ -14,6 +14,10 @@ import { createCapture, createFakeConfigStore, createFakeStore, createTestDeps }
 import { BASES, completeTradingWallet, inspectTradingWallet, type TradingWalletRow, tradingPayer } from "./trading"
 import { type WalletCheck, type WalletReport, walletRecordCheck } from "./trading-checks"
 
+/** The preview's cancelCommand as Candle sends it, naming CLI 0.14.0's form too. */
+const HELD_CANCEL_FIELD =
+  "candle bridge cancel --operation held-op (CLI 0.14.0 and older: candle swap cancel --operation held-op)"
+
 const tempDir = tempDirs()
 const pair = generateKeyPairSync("ec", { namedCurve: "P-256" })
 const pem = pair.privateKey.export({ type: "pkcs8", format: "pem" }).toString()
@@ -803,11 +807,7 @@ describe("Hood and bridge dry-run previews (BE-3363)", () => {
     }
   })
   for (const [name, fields, code] of [
-    [
-      "held",
-      { wallet: { held: true, operationId: "held-op", cancelCommand: "candle swap cancel --operation held-op" } },
-      "WALLET_BUSY",
-    ],
+    ["held", { wallet: { held: true, operationId: "held-op", cancelCommand: HELD_CANCEL_FIELD } }, "WALLET_BUSY"],
     ["gas", { gas: { ok: false, shortfallWei: "20", reserveWei: "50000" } }, "GAS_INSUFFICIENT"],
     ["wrong payer", { walletAddress: "0x0000000000000000000000000000000000000011" }, "INVALID_RESPONSE"],
   ] as const)
@@ -827,6 +827,15 @@ describe("Hood and bridge dry-run previews (BE-3363)", () => {
       expect(output.checks.some((c: WalletCheck) => c.code === code)).toBe(true)
       await noBuild(f)
     })
+  test("Hood held names this CLI's own cancel command, not Candle's field", async () => {
+    const f = await setup(preview({ wallet: { held: true, operationId: "held-op", cancelCommand: HELD_CANCEL_FIELD } }))
+    const { output } = await f.invoke(["swap", "ETH", "USDG", "--amount", "0.0025", "--wallet", "hood-1", "--dry-run"])
+    const held = output.checks.find((c: WalletCheck) => c.code === "WALLET_BUSY")
+    expect(held?.suggestion).toBe(
+      "If nobody confirmed it, release it with candle bridge cancel --operation held-op; it refuses if a leg may have been signed.",
+    )
+    await noBuild(f)
+  })
   test("preview 404 never falls back to build", async () => {
     const f = await setup({}, { previewStatus: 404 })
     const { exit, output } = await f.invoke(["swap", "ETH", "USDG", "--amount", "1", "--wallet", "hood-1", "--dry-run"])
@@ -892,6 +901,45 @@ describe("Hood and bridge dry-run previews (BE-3363)", () => {
       expect(f.calls.find((c) => c.path.endsWith("/preview"))?.body.toWalletId).toBe(destination.id)
       await noBuild(f)
     })
+  test("a held bridge payer's check names this CLI's own cancel command", async () => {
+    const f = await setup(
+      preview({
+        chain: "hood",
+        walletAddress: hood.address,
+        artifacts: { venue: "relay" },
+        route: { venue: "relay", from: "ETH", to: "SOL" },
+        destination: { ok: true, linkedWalletId: row.id, address: row.address, chain: "solana" },
+        outDecimals: 9,
+        minOutRaw: "995000",
+        legs: ["bridgeDeposit"],
+        firstLeg: {
+          kind: "bridgeDeposit",
+          gas: "150000",
+          maxFeePerGas: "2000000000",
+          maxPriorityFeePerGas: "1000000000",
+        },
+        gas: { ok: true, networkFeeRaw: "5000", asset: "SOL" },
+        wallet: { held: true, operationId: "held-op", cancelCommand: HELD_CANCEL_FIELD },
+      }),
+    )
+    const { exit, output } = await f.invoke([
+      "swap",
+      "ETH",
+      "SOL",
+      "--amount",
+      "0.01",
+      "--wallet",
+      hood.label as string,
+      "--to",
+      row.label as string,
+      "--dry-run",
+    ])
+    expect(exit).toBe(1)
+    expect(output.checks.find((c: WalletCheck) => c.code === "WALLET_BUSY")?.message).toBe(
+      "candle bridge cancel --operation held-op",
+    )
+    await noBuild(f)
+  })
   test("bridge recipient substitution and a nonzero fee fail closed", async () => {
     for (const fields of [
       {

@@ -845,10 +845,16 @@ A `WALLET_BUSY` refusal names the guarded `operationId`, rail (`operationKind`),
 leg, fixed `reason`, `clearingCondition`, `statusPath` and `statusCommand`. An operation id is
 separate from a rail's client id:
 
+MCP reads it with `candle_get_operation` (`operationId`) and recovers it with
+`candle_recover_operation`. In a terminal, from CLI 0.15.0:
+
 ```sh
-candle swap status --operation <operationId>
-candle swap recover --operation <operationId> --hash <0x-transaction-hash>
+candle bridge status --operation <operationId>
+candle bridge recover --operation <operationId> --hash <0x-transaction-hash>
 ```
+
+CLI 0.14.0 and older recover with `candle swap recover`; `candle bridge status` is there from
+0.13.110.
 
 `GET /api/v1/agent/hood-tee/operations/{operationId}` and
 `POST /api/v1/agent/hood-tee/operations/{operationId}/recover` return

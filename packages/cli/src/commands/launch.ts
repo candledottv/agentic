@@ -66,6 +66,7 @@ import {
   type Json,
   launchBuildSchema,
   mayHaveLanded,
+  operationReadWords,
   payerSignature,
   type QuoteDisplay,
   rawAmount,
@@ -635,7 +636,7 @@ export async function launch(args: string[], ctx: CommandContext): Promise<numbe
   } catch (error) {
     // A dry run started nothing under the id, and neither did --check, so those refusals name no
     // operation to check.
-    return tradingFailure(ctx, error, dryRun || check ? undefined : id)
+    return tradingFailure(ctx, error, dryRun || check ? undefined : id, "launch")
   }
 }
 
@@ -1546,7 +1547,7 @@ async function embeddedLaunch(
     const unresolved = result.status === 0 || raw?.status === "timeout"
     throw new TradingError(result.code ?? (unresolved ? "BUNDLE_UNRESOLVED" : "REQUEST_FAILED"), result.message, {
       ...(unresolved ? { exitCode: 3 as const } : {}),
-      suggestion: `Recover with --client-trade-id ${id}; check candle swap status ${id} --kind launch before another attempt.`,
+      suggestion: `Recover with --client-trade-id ${id}; read it with ${operationReadWords(id, "launch")} before another attempt.`,
       ...(typeof raw?.bundleId === "string" ? { details: { bundleId: raw.bundleId } } : {}),
     })
   }
@@ -1577,7 +1578,7 @@ async function embeddedLaunch(
  * the same RPC `--rpc-url` names. Finalized without an error is a launch that landed: exit 0 with
  * `status: "landed"`. Finalized with an error is a launch that can never land: `LAUNCH_FAILED`,
  * exit 1. Everything else, and every refusal this cannot read on chain (Hood, no signature,
- * `executed`), is `LAUNCH_UNCONFIRMED`, exit 3: re-run the same id or read `candle launch status`.
+ * `executed`), is `LAUNCH_UNCONFIRMED`, exit 3: re-run the same id or read it with candle_get_operation.
  */
 async function settleUnconfirmedLaunch(
   ctx: CommandContext,
@@ -1598,7 +1599,7 @@ async function settleUnconfirmedLaunch(
     ...(signature ? { signature } : {}),
     ...(mint ? { mint } : {}),
   }
-  const statusHint = `candle launch status ${id}`
+  const statusHint = operationReadWords(id, "launch")
   let unread = "Candle did not return the launch signature, so it was not read on chain"
   if (chain === "solana" && stage === "unconfirmed" && signature) {
     notice(

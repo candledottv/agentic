@@ -960,7 +960,7 @@ describe("H11: candle launch from a Hood TEE wallet", () => {
     const failure = lastJson(f.stdout.text)
     expect(failure.code).toBe("LEG_UNCONFIRMED")
     expect((failure.details as { hash: string }).hash).toBe(`0x${"1".repeat(64)}`)
-    expect(String(failure.message)).toContain("candle swap status hl-1")
+    expect(String(failure.message)).toContain("candle_get_operation with clientId hl-1 and kind launch")
 
     const before = f.calls.length
     expect(await run(hoodLaunch(), f.deps)).toBe(3)

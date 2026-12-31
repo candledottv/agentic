@@ -1,14 +1,14 @@
 import { expect, test } from "bun:test"
 import * as sdk from "../../sdk/src/index"
-import { GOING, REMOVED, REMOVED_WORDS, removedFor } from "./going"
+import { REMOVED, REMOVED_WORDS, removedFor } from "./going"
 
 const noRequest = (async () => {
   throw new Error("no request is expected")
 }) as unknown as typeof fetch
 
-test("each SDK method a removed or going command names is one the SDK's factory returns", () => {
+test("each SDK method a removed command names is one the SDK's factory returns", () => {
   const words = [...REMOVED_WORDS].flatMap((word) => removedFor(word, "not-a-subcommand", [])?.going ?? [])
-  const calls = [...Object.values(REMOVED), ...Object.values(GOING), ...words].flatMap((going) => [
+  const calls = [...Object.values(REMOVED), ...words].flatMap((going) => [
     ...going.use,
     ...(going.code ? [going.code] : []),
   ])

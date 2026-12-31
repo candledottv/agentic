@@ -208,11 +208,12 @@ describe("BE-4215: --hide on spot orders", () => {
 })
 
 describe("candle perps spot balances and cancel", () => {
-  test("the usage names balances and cancel, the spot forms the CLI still runs", async () => {
+  test("the usage names balances, the one spot form the CLI still runs, and the MCP tools for the rest", async () => {
     const f = await fixture()
     expect(await run(["perps", "spot", "--json"], f.deps)).toBe(2)
     expect(f.stdout.text).toContain("candle perps spot balances [--wallet tee]")
-    expect(f.stdout.text).toContain("candle perps spot cancel <cloid>")
+    expect(f.stdout.text).toContain("candle_perps_spot_cancel")
+    expect(f.stdout.text).not.toContain("candle perps spot cancel")
     expect(f.stdout.text).not.toContain("buy|sell")
     expect(f.calls).toEqual([])
   })

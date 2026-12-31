@@ -61,15 +61,8 @@ export interface Topic {
   env?: string[]
 }
 
-/** The six groups, in the order the top level prints them. */
-export const GROUPS = [
-  "Setup",
-  "Access",
-  "Custody, on this machine",
-  "Transfers",
-  "Account",
-  "Finishing what is open",
-] as const
+/** The five groups, in the order the top level prints them. */
+export const GROUPS = ["Setup", "Access", "Custody, on this machine", "Transfers", "Account"] as const
 
 /**
  * Every operator-set variable the CLI reads, in the order the top level prints them (D2). The list
@@ -301,60 +294,6 @@ export const HELP: Record<string, Topic> = {
     env: ENV_API,
   },
 
-  swap: {
-    group: "Finishing what is open",
-    intro: "Read, recover or release a swap by id; check a base swap",
-    summary: "Read, recover or release a swap operation by id; check a base swap with --dry-run",
-    description:
-      "Swaps, trades and their quotes are no longer started here: an agent uses the MCP tools candle_swap, candle_trade and candle_quote, and candle bridge moves SOL, ETH, USDC and USDG between this key's own TEE wallets (candle_swap bridges from the embedded wallet). What stays reads, recovers and releases an operation already started, by this CLI or through MCP or the SDK. swap status reads without resending: an embedded or Solana same-chain swap by its client trade id, a Hood TEE operation with --operation <id>. With --wait, status follows a bridge, or a Hood TEE swap's trade and fee legs for up to ten minutes, and prints the same operation response as candle swap status --operation <id>; exit 0 means completed, 1 failed, and 3 partial execution, unresolved settlement or timeout. swap cancel --operation <id> releases a Hood TEE trade or swap operation from this key that never had a leg signed, and refuses (exit 3) when a leg may have been signed. swap receipt re-reads a one-shot swap's settlement from chain. candle swap <base> <base> --dry-run still checks a TEE payer and quotes a swap between two base assets on one chain (SOL, USDC or CNDL on Solana; ETH or USDG on Hood); stdout reports per-check results and the quote, and nothing is signed or sent. With --json, stdout is one JSON value: job status reads carry kind, status, clientTradeId, signature (the primary transaction, or null), signatures (a list) and raw (the original response); Hood --wait and explicit --operation reads return the operation response. Every human line is on stderr.",
-    usage: [
-      "candle swap status <id>",
-      "candle swap status --operation <operationId>",
-      "candle swap recover --operation <operationId> [--hash <0x…>]",
-      "candle swap cancel --operation <operationId>",
-      "candle swap receipt <hash>",
-      "candle swap receipt --client-swap-id <id>",
-      "candle swap <base> <base> --amount <n> --wallet <tee> --dry-run",
-    ],
-    rows: [
-      {
-        invocation: "<base> <base> --amount <n> --wallet <tee> --dry-run",
-        description: "Check a TEE payer and quote a swap between two base assets on one chain; signs and sends nothing",
-      },
-      {
-        invocation: "status <id> [--kind trade|swap|launch] [--wait] | status --operation <operationId> [--wait]",
-        description:
-          "Read without resending; --wait follows a bridge. --operation reads a Hood TEE guard; add --wait to follow all legs for up to ten minutes (0 completed, 1 failed, 3 partial or unresolved). held is the wallet-hold field; a leg's legacyHeld is history, not a lock",
-      },
-      {
-        invocation: "recover --operation <operationId> [--hash <0x…>]",
-        description: "Recover a legacy leg by verified transaction proof; a hash is only a locator",
-      },
-      {
-        invocation: "cancel --operation <operationId>",
-        description:
-          "Release a Hood TEE trade or swap operation this key opened and never signed a leg of (0 released or already ended, 3 a leg may have been signed: do not repeat the trade, 1 any other refusal)",
-      },
-      {
-        invocation: "receipt <hash> | receipt --client-swap-id <id>",
-        description: "Re-read a one-shot swap's settlement from chain (a swap made through MCP or the SDK); reads only",
-      },
-    ],
-    flags: [
-      {
-        invocation: "--dry-run",
-        description:
-          "Check a TEE payer and quote. A Hood swap previews fees, legs, gas and route without builds or locks; a Solana swap checks the built payload. Never signs, sends, prompts or saves a local operation. Refuses --yes, --percent, --wait and --client-trade-id; embedded payers are unsupported",
-      },
-    ],
-    examples: [
-      "candle swap SOL USDC --amount 0.001 --wallet AgentOne --dry-run --json",
-      "candle swap status op_123 --kind swap",
-      "candle swap status op_123 --wait",
-      "candle swap receipt --client-swap-id my-swap-1 --json   # a one-shot swap made through MCP or the SDK",
-    ],
-    env: ENV_API,
-  },
   stake: {
     group: "Transfers",
     intro: "Stake CNDL, withdraw, claim Solana staking rewards",
@@ -399,25 +338,16 @@ export const HELP: Record<string, Topic> = {
     env: ["CANDLE_API_KEY", "CANDLE_API_URL", "CANDLE_CONFIG_DIR"],
   },
   lp: {
-    group: "Finishing what is open",
-    intro: "Meteora DAMM v2 positions: positions, remove, claim, status",
-    summary: "List your Meteora DAMM v2 positions, remove liquidity from or claim fees on one; read an LP operation",
+    group: "Account",
+    intro: "Meteora DAMM v2 positions: list them",
+    summary: "List your Meteora DAMM v2 positions",
     description:
-      "Opening a position and reading pools moved to MCP (candle_lp_pools, candle_lp_add). What stays lists the account's own positions and finishes one already open, from a TEE wallet through its bound key (scope lp:write, in Write and Withdraw) or the embedded wallet. Each remove or claim is quoted, confirmed, signed by Candle's relay and broadcast over your RPC; no Candle fee. A sweep closes open positions itself (tee sweep). With --wallet embedded, Candle builds, signs and broadcasts from the account's embedded wallet in one call; an outcome that may still land exits 3 with its signature, and candle lp status reads it.",
-    usage: ["candle lp <subcommand> [flags]"],
+      "Opening, removing and claiming moved to candle mcp (candle_lp_pools, candle_lp_add, candle_lp_remove, candle_lp_claim, and candle_lp_operation to read one). What stays lists the account's own positions, from every TEE wallet this key signs for or the embedded wallet. Reads only. A sweep closes open positions itself (tee sweep).",
+    usage: ["candle lp positions [--wallet <tee>|embedded]"],
     rows: [
       {
         invocation: "positions [--wallet <tee>|embedded]",
         description: "Every position across your TEE wallets, or the embedded wallet's",
-      },
-      {
-        invocation: "remove <position> --percent <n> [--wallet <tee>|embedded]",
-        description: "Withdraw; at 100% also claims fees and closes the position",
-      },
-      { invocation: "claim <position> [--wallet <tee>|embedded]", description: "Claim fees and any rewards" },
-      {
-        invocation: "status <clientTradeId>",
-        description: "An operation's state; settles one that may still land (exit 3 while it may)",
       },
     ],
     flags: [
@@ -426,30 +356,18 @@ export const HELP: Record<string, Topic> = {
         description:
           "The TEE wallet by id, address or unique label, or embedded (the default when the key has no TEE wallet)",
       },
-      { invocation: "--rpc-url <url>", description: "Your own Solana RPC (optional; see candle help profile)" },
-      {
-        invocation: "--client-trade-id <id>",
-        description: "Idempotency: the same id never withdraws or claims twice",
-      },
-      { invocation: "--slippage-bps <n>", description: "remove: the tolerance, 0 to 1000 (default 100)" },
-      { invocation: "--yes", description: "Skip the confirmation prompt (an ordinary prompt only)" },
     ],
-    examples: [
-      "candle lp positions",
-      "candle lp remove <position> --percent 100 --wallet AgentOne",
-      "candle lp claim <position> --wallet embedded --client-trade-id lp-1",
-      "candle lp status lp-1",
-    ],
+    examples: ["candle lp positions", "candle lp positions --wallet embedded"],
     env: ENV_API,
   },
   // BE-1748: candle-hl-design.md §5.1 (verbatim on BE-1575) scopes PnL to --profile.
   // Spec A's non-goals leave pnl unrealized/transfers for a later card; do not promise them here.
   perps: {
     group: "Account",
-    intro: "Hyperliquid funds, setup, limits; close and protect what is open",
-    summary: "Hyperliquid account: deposit, withdraw, setup, limits; close, cancel and protect what is open",
+    intro: "Hyperliquid funds, setup, limits and reads; flatten to withdraw",
+    summary: "Hyperliquid account: deposit, withdraw, setup, limits and reads; flatten it to withdraw",
     description:
-      "Opening, modifying and leverage moved to MCP (candle_perps_open, candle_perps_modify, candle_perps_leverage), as did the market reads and spot orders. What stays manages the Hyperliquid account, and closes, cancels and protects what is already open, from the EVM TEE wallet bound to this key (scope perps:write, which Write and Withdraw keys hold; a trade-perps key holds only it and account:read). A key gets an EVM TEE wallet by promoting one from the vault: candle vault new-key --chain evm, then candle vault promote --from <cold> --to-key <prefix>, or by candle tee rebind <wallet> --to-key <prefix>, and candle tee signer new --key <prefix> on the machine that trades it; candle tee new is Solana only. Candle builds each action within the key's limits; this machine recomputes its hash and checks the action type and Candle's builder before anything is signed, then Candle's relay signs and this machine submits to Hyperliquid. Every plan is eligible for perps, once the deployment has perps enabled. Every plan except Max pays Candle a builder fee on each order (0.1% today); Max pays none. candle plans shows the rate in force. Deposits move SOL, USDC, ETH or USDG onto the Hyperliquid account through Relay; withdrawals move USDC back through Relay to the key's own Solana or Hood TEE wallet (scope perps:withdraw, opt-in, after one vault unlock and a typed confirm). candle pnl --profile <name> shows the profile's Hyperliquid P&L under its own heading, over every EVM TEE wallet bound to the profile: realized, funding, fees, unrealized and the net, which is also counted in the profile's Total. Live positions and risk are shown by candle perps positions and candle portfolio. Account-wide candle pnl and its By agent table cover ledger trades only; a key with only perps activity has no row there. account, positions, risk and watch read Hyperliquid's public API directly from this machine and sign nothing: risk and watch exit 0 (ok), 10 (warn) or 11 (critical), and 1 with a PERPS_* code when no level could be read (unknown), so a script never mistakes \"could not tell\" for ok. A position is warn under its key's warn distance from liquidation (default 15%) or when the cross margin ratio is above the warn ratio (default 0.6); critical under 7% or above 0.8; a position with no Hyperliquid mark is at least warn. risk is one stateless read; watch adds hysteresis (a level clears only past its threshold by the clear band, default 2 points). One watcher at the default 10 s interval spends about 136 of the 1,200 request weight per minute Hyperliquid allows per IP; a unified-account watcher spends more: per poll the spot state and one account read per builder dex, plus the marks of each dex it holds a position on, with the dex list read once every five minutes (about 250 with 8 dexes and no positions, about 490 with positions on 2 of them), so two or three unified watchers on one IP reach the limit. Funding paid since open is Hyperliquid's sign: positive is paid. Until Candle's server-side monitor exists, nothing warns you unless you poll candle perps risk or run candle perps watch. Candle's server may also watch this wallet; GET /perps/risk reports whether it does. Candle trades a unified account: setup switches a standard wallet to unified once its signing policy allows it, and a unified wallet is read through the unified path (balances and holds from its spot state, positions from every dex, and Hyperliquid's unified account ratio as the margin ratio). A standard wallet setup has not switched yet is read per dex as before. margin, tpsl, schedule-cancel, flatten and close --pct are built, checked against this machine's own read of Hyperliquid, signed and submitted like every other write; tpsl and flatten are plans of several such steps, confirmed once (or --yes), and a plan that does not finish says so and exits 1 (3 when a signed step's submit did not answer). A key that is reduce-only (reduce-only on) can close, cancel, protect, schedule a cancel and add isolated margin, and nothing that opens or grows exposure; only the owner's device token turns it off, and it cancels no resting order and revokes no signed action.",
+      "Trading moved to candle mcp: opening, closing, cancelling, modifying, leverage, margin, take-profit and stop-loss, and the cancel timer (candle_perps_open, candle_perps_close, candle_perps_cancel, candle_perps_modify, candle_perps_leverage, candle_perps_margin, candle_perps_tpsl, candle_perps_schedule_cancel), as did the market reads and spot orders and their cancel (candle_perps_spot_cancel). What stays manages the Hyperliquid account and its funds, and flatten, the way out: it closes the main perp positions so the account can be withdrawn. All of it runs from the EVM TEE wallet bound to this key (scope perps:write, which Write and Withdraw keys hold; a trade-perps key holds only it and account:read). A key gets an EVM TEE wallet by promoting one from the vault: candle vault new-key --chain evm, then candle vault promote --from <cold> --to-key <prefix>, or by candle tee rebind <wallet> --to-key <prefix>, and candle tee signer new --key <prefix> on the machine that trades it; candle tee new is Solana only. Candle builds each action within the key's limits; this machine recomputes its hash and checks the action type and Candle's builder before anything is signed, then Candle's relay signs and this machine submits to Hyperliquid. Every plan is eligible for perps, once the deployment has perps enabled. Every plan except Max pays Candle a builder fee on each order (0.1% today); Max pays none. candle plans shows the rate in force. Deposits move SOL, USDC, ETH or USDG onto the Hyperliquid account through Relay; withdrawals move USDC back through Relay to the key's own Solana or Hood TEE wallet (scope perps:withdraw, opt-in, after one vault unlock and a typed confirm). candle pnl --profile <name> shows the profile's Hyperliquid P&L under its own heading, over every EVM TEE wallet bound to the profile: realized, funding, fees, unrealized and the net, which is also counted in the profile's Total. Live positions and risk are shown by candle perps positions and candle portfolio. Account-wide candle pnl and its By agent table cover ledger trades only; a key with only perps activity has no row there. account, positions, risk and watch read Hyperliquid's public API directly from this machine and sign nothing: risk and watch exit 0 (ok), 10 (warn) or 11 (critical), and 1 with a PERPS_* code when no level could be read (unknown), so a script never mistakes \"could not tell\" for ok. A position is warn under its key's warn distance from liquidation (default 15%) or when the cross margin ratio is above the warn ratio (default 0.6); critical under 7% or above 0.8; a position with no Hyperliquid mark is at least warn. risk is one stateless read; watch adds hysteresis (a level clears only past its threshold by the clear band, default 2 points). One watcher at the default 10 s interval spends about 136 of the 1,200 request weight per minute Hyperliquid allows per IP; a unified-account watcher spends more: per poll the spot state and one account read per builder dex, plus the marks of each dex it holds a position on, with the dex list read once every five minutes (about 250 with 8 dexes and no positions, about 490 with positions on 2 of them), so two or three unified watchers on one IP reach the limit. Funding paid since open is Hyperliquid's sign: positive is paid. Until Candle's server-side monitor exists, nothing warns you unless you poll candle perps risk or run candle perps watch. Candle's server may also watch this wallet; GET /perps/risk reports whether it does. Candle trades a unified account: setup switches a standard wallet to unified once its signing policy allows it, and a unified wallet is read through the unified path (balances and holds from its spot state, positions from every dex, and Hyperliquid's unified account ratio as the margin ratio). A standard wallet setup has not switched yet is read per dex as before. flatten is built, checked against this machine's own read of Hyperliquid, signed and submitted like every other write: a plan of several such steps, confirmed once (or --yes), and a plan that does not finish says so and exits 1 (3 when a signed step's submit did not answer). A key that is reduce-only (reduce-only on) can close, cancel, protect, schedule a cancel and add isolated margin, and nothing that opens or grows exposure; only the owner's device token turns it off, and it cancels no resting order and revokes no signed action.",
     usage: ["candle perps <subcommand> [flags]"],
     rows: [
       {
@@ -464,31 +382,9 @@ export const HELP: Record<string, Topic> = {
           "After the first deposit has landed, approve Candle's builder fee once; shows the account's mode and balance. Refused, with nothing signed, while the account has never received a deposit or unless Hyperliquid shows it in standard mode",
       },
       {
-        invocation: "close <coin> [--size <n> | --pct <1-100>]",
-        description:
-          "Reduce-only IOC close of all or part of a position; --pct closes a percentage (at most 4 decimals), rounded down to the market's size step, and a result of zero is refused, never rounded up",
-      },
-      { invocation: "cancel <cloid>", description: "Cancel an order Candle built, by its cloid" },
-      {
-        invocation: "margin <coin> --amount <usd> | --mode cross|isolated [--leverage <n>]",
-        description:
-          "Add isolated margin (positive only), or set the coin's margin mode keeping its leverage unless --leverage names one; a mode change needs no position and no resting order in the coin",
-      },
-      {
-        invocation:
-          "tpsl <coin> [--take-profit <px>] [--stop-loss <px>] [--remove-tp] [--remove-sl] [--target-tp <cloid>] [--target-sl <cloid>]",
-        description:
-          "Attach, change or remove position take-profit / stop-loss legs, sized to the position now. A change cancels the old leg first (a protection gap). Legs Candle did not build are listed and left alone",
-      },
-      {
-        invocation: "schedule-cancel <seconds> | schedule-cancel --clear",
-        description:
-          "Set (at least 5 s ahead) or clear Hyperliquid's cancel-all timer. Wallet-wide: it cancels every open order, protection included, not positions; 10 triggers per UTC day, not counted by Candle",
-      },
-      {
         invocation: "flatten [--wallet <tee>]",
         description:
-          "Cancel every open main-perp order, then close every main-perp position, then read again; at most 100 signed steps a run. Spot, HIP-3 and vaults are not reached; resting spot orders are left alone and named",
+          "The way out, not a trade: close everything on Hyperliquid's main perp exchange so the account can be withdrawn. Cancels every open main-perp order, protection included, then closes every main-perp position, then reads again; at most 100 signed steps a run, so run it again for the rest. It leaves open, and does not read: positions and orders on builder dexes (HIP-3), spot balances and resting spot orders (named, never cancelled) and vault exposure. A row it cannot classify on the main exchange stops it before anything is built",
       },
       {
         invocation: "reduce-only [on|off] [--key <self|prefix|label>]",
@@ -515,9 +411,8 @@ export const HELP: Record<string, Topic> = {
           "Move USDC from the Hyperliquid account to this key's own Solana or Hood TEE wallet through Relay (perps:withdraw); at least 10 USDC, with Relay's fees at most 5% (Hyperliquid's one-time 1 USDC activation fee on a first withdrawal not counted); one vault unlock and a typed confirm, no --yes",
       },
       {
-        invocation: "spot <balances|cancel> ...",
-        description:
-          "Hyperliquid spot from the same TEE wallet: balances [--wallet <tee>], separate from its perps balance; cancel <cloid>, a spot order Candle built",
+        invocation: "spot balances [--wallet <tee>]",
+        description: "Hyperliquid spot balances of the same TEE wallet, separate from its perps balance; reads only",
       },
       {
         invocation: "positions [--wallet <tee>]",
@@ -565,20 +460,7 @@ export const HELP: Record<string, Topic> = {
         description:
           "The EVM TEE wallet by id, address or unique label (default: the only one); for deposit, the paying TEE wallet",
       },
-      {
-        invocation: "--slippage-bps <n>",
-        description: "close: the bound against the mid; deposit: Relay's slippage (default 100)",
-      },
-      {
-        invocation: "--client-id <0x+32 hex>",
-        description:
-          "close: your own order id. Retrying the same command with the same id returns the original order instead of placing another, and signs nothing; the same id with a different order is refused. It deduplicates, it does not resume a build you stopped with --no-submit. Use a new id for a new order",
-      },
-      {
-        invocation: "--hide",
-        description:
-          "close and tpsl: keep this order's fills out of Candle's public activity stream. Sent only when set. Fails closed: if the build does not confirm it is hidden, nothing is signed or submitted and the command exits 1. An older candle refuses the flag as unknown.",
-      },
+      { invocation: "--slippage-bps <n>", description: "deposit: Relay's slippage (default 100)" },
       {
         invocation: "--start-time <ms> / --end-time <ms>",
         description: "fills and funding: the window in epoch milliseconds (default: the 7 days before now)",
@@ -627,18 +509,13 @@ export const HELP: Record<string, Topic> = {
     examples: [
       "candle perps deposit 25 USDC",
       "candle perps setup",
-      "candle perps close BTC",
-      "candle perps close BTC --client-id 0x0123456789abcdef0123456789abcdef",
       "candle perps fills --limit 50",
       "candle perps activity",
       "candle perps funding --start-time 1790000000000",
-      "candle perps close BTC --pct 25",
-      "candle perps tpsl BTC --take-profit 66000 --stop-loss 57000",
-      "candle perps schedule-cancel 300",
       "candle perps flatten",
       "candle perps reduce-only on",
       "candle perps withdraw 25 --to solana",
-      "candle perps spot cancel 0x0123456789abcdef0123456789abcdef",
+      "candle perps spot balances",
       "candle perps risk --json",
       "candle perps watch --on-critical 'notify-send perps critical'",
       "candle perps thresholds set --warn-distance 20",
@@ -697,13 +574,17 @@ export const HELP: Record<string, Topic> = {
 
   bridge: {
     group: "Transfers",
-    intro: "Bridge between this key's own TEE wallets",
-    summary: "Move SOL, USDC, ETH or USDG between this key's own TEE wallets on Solana and Hood",
+    intro: "Bridge between this key's own TEE wallets; Hood operations",
+    summary:
+      "Move SOL, USDC, ETH or USDG between this key's own TEE wallets on Solana and Hood; check any base pair; read, recover or release a Hood TEE operation",
     description:
-      "A bridge, and nothing else: SOL or USDC on Solana to ETH or USDG on Hood, or back, through Relay, from a TEE wallet this key signs for into this key's own TEE wallet on the other chain (--to names it when there are several). Any other asset, two assets on one chain, or a destination that is not one of this key's TEE wallets is refused before anything is built or signed. Candle charges no fee; only configured raw caps and USD limits apply (unset means unlimited, zero still binds), and this machine checks Relay's deposit before it is signed. The bridge prints its deposit and returns while Relay fills; --wait follows it for up to ten minutes. The id works as a swap's: --client-trade-id, or a generated one printed as Operation, and an id already built or sent is read, never sent again. candle bridge status and candle swap status read the same operation; candle swap recover and candle swap cancel recover or release a Hood-origin bridge's legs.",
+      "A bridge moves SOL or USDC on Solana to ETH or USDG on Hood, or back, through Relay, from a TEE wallet this key signs for into this key's own TEE wallet on the other chain (--to names it when there are several). Any other asset, two assets on one chain, or a destination that is not one of this key's TEE wallets is refused before anything is built or signed. Candle charges no fee; only configured raw caps and USD limits apply (unset means unlimited, zero still binds), and this machine checks Relay's deposit before it is signed. The bridge prints its deposit and returns while Relay fills; --wait follows it for up to ten minutes. The id works as a swap's: --client-trade-id, or a generated one printed as Operation, and an id already built or sent is read, never sent again. With --dry-run it checks a TEE payer and quotes any pair of base assets, one chain or two (SOL, USDC or CNDL on Solana; ETH or USDG on Hood), and signs, sends, prompts and saves nothing. status, recover and cancel take any Hood TEE operation by its operationId, a trade or swap started through candle mcp included: status reads it without resending, recover settles a legacy leg from verified transaction proof, and cancel releases one this key opened and never signed a leg of. They replace candle swap status, recover and cancel, which ran through candle 0.14.0.",
     usage: [
-      "candle bridge <SOL|USDC|ETH|USDG> <SOL|USDC|ETH|USDG> --amount <decimal>|--percent <n> [--wallet <tee>] [--to <tee>] [--wait] [--client-trade-id <id>] [--slippage-bps 50] [--rpc-url <url>] [--dry-run] [--yes] [--json]",
+      "candle bridge <SOL|USDC|ETH|USDG> <SOL|USDC|ETH|USDG> --amount <decimal>|--percent <n> [--wallet <tee>] [--to <tee>] [--wait] [--client-trade-id <id>] [--slippage-bps 50] [--rpc-url <url>] [--yes] [--json]",
+      "candle bridge <base> <base> --amount <decimal> [--wallet <tee>] --dry-run [--json]",
       "candle bridge status <client-trade-id> [--wait] | candle bridge status --operation <operationId> [--wait] [--json]",
+      "candle bridge recover --operation <operationId> [--hash <0x…>] [--json]",
+      "candle bridge cancel --operation <operationId> [--json]",
     ],
     rows: [
       {
@@ -712,7 +593,18 @@ export const HELP: Record<string, Topic> = {
       },
       {
         invocation: "status <id> [--wait] | status --operation <operationId> [--wait]",
-        description: "Read a bridge without resending; --wait follows it while Relay fills",
+        description:
+          "Read a bridge, or any Hood TEE operation by its operationId, without resending. --wait follows a bridge while Relay fills, or every leg of a Hood TEE operation for up to ten minutes (0 completed, 1 failed, 3 partial or unresolved). held is the wallet-hold field; a leg's legacyHeld is history, not a lock",
+      },
+      {
+        invocation: "recover --operation <operationId> [--hash <0x…>]",
+        description:
+          "Recover a legacy leg of any Hood TEE operation by verified transaction proof; a hash is only a locator (exit 3 while recovery is still required)",
+      },
+      {
+        invocation: "cancel --operation <operationId>",
+        description:
+          "Release any Hood TEE trade, swap or bridge operation this key opened and never signed a leg of (0 released or already ended, 3 a leg may have been signed: do not repeat the trade, 1 any other refusal)",
       },
     ],
     flags: [
@@ -737,7 +629,11 @@ export const HELP: Record<string, Topic> = {
       },
       { invocation: "--slippage-bps <n>", description: "The largest slippage accepted, in basis points (default 50)" },
       { invocation: "--rpc-url <url>", description: "Your own Solana RPC (optional)" },
-      { invocation: "--dry-run", description: "Preview fees, legs, route and destination without a build or a lock" },
+      {
+        invocation: "--dry-run",
+        description:
+          "Check a TEE payer and quote any pair of base assets, one chain or two. A Hood swap or a bridge previews fees, legs, gas, route and destination without builds or locks; a Solana swap checks the built payload. Never signs, sends, prompts or saves a local operation. Refuses --yes, --percent, --wait and --client-trade-id; embedded payers are unsupported",
+      },
       { invocation: "--yes", description: "Skip the confirmation prompt (the quote is still printed)" },
     ],
     examples: [
@@ -745,24 +641,10 @@ export const HELP: Record<string, Topic> = {
       "candle bridge USDG USDC --percent 100 --wallet AgentHood --client-trade-id home-2026-12-26 --wait",
       "candle bridge status home-2026-12-26",
       "candle bridge SOL ETH --amount 0.5 --dry-run",
+      "candle bridge SOL USDC --amount 0.001 --wallet AgentOne --dry-run --json",
+      "candle bridge status --operation <operationId> --wait",
+      "candle bridge cancel --operation <operationId>",
     ],
-    env: ENV_API,
-  },
-
-  launch: {
-    group: "Finishing what is open",
-    summary: "Read a launch's state by its mint or client launch id",
-    description:
-      "Launching a token moved to MCP: candle_launch_token, under candle mcp with wallet set to an agent wallet for a TEE launch. What stays reads a launch already started, by this CLI or through MCP or the SDK. status reads one launch by its mint or clientLaunchId: build, signed, confirmed, trading, bonded, then migrated, with the market's lifecycle and migration fields. --wait follows it until the token is trading, the launch has failed, or ten minutes pass. Reads only.",
-    usage: ["candle launch status <mint-or-client-launch-id> [--wait]"],
-    rows: [
-      {
-        invocation: "status <mint-or-client-launch-id> [--wait]",
-        description:
-          "One state for a mint or a clientLaunchId: build, signed, confirmed, trading, bonded, migrated. Uses the market's lifecycle and migration fields. --wait follows until the token is trading, the launch has failed, or ten minutes pass. Reads only.",
-      },
-    ],
-    examples: ["candle launch status <mint-or-id> --wait"],
     env: ENV_API,
   },
 

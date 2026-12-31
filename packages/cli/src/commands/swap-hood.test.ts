@@ -777,7 +777,7 @@ describe("H8: the sequenced leg loop", () => {
     const failure = lastJson(f.stdout.text)
     expect(failure.code).toBe("LEG_UNCONFIRMED")
     expect((failure.details as { hash: string }).hash).toBe(`0x${"2".repeat(64)}`)
-    expect(String(failure.message)).toContain("candle swap status hood-1")
+    expect(String(failure.message)).toContain("candle_get_operation with clientId hood-1 and kind trade")
     expect(f.calls.filter((call) => call.path.endsWith("/submit"))).toHaveLength(2)
   })
 
@@ -787,7 +787,7 @@ describe("H8: the sequenced leg loop", () => {
     const failure = lastJson(f.stdout.text)
     expect(String(failure.message)).toContain("may have been broadcast; its receipt is not confirmed")
     expect(String(failure.message)).toContain("Do not repeat this trade")
-    expect(String(failure.message)).toContain("--kind trade")
+    expect(String(failure.message)).toContain("and kind trade")
     expect(String(failure.message)).not.toContain("No leg landed")
     expect(failure.details).toMatchObject({
       safeAction: "read_status",
@@ -975,7 +975,7 @@ describe("H8: the sequenced leg loop", () => {
       ).toBe(0)
       expect(humanText(f.stderr.text)).toContain(
         humanText(
-          `Settlement: ${settlement ? "pending" : "not measured"}. Re-check with GET /api/v1/agent/swap/jobs/hood-3 (candle swap status hood-3).`,
+          `Settlement: ${settlement ? "pending" : "not measured"}. Re-check with GET /api/v1/agent/swap/jobs/hood-3 (candle_get_operation with clientId hood-3 and kind swap, or candle bridge status hood-3).`,
         ),
       )
       expect("settlement" in lastJson(f.stdout.text)).toBe(settlement !== undefined)
@@ -1733,7 +1733,7 @@ describe("BE-3360: Hood TEE --wait", () => {
     expect(f.deps.now() - start).toBe(600_000)
     expect(JSON.parse(f.stdout.text)).toEqual(pending)
     expect(f.stderr.text).toContain("Still not final after ten minutes")
-    expect(f.stderr.text).toContain("candle swap status --operation op-1")
+    expect(f.stderr.text).toContain("candle bridge status --operation op-1")
     expect(f.calls.filter((c) => c.path.endsWith("/submit"))).toHaveLength(2)
   })
 
@@ -1770,7 +1770,7 @@ describe("BE-3360: Hood TEE --wait", () => {
       code: "HOOD_WAIT_UNAVAILABLE",
       details: { operationId: "op-1", legKind: "feeTransfer" },
     })
-    expect(f.stdout.text).toContain("candle swap status --operation op-1")
+    expect(f.stdout.text).toContain("candle bridge status --operation op-1")
   })
 
   test("replaying an existing client id follows its operation without building or signing", async () => {
@@ -1787,7 +1787,7 @@ describe("BE-3360: Hood TEE --wait", () => {
     const f = await fixture({ rows: [], embedded: { evm: hoodEmbedded } })
     expect(await run(buyArgs(["--wait"]), f.deps)).toBe(2)
     expect(JSON.parse(f.stdout.text)).toMatchObject({ code: "USAGE" })
-    expect(f.stdout.text).toContain("candle swap status --operation <id>")
+    expect(f.stdout.text).toContain("a Hood TEE swap reads by its operationId")
     expect(builds(f.calls)).toHaveLength(0)
   })
 })
@@ -1925,7 +1925,8 @@ describe("BE-3369 (BE-3361 B3): preview before confirmation, and swap cancel", (
           held: true,
           operationId: "op-7",
           expiresAt: 1_800_000,
-          cancelCommand: "candle swap cancel --operation op-7",
+          cancelCommand:
+            "candle bridge cancel --operation op-7 (CLI 0.14.0 and older: candle swap cancel --operation op-7)",
         },
       },
     })
@@ -1938,11 +1939,13 @@ describe("BE-3369 (BE-3361 B3): preview before confirmation, and swap cancel", (
     expect(writes(f.calls)).toEqual(["/api/v1/trade/agent/preview"])
     const failure = lastJson(f.stdout.text)
     expect(failure.code).toBe("WALLET_BUSY")
-    expect(failure.suggestion).toContain("candle swap cancel --operation op-7")
+    expect(failure.suggestion).toBe(
+      "If nobody confirmed it, release it with candle bridge cancel --operation op-7; it refuses if a leg may have been signed.",
+    )
     expect(failure.details).toMatchObject({
       walletHeld: true,
       operationId: "op-7",
-      cancelCommand: "candle swap cancel --operation op-7",
+      cancelCommand: "candle bridge cancel --operation op-7",
     })
   })
 
@@ -1995,7 +1998,8 @@ describe("BE-3369 (BE-3361 B3): preview before confirmation, and swap cancel", (
           held: true,
           operationId: "op-7",
           expiresAt: 1_800_000,
-          cancelCommand: "candle swap cancel --operation op-7",
+          cancelCommand:
+            "candle bridge cancel --operation op-7 (CLI 0.14.0 and older: candle swap cancel --operation op-7)",
         },
       },
     })
@@ -2004,7 +2008,8 @@ describe("BE-3369 (BE-3361 B3): preview before confirmation, and swap cancel", (
     const failure = lastJson(f.stdout.text)
     expect(failure.code).toBe("WALLET_BUSY")
     expect(String(failure.message)).toContain("short by")
-    expect(failure.suggestion).toContain("candle swap cancel --operation op-7")
+    expect(failure.suggestion).toContain("release it with candle bridge cancel --operation op-7;")
+    expect(failure.suggestion).not.toContain("swap cancel")
     expect(failure.details).toMatchObject({
       walletHeld: true,
       operationId: "op-7",
@@ -2046,7 +2051,7 @@ describe("BE-3369 (BE-3361 B3): preview before confirmation, and swap cancel", (
     const failure = lastJson(f.stdout.text)
     expect(failure.details).toMatchObject({
       operationId: "op-1",
-      cancelCommand: "candle swap cancel --operation op-1",
+      cancelCommand: "candle bridge cancel --operation op-1",
     })
   })
 
@@ -2100,12 +2105,12 @@ describe("BE-3369 (BE-3361 B3): preview before confirmation, and swap cancel", (
     expect(f.calls.some((call) => call.path.endsWith("/sign"))).toBe(false)
     const failure = lastJson(f.stdout.text)
     expect(failure.code).toBe("INVALID_RESPONSE")
-    expect(failure.suggestion).toContain("candle swap cancel --operation op-1")
-    expect(failure.details).toMatchObject({ cancelCommand: "candle swap cancel --operation op-1" })
+    expect(failure.suggestion).toContain("candle bridge cancel --operation op-1")
+    expect(failure.details).toMatchObject({ cancelCommand: "candle bridge cancel --operation op-1" })
   })
 
-  describe("T24: candle swap cancel", () => {
-    const cancelArgs = (extra: string[] = []) => ["swap", "cancel", "--operation", "op-1", ...extra]
+  describe("T24: candle bridge cancel, which replaced candle swap cancel", () => {
+    const cancelArgs = (extra: string[] = []) => ["bridge", "cancel", "--operation", "op-1", ...extra]
 
     test("cancelled: exit 0, one line, and the server's answer in JSON", async () => {
       const f = await fixture()
@@ -2139,7 +2144,7 @@ describe("BE-3369 (BE-3361 B3): preview before confirmation, and swap cancel", (
       const failure = lastJson(f.stdout.text)
       expect(failure.code).toBe("MAY_BE_SIGNED")
       expect(failure.message).toBe(
-        "A leg of op-1 may have been signed. Not released. Do not repeat the trade. Read: candle swap status --operation op-1.",
+        "A leg of op-1 may have been signed. Not released. Do not repeat the trade. Read: candle bridge status --operation op-1.",
       )
       expect(failure.details).toMatchObject({ stage: "may_be_signed", operationId: "op-1" })
     })
@@ -2176,20 +2181,20 @@ describe("BE-3369 (BE-3361 B3): preview before confirmation, and swap cancel", (
 
     test("usage: --operation is required, and nothing is sent", async () => {
       for (const argv of [
-        ["swap", "cancel"],
-        ["swap", "cancel", "op-1"],
-        ["swap", "cancel", "--operation", "bad id"],
+        ["bridge", "cancel"],
+        ["bridge", "cancel", "op-1"],
+        ["bridge", "cancel", "--operation", "bad id"],
       ]) {
         const f = await fixture()
         expect(await run([...argv, "--json"], f.deps)).toBe(2)
-        expect(lastJson(f.stdout.text).message).toBe("Usage: candle swap cancel --operation <operationId>")
+        expect(lastJson(f.stdout.text).message).toBe("Usage: candle bridge cancel --operation <operationId>")
         expect(f.calls).toEqual([])
       }
     })
 
     test("help lists cancel", async () => {
       const f = await fixture()
-      expect(await run(["help", "swap"], f.deps)).toBe(0)
+      expect(await run(["help", "bridge"], f.deps)).toBe(0)
       expect(f.stdout.text).toContain("cancel --operation <operationId>")
     })
   })

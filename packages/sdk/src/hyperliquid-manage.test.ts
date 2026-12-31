@@ -703,7 +703,7 @@ describe("flatten", () => {
     expect(result.remaining).toEqual([])
     const note = result.warnings.filter((x) => x.includes("spot order"))
     expect(note).toEqual([
-      `1 spot order(s) left resting; flatten does not reach spot: @107 order 2 (cloid ${spotCloid}). Cancel a spot order Candle built with spot cancel and its cloid (candle perps spot cancel <cloid>, candle_perps_spot_cancel, or the SDK's perpsSpotCancel); cancel any other where it was placed.`,
+      `1 spot order(s) left resting; flatten does not reach spot: @107 order 2 (cloid ${spotCloid}). Cancel a spot order Candle built with candle mcp's candle_perps_spot_cancel and its cloid (or the SDK's perpsSpotCancel); cancel any other where it was placed.`,
     ])
   })
 
@@ -721,7 +721,9 @@ describe("flatten", () => {
       const note = result.warnings.find((x) => x.startsWith("2 spot order(s) left resting"))
       expect(note).toContain("@107 order 3, PURR/USDC order 4.")
       expect(note).toContain(
-        walletId === "embedded" ? "Candle trades no spot from the embedded wallet" : "candle perps spot cancel <cloid>",
+        walletId === "embedded"
+          ? "Candle trades no spot from the embedded wallet"
+          : "candle mcp's candle_perps_spot_cancel and its cloid",
       )
     }
   })

@@ -1328,7 +1328,7 @@ describe("tee sweep (T24, HW-07, SC-06)", () => {
     const parsed = JSON.parse(stdout.text.trim().split("\n").at(-1) ?? "")
     expect(parsed.code).toBe("BRIDGE_IN_FLIGHT")
     expect(parsed.message).toContain("into")
-    expect(parsed.suggestion).toContain("candle swap status swap-b1")
+    expect(parsed.suggestion).toContain("candle bridge status swap-b1")
     expect(parsed.details.bridges[0].clientTradeId).toBe("swap-b1")
     expect(rpc.sent).toHaveLength(0)
     expect(calls.some((call) => call.url.includes("/swept"))).toBe(false)

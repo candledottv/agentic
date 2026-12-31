@@ -205,7 +205,7 @@ function keyedRedirectGuard(doFetch) {
 }
 
 // src/version.ts
-var SERVER_VERSION = "0.10.98";
+var SERVER_VERSION = "0.10.99";
 
 // src/client.ts
 var DEFAULT_API_URL = "https://api.alpha.candle.tv";
@@ -2838,7 +2838,7 @@ function snapshotOrError(io) {
 function spotLeftWarning(io, spot) {
   const named = spot.slice(0, 5).map((o) => `${o.coin} order ${o.oid}${o.cloid ? ` (cloid ${o.cloid})` : ""}`);
   const more = spot.length > 5 ? `, and ${spot.length - 5} more` : "";
-  const how = io.walletId === "embedded" ? "Candle trades no spot from the embedded wallet; cancel them where they were placed." : "Cancel a spot order Candle built with spot cancel and its cloid (candle perps spot cancel <cloid>, candle_perps_spot_cancel, or the SDK's perpsSpotCancel); cancel any other where it was placed.";
+  const how = io.walletId === "embedded" ? "Candle trades no spot from the embedded wallet; cancel them where they were placed." : "Cancel a spot order Candle built with candle mcp's candle_perps_spot_cancel and its cloid (or the SDK's perpsSpotCancel); cancel any other where it was placed.";
   return `${spot.length} spot order(s) left resting; flatten does not reach spot: ${named.join(", ")}${more}. ${how}`;
 }
 async function runPerpsFlatten(io) {
@@ -4156,10 +4156,10 @@ function hyperliquidRefusedLegsMessage(coin, partial) {
   const legs = partial.refused.map((leg) => leg.leg).join(" and ");
   const reasons = partial.refused.map((leg) => `${leg.leg}: ${leg.error}`).join("; ");
   if (partial.landed === "filled")
-    return `The open landed: its order filled on Hyperliquid. Hyperliquid refused its ${legs} (${reasons}), so the ${coin} position has no ${legs} from this order. Do not open it again; attach the ${legs} with candle perps tpsl (candle_perps_tpsl).`;
+    return `The open landed: its order filled on Hyperliquid. Hyperliquid refused its ${legs} (${reasons}), so the ${coin} position has no ${legs} from this order. Do not open it again; attach the ${legs} with candle_perps_tpsl.`;
   const one = partial.refused.length === 1;
   const unprotected = partial.refused.some((leg) => leg.leg === "stop-loss") ? `Any fill is unprotected until ${one ? "it is" : "they are"} attached` : `Any fill has no take-profit until it is attached`;
-  return `The open landed: its order rests on the book on Hyperliquid with no ${legs}. Hyperliquid refused its ${legs} (${reasons}). ${unprotected}: attach ${one ? "it" : "them"} with candle perps tpsl (candle_perps_tpsl) once any of the order fills, since tpsl is refused while there is no ${coin} position, or cancel the order with candle perps cancel (candle_perps_cancel). Do not open it again.`;
+  return `The open landed: its order rests on the book on Hyperliquid with no ${legs}. Hyperliquid refused its ${legs} (${reasons}). ${unprotected}: attach ${one ? "it" : "them"} with candle_perps_tpsl once any of the order fills, since tpsl is refused while there is no ${coin} position, or cancel the order with candle_perps_cancel. Do not open it again.`;
 }
 
 // src/perps-risk.ts
@@ -6796,6 +6796,7 @@ var AGENT_WALLET_PERPS_TOOLS = [
   "candle_perps_cancel",
   "candle_perps_modify",
   "candle_perps_leverage",
+  "candle_perps_margin",
   "candle_perps_tpsl",
   "candle_perps_schedule_cancel",
   "candle_perps_flatten",
@@ -16684,7 +16685,7 @@ async function getSwapReceipt(args, cfg, doFetch, readSwapJob) {
 }
 var SWAP_RECEIPT_DESCRIPTION = "Read how a one-shot candle_swap settled, remeasured from chain and Relay now. Moves nothing and never " + "resends the swap. Pass exactly one of hash (any hash from that swap's hashes) or clientSwapId. Answers " + "settlement.state: settled with settledOutRaw (what arrived), pending (not filled yet), failed (bridgeStatus " + "says refund, fallback or failure when Relay reported it), or uncertain (reconcile from chain). Only the key " + "that made the swap can read its receipt. Each call reads chain and Relay for up to 8 seconds: poll no faster " + "than every 15 seconds. A swap from candle_trade or a build/submit swap is read with candle_get_operation instead.";
 var AGENT_WALLET_RECEIPT_NOTE = " Under `candle mcp`, a clientSwapId from an agent-wallet swap or bridge, which has no receipt, is answered " + 'from its build/submit job instead, with rail: "build_submit".';
-var AGENT_WALLET_OPERATION_NOTE = "\n\nAgent wallets: under `candle mcp`, kind `swap` reads candle_swap's ledger first and, when it has no " + "record, the build/submit job an agent-wallet swap or bridge writes (as `candle swap status <id> --kind swap` " + "reads it). `rail` names the ledger that answered (`one_shot` or `build_submit`). The 404 advice above " + "applies only when both answered not found (`railsRead` lists both); when the job could not be read, read " + "again and do not resend.";
+var AGENT_WALLET_OPERATION_NOTE = "\n\nAgent wallets: under `candle mcp`, kind `swap` reads candle_swap's ledger first and, when it has no " + "record, the build/submit job an agent-wallet swap or bridge writes (as `candle bridge status <id>` reads it). " + "`rail` names the ledger that answered (`one_shot` or `build_submit`). The 404 advice above " + "applies only when both answered not found (`railsRead` lists both); when the job could not be read, read " + "again and do not resend.";
 var SWAP_SETTLEMENT_REREAD = "When settlement.state is pending or uncertain, read it again with candle_get_swap_receipt (clientSwapId, or " + "any hash from hashes); do not resend the swap to learn it.";
 function recoveryNext(body, clientId2, kind) {
   const error = typeof body.error === "object" && body.error !== null ? body.error : {};
@@ -17878,7 +17879,7 @@ function registerToolSubset(server, options) {
   }, perpsTool("candle_perps_modify"));
   register("candle_perps_margin", {
     title: "Perps margin",
-    description: "Exactly one of: amount, to add isolated margin to an isolated position (positive only; this tool never removes " + "margin); or mode (cross or isolated), to set the coin's margin mode keeping its current leverage unless " + "leverage is given. A mode change needs no position and no resting order in the coin. The answer reports the " + "mode asked for and the one Hyperliquid shows after, separately." + perpsWrite,
+    description: "Exactly one of: amount, to add isolated margin to an isolated position (positive only; this tool never removes " + "margin); or mode (cross or isolated), to set the coin's margin mode keeping its current leverage unless " + "leverage is given. A mode change needs no position and no resting order in the coin. The answer reports the " + "mode asked for and the one Hyperliquid shows after, separately. It carries no id: sent again, an amount " + "is added again, and a mode is set again." + perpsWrite + perpsRunnerNote,
     inputSchema: perpsShapeFor(perpsShapes.candle_perps_margin)
   }, perpsTool("candle_perps_margin"));
   register("candle_perps_tpsl", {

@@ -40,12 +40,8 @@ describe("CLI launch definition conformance in both directions", () => {
       expected,
     )
   })
-  test("usage lists every definition flag, and launch help, which documents only status, none", () => {
-    const topic = HELP.launch
-    if (!topic) throw new Error("Missing launch help")
-    for (const field of launchFlagFields) {
-      expect(USAGE).toContain(field.cli.flag)
-      expect((topic.flags ?? []).map((flag) => flag.invocation.split(" ")[0])).not.toContain(field.cli.flag)
-    }
+  test("usage lists every definition flag, and the CLI help has no launch topic: launches are candle mcp's", () => {
+    expect(HELP.launch).toBeUndefined()
+    for (const field of launchFlagFields) expect(USAGE).toContain(field.cli.flag)
   })
 })

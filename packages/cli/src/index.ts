@@ -33,7 +33,7 @@ import { agentProfile } from "./commands/agent-profile"
 import { agentRecord } from "./commands/agent-record"
 import { agentRound } from "./commands/agent-round"
 import { authLogin, authLogout, authStatus } from "./commands/auth"
-import { bridge, bridgeStatus } from "./commands/bridge"
+import { bridge, bridgeCancel, bridgeRecover, bridgeStatus } from "./commands/bridge"
 import { completion, completionBash, completionFish, completionZsh } from "./commands/completion"
 import { coreServe } from "./commands/core"
 import { coreMcp } from "./commands/core-mcp"
@@ -52,13 +52,10 @@ import { keysLimits } from "./commands/keys-limits"
 import { keysRotate } from "./commands/keys-rotate"
 import { keysResume, keysStop } from "./commands/keys-stop"
 import { keysWallets } from "./commands/keys-wallets"
-import { launchStatus } from "./commands/launch-status"
-import { lpClaim, lpPositions, lpRemove, lpStatus } from "./commands/lp"
+import { lpPositions } from "./commands/lp"
 import { mcp, mcpActsAsIdentity } from "./commands/mcp"
 import {
   perpsActivity,
-  perpsCancel,
-  perpsClose,
   perpsDeposit,
   perpsFills,
   perpsFunding,
@@ -66,7 +63,7 @@ import {
   perpsPositions,
   perpsSetup,
 } from "./commands/perps"
-import { perpsFlatten, perpsMargin, perpsReduceOnly, perpsScheduleCancel, perpsTpsl } from "./commands/perps-manage"
+import { perpsFlatten, perpsReduceOnly } from "./commands/perps-manage"
 import { perpsAccount, perpsRisk, perpsThresholds, perpsWatch } from "./commands/perps-risk"
 import { perpsSpot } from "./commands/perps-spot"
 import { perpsTransfer } from "./commands/perps-transfer"
@@ -83,7 +80,6 @@ import { setup } from "./commands/setup"
 import { sign, signMessage } from "./commands/sign"
 import { spendLimit, spendMaxPerCall, spendPause, spendResume, spendShow } from "./commands/spend"
 import { stake, stakeAdd, stakeClaim, stakeFinish, stakeRemove } from "./commands/stake"
-import { swap, swapCancel, swapReceipt, swapRecover, swapStatus } from "./commands/swap"
 import { teeDisable, teeEnable, teeFund, teeNew, teeStatus, teeSweep } from "./commands/tee"
 import { teeRebind, teeRebinds } from "./commands/tee-rebind"
 import { teeRename } from "./commands/tee-rename"
@@ -142,17 +138,7 @@ import {
 } from "./core/ownership"
 import { beginCredentialInvocation, type CommandContext, type Deps, resolveApiKey } from "./deps"
 import { ConfigDirUnwritableError } from "./file-lock"
-import {
-  type Going,
-  goingFor,
-  goingNotice,
-  KEYLESS_ONLY,
-  REMOVED,
-  REMOVED_WORDS,
-  removedFor,
-  removedMessage,
-  replacementText,
-} from "./going"
+import { type Going, KEYLESS_ONLY, REMOVED, REMOVED_WORDS, removedFor, removedMessage, replacementText } from "./going"
 import { verifyProfileAccount } from "./guard"
 import { renderTopic, renderTopLevel } from "./help"
 import {
@@ -271,17 +257,12 @@ interface CommandRoute {
  */
 const COMMANDS: Record<string, CommandRoute> = {
   stake: { bare: stake, subcommands: { add: stakeAdd, remove: stakeRemove, finish: stakeFinish, claim: stakeClaim } },
-  // BE-3140 (R97): `receipt` re-reads a one-shot swap's settlement (one made through MCP or the SDK).
-  swap: {
-    bare: swap,
-    subcommands: { status: swapStatus, recover: swapRecover, receipt: swapReceipt, cancel: swapCancel },
-  },
-  // Surface roles Phase 4: swap's bridge alone, between this key's own TEE wallets.
-  bridge: { bare: bridge, subcommands: { status: bridgeStatus } },
+  // Surface roles Phase 4: swap's bridge alone, between this key's own TEE wallets. Phase 5: the read,
+  // recovery and cancel of any Hood TEE operation, and a base pair's dry run, which were swap's.
+  bridge: { bare: bridge, subcommands: { status: bridgeStatus, recover: bridgeRecover, cancel: bridgeCancel } },
   // Transfer (BE-332 PR C): move funds out of a TEE wallet through its bound key, to
   // the account's own wallets or the wallet's vault. Server-built, relay-signed, never a vault key.
   transfer: { bare: transfer },
-  launch: { subcommands: { status: launchStatus } },
   // BE-1283: host an image file from this machine and print its URL. `launch --image` uploads
   // through the same code; this is the upload alone, for a launch made somewhere else.
   image: { subcommands: { upload: imageUpload } },
@@ -353,31 +334,20 @@ const COMMANDS: Record<string, CommandRoute> = {
   },
   // Ember Phase 3 PR D (BE-315, R4): Meteora DAMM v2 liquidity from a TEE wallet, on the agent
   // rail under the bound key's `lp:write`. Server-built, relay-signed, never a vault key.
-  lp: {
-    subcommands: {
-      positions: lpPositions,
-      remove: lpRemove,
-      claim: lpClaim,
-      status: lpStatus,
-    },
-  },
+  lp: { subcommands: { positions: lpPositions } },
   // Hyperliquid perps B (BE-646): perpetuals from the key's EVM TEE wallet under the bound key's
   // `perps:write`. Server-built, checked here before signing, relay-signed, submitted here.
   perps: {
     subcommands: {
       setup: perpsSetup,
       deposit: perpsDeposit,
-      close: perpsClose,
-      cancel: perpsCancel,
       orders: perpsOrders,
       activity: perpsActivity,
       fills: perpsFills,
       funding: perpsFunding,
       positions: perpsPositions,
       // Phase 1 D (BE-1584): management actions, all through the same build/check/sign/submit path.
-      margin: perpsMargin,
-      tpsl: perpsTpsl,
-      "schedule-cancel": perpsScheduleCancel,
+      // Surface roles Phase 5: flatten stays as the way out, so the account can be withdrawn.
       flatten: perpsFlatten,
       "reduce-only": perpsReduceOnly,
       // BE-1582 (spec A): read-only risk and visibility, read from Hyperliquid on this machine.
@@ -1104,20 +1074,7 @@ async function runCommand(argv: string[], deps: Deps): Promise<number> {
   // Reads one local file and returns at once otherwise; never fails the command.
   if (ROUTED_COMMANDS.has(word) && routesToCommand(cmd, sub)) await maybeAutoRenew(word, ctx)
 
-  // Surface roles Phase 4: a going command that still runs, and exits 0, then names its replacement
-  // on stderr. A failure's stderr stays its own: callers read it as the reason.
-  const going = goingInvocation(cmd, sub, cmdArgs, tokens)
-  const code = await dispatch(cmd, sub, cmdArgs, tokens, ctx)
-  if (going && code === 0) deps.stderr.write(`${goingNotice(going.path, going.going)}\n`)
-  return code
-}
-
-/** The going command `dispatch` is about to run, read the way it routes: subcommand, then bare form. */
-function goingInvocation(cmd: string | undefined, sub: string | undefined, cmdArgs: string[], tokens: string[]) {
-  if (cmd === undefined) return undefined
-  const route = routeFor(cmd)
-  if (subHandlerFor(route, sub)) return goingFor(cmd, sub, cmdArgs)
-  return route?.bare ? goingFor(cmd, undefined, tokens.slice(1)) : undefined
+  return dispatch(cmd, sub, cmdArgs, tokens, ctx)
 }
 
 /**

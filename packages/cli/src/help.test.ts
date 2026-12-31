@@ -13,11 +13,12 @@ const styleAt = (width: number) =>
 
 describe("release B help", () => {
   test("Hood wait help names all legs, timeout, exit codes and explicit status lookup", () => {
-    const screen = normalize(renderTopic("swap", styleAt(100), true) ?? "")
-    expect(screen).toContain("status follows a bridge, or a Hood TEE swap's trade and fee legs for up to ten minutes")
-    expect(screen).toContain("candle swap status --operation <id>")
+    const screen = normalize(renderTopic("bridge", styleAt(100), true) ?? "")
     expect(screen).toContain(
-      "exit 0 means completed, 1 failed, and 3 partial execution, unresolved settlement or timeout",
+      "--wait follows a bridge while Relay fills, or every leg of a Hood TEE operation for up to ten minutes (0 completed, 1 failed, 3 partial or unresolved)",
+    )
+    expect(screen).toContain(
+      "candle bridge status <client-trade-id> [--wait] | candle bridge status --operation <operationId> [--wait]",
     )
     expect(screen).toContain("status --operation <operationId> [--wait]")
   })

@@ -5,10 +5,9 @@
  * (`verifySpotBuildAgainstVenue`), the relay signs, and this machine submits.
  *
  *   candle perps spot balances [--wallet tee]
- *   candle perps spot cancel <cloid>
  *
- * Buy and sell run only under `candle mcp`, whose runner calls `perpsSpot` with them (surface roles
- * Phase 5).
+ * Buy, sell and cancel run only under `candle mcp`, whose runner calls `perpsSpot` with them (surface
+ * roles Phase 5).
  *
  * `<pair>` is the pair name (`HYPE/USDC`) or Hyperliquid's index (`@107`); `<size>` is in the base
  * token. Spot and perps balances are separate on Hyperliquid: a buy spends the wallet's spot USDC.
@@ -26,10 +25,8 @@ const CLOID_RE = /^0x[0-9a-fA-F]{32}$/
 const PAIR_RE = /^([A-Za-z0-9]{1,20}\/[A-Za-z0-9]{1,20}|@(0|[1-9][0-9]{0,5}))$/
 
 export const SPOT_USAGE = [
-  "Usage: candle perps spot <balances|cancel>",
-  "  candle perps spot balances [--wallet tee]",
-  "  candle perps spot cancel <cloid> [--yes]",
-  "  Spot orders are placed with the MCP tool candle_perps_spot_order under candle mcp.",
+  "Usage: candle perps spot balances [--wallet tee]",
+  "  Spot orders are placed with the MCP tool candle_perps_spot_order under candle mcp, and cancelled with candle_perps_spot_cancel.",
 ].join("\n")
 
 function usage(ctx: CommandContext, line: string): number {

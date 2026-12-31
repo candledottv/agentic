@@ -302,7 +302,7 @@ describe("open bridges on a wallet read (T5, 4c-ED-10)", () => {
     const gate = bridgeSweepGate("W", walletBridgesOf({ bridges: [uncertain, open] }))
     expect(gate.refusal?.code).toBe("BRIDGE_IN_FLIGHT")
     expect(gate.refusal?.message).toContain("into W")
-    expect(gate.refusal?.suggestion).toContain("candle swap status b1")
+    expect(gate.refusal?.suggestion).toContain("candle bridge status b1")
     expect(gate.refusal?.suggestion).toContain(new Date(7_200_001).toISOString())
   })
 

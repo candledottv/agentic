@@ -50,7 +50,7 @@ import {
 import { launch } from "./launch"
 import { lpAdd, lpClaim, lpRemove } from "./lp"
 import { perpsCancel, perpsClose, perpsLeverage, perpsOpen } from "./perps"
-import { perpsFlatten, perpsModify, perpsScheduleCancel, perpsTpsl } from "./perps-manage"
+import { perpsFlatten, perpsMargin, perpsModify, perpsScheduleCancel, perpsTpsl } from "./perps-manage"
 import { perpsSpot } from "./perps-spot"
 import { decimalsFor, swap, swapStatus, validClientId } from "./swap"
 
@@ -113,6 +113,7 @@ const ACCEPTED: Record<FlagTool, readonly string[]> = {
   candle_perps_cancel: ["wallet", "cloid", "submit"],
   candle_perps_modify: ["wallet", "cloid", "price", "size", "slippageBps", "hide", "submit"],
   candle_perps_leverage: ["wallet", "coin", "leverage", "mode", "submit"],
+  candle_perps_margin: ["wallet", "coin", "amount", "mode", "leverage", "submit"],
   candle_perps_tpsl: [
     "wallet",
     "coin",
@@ -147,11 +148,12 @@ const ID_FLAG = "--client-trade-id"
 /**
  * The argument a tool takes its operation id in, which every answer names, and the flag that sends
  * it. A perps open, close or spot order carries a client id, given or generated, and a retry under it
- * returns the order it names and places no other. A perps cancel, modify, leverage, tpsl, scheduled
- * cancel, flatten or spot cancel has none, so sending one again is a new request: a cancel finds its
- * order gone, a modify finds the order it replaced no longer open (refused before anything is
- * signed), a leverage sets the same value again and a tpsl finds its legs in place, but a scheduled
- * cancel restarts its countdown and a flatten also closes whatever was opened since.
+ * returns the order it names and places no other. A perps cancel, modify, leverage, margin, tpsl,
+ * scheduled cancel, flatten or spot cancel has none, so sending one again is a new request: a cancel
+ * finds its order gone, a modify finds the order it replaced no longer open (refused before anything
+ * is signed), a leverage or a margin mode sets the same value again and a tpsl finds its legs in
+ * place, but a margin amount is added again, a scheduled cancel restarts its countdown and a flatten
+ * also closes whatever was opened since.
  */
 const ID: Record<AgentWalletTool, { field: string; flag: string } | undefined> = {
   candle_trade: { field: "clientTradeId", flag: ID_FLAG },
@@ -165,6 +167,7 @@ const ID: Record<AgentWalletTool, { field: string; flag: string } | undefined> =
   candle_perps_cancel: undefined,
   candle_perps_modify: undefined,
   candle_perps_leverage: undefined,
+  candle_perps_margin: undefined,
   candle_perps_tpsl: undefined,
   candle_perps_schedule_cancel: undefined,
   candle_perps_flatten: undefined,
@@ -200,7 +203,7 @@ function slippage(value: unknown): string[] {
 function refuseUnaccepted(tool: FlagTool, args: Args): void {
   if (tool === "candle_lp_claim" && args.slippageBps !== undefined)
     throw new Unsupported(
-      "slippageBps does not apply to a fee claim from an agent wallet: candle lp claim trades nothing. Omit it.",
+      "slippageBps does not apply to a fee claim from an agent wallet: a claim trades nothing. Omit it.",
     )
   if (tool === "candle_trade" && args.paper !== undefined && !paperIsOff(args.paper))
     throw new Unsupported("paper is retired: an agent wallet trade is always real. Omit paper.")
@@ -457,6 +460,14 @@ function perpsArgv(tool: AgentWalletPerpsTool, args: Args): string[] {
         ...(args.mode === "isolated" ? ["--isolated"] : []),
         ...shared,
       ]
+    case "candle_perps_margin":
+      return [
+        text("coin", args.coin),
+        ...optional("--amount", "amount", args.amount),
+        ...optional("--mode", "mode", args.mode),
+        ...optional("--leverage", "leverage", args.leverage),
+        ...shared,
+      ]
     case "candle_perps_spot_order":
       if (args.side !== "buy" && args.side !== "sell") throw new Unsupported("side is buy or sell.")
       return [
@@ -519,6 +530,7 @@ const COMMANDS: Record<AgentWalletTool, Command> = {
   candle_perps_cancel: perpsCancel,
   candle_perps_modify: perpsModify,
   candle_perps_leverage: perpsLeverage,
+  candle_perps_margin: perpsMargin,
   candle_perps_tpsl: perpsTpsl,
   candle_perps_schedule_cancel: perpsScheduleCancel,
   candle_perps_flatten: perpsFlatten,
@@ -657,7 +669,7 @@ async function walletLane(call: AgentWalletCall, ctx: CommandContext): Promise<s
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 /**
- * 1.1: the build/submit swap job under an id, read as `candle swap status <id> --kind swap --json`
+ * 1.1: the build/submit swap job under an id, read as `candle bridge status <id> --json`
  * reads it, with this CLI's key and this machine's bridge record. Not queued behind the runner: a
  * read sends nothing, and it must answer while a swap is still running. An id `candle swap` refuses
  * cannot name a swap it sent, so that is answered as no job without a read.

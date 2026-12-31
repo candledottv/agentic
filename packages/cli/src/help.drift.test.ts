@@ -51,27 +51,28 @@ test("TEE diagnostics document signing and dry-run restrictions", () => {
   expect(documentedFlags(HELP.tee as Topic)).toEqual(
     expect.arrayContaining(["--label-prefix", "--chain", "--sign", "--max", "--rpc-url"]),
   )
-  expect(documentedFlags(HELP.swap as Topic)).toContain("--dry-run")
+  expect(documentedFlags(HELP.bridge as Topic)).toContain("--dry-run")
   expect(HELP.tee?.rows.find((r) => r.invocation.startsWith("check "))?.description).toContain("never broadcasts")
-  expect(HELP.swap?.flags?.find((r) => r.invocation === "--dry-run")?.description).toContain("Never signs")
+  expect(HELP.bridge?.flags?.find((r) => r.invocation === "--dry-run")?.description).toContain("Never signs")
 })
 
-test("Hood CLI README says what staging does: tee check, --wait, preview, swap cancel, dry run (BE-3364)", () => {
+test("Hood CLI README says what staging does: tee check, --wait, preview, bridge cancel, dry run (BE-3364)", () => {
   // The docs site page is pinned in apps/docs/hood-cli-docs.test.ts; the CLI mirror does not carry apps/.
   const readme = readFileSync(join(import.meta.dir, "../README.md"), "utf8")
   expect(readme).toContain("[--chain solana\\|hood]")
   expect(readme).toContain("tee check` never takes a Hood wallet lock")
-  expect(readme).toContain("swap status --operation <operationId> [--wait]")
-  // CLI 0.14.0: a Hood TEE swap runs under candle mcp; only the base-asset dry run stays a command.
+  expect(readme).toContain("bridge status --operation <operationId> [--wait]")
+  // CLI 0.14.0: a Hood TEE swap runs under candle mcp; 0.15.0 moved the base-asset dry run, status,
+  // recover and cancel to candle bridge.
   expect(readme).toContain("Candle first answers a read-only preview that takes no lock")
   expect(readme).toContain("`QUOTE_MOVED`")
-  expect(readme).toContain("| `candle swap cancel --operation <operationId>` |")
+  expect(readme).toContain("| `candle bridge cancel --operation <operationId>` |")
   expect(readme).toContain("on Hood it reads Candle's preview, so it builds nothing")
   // The pre-BE-3369/BE-3363 wording must not come back.
   expect(readme).not.toContain("still holds the wallet for 30 minutes")
   expect(readme).not.toContain("refuses embedded, Hood and bridge payers")
   // The help documents the same command the README does.
-  expect(documentedSubcommands(HELP.swap as Topic)).toContain("cancel")
+  expect(documentedSubcommands(HELP.bridge as Topic)).toContain("cancel")
 })
 
 describe("the help data stays in step with dispatch", () => {

@@ -5,16 +5,14 @@ import { candleMcpClient } from "./commands/mcp-agent-wallets.test-support"
 import type { Deps } from "./deps"
 import {
   AGENT_WALLET_WRITES,
-  GOING,
   GOING_WORDS,
   type Going,
   type GoingCall,
-  goingFor,
-  goingNotice,
   KEYLESS_ONLY,
   REMOVED,
   REMOVED_WORDS,
   removedFor,
+  replacementText,
   STAYS,
   STAYS_WITHOUT_EQUIVALENT,
 } from "./going"
@@ -92,6 +90,22 @@ const REMOVED_FORMS: [string[], string][] = [
   [["signals", "scorecard", "--date", "2026-12-01"], "signals scorecard"],
   [["lp", "add", "pool", "--amount", "1"], "lp add"],
   [["quant", "ask", "what moved"], "quant ask"],
+  [["swap", "SOL", "USDC", "--amount", "1", "--dry-run"], "swap"],
+  [["swap", "status", "op-1", "--kind", "swap", "--wait"], "swap status"],
+  [["swap", "status", "--operation", "op-1"], "swap status"],
+  [["swap", "recover", "--operation", "op-1", "--hash", `0x${"a".repeat(64)}`], "swap recover"],
+  [["swap", "cancel", "--operation", "op-1"], "swap cancel"],
+  [["swap", "receipt", "--client-swap-id", "op-1"], "swap receipt"],
+  [["launch", "status", "op-1", "--wait"], "launch status"],
+  [["lp", "remove", "pos", "--percent", "100", "--wallet", "cm-sol"], "lp remove"],
+  [["lp", "claim", "pos", "--wallet", "embedded"], "lp claim"],
+  [["lp", "status", "lp-1"], "lp status"],
+  [["perps", "close", "BTC", "--pct", "25"], "perps close"],
+  [["perps", "cancel", `0x${"c".repeat(32)}`, "--wallet", "embedded"], "perps cancel"],
+  [["perps", "margin", "BTC", "--amount", "5", "--wallet", "cm-hood"], "perps margin"],
+  [["perps", "tpsl", "BTC", "--stop-loss", "90000"], "perps tpsl"],
+  [["perps", "schedule-cancel", "--clear"], "perps schedule-cancel"],
+  [["perps", "spot", "cancel", `0x${"c".repeat(32)}`], "perps spot cancel"],
 ]
 
 /** The ways one form is typed: each must give the same answer. */
@@ -108,7 +122,6 @@ const SPELLINGS: ((argv: string[]) => string[])[] = [
 function removedOf(argv: string[]): { path: string; going: Going } | undefined {
   if (argv[0] === "help") return removedFor(argv[1] as string, undefined, [])
   const [word, sub, ...rest] = argv as [string, string | undefined, ...string[]]
-  if (word === "swap" || word === "launch") return removedFor(word, undefined, argv.slice(1))
   return removedFor(word, sub, rest) ?? removedFor(word, undefined, argv.slice(1))
 }
 
@@ -119,7 +132,7 @@ async function answer(argv: string[]) {
 }
 
 describe("surface roles Phase 5: every routed form of a going word is placed", () => {
-  test("a removed word is not routed, and each routed form of a going word stays, runs with its notice, or runs only without a key", () => {
+  test("a removed word is not routed, and each routed form of a going word stays, is removed, or runs only without a key", () => {
     const unplaced: string[] = []
     for (const word of GOING_WORDS) {
       expect(`${word}: ${ROUTED_COMMANDS.has(word)}`).toBe(`${word}: ${!REMOVED_WORDS.has(word)}`)
@@ -127,43 +140,59 @@ describe("surface roles Phase 5: every routed form of a going word is placed", (
         if (
           !KEYLESS_ONLY.has(form) &&
           !Object.hasOwn(REMOVED, form) &&
-          ![GOING, STAYS, STAYS_WITHOUT_EQUIVALENT].some((table) => Object.hasOwn(table, form))
+          ![STAYS, STAYS_WITHOUT_EQUIVALENT].some((table) => Object.hasOwn(table, form))
         )
           unplaced.push(form)
     }
     expect(unplaced).toEqual([])
   })
 
-  test("a removed form is no route of its own: only swap's bare form and perps spot route on, for what stays", () => {
+  test("a removed form is no route of its own: only perps spot routes on, for its balances", () => {
     const routed = new Set(GOING_WORDS.flatMap(formsOf))
     const stillRouted = Object.keys(REMOVED).filter((path) => routed.has(path) && !KEYLESS_ONLY.has(path))
-    expect(stillRouted.sort()).toEqual(["perps spot buy", "perps spot markets", "perps spot sell", "swap"])
+    expect(stillRouted.sort()).toEqual(["perps spot buy", "perps spot cancel", "perps spot markets", "perps spot sell"])
     for (const word of REMOVED_WORDS) expect(GOING_WORDS as readonly string[]).toContain(word)
     for (const path of Object.keys(REMOVED))
       expect(GOING_WORDS as readonly string[]).toContain(path.split(" ")[0] as string)
   })
 
   test("each form is named once, and every form that runs is one a going word routes", () => {
-    const running = [...Object.keys(GOING), ...Object.keys(STAYS), ...Object.keys(STAYS_WITHOUT_EQUIVALENT)]
+    const running = [...Object.keys(STAYS), ...Object.keys(STAYS_WITHOUT_EQUIVALENT)]
     const named = [...Object.keys(REMOVED), ...running]
     expect(named.length).toBe(new Set(named).size)
     const forms = new Set(GOING_WORDS.flatMap(formsOf))
-    expect(running.filter((form) => !forms.has(form) && form !== "swap --dry-run")).toEqual([])
+    expect(running.filter((form) => !forms.has(form))).toEqual([])
     for (const path of KEYLESS_ONLY)
       expect(`${path}: ${forms.has(path) && Object.hasOwn(REMOVED, path)}`).toBe(`${path}: true`)
   })
 
-  test("the forms that still run with the notice finish or shrink what is open", () => {
-    expect(Object.keys(GOING).sort()).toEqual(["lp claim", "lp remove", "perps close", "perps spot cancel"])
+  test("what stays of perps is the account, its funds, its reads and flatten, the way out", () => {
+    expect(
+      Object.keys(STAYS)
+        .filter((form) => form.startsWith("perps "))
+        .sort(),
+    ).toEqual([
+      "perps account",
+      "perps activity",
+      "perps deposit",
+      "perps fills",
+      "perps flatten",
+      "perps funding",
+      "perps orders",
+      "perps positions",
+      "perps reduce-only",
+      "perps risk",
+      "perps setup",
+      "perps spot balances",
+      "perps thresholds",
+      "perps transfer",
+      "perps watch",
+      "perps withdraw",
+    ])
   })
 
   test("the staying forms with no equivalent are exactly these, each with its reason", () => {
-    expect(Object.keys(STAYS_WITHOUT_EQUIVALENT).sort()).toEqual([
-      "data list",
-      "data pull",
-      "quant terms",
-      "swap --dry-run",
-    ])
+    expect(Object.keys(STAYS_WITHOUT_EQUIVALENT).sort()).toEqual(["data list", "data pull", "quant terms"])
     for (const reason of Object.values(STAYS_WITHOUT_EQUIVALENT)) expect(reason.length).toBeGreaterThan(10)
   })
 })
@@ -204,82 +233,68 @@ describe("surface roles Phase 5: a removed form answers from argv alone", () => 
     expect(problems).toEqual([])
   })
 
-  test("swap and launch typed alone with --help are their help screen, which shows what still runs", async () => {
-    for (const word of ["swap", "launch"]) {
-      const typed = testDeps()
-      const asked = testDeps()
-      expect(await run([word, "--help"], typed)).toBe(0)
-      expect(await run(["help", word], asked)).toBe(0)
-      expect(typed.stdout.text).toBe(asked.stdout.text)
-      expect(typed.stdout.text).toContain(`candle ${word} status`)
-    }
-  })
-
   test("these answers, word for word", async () => {
     for (const [argv, line] of [
       [
         ["swap", "SOL", "USDC", "--amount", "1"],
-        "candle swap has been removed. Instead, use the MCP tool candle_swap; from a TEE wallet, the same under candle mcp, with wallet set to it. candle help swap shows what still runs.",
+        "candle swap has been removed. Instead, use the MCP tool candle_swap; from a TEE wallet, the same under candle mcp, with wallet set to it.",
       ],
       [
         ["swap", "SOL", "USDC", "--amount", "1", "--wallet", "embedded"],
-        "candle swap has been removed. Instead, use the MCP tool candle_swap. candle help swap shows what still runs.",
+        "candle swap has been removed. Instead, use the MCP tool candle_swap.",
       ],
       [
         ["swap", "SOL", "USDC", "--amount", "1", "--wallet", "cm-sol"],
-        "candle swap has been removed. Instead, use the MCP tool candle_swap under candle mcp, with wallet set to the agent wallet. candle help swap shows what still runs.",
+        "candle swap has been removed. Instead, use the MCP tool candle_swap under candle mcp, with wallet set to the agent wallet.",
       ],
       [
         ["swap", "SOL", "ETH", "--amount", "1"],
-        "candle swap has been removed. Instead, use the MCP tool candle_swap; from a TEE wallet, use candle bridge. candle help swap shows what still runs.",
+        "candle swap has been removed. Instead, use the MCP tool candle_swap; from a TEE wallet, use candle bridge.",
       ],
       [
         ["swap", "SOL", "ETH", "--amount", "1", "--wallet", "embedded"],
-        "candle swap has been removed. Instead, use the MCP tool candle_swap. candle help swap shows what still runs.",
+        "candle swap has been removed. Instead, use the MCP tool candle_swap.",
       ],
       [
         ["swap", "USDG", "USDC", "--amount", "1", "--wallet", "main"],
-        "candle swap has been removed. Instead, use the MCP tool candle_swap. candle help swap shows what still runs.",
+        "candle swap has been removed. Instead, use the MCP tool candle_swap.",
       ],
       [
         ["swap", "SOL", "ETH", "--amount", "1", "--wallet", "cm-sol"],
-        "candle swap has been removed. Instead, use candle bridge. candle help swap shows what still runs.",
+        "candle swap has been removed. Instead, use candle bridge.",
       ],
       [
         ["swap", "SOL", "ETH", "--percent", "50"],
-        "candle swap has been removed. Instead, call the MCP tool candle_get_spendable_balances, then candle_swap with an amount worked out from that balance; from a TEE wallet, use candle bridge. candle help swap shows what still runs.",
+        "candle swap has been removed. Instead, call the MCP tool candle_get_spendable_balances, then candle_swap with an amount worked out from that balance; from a TEE wallet, use candle bridge.",
       ],
       [
         ["swap", "SOL", "ETH", "--percent", "50", "--wallet", "Embedded"],
-        "candle swap has been removed. Instead, call the MCP tool candle_get_spendable_balances, then candle_swap with an amount worked out from that balance. candle help swap shows what still runs.",
+        "candle swap has been removed. Instead, call the MCP tool candle_get_spendable_balances, then candle_swap with an amount worked out from that balance.",
       ],
       [
         ["launch", "--name", "Token", "--symbol", "TOK", "--wallet", "embedded", "--check"],
-        "candle launch has been removed. Instead, use the MCP tool candle_launch_token with check true. candle help launch shows what still runs.",
+        "candle launch has been removed. Instead, use the MCP tool candle_launch_token with check true.",
       ],
       [
         ["launch", "--name", "Token", "--symbol", "TOK", "--wallet", "cm-sol", "--dry-run"],
-        "candle launch has been removed. Instead, use the MCP tool candle_launch_token with dryRun true under candle mcp, with wallet set to the agent wallet. candle help launch shows what still runs.",
+        "candle launch has been removed. Instead, use the MCP tool candle_launch_token with dryRun true under candle mcp, with wallet set to the agent wallet.",
       ],
-      [
-        ["launch"],
-        "candle launch has been removed. Instead, use the MCP tool candle_launch_token. candle help launch shows what still runs.",
-      ],
+      [["launch"], "candle launch has been removed. Instead, use the MCP tool candle_launch_token."],
       [
         ["launch", "--name", "Token", "--symbol", "TOK", "--wallet", "cm-sol", "--banner", "/tmp/banner.png"],
-        "candle launch has been removed. Instead, use the MCP tool candle_launch_token under candle mcp, with wallet set to the agent wallet; a local image or banner file is imagePath or bannerPath, inside the directory CANDLE_IMAGE_DIR names in candle mcp's environment. candle help launch shows what still runs.",
+        "candle launch has been removed. Instead, use the MCP tool candle_launch_token under candle mcp, with wallet set to the agent wallet; a local image or banner file is imagePath or bannerPath, inside the directory CANDLE_IMAGE_DIR names in candle mcp's environment.",
       ],
       [
         ["launch", "--name", "Token", "--symbol", "TOK", "--image", "/tmp/logo.png", "--dry-run"],
-        "candle launch has been removed. Instead, use the MCP tool candle_launch_token with dryRun true; a local image or banner file is imagePath or bannerPath, inside the directory CANDLE_IMAGE_DIR names in candle mcp's environment. candle help launch shows what still runs.",
+        "candle launch has been removed. Instead, use the MCP tool candle_launch_token with dryRun true; a local image or banner file is imagePath or bannerPath, inside the directory CANDLE_IMAGE_DIR names in candle mcp's environment.",
       ],
       [
         ["launch", "--name", "Token", "--symbol", "TOK", "--banner", "https://example.test/banner.png"],
-        "candle launch has been removed. Instead, use the MCP tool candle_launch_token. candle help launch shows what still runs.",
+        "candle launch has been removed. Instead, use the MCP tool candle_launch_token.",
       ],
       [
         ["launch", "--wallet", "cm-sol", "--image", "/tmp/logo.png", "--dry-run"],
-        "candle launch has been removed. Instead, use the MCP tool candle_launch_token with dryRun true under candle mcp, with wallet set to the agent wallet. candle help launch shows what still runs.",
+        "candle launch has been removed. Instead, use the MCP tool candle_launch_token with dryRun true under candle mcp, with wallet set to the agent wallet.",
       ],
       [
         ["perps", "open", "BTC", "long", "0.01"],
@@ -296,6 +311,70 @@ describe("surface roles Phase 5: a removed form answers from argv alone", () => 
       [
         ["perps", "open", "BTC", "long", "0.01", "--wallet", "embedded"],
         "candle perps open has been removed. Instead, use the MCP tool candle_perps_open.",
+      ],
+      [
+        ["swap", "SOL", "USDC", "--amount", "1", "--dry-run"],
+        "candle swap has been removed. Instead, use candle bridge <base> <base> --dry-run.",
+      ],
+      [
+        ["swap", "status", "op-1"],
+        "candle swap status has been removed. Instead, use the MCP tool candle_get_operation with clientId the same id and kind trade, swap or launch.",
+      ],
+      [
+        ["swap", "status", "op-1", "--kind", "swap", "--wait"],
+        "candle swap status has been removed. Instead, use the MCP tool candle_get_operation with clientId the same id and kind swap, or run candle bridge status <id>.",
+      ],
+      [
+        ["swap", "status", "op-1", "--kind", "launch"],
+        "candle swap status has been removed. Instead, use the MCP tool candle_get_operation with clientId the same id and kind launch.",
+      ],
+      [
+        ["swap", "status", "--operation", "op-1", "--wait"],
+        "candle swap status has been removed. Instead, use the MCP tool candle_get_operation with operationId the same id, or run candle bridge status --operation <id>.",
+      ],
+      [
+        ["swap", "recover", "--operation", "op-1"],
+        "candle swap recover has been removed. Instead, use candle bridge recover --operation <id>.",
+      ],
+      [
+        ["swap", "cancel", "--operation", "op-1"],
+        "candle swap cancel has been removed. Instead, use candle bridge cancel --operation <id>.",
+      ],
+      [
+        ["swap", "receipt", "--client-swap-id", "op-1"],
+        "candle swap receipt has been removed. Instead, use the MCP tool candle_get_swap_receipt.",
+      ],
+      [
+        ["launch", "status", "op-1"],
+        "candle launch status has been removed. Instead, use the MCP tool candle_get_operation with clientId the same id and kind launch.",
+      ],
+      [
+        ["lp", "remove", "pos", "--percent", "100"],
+        "candle lp remove has been removed. Instead, use the MCP tool candle_lp_remove; from a TEE wallet, the same under candle mcp, with wallet set to it; to finish one already started, rerun it with the same clientTradeId on the same machine.",
+      ],
+      [
+        ["lp", "claim", "pos", "--wallet", "embedded"],
+        "candle lp claim has been removed. Instead, use the MCP tool candle_lp_claim; to finish one already started, rerun it with the same clientTradeId on the same machine.",
+      ],
+      [
+        ["lp", "status", "lp-1"],
+        "candle lp status has been removed. Instead, use the MCP tool candle_lp_operation with clientTradeId the same id.",
+      ],
+      [
+        ["perps", "close", "BTC"],
+        "candle perps close has been removed. Instead, use the MCP tool candle_perps_close under candle mcp, with wallet set to the agent wallet; from the embedded wallet, the same with wallet left out.",
+      ],
+      [
+        ["perps", "margin", "BTC", "--amount", "5", "--wallet", "cm-hood", "--no-submit"],
+        "candle perps margin has been removed. Instead, use the MCP tool candle_perps_margin with submit false under candle mcp, with wallet set to the agent wallet.",
+      ],
+      [
+        ["perps", "schedule-cancel", "300", "--wallet", "embedded"],
+        "candle perps schedule-cancel has been removed. Instead, use the MCP tool candle_perps_schedule_cancel.",
+      ],
+      [
+        ["perps", "spot", "cancel", "0x1"],
+        "candle perps spot cancel has been removed. Instead, use the MCP tool candle_perps_spot_cancel under candle mcp, with wallet set to the agent wallet.",
       ],
       [
         ["signals", "health"],
@@ -363,24 +442,19 @@ describe("surface roles Phase 5: a removed form answers from argv alone", () => 
       [["perps", "spot", "sell", "HYPE/USDC", "1"], true],
       [["perps", "spot", "markets"], false],
       [["perps", "markets"], false],
-    ] as [string[], boolean][]) {
-      const found = removedOf(argv) as { path: string; going: Going }
-      expect(`${argv.join(" ")}: ${goingNotice(found.path, found.going).includes(AGENT)}`).toBe(
-        `${argv.join(" ")}: ${agent}`,
-      )
-    }
-    for (const [argv, agent] of [
       [["lp", "remove", "--wallet", "cm-sol"], true],
       [["lp", "claim", "--wallet", "embedded"], false],
       [["perps", "close", "BTC"], true],
       [["perps", "close", "BTC", "--wallet", "embedded"], false],
+      [["perps", "margin", "BTC", "--mode", "cross"], true],
+      [["perps", "tpsl", "BTC", "--wallet", "embedded"], false],
       [["perps", "spot", "cancel", "0x1"], true],
+      [["swap", "status", "op-1"], false],
+      [["launch", "status", "op-1"], false],
+      [["lp", "status", "lp-1"], false],
     ] as [string[], boolean][]) {
-      const [word, sub, ...rest] = argv as [string, string, ...string[]]
-      const found = goingFor(word, sub, rest) as { path: string; going: Going }
-      expect(`${argv.join(" ")}: ${goingNotice(found.path, found.going).includes(AGENT)}`).toBe(
-        `${argv.join(" ")}: ${agent}`,
-      )
+      const found = removedOf(argv) as { path: string; going: Going }
+      expect(`${argv.join(" ")}: ${replacementText(found.going).includes(AGENT)}`).toBe(`${argv.join(" ")}: ${agent}`)
     }
   })
 
@@ -420,7 +494,7 @@ describe("surface roles Phase 5: candle mcp keeps every tool and every agent-wal
     }
   })
 
-  test("the agent-wallet tools candle mcp runs with this CLI's commands are these sixteen", () => {
+  test("the agent-wallet tools candle mcp runs with this CLI's commands are these seventeen", () => {
     expect([...AGENT_WALLET_TOOLS, ...AGENT_WALLET_PERPS_TOOLS].sort()).toEqual([
       "candle_launch_token",
       "candle_lp_add",
@@ -430,6 +504,7 @@ describe("surface roles Phase 5: candle mcp keeps every tool and every agent-wal
       "candle_perps_close",
       "candle_perps_flatten",
       "candle_perps_leverage",
+      "candle_perps_margin",
       "candle_perps_modify",
       "candle_perps_open",
       "candle_perps_schedule_cancel",
@@ -448,7 +523,7 @@ describe("surface roles Phase 5: every replacement named exists", () => {
   /** Every replacement any answer or notice can name. */
   function allGoings(): Going[] {
     const forms = REMOVED_FORMS.flatMap(([argv]) => removedOf(argv)?.going ?? [])
-    return [...Object.values(REMOVED), ...Object.values(GOING), ...forms]
+    return [...Object.values(REMOVED), ...forms]
   }
 
   test("each MCP tool named is one candle mcp serves, with every argument named and its value allowed", async () => {
@@ -482,13 +557,30 @@ describe("surface roles Phase 5: every replacement named exists", () => {
       ...going.use,
       ...(going.code ? [going.code] : []),
       ...(typeof going.otherWallet === "object" ? [going.otherWallet] : []),
+      ...(going.or ? [going.or] : []),
     ])
-    const cli = calls.flatMap((call) => ("cli" in call ? [call.cli.replace(/^candle /, "")] : []))
+    const cli = calls.flatMap((call) => ("cli" in call ? [call.cli] : []))
     expect(cli.length).toBeGreaterThan(0)
-    for (const word of cli)
-      expect(`${word}: ${ROUTED_COMMANDS.has(word) && !(GOING_WORDS as readonly string[]).includes(word)}`).toBe(
-        `${word}: true`,
-      )
+    for (const command of new Set(cli)) {
+      // The words up to the first flag or placeholder are the command; each must route, outside the going words.
+      const words = command.replace(/^candle /, "").split(" ")
+      const at = words.findIndex((word) => word.startsWith("-") || word.startsWith("<"))
+      const path = at === -1 ? words : words.slice(0, at)
+      const routed = routedHandler(path)
+      const stays =
+        routed !== undefined &&
+        routed.args.length === 0 &&
+        !(GOING_WORDS as readonly string[]).includes(path[0] as string)
+      expect(`${command}: ${stays}`).toBe(`${command}: true`)
+    }
+    expect([...new Set(cli)].sort()).toEqual([
+      "candle bridge",
+      "candle bridge <base> <base> --dry-run",
+      "candle bridge cancel --operation <id>",
+      "candle bridge recover --operation <id>",
+      "candle bridge status --operation <id>",
+      "candle bridge status <id>",
+    ])
   })
 })
 
@@ -510,13 +602,14 @@ describe("surface roles Phase 5: what stays runs as before", () => {
   }
 
   const STAYING: [string[], Record<string, string>?][] = [
-    [["swap", "status", "not an id"]],
-    [["swap", "recover"]],
-    [["swap", "cancel"]],
-    [["swap", "receipt"]],
-    [["swap", "SOL", "USDC", "--dry-run"]],
-    [["launch", "status"]],
-    [["lp", "status"]],
+    [["bridge", "status", "not an id"]],
+    [["bridge", "status", "--operation"]],
+    [["bridge", "recover"]],
+    [["bridge", "recover", "--operation", "op-1", "--hash", "0x1"]],
+    [["bridge", "cancel"]],
+    [["bridge", "cancel", "--operation", "not an id"]],
+    [["bridge", "SOL", "USDC", "--dry-run"]],
+    [["bridge", "SOL", "So11111111111111111111111111111111111111112", "--amount", "1", "--dry-run"]],
     [["lp", "positions", "extra"]],
     [["perps", "spot", "balances", "extra"]],
     [["perps", "spot", "balances", "--wallet", "embedded"]],
@@ -526,11 +619,8 @@ describe("surface roles Phase 5: what stays runs as before", () => {
     [["bridge", "SOL", "ETH"]],
     [["perps", "deposit"]],
     [["perps", "withdraw"]],
-    [["perps", "cancel"]],
-    [["perps", "tpsl"]],
-    [["perps", "schedule-cancel", "--bogus"]],
     [["perps", "flatten", "--bogus"]],
-    [["perps", "margin"]],
+    [["perps", "flatten", "extra"]],
     [["perps", "reduce-only", "--bogus"]],
     [["token", "about"]],
     [["token", "exit"]],
@@ -546,52 +636,4 @@ describe("surface roles Phase 5: what stays runs as before", () => {
         expect(typed.stderr.text).toBe(direct.stderr.text)
         expect(`${typed.stdout.text}${typed.stderr.text}`).not.toContain("has been removed")
       })
-
-  test("a failed command that still runs with the notice prints no notice", async () => {
-    for (const argv of [
-      ["perps", "close", "BTC", "--bogus"],
-      ["perps", "spot", "cancel", "--bogus"],
-      ["lp", "remove"],
-      ["lp", "claim"],
-    ]) {
-      for (const json of [true, false]) {
-        const { typed, typedCode, direct, directCode } = await both(argv, json)
-        expect(`${argv.join(" ")}: ${typedCode}`).toBe(`${argv.join(" ")}: ${directCode}`)
-        expect(typedCode).not.toBe(0)
-        expect(typed.stdout.text).toBe(direct.stdout.text)
-        expect(typed.stderr.text).toBe(direct.stderr.text)
-      }
-    }
-  })
-
-  test("a notice names no date", () => {
-    for (const [path, going] of Object.entries(GOING)) expect(goingNotice(path, going)).not.toMatch(/\d{4}|until|by /)
-  })
-})
-
-describe("surface roles Phase 5: a form with no --wallet names what each kind of wallet calls", () => {
-  test("the notices of the forms that still run say the same", () => {
-    for (const [argv, line] of [
-      [
-        ["lp", "remove", "pos", "--percent", "100"],
-        "Notice: candle lp remove is being retired. Instead, use the MCP tool candle_lp_remove; from a TEE wallet, the same under candle mcp, with wallet set to it. This command still works for now.",
-      ],
-      [
-        ["lp", "claim", "pos", "--wallet", "embedded"],
-        "Notice: candle lp claim is being retired. Instead, use the MCP tool candle_lp_claim. This command still works for now.",
-      ],
-      [
-        ["perps", "close", "BTC"],
-        "Notice: candle perps close is being retired. Instead, use the MCP tool candle_perps_close under candle mcp, with wallet set to the agent wallet; from the embedded wallet, the same with wallet left out. This command still works for now.",
-      ],
-      [
-        ["perps", "spot", "cancel", "0x1"],
-        "Notice: candle perps spot cancel is being retired. Instead, use the MCP tool candle_perps_spot_cancel under candle mcp, with wallet set to the agent wallet. This command still works for now.",
-      ],
-    ] as [string[], string][]) {
-      const [word, sub, ...rest] = argv as [string, string, ...string[]]
-      const found = goingFor(word, sub, rest) as { path: string; going: Going }
-      expect(goingNotice(found.path, found.going)).toBe(line)
-    }
-  })
 })

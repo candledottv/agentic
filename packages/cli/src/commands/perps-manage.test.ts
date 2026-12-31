@@ -937,7 +937,7 @@ describe("3b: perps writes on candle mcp's keychain runner", () => {
         says: [
           "The open landed: its order filled on Hyperliquid.",
           "Hyperliquid refused its stop-loss (stop-loss: Trigger price too far), so the BTC position has no stop-loss from this order.",
-          "Do not open it again; attach the stop-loss with candle perps tpsl (candle_perps_tpsl).",
+          "Do not open it again; attach the stop-loss with candle_perps_tpsl.",
         ],
       },
       {
@@ -946,7 +946,7 @@ describe("3b: perps writes on candle mcp's keychain runner", () => {
         first: { resting: { oid: 1 } },
         says: [
           "The open landed: its order rests on the book on Hyperliquid with no take-profit and stop-loss.",
-          "Any fill is unprotected until they are attached: attach them with candle perps tpsl (candle_perps_tpsl) once any of the order fills, since tpsl is refused while there is no BTC position, or cancel the order with candle perps cancel (candle_perps_cancel).",
+          "Any fill is unprotected until they are attached: attach them with candle_perps_tpsl once any of the order fills, since tpsl is refused while there is no BTC position, or cancel the order with candle_perps_cancel.",
           "Do not open it again.",
         ],
       },

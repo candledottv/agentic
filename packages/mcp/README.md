@@ -410,7 +410,7 @@ it: a same-id resend replays the stored first answer.
   second read.
 - Each call remeasures for up to 8 seconds. Poll no faster than every 15 seconds.
 - A swap made with `candle_trade`, or a build/submit swap (an agent wallet's swap or bridge, or `candle swap` in CLI 0.13.113 and older), is read with
-  `candle_get_operation` instead. The CLI reads a one-shot swap with `candle swap receipt`.
+  `candle_get_operation` instead. CLI 0.14.0 and older also read a one-shot swap with `candle swap receipt`.
 
 ## Errors
 
@@ -711,10 +711,16 @@ A `WALLET_BUSY` refusal names the guarded `operationId`, rail (`operationKind`),
 leg, fixed `reason`, `clearingCondition`, `statusPath` and `statusCommand`. An operation id is
 separate from a rail's client id:
 
+MCP reads it with `candle_get_operation` (`operationId`) and recovers it with
+`candle_recover_operation`. In a terminal, from CLI 0.15.0:
+
 ```sh
-candle swap status --operation <operationId>
-candle swap recover --operation <operationId> --hash <0x-transaction-hash>
+candle bridge status --operation <operationId>
+candle bridge recover --operation <operationId> --hash <0x-transaction-hash>
 ```
+
+CLI 0.14.0 and older recover with `candle swap recover`; `candle bridge status` is there from
+0.13.110.
 
 `GET /api/v1/agent/hood-tee/operations/{operationId}` and
 `POST /api/v1/agent/hood-tee/operations/{operationId}/recover` return

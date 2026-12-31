@@ -240,7 +240,7 @@ export function bridgeSweepGate(
       refusal: {
         code: "BRIDGE_IN_FLIGHT",
         message: `A bridge ${direction(open)} ${address} is still open (${safeText(open.clientTradeId)}); its fill or refund may still land here.`,
-        suggestion: `Nothing was signed. Check it with candle swap status ${safeText(open.clientTradeId)} and sweep once it closes. From ${until} it is a warning and the sweep goes ahead.`,
+        suggestion: `Nothing was signed. Check it with candle bridge status ${safeText(open.clientTradeId)} and sweep once it closes. From ${until} it is a warning and the sweep goes ahead.`,
         details: { bridges },
       },
       warnings,
@@ -257,7 +257,7 @@ export function bridgeSweepGate(
 export function bridgeDisableWarnings(address: string, body: unknown): string[] {
   return (walletBridgesOf(body) ?? []).map(
     (bridge) =>
-      `Bridge ${safeText(bridge.clientTradeId)} ${direction(bridge)} ${address} is ${bridge.state === "open" ? "still open" : "unresolved after two hours"}: its fill or refund still lands in this wallet. Check it with candle swap status ${safeText(bridge.clientTradeId)}; if it lands after the sweep, sweep again.`,
+      `Bridge ${safeText(bridge.clientTradeId)} ${direction(bridge)} ${address} is ${bridge.state === "open" ? "still open" : "unresolved after two hours"}: its fill or refund still lands in this wallet. Check it with candle bridge status ${safeText(bridge.clientTradeId)}; if it lands after the sweep, sweep again.`,
   )
 }
 

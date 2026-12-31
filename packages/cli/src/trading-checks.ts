@@ -7,6 +7,7 @@ import { parseArgs } from "./args"
 import { BRIDGE_ASSETS, bridgePair, bridgePlanAdmitted } from "./bridge"
 import {
   decimalsFor,
+  hoodCancelCommand,
   hoodDecimals,
   hoodPreview,
   hoodPreviewSchema,
@@ -574,7 +575,11 @@ export async function swapCheck(args: string[], ctx: CommandContext): Promise<nu
     )
       throw new TradingError("VALIDATION_FAILED", "--dry-run refuses --yes, --client-trade-id and --percent.")
     if (parsed.positionals.length !== 2 || !parsed.values["--amount"]) {
-      writeUsageFailure(ctx.deps, "Usage: candle swap <base> <base> --amount <n> [--wallet <w>] --dry-run", ctx.json)
+      writeUsageFailure(
+        ctx.deps,
+        "Usage: candle bridge <base> <base> --amount <n> [--wallet <tee>] --dry-run",
+        ctx.json,
+      )
       return 2
     }
     const slippage = Number(parsed.values["--slippage-bps"] ?? "50")
@@ -776,7 +781,10 @@ async function previewCheck(
             "wallet",
             new TradingError(
               "WALLET_BUSY",
-              data.wallet.statusCommand ?? data.wallet.cancelCommand ?? "The wallet is held by another operation.",
+              data.wallet.statusCommand ??
+                (data.wallet.cancelCommand
+                  ? hoodCancelCommand(safeText(data.wallet.operationId ?? "unknown"))
+                  : "The wallet is held by another operation."),
             ),
           ),
         )

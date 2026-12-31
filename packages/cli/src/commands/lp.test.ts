@@ -614,7 +614,7 @@ describe("candle lp: the embedded wallet (BE-3406)", () => {
     const out = JSON.parse(f.stdout.text.trim())
     expect(out).toMatchObject({ ok: false, code: "LP_UNCONFIRMED" })
     expect(JSON.stringify(out)).toContain(signature)
-    expect(JSON.stringify(out)).toContain("candle lp status e-1")
+    expect(JSON.stringify(out)).toContain("candle_lp_operation with clientTradeId e-1")
   })
 
   test("a terminal refusal exits 1", async () => {
@@ -652,17 +652,6 @@ describe("candle lp: the embedded wallet (BE-3406)", () => {
       slippageBps: 100,
     })
     expect(humanText(none.stderr.text)).toContain(humanText("using the account's embedded wallet"))
-  })
-
-  test("lp status reads the operation: 0 when settled, 3 while it may still land", async () => {
-    const f = await fixture()
-    expect(await run(["lp", "status", "e-1", "--json"], f.deps)).toBe(0)
-    expect(f.calls.map((c) => c.path)).toEqual(["/api/v1/agent/lp/operations/e-1"])
-    const pending = await fixture({ operation: { success: true, state: "unconfirmed", submittedSignature: signature } })
-    expect(await run(["lp", "status", "e-1"], pending.deps)).toBe(3)
-    expect(humanText(pending.stdout.text)).toContain(humanText("(not confirmed)"))
-    const usage = await fixture()
-    expect(await run(["lp", "status", "--json"], usage.deps)).toBe(2)
   })
 
   test("positions --wallet embedded reads the embedded wallet", async () => {

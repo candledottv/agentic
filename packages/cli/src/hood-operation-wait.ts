@@ -27,7 +27,7 @@ export async function waitForHoodOperation(
   evidence?: Json,
 ): Promise<number> {
   const deadline = ctx.deps.now() + WAIT_MS
-  const hint = `candle swap status --operation ${safeText(id)}`
+  const hint = `candle bridge status --operation ${safeText(id)}`
   // Bound the HTTP read too: a stalled server must not keep --wait open past its deadline.
   const readCtx = {
     ...ctx,

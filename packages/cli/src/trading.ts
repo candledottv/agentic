@@ -1104,8 +1104,8 @@ export interface SequencedRun {
  *
  * Failure: a leg the server refused, or one that reverted, ends the operation with exit 1 and the
  * legs that landed. An uncertain leg (the server saw no receipt, or the submit itself got no
- * answer) exits 3 with that leg's hash, known before it was posted; `candle swap status <id>`
- * reads the operation without resending.
+ * answer) exits 3 with that leg's hash, known before it was posted; candle_get_operation reads the
+ * operation without resending.
  */
 export async function runSequencedLegs(
   ctx: CommandContext,
@@ -1244,7 +1244,8 @@ export async function runSequencedLegs(
         ...(typeof error.signature === "string" ? { signature: error.signature } : {}),
         ...recoveryEvidenceFrom(posted.raw, error),
       }
-      const statusHint = ` Read candle swap status ${opts.clientId ?? current.operationId} --kind trade.`
+      const job = opts.kind === "trade" || opts.kind === "swap" || opts.kind === "launch" ? opts.kind : undefined
+      const statusHint = ` Read ${opts.clientId && job ? operationReadWords(opts.clientId, job) : operationReadWords(current.operationId, "operation")}.`
       const reconciliationPending = (evidence as { reconciliation?: unknown }).reconciliation === "pending"
       const confirmedLeg = Array.isArray((evidence as { legEvidence?: unknown }).legEvidence)
         ? ((evidence as { legEvidence: Array<{ legIndex?: number; outcome?: string }> }).legEvidence.find(
@@ -1376,6 +1377,19 @@ export function tradingRateLimited(ctx: CommandContext, host: string, error: Sol
 export type OperationKind = "trade" | "swap" | "launch" | "lp" | "stake"
 /** The kinds with a jobs route. LP and staking resolve through their saved build or confirmation. */
 export type JobKind = Exclude<OperationKind, "lp" | "stake">
+
+/**
+ * Where an operation is read, now that `candle swap status` and its kin are gone: candle mcp's tool
+ * first, then the CLI command that stays where one reads it. `operation` is a Hood TEE operation, read by
+ * its operationId; with no rail, a job on whichever rail holds it.
+ */
+export function operationReadWords(id: string, rail?: JobKind | "lp" | "operation"): string {
+  if (rail === "operation")
+    return `candle_get_operation with operationId ${id}, or candle bridge status --operation ${id}`
+  if (rail === "lp") return `candle_lp_operation with clientTradeId ${id}`
+  if (rail === "swap") return `candle_get_operation with clientId ${id} and kind swap, or candle bridge status ${id}`
+  return `candle_get_operation with clientId ${id} and kind ${rail ?? "trade or swap"}`
+}
 export function jobPath(kind: JobKind, id: string): string {
   const rail = kind === "launch" ? "launch/headless" : kind === "swap" ? "agent/swap" : "trade/agent"
   return `/api/v1/${rail}/jobs/${encodeURIComponent(id)}`
@@ -1503,7 +1517,7 @@ export async function confirmQuote(ctx: CommandContext, quote: QuoteDisplay, yes
 
 /**
  * Ember 4c (4c-ED-9): a bridge's facts the job read does not carry (the destination asset, its
- * address, Relay's status URL), kept in the operation record so `candle swap status` on this
+ * address, Relay's status URL), kept in the operation record so `candle bridge status` on this
  * machine can say what arrived and where. Every later write of the record keeps them.
  */
 export async function saveOperationBridge(ctx: CommandContext, key: string, id: string, bridge: Json): Promise<void> {

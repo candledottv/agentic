@@ -127,6 +127,10 @@ const BASES: Record<AgentWalletTool, Args[]> = {
     { cloid: `0x${"c".repeat(32)}`, size: "0.002", wallet: "tee", submit: false },
   ],
   candle_perps_leverage: [{ coin: "BTC", leverage: 3, wallet: "tee", submit: false }],
+  candle_perps_margin: [
+    { coin: "BTC", amount: "5", wallet: "tee", submit: false },
+    { coin: "BTC", mode: "isolated", wallet: "tee", submit: false },
+  ],
   candle_perps_tpsl: [{ coin: "BTC", wallet: "tee", submit: false }],
   candle_perps_schedule_cancel: [
     { seconds: 30, wallet: "tee", submit: false },

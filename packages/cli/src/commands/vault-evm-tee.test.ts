@@ -897,7 +897,7 @@ describe("H9: fund, transfer and sweep a Hood TEE wallet", () => {
     ]
     expect(await fx.cli(["tee", "sweep", fx.wallet, "--json"])).toBe(1)
     expect(lastJson(fx.stdout.text)).toMatchObject({ code: "BRIDGE_IN_FLIGHT" })
-    expect(humanText(String(lastJson(fx.stdout.text).suggestion))).toContain(humanText("candle swap status swap-b1"))
+    expect(humanText(String(lastJson(fx.stdout.text).suggestion))).toContain(humanText("candle bridge status swap-b1"))
     expect(fx.node.state.sent).toHaveLength(0)
 
     fx.api.state.bridges = [{ clientTradeId: "swap-b1", role: "source", state: "uncertain", openedAt: 1 }]
@@ -1214,7 +1214,9 @@ describe("WALLET_BUSY names the command that can see the holder", () => {
 
   test("every rail names the explicit operation lookup", () => {
     for (const kind of ["swap", "trade", "launch", "transfer"]) {
-      expect(hint(kind)).toContain("candle swap status --operation op-9")
+      expect(hint(kind)).toContain(
+        "candle_get_operation with operationId op-9, or candle bridge status --operation op-9",
+      )
       expect(hint(kind)).not.toContain("--kind")
     }
   })

@@ -553,7 +553,7 @@ function spotLeftWarning(io: PerpsWorkflowIo, spot: HyperliquidWalletSnapshot["s
   const how =
     io.walletId === "embedded"
       ? "Candle trades no spot from the embedded wallet; cancel them where they were placed."
-      : "Cancel a spot order Candle built with spot cancel and its cloid (candle perps spot cancel <cloid>, candle_perps_spot_cancel, or the SDK's perpsSpotCancel); cancel any other where it was placed."
+      : "Cancel a spot order Candle built with candle mcp's candle_perps_spot_cancel and its cloid (or the SDK's perpsSpotCancel); cancel any other where it was placed."
   return `${spot.length} spot order(s) left resting; flatten does not reach spot: ${named.join(", ")}${more}. ${how}`
 }
 

@@ -402,14 +402,14 @@ describe("R1: which pairs bridge", () => {
     const f = await fixture()
     expect(await run(["swap", "SOL", "USDC", "--amount", "1", "--to", "hood", "--yes", "--json"], f.deps)).toBe(2)
     expect(f.calls).toEqual([])
-    expect(lastJson(f.stdout.text).message).toContain("candle swap status --operation <id>")
+    expect(lastJson(f.stdout.text).message).toContain("candle bridge status --operation <id>")
   })
 
   test("Solana same-chain --wait names the status command before any request", async () => {
     const f = await fixture()
     expect(await run(["swap", "SOL", "USDC", "--amount", "1", "--wait", "--yes", "--json"], f.deps)).toBe(2)
     expect(lastJson(f.stdout.text)).toMatchObject({ code: "USAGE" })
-    expect(lastJson(f.stdout.text).message).toContain("candle swap status --operation <id>")
+    expect(lastJson(f.stdout.text).message).toContain("candle bridge status --operation <id>")
     expect(f.calls).toEqual([])
   })
 
@@ -477,7 +477,7 @@ describe("4c-ED-1: the destination is this key's own TEE wallet", () => {
       await run(bridgeArgs("SOL", "ETH", "1", ["--to", "0x9999999999999999999999999999999999999999"]), f.deps),
     ).toBe(1)
     expect(String(lastJson(f.stdout.text).message)).toContain(
-      "Operation b-1; use candle swap status b-1 before another attempt.",
+      "Operation b-1; read it with candle_get_operation with clientId b-1 and kind swap, or candle bridge status b-1 before another attempt.",
     )
   })
 
@@ -486,9 +486,10 @@ describe("4c-ED-1: the destination is this key's own TEE wallet", () => {
     expect(await run(["bridge", "SOL", "ETH", "--amount", "1", "--yes", "--json"], f.deps)).not.toBe(0)
     expect(apiPaths(f.calls).filter((path) => path.endsWith("/sign"))).toHaveLength(1)
     const message = String(lastJson(f.stdout.text).message)
-    const id = /Operation (swap-[0-9a-f-]+); use candle swap status (swap-[0-9a-f-]+) before another attempt\./.exec(
-      message,
-    )
+    const id =
+      /Operation (swap-[0-9a-f-]+); read it with candle_get_operation with clientId \S+ and kind swap, or candle bridge status (swap-[0-9a-f-]+) before another attempt\./.exec(
+        message,
+      )
     expect(id?.[1]).toBeDefined()
     expect(id?.[2]).toBe(id?.[1])
     expect(f.calls.find((call) => call.path === "/api/v1/agent/swap/build")?.body?.clientTradeId).toBe(id?.[1])
@@ -551,7 +552,7 @@ describe("Solana origin (4c-ED-6)", () => {
     expect(f.stderr.text).toContain("Candle fee: none")
     expect(f.stderr.text).toContain("Relay fees: about $0.12")
     expect(f.stderr.text).toContain("Deposit SolDeposit1: filling.")
-    expect(f.stderr.text).toContain("candle swap status b-1")
+    expect(f.stderr.text).toContain("candle bridge status b-1")
     // No job read after the submit without --wait.
     expect(apiPaths(f.calls).filter((path) => path.includes("/jobs/"))).toHaveLength(1)
   })

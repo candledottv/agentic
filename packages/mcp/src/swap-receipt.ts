@@ -1,8 +1,7 @@
 /**
  * BE-3140 (R97): re-read how a one-shot `candle_swap` settled, by a hash it returned or by its
- * `clientSwapId`. One module for both surfaces that offer it, `candle_get_swap_receipt` (this
- * package, stdio and hosted) and `candle swap receipt` (packages/cli), so the reads, the skip rule
- * and the `next` texts cannot drift between them.
+ * `clientSwapId`, for `candle_get_swap_receipt` (this package, stdio and hosted), which replaced
+ * `candle swap receipt` in CLI 0.15.0.
  *
  * Reads only. The two routes are GET `/api/v1/agent/swap/receipts/:hash` (BE-504, remeasures the
  * settlement on every read) and GET `/api/v1/agent/swap/by-client-id/:id` (BE-2656, the one-shot

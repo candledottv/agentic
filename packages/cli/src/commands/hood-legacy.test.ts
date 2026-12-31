@@ -78,7 +78,9 @@ test("T14: incomplete without holder is unknown for installed parser, held+incom
 
 test("T14: every busy hint uses explicit operation lookup, including transfer", () => {
   for (const kind of ["trade", "swap", "launch", "transfer"])
-    expect(busyStatusHint(kind, ID)).toBe(`candle swap status --operation ${ID}`)
+    expect(busyStatusHint(kind, ID)).toBe(
+      `candle_get_operation with operationId ${ID}, or candle bridge status --operation ${ID}`,
+    )
 })
 
 test("T14/T18: explicit status and recover preserve guard, exit 3, and make only one API read/write each", async () => {

@@ -16,7 +16,7 @@ import { executeLpTool, type LpToolName } from "../../mcp/src/lp-tools"
 import { buildRequest, executeTransfer } from "../../mcp/src/tools"
 import type { CopycatsInput } from "../../sdk/src/agent-requests"
 import { CandleClient } from "../../sdk/src/client"
-import { run } from "./index"
+import { runRetired as run } from "./retired-commands.test-support"
 import { createTestDeps } from "./test-support"
 
 const KEY = "cndl_live_paritykey"
@@ -256,9 +256,7 @@ describe("LP: CLI, SDK and MCP send the same requests", () => {
   })
 
   test("an operation's status", async () => {
-    const fromCli = await cli(["lp", "status", "e-1", "--json"])
-    const want = matching(fromCli.sent, LP)
-    expect(want).toEqual([{ method: "GET", path: "/api/v1/agent/lp/operations/e-1", body: undefined }])
+    const want = [{ method: "GET", path: "/api/v1/agent/lp/operations/e-1", body: undefined }]
     expect(matching(await sdk((c) => c.getLpOperation("e-1")), LP)).toEqual(want)
     expect(matching(await lpTool("candle_lp_operation", { clientTradeId: "e-1" }), LP)).toEqual(want)
   })

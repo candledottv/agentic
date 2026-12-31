@@ -1546,8 +1546,8 @@ export const AGENT_WALLET_RECEIPT_NOTE =
 /** Under agent wallets, candle_get_operation's description adds the second swap ledger. */
 export const AGENT_WALLET_OPERATION_NOTE =
   "\n\nAgent wallets: under `candle mcp`, kind `swap` reads candle_swap's ledger first and, when it has no " +
-  "record, the build/submit job an agent-wallet swap or bridge writes (as `candle swap status <id> --kind swap` " +
-  "reads it). `rail` names the ledger that answered (`one_shot` or `build_submit`). The 404 advice above " +
+  "record, the build/submit job an agent-wallet swap or bridge writes (as `candle bridge status <id>` reads it). " +
+  "`rail` names the ledger that answered (`one_shot` or `build_submit`). The 404 advice above " +
   "applies only when both answered not found (`railsRead` lists both); when the job could not be read, read " +
   "again and do not resend."
 
@@ -4435,8 +4435,10 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
         "Exactly one of: amount, to add isolated margin to an isolated position (positive only; this tool never removes " +
         "margin); or mode (cross or isolated), to set the coin's margin mode keeping its current leverage unless " +
         "leverage is given. A mode change needs no position and no resting order in the coin. The answer reports the " +
-        "mode asked for and the one Hyperliquid shows after, separately." +
-        perpsWrite,
+        "mode asked for and the one Hyperliquid shows after, separately. It carries no id: sent again, an amount " +
+        "is added again, and a mode is set again." +
+        perpsWrite +
+        perpsRunnerNote,
       inputSchema: perpsShapeFor(perpsShapes.candle_perps_margin),
     },
     perpsTool("candle_perps_margin"),

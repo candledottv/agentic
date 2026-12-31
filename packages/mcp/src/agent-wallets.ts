@@ -30,6 +30,7 @@ export const AGENT_WALLET_PERPS_TOOLS = [
   "candle_perps_cancel",
   "candle_perps_modify",
   "candle_perps_leverage",
+  "candle_perps_margin",
   "candle_perps_tpsl",
   "candle_perps_schedule_cancel",
   "candle_perps_flatten",
@@ -77,8 +78,8 @@ export interface AgentWalletOutcome {
 export type AgentWalletRunner = (call: AgentWalletCall) => Promise<AgentWalletOutcome>
 
 /**
- * Reads the build/submit swap job under an id with the CLI's own key, as `candle swap status <id>
- * --kind swap --json` reads it. An agent-wallet swap or bridge runs on that rail, so its record is
+ * Reads the build/submit swap job under an id with the CLI's own key, as `candle bridge status <id>
+ * --json` reads it. An agent-wallet swap or bridge runs on that rail, so its record is
  * there and not in the one-shot `candle_swap`'s ledger. Reads only; nothing is sent.
  */
 export type AgentWalletSwapJobReader = (clientSwapId: string) => Promise<AgentWalletOutcome>

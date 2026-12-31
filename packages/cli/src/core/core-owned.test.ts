@@ -73,14 +73,14 @@ const MARKERS: Marker[] = ["intact", "deleted", "edited", "marker-only"]
 describe("T-18: a core-owned profile gives a same-user shell no write credential", () => {
   for (const marker of MARKERS) {
     describe(`coreOwned marker ${marker}`, () => {
-      test("candle bridge, keys create, auth login, transfer and perps close are refused before any request", async () => {
+      test("candle bridge, keys create, auth login, transfer and perps flatten are refused before any request", async () => {
         const { deps, requests } = await coreOwnedDeps(marker)
         for (const argv of [
           ["bridge", "SOL", "ETH", "--amount", "0.1"],
           ["keys", "create", "--access", "write"],
           ["auth", "login"],
           ["transfer", "--to", "x", "--amount", "1"],
-          ["perps", "close", "BTC"],
+          ["perps", "flatten"],
         ]) {
           const { code, body } = await runJson(deps, argv)
           expect(`${argv.join(" ")}: ${code} ${body.code}`).toBe(`${argv.join(" ")}: 1 PROFILE_CORE_OWNED`)

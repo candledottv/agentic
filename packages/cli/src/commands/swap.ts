@@ -1,13 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { z } from "zod"
 import { ApiKeyFileError } from "../../../mcp/src/api-key-file"
-import {
-  readSwapReceipt,
-  SWAP_RECEIPT_MAX_HASH_CHARS,
-  type SwapReceiptResponse,
-  type SwapReceiptTarget,
-} from "../../../mcp/src/swap-receipt"
-import { operationNotFoundNext } from "../../../mcp/src/tools"
 import { parseArgs } from "../args"
 import {
   BRIDGE_ASSETS,
@@ -70,6 +63,7 @@ import {
   listTradingWallets,
   matchesName,
   type OperationKind,
+  operationReadWords,
   operationSchema,
   pairChain,
   plannedLegKinds,
@@ -108,7 +102,12 @@ import { swapCheck } from "../trading-checks"
  * (`CANCELLED_EXIT`, BE-2674/R28) when the user declined a confirmation. A `TradingUsage` (an
  * endpoint that fails validation) is the `USAGE` envelope, exit 2.
  */
-export function tradingFailure(ctx: CommandContext, error: unknown, id?: string): number {
+export function tradingFailure(
+  ctx: CommandContext,
+  error: unknown,
+  id?: string,
+  rail?: Parameters<typeof operationReadWords>[1],
+): number {
   if (error instanceof ApiKeyFileError) {
     writeLocalFailure(ctx.deps, { code: error.code, message: error.message }, ctx.json)
     return 1
@@ -124,7 +123,7 @@ export function tradingFailure(ctx: CommandContext, error: unknown, id?: string)
     {
       code: error instanceof TradingError ? error.code : "TRADING_FAILED",
       // BE-355 (invariant 1): a connect failure's message may carry the endpoint URL; strip it.
-      message: `${error instanceof Error ? describeRpcFailure(error) : "Trading failed."}${id ? ` Operation ${id}; use candle swap status ${id} before another attempt.` : ""}`,
+      message: `${error instanceof Error ? describeRpcFailure(error) : "Trading failed."}${id ? ` Operation ${id}; read it with ${operationReadWords(id, rail)} before another attempt.` : ""}`,
       ...(error instanceof TradingError && error.refusal ? error.refusal : {}),
       ...(error instanceof TradingError && error.suggestion ? { suggestion: error.suggestion } : {}),
       // Phase 4b (D4): a sequenced failure's operation id, landed legs, and an uncertain leg's hash.
@@ -336,11 +335,15 @@ function reportSettlement(
       ctx.deps,
       "stderr",
       "note",
-      `Settlement: ${state}. Re-check with GET /api/v1/agent/swap/jobs/${id} (candle swap status ${id}).\n`.trim(),
+      `Settlement: ${state}. Re-check with GET /api/v1/agent/swap/jobs/${id} (${operationReadWords(id, "swap")}).\n`.trim(),
     )
   }
   return settlement !== null && typeof settlement === "object" ? { settlement } : {}
 }
+
+export const BRIDGE_STATUS_USAGE =
+  "Usage: candle bridge status <client-trade-id> [--wait] | candle bridge status --operation <operationId> [--wait]"
+export const BRIDGE_RECOVER_USAGE = "Usage: candle bridge recover --operation <operationId> [--hash <0x…>]"
 
 export function validClientId(id: string): boolean {
   return /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(id)
@@ -381,7 +384,7 @@ export async function swapStatus(args: string[], ctx: CommandContext): Promise<n
   const parsed = parseArgs(args, { valueFlags: ["--kind", "--operation"], booleanFlags: ["--wait"] })
   if (!("error" in parsed) && parsed.values["--operation"] !== undefined) {
     if (parsed.positionals.length || parsed.values["--kind"]) {
-      writeUsageFailure(ctx.deps, "Usage: candle swap status --operation <operationId> [--wait]", ctx.json)
+      writeUsageFailure(ctx.deps, BRIDGE_STATUS_USAGE, ctx.json)
       return 2
     }
     return hoodOperationRead(ctx, parsed.values["--operation"], undefined, false, parsed.booleans.has("--wait"))
@@ -392,7 +395,7 @@ export async function swapStatus(args: string[], ctx: CommandContext): Promise<n
     !validClientId(parsed.positionals[0] ?? "") ||
     (parsed.values["--kind"] !== undefined && !["trade", "swap", "launch"].includes(parsed.values["--kind"]))
   ) {
-    writeUsageFailure(ctx.deps, "Usage: candle swap status <id> [--kind trade|swap|launch] [--wait]", ctx.json)
+    writeUsageFailure(ctx.deps, BRIDGE_STATUS_USAGE, ctx.json)
     return 2
   }
   try {
@@ -406,7 +409,7 @@ export async function swapStatus(args: string[], ctx: CommandContext): Promise<n
         "JOB_NOT_FOUND",
         `No operation ${id} is visible to key ${apiKeyPrefix(key) ?? "this key"} on the ${kind ?? "trade, swap, launch"} rail(s). Nothing was resent.`,
         {
-          suggestion: `${/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(id) ? `If this is an operationId, read: candle swap status --operation ${id}. ` : ""}Trade and launch jobs are readable by any key on this account; swap jobs only by the key that placed them. If another key or profile placed it, run: candle swap status ${id} --profile <that profile>`,
+          suggestion: `${/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(id) ? `If this is an operationId, read: candle bridge status --operation ${id}. ` : ""}Trade and launch jobs are readable by any key on this account; swap jobs only by the key that placed them. If another key or profile placed it, run: candle bridge status ${id} --profile <that profile>`,
         },
       )
     const result = parsed.booleans.has("--wait")
@@ -416,124 +419,6 @@ export async function swapStatus(args: string[], ctx: CommandContext): Promise<n
   } catch (error) {
     return tradingFailure(ctx, error)
   }
-}
-
-// ── BE-3140 (R97): candle swap receipt ───────────────────────────────────────────────────────
-
-const SWAP_RECEIPT_USAGE = "Usage: candle swap receipt <hash> | candle swap receipt --client-swap-id <id>"
-
-/** What `bridgeStatus` adds to a human `Settlement:` line. */
-const BRIDGE_STATUS_WORDS: Record<string, string> = {
-  refund: "refunded",
-  // Relay's `/intents/status` returns `fallback` for a refund, so it reads as one.
-  fallback: "refunded, Relay fallback",
-  failure: "Relay failure",
-}
-
-/**
- * `candle swap receipt <hash>` / `--client-swap-id <id>` (BE-3140, spec 4.4): re-reads a one-shot
- * swap's settlement, one made through MCP or the SDK with this key, remeasured now. The same reads,
- * order and skip rule as `candle_get_swap_receipt` (packages/mcp/src/swap-receipt.ts), GET only.
- * The CLI's own swaps run on build/submit and are re-read by `candle swap status` (spec D3).
- *
- * Exit 0 when a settlement or a `receipt` answer was read, whatever its state; 1 on an API error,
- * `RECEIPT_NOT_FOUND` included; 2 on usage. No `--wait`: each call is one measurement.
- */
-export async function swapReceipt(args: string[], ctx: CommandContext): Promise<number> {
-  const parsed = parseArgs(args, { valueFlags: ["--client-swap-id"] })
-  let target: SwapReceiptTarget | undefined
-  if (!("error" in parsed)) {
-    const id = parsed.values["--client-swap-id"]
-    const [hash, ...extra] = parsed.positionals
-    if (
-      extra.length === 0 &&
-      id === undefined &&
-      hash !== undefined &&
-      hash.length > 0 &&
-      hash.length <= SWAP_RECEIPT_MAX_HASH_CHARS
-    )
-      target = { hash }
-    else if (extra.length === 0 && hash === undefined && id !== undefined && validClientId(id))
-      target = { clientSwapId: id }
-  }
-  if (!target) {
-    writeUsageFailure(ctx.deps, SWAP_RECEIPT_USAGE, ctx.json)
-    return 2
-  }
-  try {
-    const key = await tradingKey(ctx)
-    const get = async (path: string): Promise<SwapReceiptResponse> => {
-      const res = await apiRequest(path, {
-        apiUrl: ctx.apiUrl,
-        credentials: { apiKey: key },
-        auth: "key",
-        method: "GET",
-        fetch: ctx.deps.fetch,
-        env: ctx.deps.env,
-      })
-      if (res.ok) return { ok: true, status: res.status, text: JSON.stringify(res.body) }
-      // The API's own envelope when it sent one; otherwise the client's reading of the failure.
-      const raw = res.raw !== null && typeof res.raw === "object" ? res.raw : undefined
-      const text = JSON.stringify(
-        raw ?? { success: false, error: { code: res.code ?? "REQUEST_FAILED", message: res.message } },
-      )
-      return { ok: false, status: res.status, text }
-    }
-    const answer = await readSwapReceipt(target, get, operationNotFoundNext)
-    const body = answer.body ?? {}
-    if (answer.isError) {
-      const error = (body.error !== null && typeof body.error === "object" ? body.error : {}) as Json
-      const details: Json = {}
-      for (const field of ["clientSwapId", "outcome", "hashes", "receipt"]) {
-        if (body[field] !== undefined) details[field] = body[field]
-      }
-      writeLocalFailure(
-        ctx.deps,
-        {
-          code: typeof error.code === "string" ? error.code : "REQUEST_FAILED",
-          message: typeof error.message === "string" ? error.message : "The receipt read failed.",
-          ...(typeof body.next === "string" ? { suggestion: body.next } : {}),
-          ...(Object.keys(details).length ? { details } : {}),
-        },
-        ctx.json,
-      )
-      return 1
-    }
-    describeReceipt(ctx, body, answer.job)
-    ctx.deps.stdout.write(ctx.json ? `${JSON.stringify(body)}\n` : `${terminalLines(JSON.stringify(body, null, 2))}\n`)
-    return 0
-  } catch (error) {
-    return tradingFailure(ctx, error)
-  }
-}
-
-/** The human line on stderr: what arrived, the state, or the `next` when nothing was measured. */
-function describeReceipt(ctx: CommandContext, body: Json, job: Json | undefined): void {
-  const settlement = body.settlement
-  if (settlement === null || typeof settlement !== "object") {
-    if (typeof body.next === "string") ctx.deps.stderr.write(`${terminalLines(body.next)}\n`)
-    return
-  }
-  const { state, settledOutRaw, bridgeStatus } = settlement as Json
-  if (state === "settled" && typeof settledOutRaw === "string" && /^\d+$/.test(settledOutRaw)) {
-    // The hash form's settlement names no out asset, so it never prints a guessed decimal amount.
-    const asset = typeof job?.to === "string" ? job.to : undefined
-    const decimals =
-      typeof job?.outDecimals === "number"
-        ? job.outDecimals
-        : asset
-          ? (BASES[asset]?.decimals ?? HOOD_BASES[asset]?.decimals)
-          : undefined
-    ctx.deps.stderr.write(
-      asset && decimals !== undefined
-        ? `settled ${decimalAmount(settledOutRaw, decimals)} ${asset}\n`
-        : `settled ${settledOutRaw} (raw units)\n`,
-    )
-    return
-  }
-  const words = typeof bridgeStatus === "string" ? BRIDGE_STATUS_WORDS[bridgeStatus] : undefined
-  const shown = state === "settled" ? "settled, amount not measured" : String(state)
-  ctx.deps.stderr.write(`Settlement: ${shown}${words ? ` (${words})` : ""}\n`)
 }
 
 // ── Ember 4c: bridge status and --wait (4c-ED-9, R1) ─────────────────────────────────────────
@@ -611,7 +496,7 @@ async function waitForSettlement(
       ctx.deps,
       "stderr",
       "note",
-      `Still not final after ten minutes. Re-check with candle swap status ${id} --wait.\n`.trim(),
+      `Still not final after ten minutes. Re-check with candle bridge status ${id} --wait.\n`.trim(),
     )
   return { ...current, ...field, waited: { final: finished } }
 }
@@ -714,10 +599,13 @@ export async function swap(args: string[], ctx: CommandContext): Promise<number>
     )
     return 2
   }
+  // The rail the id is a job on, once the assets are read: two base assets, a bridge included, are a swap.
+  let rail: JobKind | undefined
   try {
     // Phase 4b (D6): the assets decide the chain, and both sides must agree, before any request.
     const fromAsset = classifyAsset(parsed.positionals[0] as string)
     const toAsset = classifyAsset(parsed.positionals[1] as string)
+    rail = fromAsset.base && toAsset.base ? "swap" : "trade"
     // Ember 4c (R1): a base asset on each chain is a bridge. Every other cross-chain pair is still
     // CHAIN_MISMATCH below. --to only selects a bridge destination.
     const bridge = bridgePair(fromAsset, toAsset)
@@ -743,7 +631,7 @@ export async function swap(args: string[], ctx: CommandContext): Promise<number>
         ...bridge,
       })
     const unsupportedWait =
-      "--to is for a bridge: SOL or USDC to ETH or USDG, or back. --wait follows a bridge or a Hood TEE swap. Follow a Hood swap with candle swap status --operation <id>; use candle swap status <client-trade-id> for a job."
+      "--to is for a bridge: SOL or USDC to ETH or USDG, or back. --wait follows a bridge or a Hood TEE swap. Read a Hood swap with candle_get_operation and its operationId, or candle bridge status --operation <id>; a job with candle_get_operation and its client id."
     if (flags["--to"] !== undefined) throw new TradingUsage(unsupportedWait)
     const chain = pairChain(fromAsset, toAsset)
     const walletFlag = flags["--wallet"]
@@ -1003,7 +891,7 @@ export async function swap(args: string[], ctx: CommandContext): Promise<number>
     })
   } catch (error) {
     // A fresh id that nothing was built under has no operation to name and no status to read.
-    return tradingFailure(ctx, error, freshId && !attempt.mayHaveBuilt ? undefined : id)
+    return tradingFailure(ctx, error, freshId && !attempt.mayHaveBuilt ? undefined : id, rail)
   }
 }
 
@@ -1128,7 +1016,7 @@ async function hoodSwap(
     const operation = (result.job as Json | undefined)?.operation as Json | undefined
     if (typeof operation?.operationId !== "string")
       throw new TradingUsage(
-        `No Hood TEE operationId is available. Follow with candle swap status ${id}; a Hood TEE swap uses candle swap status --operation <id>.`,
+        `No Hood TEE operationId is available. Follow with ${operationReadWords(id, kind as JobKind)}; a Hood TEE swap reads by its operationId.`,
       )
     return waitForHoodOperation(ctx, key, operation.operationId)
   }
@@ -1136,7 +1024,7 @@ async function hoodSwap(
   const payer = await tradingPayer(ctx, key, flags["--wallet"], "swap:write", "hood")
   if (args.wait && payer.kind !== "tee")
     throw new TradingUsage(
-      `--wait follows a bridge or a Hood TEE swap. Follow this swap with candle swap status ${id}; a Hood TEE swap uses candle swap status --operation <id>.`,
+      `--wait follows a bridge or a Hood TEE swap. Follow this swap with ${operationReadWords(id, kind as JobKind)}; a Hood TEE swap reads by its operationId.`,
     )
   const payerAddress = payer.kind === "tee" ? payer.wallet.address : payer.address
   const rpc = lazyEvmRpc(ctx, flags["--rpc-url"])
@@ -1705,7 +1593,7 @@ export function previewStop(preview: HoodPreviewBody): TradingError | undefined 
   // A held or guarded wallet outranks a gas shortfall: keep the hold facts and the gas facts together.
   const gasNote = gas.ok ? "" : ` ${gasText} Gas is also short; deal with the hold first, then add ETH.`
   const operationId = safeText(wallet.operationId ?? "unknown")
-  const statusCommand = `candle swap status --operation ${operationId}`
+  const statusCommand = `candle bridge status --operation ${operationId}`
   if (wallet.guarded)
     return new TradingError(
       "WALLET_BUSY",
@@ -1722,19 +1610,21 @@ export function previewStop(preview: HoodPreviewBody): TradingError | undefined 
       },
     )
   const until = wallet.expiresAt !== undefined ? ` until ${new Date(wallet.expiresAt).toISOString()}` : ""
+  // Candle's cancelCommand says only that this key may cancel it: the command is this CLI's own.
+  const cancelCommand = wallet.cancelCommand ? hoodCancelCommand(operationId) : undefined
   return new TradingError(
     "WALLET_BUSY",
     `Operation ${operationId} holds this wallet${until}. Nothing was built.${gasNote}`,
     {
-      suggestion: wallet.cancelCommand
-        ? `If nobody confirmed it, release it with ${safeText(wallet.cancelCommand)}; it refuses if a leg may have been signed.`
+      suggestion: cancelCommand
+        ? `If nobody confirmed it, release it with ${cancelCommand}; it refuses if a leg may have been signed.`
         : `Another key opened it; it ends when it finishes or its window closes. Read: ${statusCommand}`,
       details: {
         walletHeld: true,
         operationId: wallet.operationId,
         ...gasFacts,
         ...(wallet.expiresAt !== undefined ? { retryAfter: wallet.expiresAt } : {}),
-        ...(wallet.cancelCommand ? { cancelCommand: wallet.cancelCommand } : {}),
+        ...(cancelCommand ? { cancelCommand } : {}),
       },
     },
   )
@@ -1771,7 +1661,7 @@ function quoteMoved(
 
 const hoodCancelPath = (operationId: string) =>
   `/api/v1/agent/hood-tee/operations/${encodeURIComponent(operationId)}/cancel`
-const hoodCancelCommand = (operationId: string) => `candle swap cancel --operation ${operationId}`
+export const hoodCancelCommand = (operationId: string) => `candle bridge cancel --operation ${operationId}`
 
 type Release =
   | { state: "released" }
@@ -1853,10 +1743,10 @@ function withCancelHint(error: unknown, operationId: string): unknown {
   })
 }
 
-const SWAP_CANCEL_USAGE = "Usage: candle swap cancel --operation <operationId>"
+const SWAP_CANCEL_USAGE = "Usage: candle bridge cancel --operation <operationId>"
 
 /**
- * `candle swap cancel --operation <id>` (BE-3361 4.4, 4.5): end a Hood TEE trade or swap operation
+ * `candle bridge cancel --operation <id>` (BE-3361 4.4, 4.5): end a Hood TEE trade or swap operation
  * no leg of which can have been signed, so the wallet is free before its 30-minute window closes.
  * Only the key that opened the operation may cancel it. The server decides; this never signs.
  *
@@ -1870,7 +1760,7 @@ export async function swapCancel(args: string[], ctx: CommandContext): Promise<n
     writeUsageFailure(ctx.deps, SWAP_CANCEL_USAGE, ctx.json)
     return 2
   }
-  const statusCommand = `candle swap status --operation ${id}`
+  const statusCommand = `candle bridge status --operation ${id}`
   try {
     const key = await tradingKey(ctx)
     const answer = await hoodPost(ctx, key, hoodCancelPath(id), {}, true)
@@ -2231,7 +2121,7 @@ async function bridgeSwap(
     ctx.deps,
     "stderr",
     "note",
-    `Deposit ${depositHash ? safeText(depositHash) : "sent"}: filling.${args.wait ? "" : ` Check it with candle swap status ${id} (add --wait to follow it).`}\n`.trim(),
+    `Deposit ${depositHash ? safeText(depositHash) : "sent"}: filling.${args.wait ? "" : ` Check it with candle bridge status ${id} (add --wait to follow it).`}\n`.trim(),
   )
   const receipt: Json = {
     ...result,
@@ -2260,7 +2150,7 @@ async function bridgeSwap(
       ctx.deps,
       "stderr",
       "warning",
-      `Could not follow the bridge (${reason}). The deposit was sent; do not send it again. Re-check with candle swap status ${id} --wait.\n`.trim(),
+      `Could not follow the bridge (${reason}). The deposit was sent; do not send it again. Re-check with candle bridge status ${id} --wait.\n`.trim(),
     )
     return printTradingResult(ctx, { ...receipt, waited: { final: false, error: reason } })
   }
@@ -2289,7 +2179,7 @@ async function hoodOperationRead(
     ctx.deps.stdout.write(`${ctx.json ? output : terminalLines(output)}\n`)
     if (guard)
       ctx.deps.stderr.write(
-        `${safeText(guard.reason)}: ${safeText(guard.clearingCondition)} Read: candle swap status --operation ${id}.\n`,
+        `${safeText(guard.reason)}: ${safeText(guard.clearingCondition)} Read: candle bridge status --operation ${id}.\n`,
       )
     return guard?.recoveryRequired === true || (operation?.recovery as Json | undefined)?.recoveryRequired === true
       ? 3
@@ -2308,7 +2198,7 @@ export async function swapRecover(args: string[], ctx: CommandContext): Promise<
     !parsed.values["--operation"] ||
     (parsed.values["--hash"] !== undefined && !/^0x[0-9a-fA-F]{64}$/.test(parsed.values["--hash"]))
   ) {
-    writeUsageFailure(ctx.deps, "Usage: candle swap recover --operation <operationId> [--hash <0x…>]", ctx.json)
+    writeUsageFailure(ctx.deps, BRIDGE_RECOVER_USAGE, ctx.json)
     return 2
   }
   return hoodOperationRead(ctx, parsed.values["--operation"], parsed.values["--hash"], true)
