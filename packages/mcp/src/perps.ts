@@ -40,6 +40,7 @@ import {
   hyperliquidClosePct,
   hyperliquidExchangeBody,
   hyperliquidExchangeOutcome,
+  hyperliquidInfoRead,
   hyperliquidLandedWithRefusedLegs,
   hyperliquidRelayBody,
   hyperliquidSignatureHex,
@@ -52,12 +53,19 @@ import {
   verifySpotBuildAgainstVenue,
 } from "./hyperliquid"
 import {
+  meteredFetcher,
+  PERPS_FLATTEN_SCOPES,
+  type PerpsFlattenBudget,
+  type PerpsFlattenScope,
+  type PerpsWeightMeter,
   PerpsWorkflowError,
   type PerpsWorkflowIo,
   perpsTpslParamsProblem,
+  planPerpsFlatten,
   runPerpsFlatten,
   runPerpsTpsl,
 } from "./hyperliquid-manage"
+import { parsePerpDexs } from "./hyperliquid-markets"
 import {
   type HyperliquidInfoFetcher,
   readHyperliquidClearinghouse,
@@ -109,6 +117,7 @@ export const PERPS_TOOL_NAMES = [
   "candle_perps_tpsl",
   "candle_perps_schedule_cancel",
   "candle_perps_flatten",
+  "candle_perps_flatten_plan",
   "candle_perps_reduce_only",
   ...PERPS_SPOT_TOOL_NAMES,
   ...PERPS_RISK_TOOL_NAMES,
@@ -275,7 +284,23 @@ export const perpsShapes = {
     wallet,
     submit,
   },
-  candle_perps_flatten: { wallet, submit },
+  candle_perps_flatten: {
+    wallet,
+    submit,
+    scope: z
+      .enum(PERPS_FLATTEN_SCOPES as [PerpsFlattenScope, ...PerpsFlattenScope[]])
+      .optional()
+      .describe(
+        "all (default): the main perp exchange and every builder-deployed (HIP-3) one. main-perps: the main one only; the rest is read and named, not touched. A client named candle-harness that sends no scope runs main-perps.",
+      ),
+  },
+  candle_perps_flatten_plan: {
+    wallet,
+    scope: z
+      .enum(PERPS_FLATTEN_SCOPES as [PerpsFlattenScope, ...PerpsFlattenScope[]])
+      .optional()
+      .describe("The scope a flatten would run: all (default) or main-perps"),
+  },
   candle_perps_spot_markets: {
     all: z.boolean().optional().describe("true: also list the pairs Candle refuses, each with its refusal"),
     limit: z.number().int().min(1).max(500).optional().describe("Rows (1 to 500, default 50), by 24 h volume"),
@@ -326,6 +351,7 @@ const PATHS: Record<Exclude<PerpsToolName, PerpsRiskToolName>, string> = {
   candle_perps_tpsl: "/api/v1/agent/perps/tpsl",
   candle_perps_schedule_cancel: "/api/v1/agent/perps/schedule-cancel",
   candle_perps_flatten: "",
+  candle_perps_flatten_plan: "",
   candle_perps_reduce_only: "/api/v1/agent/keys/self/perps-reduce-only",
   candle_perps_spot_markets: "/api/v1/agent/perps/spot/markets",
   candle_perps_spot_balances: "/api/v1/agent/perps/spot/balances",
@@ -395,8 +421,40 @@ export async function call(
  * read, in the wallet that holds it. `teeOnly` is for actions the embedded wallet does not offer.
  */
 export interface WalletChoice {
-  holding?: { coin?: string; network: HyperliquidNetwork }
+  /** `anyExchange`: a perps position on the main exchange or any builder-deployed one (flatten). */
+  holding?: { coin?: string; network: HyperliquidNetwork; anyExchange?: boolean; meter?: PerpsWeightMeter }
   teeOnly?: boolean
+}
+
+/** Whether `address` holds a perps position on any exchange: one `perpDexs` read, shared, then 2 a dex. */
+async function holdsPositionAnywhere(
+  fetch: FetchLike,
+  holding: NonNullable<WalletChoice["holding"]>,
+  address: string,
+  dexes: { list?: Promise<string[]> },
+): Promise<boolean> {
+  const fetcher = meteredFetcher(fetch as never, holding.meter ?? { used: 0 })
+  dexes.list ??= hyperliquidInfoRead(fetcher, holding.network, { type: "perpDexs" }).then((value) =>
+    parsePerpDexs(value).map((d) => d.name),
+  )
+  const names = ["", ...(await dexes.list)]
+  const states = await Promise.all(
+    names.map((dex) =>
+      hyperliquidInfoRead(fetcher, holding.network, {
+        type: "clearinghouseState",
+        user: address.toLowerCase(),
+        ...(dex ? { dex } : {}),
+      }),
+    ),
+  )
+  return states.some((state) => {
+    const rows = (state as { assetPositions?: unknown } | null)?.assetPositions
+    if (!Array.isArray(rows)) throw new Error("Hyperliquid returned an unreadable account state")
+    return rows.some((r) => {
+      const szi = (r as { position?: { szi?: unknown } })?.position?.szi
+      return typeof szi === "string" && !/^-?0+(\.0+)?$/.test(szi)
+    })
+  })
 }
 
 async function holdsPosition(
@@ -461,9 +519,15 @@ export async function walletFor(
   const candidates = [...(own ? [own] : []), ...evm.map((row) => ({ row, appId }))]
   if (choice.holding && candidates.length > 1) {
     const holders: typeof candidates = []
+    const dexes: { list?: Promise<string[]> } = {}
     try {
       for (const candidate of candidates)
-        if (await holdsPosition(fetch, choice.holding, candidate.row.address)) holders.push(candidate)
+        if (
+          choice.holding.anyExchange
+            ? await holdsPositionAnywhere(fetch, choice.holding, candidate.row.address, dexes)
+            : await holdsPosition(fetch, choice.holding, candidate.row.address)
+        )
+          holders.push(candidate)
     } catch {
       throw new Refusal(
         fail(
@@ -522,6 +586,22 @@ export interface ExecutePerpsOptions {
    * wallet is named: a TEE wallet chosen with none named is refused with that next step.
    */
   keychainRunner?: boolean
+  /** The MCP client's own name from initialize (`clientInfo.name`): a flatten from candle-harness with no scope runs main-perps. */
+  clientName?: string
+  /** Hosted MCP: the process-wide budget a flatten's optional order reads wait on. */
+  flattenBudget?: PerpsFlattenBudget
+}
+
+/** The harness that runs flatten as its main-perps safety card, through candle mcp, from 0.8.0. */
+export const HARNESS_CLIENT_NAME = "candle-harness"
+
+/**
+ * The scope a flatten runs: the one sent, else `all`, except that a client naming itself
+ * candle-harness and sending none runs `main-perps`, which is what every harness release asks for.
+ */
+export function perpsFlattenScopeFor(args: Record<string, unknown>, clientName: string | undefined): PerpsFlattenScope {
+  if (args.scope === "all" || args.scope === "main-perps") return args.scope
+  return clientName === HARNESS_CLIENT_NAME ? "main-perps" : "all"
 }
 
 const EMBEDDED_PERPS_WALLET_FIELDS = [
@@ -588,6 +668,20 @@ export async function executePerps(
       if (tool === "candle_perps_positions")
         return { text: JSON.stringify({ ...result, ...(await positionsAdditions(cfg, fetch, env, row)) }) }
       return { text: JSON.stringify(result) }
+    }
+    if (tool === "candle_perps_flatten_plan") {
+      // What candle_perps_flatten would touch, by the same scan and the same wallet rule. A read: no
+      // signer, no build, nothing recorded.
+      const meter: PerpsWeightMeter = { used: 0 }
+      const { row } = await walletFor(cfg, fetch, name, undefined, {
+        holding: { network, anyExchange: true, meter },
+      })
+      const scope: PerpsFlattenScope = args.scope === "main-perps" ? "main-perps" : "all"
+      const plan = await planPerpsFlatten(
+        { network, walletId: row.id, address: row.address, fetcher: fetch as never, now: Date.now },
+        { scope, meter },
+      )
+      return { text: JSON.stringify(plan) }
     }
     if (tool === "candle_perps_activity") {
       // BE-3758: the owner-side activity read (open orders across every perp dex, withdrawals in
@@ -735,11 +829,13 @@ export async function executePerps(
       const problem = perpsTpslParamsProblem(fields as never)
       if (problem) return fail("MCP_VALIDATION", problem)
     }
+    // A flatten counts the reads that chose its wallet toward its own weight cap.
+    const flattenMeter: PerpsWeightMeter = { used: 0 }
     const holding =
       tool === "candle_perps_close" || tool === "candle_perps_tpsl"
         ? { holding: { coin: String(fields.coin), network } }
         : tool === "candle_perps_flatten"
-          ? { holding: { network } }
+          ? { holding: { network, anyExchange: true, meter: flattenMeter } }
           : {}
     const { row, appId } = isSpotTool(tool)
       ? await spotWalletFor(cfg, fetch, name, "perps:write")
@@ -821,10 +917,17 @@ export async function executePerps(
         sign: relaySign,
         mode: willSubmit ? "submit" : "no-submit",
         cloid: () => `0x${randomBytes(16).toString("hex")}`,
+        ...(options.flattenBudget ? { budget: options.flattenBudget } : {}),
       }
       try {
         const result =
-          tool === "candle_perps_tpsl" ? await runPerpsTpsl(io, fields as never) : await runPerpsFlatten(io)
+          tool === "candle_perps_tpsl"
+            ? await runPerpsTpsl(io, fields as never)
+            : await runPerpsFlatten(io, {
+                scope: perpsFlattenScopeFor(args, options.clientName),
+                meter: flattenMeter,
+                widerScope: `Call candle_perps_flatten with scope "all"${row.id === "embedded" ? "" : ` and wallet "${row.label ?? row.address}"`} to reach them.`,
+              })
         const failed = willSubmit ? !result.complete : result.steps.some((s) => s.status === "rejected")
         const settled = result.steps.some((s) => s.status === "confirmed") ? { settled: await settleBack() } : {}
         return { text: JSON.stringify({ ...result, ...settled }), ...(failed ? { isError: true } : {}) }

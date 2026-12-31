@@ -56,10 +56,16 @@ export interface VerifyPerpsBuildOptions {
     builder: string;
     /** The wallet address this client expects to act for, when it knows it. */
     address?: string;
+    /**
+     * The position a close reduces, read from Hyperliquid by this client. With `midPx` (a flatten
+     * close, read in the same step), the close's limit price must also sit within
+     * `HYPERLIQUID_DEFAULT_SLIPPAGE_BPS + HYPERLIQUID_MID_DRIFT_BPS` of it, the bound a market open has.
+     */
     closeOrder?: {
         asset: number;
         isBuy: boolean;
         size: string;
+        midPx?: string;
     };
     /**
      * Phase 1 D (spec 2026-10-17 D, section 4): the venue order a targeted cancel must name, read from
@@ -119,13 +125,28 @@ export interface VerifyPerpsBuildOptions {
 }
 /** What a build may be bound to. `tpsl` attaches one leg; `scheduleCancel` sets or clears the timer. */
 export type PerpsIntentMethod = "setup" | "open" | "close" | "cancel" | "modify" | "leverage" | "margin" | "tpsl" | "scheduleCancel";
+/**
+ * `note` says what the venue check rested on when it was not the usual read (a close checked against
+ * the mark because the market had no mid). `limit: "price"` marks a close refused only for its price
+ * bound, which a caller may build once more against fresh reads.
+ */
 export type PerpsBuildCheck = {
     ok: true;
     kind: "l1" | "approveBuilderFee";
+    note?: string;
 } | {
     ok: false;
     reason: string;
+    limit?: "price" | "orderGone";
 };
+/**
+ * A flatten cancel's target is no longer open on Hyperliquid (filled, canceled or otherwise finished):
+ * there is nothing to cancel, and nothing is signed.
+ */
+export declare class HyperliquidOrderGone extends Error {
+}
+/** A cancel Hyperliquid refused only because its order was already filled or canceled. */
+export declare function hyperliquidCancelTargetGone(outcome: HyperliquidSubmitOutcome): boolean;
 /** A Hyperliquid cloid, lowercase: `0x` and 32 hex digits. Also the shape of a caller's client order id. */
 export declare const HYPERLIQUID_CLOID_RE: RegExp;
 /**
@@ -255,6 +276,8 @@ type InfoFetcher = (url: string, init?: RequestInit) => Promise<{
     status?: number;
     text(): Promise<string>;
 }>;
+/** One Hyperliquid `/info` read, parsed. Throws on an HTTP error (its status in the message) or unreadable JSON. */
+export declare function hyperliquidInfoRead(fetcher: InfoFetcher, network: HyperliquidNetwork, body: Record<string, unknown>): Promise<unknown>;
 /** One open order on the main perp exchange, as this client read it from `frontendOpenOrders`. */
 export interface HyperliquidSnapshotOrder {
     coin: string;
@@ -285,7 +308,8 @@ export interface HyperliquidSnapshotPosition {
  * each market's size precision), marks, positions and every open order including triggers.
  * `spotOrders` holds the resting spot orders Hyperliquid lists beside the main exchange's perp
  * orders. `unsupported` names any other row outside the main perp universe, or any row that could
- * not be classified; flatten refuses on one rather than silently skip it (spec D, section 8).
+ * not be classified; flatten names each one and leaves it, never skipping one silently, and acts on
+ * the rest (spec D, section 8).
  * Throws on a failed or malformed read: that is an error, never permission to trust a server's
  * preview.
  */
@@ -295,6 +319,8 @@ export interface HyperliquidWalletSnapshot {
     dex?: string;
     /** BE-3755: the asset id of `universe[0]`: 0 on the main exchange, `100000 + dex * 10000` on a builder dex. */
     assetBase?: number;
+    /** The dex's collateral, a spot token index (0 is USDC), when its market list names one. */
+    collateralToken?: number;
     universe: {
         name: string;
         szDecimals: number;
@@ -313,9 +339,24 @@ export interface HyperliquidWalletSnapshot {
     }[];
     unsupported: string[];
 }
+/** Whether an order row's coin names a spot pair (`@107`, `PURR/USDC`), as only the main exchange's read lists them. */
+export declare function isSpotVenueCoin(coin: string): boolean;
 export declare function hyperliquidWalletSnapshot(fetcher: InfoFetcher, network: HyperliquidNetwork, address: string, now?: () => number, 
 /** BE-3755: a builder dex (`xyz`) reads that dex's universe, positions and orders; "" is the main exchange. */
 dex?: string): Promise<HyperliquidWalletSnapshot>;
+/**
+ * The snapshot `hyperliquidWalletSnapshot` makes, from answers already read: one dex's
+ * `metaAndAssetCtxs`, `clearinghouseState` and `frontendOpenOrders`. Throws on a malformed answer.
+ */
+export declare function hyperliquidSnapshotFrom(answers: {
+    metaAndCtxs: unknown;
+    state: unknown;
+    open: unknown;
+}, at: {
+    dex: string;
+    assetBase: number;
+    readAt: number;
+}): HyperliquidWalletSnapshot;
 /** The snapshot's position in `coin` (case-insensitive), or null. */
 export declare function snapshotPosition(snapshot: HyperliquidWalletSnapshot, coin: string): HyperliquidSnapshotPosition | null;
 /** The size a take-profit / stop-loss attach protects: the held size, at the market's precision. */
@@ -332,7 +373,28 @@ export declare function verifyPerpsBuildAgainstVenue(build: PerpsBuildToVerify, 
     address: string;
     fetcher: InfoFetcher;
     now?: () => number;
+    /**
+     * A flatten run's own market lists, by dex. With them a targeted cancel reads the order's status
+     * (`orderStatus`) and a close reads the position and the price in this step, taking asset ids
+     * from these lists; without them every check reads as it always has.
+     */
+    venues?: ReadonlyMap<string, HyperliquidVenueMarkets>;
 }): Promise<PerpsBuildCheck>;
+/**
+ * One exchange's market list as this client read it earlier in the same flatten run: its asset-id
+ * base and universe. A listing appends to a universe and a delisting keeps its index, so a list read
+ * moments ago names the same asset ids. Never Candle's read; refused once older than
+ * `HYPERLIQUID_SNAPSHOT_MAX_AGE_MS`.
+ */
+export interface HyperliquidVenueMarkets {
+    dex: string;
+    base: number;
+    universe: {
+        name: string;
+        szDecimals: number;
+    }[];
+    readAt: number;
+}
 export declare const HYPERLIQUID_SPOT_ASSET_OFFSET = 10000;
 export type SpotIntentMethod = "spotOrder" | "spotCancel";
 /** Whether `a` is a Hyperliquid spot asset id (`10000 + spot index`, below the builder-dex range). */

@@ -16,7 +16,7 @@
  * imports are copied the same way.
  */
 import { type HyperliquidNetwork, type HyperliquidTypedData, type HyperliquidWalletSnapshot } from "./hyperliquid";
-import type { PerpsDexTerms } from "./hyperliquid-markets";
+import { type PerpsDexTerms } from "./hyperliquid-markets";
 /** At most this many signed steps per invocation (spec D, section 8); the caller invokes again. */
 export declare const PERPS_FLATTEN_MAX_STEPS = 100;
 export type PerpsStepStatus = "planned" | "built" | "submitted" | "confirmed" | "rejected" | "unknown" | "skipped";
@@ -48,6 +48,8 @@ export interface PerpsWorkflowStep {
     /** A close: what the venue reports filled, and what of the planned size is left. */
     filledSz?: string;
     remainingSz?: string;
+    /** What the pre-sign check rested on, when it was not the usual read (a close checked against the mark). */
+    note?: string;
 }
 export interface PerpsWorkflowResult {
     operation: "tpsl" | "flatten";
@@ -62,8 +64,19 @@ export interface PerpsWorkflowResult {
     /** What is still open: targets not acted on, positions not closed, legs not placed. */
     remaining: Record<string, unknown>[];
     warnings: string[];
-    /** Flatten reaches Hyperliquid's main perp exchange only. */
-    scope?: "main-perps";
+    /** Flatten: the exchanges this run cancelled and closed on (`all`, or `main-perps`). */
+    scope?: PerpsFlattenScope;
+    /**
+     * Flatten: the whole account, whatever the scope: true when the final read of every perp exchange
+     * shows no perps position or order, false when anything is open on any of them, null when nothing is
+     * known to be open but some exchange (or the builder-exchange list) went unread. `complete` covers
+     * the run's scope only.
+     */
+    accountFlat?: boolean | null;
+    /** Flatten: every exchange the final read could not read (`dex` null: the builder-exchange list itself), in scope or not. */
+    unread?: PerpsFlattenUnread[];
+    /** Flatten: the Hyperliquid request weight this run counted, every read and submit included. */
+    weight?: number;
     /** Take-profit / stop-loss legs on the venue that Candle did not build: listed, never touched. */
     unowned?: {
         leg: "tp" | "sl";
@@ -73,6 +86,8 @@ export interface PerpsWorkflowResult {
     }[];
     /** Flatten: the spot orders resting at the last read, left as they are. */
     spotOrders?: HyperliquidWalletSnapshot["spotOrders"];
+    /** Flatten: the outcome-market (HIP-4, `#<n>`) orders resting at the last read, left as they are: not perps. */
+    outcomeOrders?: HyperliquidWalletSnapshot["spotOrders"];
 }
 /** A refusal before anything was signed: the plan could not be made safely. */
 export declare class PerpsWorkflowError extends Error {
@@ -84,6 +99,9 @@ type Fetcher = (url: string, init?: RequestInit) => Promise<{
     ok: boolean;
     status?: number;
     text(): Promise<string>;
+    headers?: {
+        get(name: string): string | null;
+    };
 }>;
 /**
  * What a surface supplies. `build` posts one Candle build and returns its body, or throws an Error
@@ -118,6 +136,8 @@ export interface PerpsWorkflowIo {
     reviewBuild?: PerpsBuildReview;
     /** A random 16-byte cloid. */
     cloid(): string;
+    /** Flatten on a shared IP (hosted MCP): the budget its order reads on exchanges with no position wait on. */
+    budget?: PerpsFlattenBudget;
 }
 export interface PerpsTpslParams {
     coin: string;
@@ -145,16 +165,183 @@ export declare function perpsTpslParamsProblem(p: PerpsTpslParams): string | nul
  * and never overwritten; several matching tracked legs need an explicit target.
  */
 export declare function runPerpsTpsl(io: PerpsWorkflowIo, params: PerpsTpslParams): Promise<PerpsWorkflowResult>;
+/** `all`: the main perp exchange and every builder-deployed (HIP-3) one. `main-perps`: the main one only. */
+export type PerpsFlattenScope = "all" | "main-perps";
+export declare const PERPS_FLATTEN_SCOPES: readonly PerpsFlattenScope[];
 /**
- * Cancel every open main-perp order on the wallet (triggers and reducing orders included), then
- * close every main-perp position with a full reducing IOC, re-reading before each close, then read
- * again. `complete` only when that final read shows no position and no order. Bounded at
- * `PERPS_FLATTEN_MAX_STEPS` signed steps; stops on an unknown submit, a rate limit or a failed
- * cancel; continues past a known close rejection. An observed snapshot, not a guarantee against
- * another client opening exposure afterwards, and never the whole wallet: spot, HIP-3 and vaults are
- * out of scope. Resting spot orders are left alone and named in `spotOrders` and one warning; any
- * other row the snapshot cannot classify refuses the plan before anything is built.
+ * At most this much Hyperliquid request weight a flatten run spends, its final read included.
+ * Hyperliquid allows 1,200 a minute per IP; the rest is left to everything else on that IP.
  */
-export declare function runPerpsFlatten(io: PerpsWorkflowIo): Promise<PerpsWorkflowResult>;
+export declare const PERPS_FLATTEN_MAX_WEIGHT = 1100;
+/**
+ * Hyperliquid's weight for one request (its rate-limit page): an `/exchange` action is
+ * 1 + floor(batch / 40); an `/info` read is 2 for the types in `INFO_WEIGHT_2`, 60 for `userRole`
+ * and 20 for every other type. Fills and funding reads also add weight per row; flatten makes none.
+ */
+export declare function hyperliquidRequestWeight(url: string, body: unknown): number;
+/** The weight a flatten counted, every read and submit it made. Shared by the reads that chose its wallet. */
+export interface PerpsWeightMeter {
+    used: number;
+}
+/**
+ * A budget shared by flatten runs on one IP (hosted MCP): it is told every request's weight, and it
+ * is asked only before reading the orders of an exchange where the wallet holds no position. It never
+ * holds back a positions read, nor the order read, cancels and closes on an exchange with a position.
+ */
+export interface PerpsFlattenBudget {
+    /** Told each request's table weight before it is sent; a budget that counts upstream itself leaves it out. */
+    spend?(weight: number): void;
+    admit(weight: number): {
+        ok: true;
+    } | {
+        ok: false;
+        retryAfterMs: number;
+    };
+}
+/**
+ * A transport that answers a request from a shared copy (hosted MCP: the API's own recent
+ * `perpDexs` or market list) names the weight it actually sent upstream in this header, 0 for a copy.
+ */
+export declare const PERPS_WEIGHT_HEADER = "x-candle-hyperliquid-weight";
+/** Why a row the scan saw is left as it is. */
+export type PerpsFlattenUntouched = "scope" | "collateral" | "unclassified" | "unread";
+export interface PerpsFlattenPosition {
+    /** "" is the main perp exchange; any other is a builder dex. */
+    dex: string;
+    coin: string;
+    side: "long" | "short";
+    size: string;
+    szi: string;
+    touched: boolean;
+    reason?: PerpsFlattenUntouched;
+}
+export interface PerpsFlattenOrder {
+    dex: string;
+    coin: string;
+    oid: number;
+    cloid: string | null;
+    side: "buy" | "sell";
+    size: string;
+    limitPx: string;
+    triggerPx: string | null;
+    tpsl: "tp" | "sl" | null;
+    /** Hyperliquid's own name for the order type, as it gave it (display only; a cancel needs none). */
+    orderType: string | null;
+    reduceOnly: boolean;
+    touched: boolean;
+    reason?: PerpsFlattenUntouched;
+}
+/** An exchange a read could not reach. `dex` null: the builder-exchange list itself (`perpDexs`). */
+export interface PerpsFlattenUnread {
+    dex: string | null;
+    error: string;
+    /** Set when a shared read budget held the read back: when to try again. */
+    retryAfterMs?: number;
+}
+/** What a flatten would touch, read now and nothing built (`candle_perps_flatten_plan`, the CLI's prompt). */
+export interface PerpsFlattenPlan {
+    operation: "flatten-plan";
+    scope: PerpsFlattenScope;
+    walletId: string;
+    address: string;
+    network: HyperliquidNetwork;
+    readAt: number;
+    /** Every exchange read, "" for the main one. */
+    dexes: string[];
+    positions: PerpsFlattenPosition[];
+    orders: PerpsFlattenOrder[];
+    spotOrders: HyperliquidWalletSnapshot["spotOrders"];
+    /** Outcome-market (HIP-4) orders resting on the wallet: left as they are, not perps. */
+    outcomeOrders: HyperliquidWalletSnapshot["spotOrders"];
+    unread: PerpsFlattenUnread[];
+    /** The whole account as read now, whatever the scope: as `PerpsWorkflowResult.accountFlat`. */
+    accountFlat: boolean | null;
+    /** The signed steps a run would plan (a cancel per touched order, a close per touched position). */
+    steps: number;
+    maxSteps: number;
+    warnings: string[];
+    weight: number;
+}
+export interface PerpsFlattenParams {
+    scope?: PerpsFlattenScope;
+    /** A scan of this wallet made moments ago (choosing the wallet); used when fresh, else read again. */
+    scan?: PerpsFlattenScan;
+    /** The meter the scan that chose the wallet counted on, so this run's cap covers it. */
+    meter?: PerpsWeightMeter;
+    /** How to reach what a main-perps run leaves elsewhere, in the caller's words. */
+    widerScope?: string;
+}
+interface ExchangeRead {
+    dex: string;
+    base: number;
+    state?: unknown;
+    open?: unknown;
+    market?: unknown;
+    marketAt?: number;
+    snapshot?: HyperliquidWalletSnapshot;
+    error?: string;
+    heldMs?: number;
+    /** Whether the orders read is this run's own after its last step there, or the scan's. */
+    actedOn?: boolean;
+}
+/** One flatten scan: every exchange's positions and orders, and market lists where something is open. */
+export interface PerpsFlattenScan {
+    address: string;
+    scope: PerpsFlattenScope;
+    readAt: number;
+    dexes: {
+        name: string;
+        index: number;
+    }[] | null;
+    dexesError?: string;
+    exchanges: ExchangeRead[];
+}
+interface FlattenCtx {
+    fetcher: Fetcher;
+    network: HyperliquidNetwork;
+    address: string;
+    now: () => number;
+    meter: PerpsWeightMeter;
+    budget?: PerpsFlattenBudget;
+}
+/**
+ * A fetcher that counts each request's weight on `meter` (and tells `budget`) before sending it, so
+ * parallel reads never pass a cap, then corrects the count to `PERPS_WEIGHT_HEADER` when the answer
+ * names what was actually sent.
+ */
+export declare function meteredFetcher(fetcher: Fetcher, meter: PerpsWeightMeter, budget?: PerpsFlattenBudget): Fetcher;
+/**
+ * Read every exchange's positions (2 each), then its orders (20 each), then the market list (20) of
+ * each in-scope exchange where something is open. `perpDexs` (20) names the builder exchanges. There
+ * is no all-exchanges order read on Hyperliquid, so this is the least a full answer costs.
+ */
+export declare function perpsFlattenScan(ctx: FlattenCtx, scope: PerpsFlattenScope, dexes?: PerpsFlattenScan["dexes"]): Promise<PerpsFlattenScan>;
+/**
+ * What a flatten would touch, read now: every exchange's positions and orders, each marked touched or
+ * not and why, the spot orders it leaves, and the exchanges it could not read. Builds, signs and
+ * records nothing. The same scan and rules as `runPerpsFlatten`, so the two never disagree.
+ */
+export declare function planPerpsFlatten(io: Pick<PerpsWorkflowIo, "network" | "walletId" | "address" | "fetcher" | "now" | "budget">, params?: PerpsFlattenParams): Promise<PerpsFlattenPlan>;
+/** Whether a wallet holds a perps position or perps order on any exchange the scan read. */
+export declare function perpsFlattenHolds(scan: PerpsFlattenScan): boolean;
+/** Whether a scan read every exchange (positions and orders), so "holds nothing" is known. */
+export declare function perpsFlattenReadAll(scan: PerpsFlattenScan): boolean;
+/**
+ * Cancel every open perps order and close every perps position on the wallet, exchange by exchange:
+ * the main perp exchange, then each builder-deployed one (`scope: "all"`, the default), or the main
+ * one alone (`main-perps`, which still reads and names the rest). On each exchange its orders are
+ * canceled first, its positions read again, and each position read again before its full reducing IOC
+ * close. A final read of every exchange decides `complete` for the scope (no perps position or order
+ * left and nothing unread in scope, every step settled) and `accountFlat` for the whole account. An
+ * exchange that fails to read, cancel or close stops
+ * only itself; an unknown submit or a rate limit stops the run. Bounded at `PERPS_FLATTEN_MAX_STEPS`
+ * signed steps and `PERPS_FLATTEN_MAX_WEIGHT` request weight, the final read's weight held in reserve.
+ * Every order on a coin the exchange's market list names is cancelled, whatever its type; a row
+ * Candle cannot classify is left as it is and named (spec D, section 8: never skipped silently), and
+ * the rest of its exchange still closes. An exchange collateralised in anything but USDC is left as
+ * it is and named. Spot orders, outcome-market orders, spot balances and vaults are never touched;
+ * resting ones are named in `spotOrders` and `outcomeOrders`.
+ */
+export declare function runPerpsFlatten(io: PerpsWorkflowIo, params?: PerpsFlattenParams): Promise<PerpsWorkflowResult>;
 export {};
 //# sourceMappingURL=hyperliquid-manage.d.ts.map

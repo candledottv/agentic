@@ -7,8 +7,8 @@ import { type CandleDataClient, type CandleDataTransportOptions } from "./candle
 import { type SignedTradeLeg } from "./errors";
 import { type AgentHolderExitRequest, type AgentHolderExitResult, type AgentHolderExitSubmitRequest, type HolderExit, type HolderExitBuild, type HolderExitBuildRequest, type HolderExitList, type HolderExitRead, type HolderExitRecord, type HolderExitRecordRequest } from "./holder-exit";
 import { type HyperliquidNetwork, type HyperliquidRefusedLeg, type HyperliquidSubmitOutcome, type HyperliquidTypedData } from "./hyperliquid";
-import { type PerpsBuildReview, type PerpsTpslParams, type PerpsWorkflowResult } from "./hyperliquid-manage";
-import { type PerpsBookOptions, type PerpsBookResult, type PerpsCandlesOptions, type PerpsCandlesResult, type PerpsMarketResult, type PerpsMarketsOptions, type PerpsMarketsResult } from "./hyperliquid-markets";
+import { type PerpsBuildReview, type PerpsFlattenPlan, type PerpsFlattenScope, type PerpsTpslParams, type PerpsWorkflowResult } from "./hyperliquid-manage";
+import { type PerpsBookOptions, type PerpsBookResult, type PerpsCandlesOptions, type PerpsCandlesResult, type PerpsFundingHistoryOptions, type PerpsFundingHistoryResult, type PerpsMarketResult, type PerpsMarketsOptions, type PerpsMarketsResult, type PerpsPredictedFundingResult } from "./hyperliquid-markets";
 import type { HyperliquidPnlSection } from "./hyperliquid-pnl";
 import { type PerpsAccountLine, type PerpsAccountReport, type PerpsPortfolioSection, type PerpsPositionRow, type PerpsRiskReport, type PerpsRiskSettings, type PerpsRiskThresholds, type PerpsRiskThresholdsReport, type PerpsWatchEvent } from "./hyperliquid-risk";
 import { type PerpsWithdrawAuthorization, type PerpsWithdrawBuild, type PerpsWithdrawPins } from "./hyperliquid-withdraw";
@@ -5757,6 +5757,14 @@ export declare class CandleClient {
     perpsMarket(coin: string): Promise<PerpsMarketResult>;
     perpsBook(coin: string, opts?: PerpsBookOptions): Promise<PerpsBookResult>;
     perpsCandles(coin: string, opts?: PerpsCandlesOptions): Promise<PerpsCandlesResult>;
+    /**
+     * One market's hourly funding rate over a window of at most 30 days (`start`, `end`: ISO 8601 or
+     * epoch ms; default the last 24 hours), oldest first. The market's rate, not this wallet's
+     * payments: `perpsFundingPage()` reads those.
+     */
+    perpsFundingRates(coin: string, opts?: PerpsFundingHistoryOptions): Promise<PerpsFundingHistoryResult>;
+    /** Hyperliquid's predicted next funding rate, APR and time for every main-exchange market. */
+    perpsPredictedFunding(): Promise<PerpsPredictedFundingResult>;
     /** The server's perps settings: network, Candle's builder, this key's fee, and its limits. */
     perpsConfig(): Promise<PerpsConfig>;
     /**
@@ -5766,8 +5774,9 @@ export declare class CandleClient {
      */
     perpsOverviewActivity(walletId: string): Promise<PerpsOverviewActivity>;
     /**
-     * One-time setup (R1): approves Candle's builder fee at 0.1% unless Hyperliquid already shows
-     * it, and reports the account's mode and balance. Idempotent.
+     * One-time setup (R1): approves Candle's builder fee, up to 0.1%, unless Hyperliquid already
+     * shows it, and reports the account's mode and balance. Idempotent. Each order then carries the
+     * key's plan rate (`perpFeeBps` in the plan table).
      */
     perpsSetup(params: PerpsWalletRef): Promise<PerpsSetupResult>;
     /**
@@ -5991,12 +6000,25 @@ export declare class CandleClient {
         reviewBuild?: PerpsBuildReview;
     }): Promise<PerpsWorkflowResult>;
     /**
-     * Cancel every open main-perp order on the wallet, then close every main-perp position (spec D,
-     * section 8). At most 100 signed steps per call; `complete` only when a final read shows nothing
-     * left. Spot, HIP-3 and vault exposure is out of scope (`scope: "main-perps"`): resting spot orders
-     * are left alone and named in `spotOrders`.
+     * Cancel every open perps order on the wallet, then close every perps position, on Hyperliquid's
+     * main perp exchange and every builder-deployed (HIP-3) one (`scope: "all"`, the default), or on
+     * the main one alone (`scope: "main-perps"`, which still reads and names the rest). At most 100
+     * signed steps and 1,100 Hyperliquid request weight per call; `complete` only when a final read of
+     * every exchange shows nothing left and nothing unread. Spot and vaults are never touched: resting
+     * spot orders are named in `spotOrders`.
      */
-    perpsFlatten(params: PerpsWalletRef): Promise<PerpsWorkflowResult>;
+    perpsFlatten(params: PerpsWalletRef & {
+        scope?: PerpsFlattenScope;
+    }): Promise<PerpsWorkflowResult>;
+    /**
+     * What `perpsFlatten()` would touch, read now: every exchange's perps positions and orders, each
+     * marked `touched` or with the reason it is left, the spot orders it leaves, and the exchanges it
+     * could not read. Builds, signs and records nothing; the same scan and rules as the run.
+     */
+    perpsFlattenPlan(params: {
+        walletId: string;
+        scope?: PerpsFlattenScope;
+    }): Promise<PerpsFlattenPlan>;
     private perpsWorkflowIo;
     /** The calling key's perps reduce-only setting (`GET /keys/self/perps-reduce-only`). Throws on a failed read. */
     getPerpsReduceOnly(): Promise<PerpsReduceOnlyResult>;

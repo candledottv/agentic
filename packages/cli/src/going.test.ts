@@ -488,7 +488,7 @@ describe("surface roles Phase 5: candle mcp keeps every tool and every agent-wal
       const served = (await mcp.tools()).map((tool) => tool.name).sort()
       const upFront = TOOL_NAMES.filter((name) => !(PROFILE_EDIT_TOOL_NAMES as readonly string[]).includes(name))
       expect(served).toEqual([...upFront].sort())
-      expect(served.length).toBe(131)
+      expect(served.length).toBe(134)
     } finally {
       await mcp.close()
     }

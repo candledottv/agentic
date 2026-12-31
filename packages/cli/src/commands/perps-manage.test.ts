@@ -58,6 +58,14 @@ interface Venue {
   orders: Record<string, unknown>[]
   resting?: Record<string, unknown>
   leverage?: { type: string; value: number }
+  /** Builder-deployed exchanges perpDexs lists after the main one; none by default. */
+  builderDexes?: string[]
+  /** Builder exchanges whose account reads answer 500. */
+  builderDown?: string[]
+  /** Every Hyperliquid /info read answers this status. */
+  infoStatus?: number
+  builderPositions?: Record<string, { coin: string; szi: string }[]>
+  builderOrders?: Record<string, Record<string, unknown>[]>
 }
 
 interface Options {
@@ -100,11 +108,21 @@ async function fixture(opts: Options = {}) {
     })
     const ok = (value: unknown) => Response.json(value)
     if (url.host === "api.hyperliquid.xyz" && url.pathname === "/info") {
+      if (venue.infoStatus) return new Response("{}", { status: venue.infoStatus })
+      if (body.dex && venue.builderDown?.includes(body.dex) && body.type !== "metaAndAssetCtxs")
+        return new Response("{}", { status: 500 })
       const universe = [
         { name: "BTC", szDecimals: 5, maxLeverage: 40 },
         { name: "SOL", szDecimals: 3, maxLeverage: 20 },
       ]
       if (body.type === "meta") return ok({ universe })
+      // A builder-deployed exchange (perpDexs index 1): one USDC market, asset id 110000.
+      if (body.dex === "xyz" && body.type === "metaAndAssetCtxs")
+        return ok([
+          { universe: [{ name: "xyz:TSLA", szDecimals: 2, maxLeverage: 10 }], collateralToken: 0 },
+          [{ midPx: "400", markPx: "400" }],
+        ])
+      if (body.dex === "xyz" && body.type === "allMids") return ok({ "xyz:TSLA": "400" })
       if (body.type === "metaAndAssetCtxs")
         return ok([
           { universe },
@@ -115,10 +133,20 @@ async function fixture(opts: Options = {}) {
         ])
       if (body.type === "clearinghouseState")
         return ok({
-          assetPositions: venue.positions.map((p) => ({ position: { leverage: { type: "cross", value: 10 }, ...p } })),
+          assetPositions: (body.dex ? (venue.builderPositions?.[body.dex] ?? []) : venue.positions).map((p) => ({
+            position: { leverage: { type: "cross", value: 10 }, ...p },
+          })),
         })
-      if (body.type === "frontendOpenOrders") return ok(venue.orders)
-      if (body.type === "orderStatus") return ok({ status: "order", order: { order: venue.resting } })
+      if (body.type === "perpDexs")
+        return ok([null, ...(venue.builderDexes ?? []).map((name) => ({ name, deployer: `0x${"d".repeat(40)}` }))])
+      if (body.type === "allMids") return ok({ BTC: "60000", SOL: "150" })
+      if (body.type === "frontendOpenOrders")
+        return ok(body.dex ? (venue.builderOrders?.[body.dex] ?? []) : venue.orders)
+      if (body.type === "orderStatus")
+        return ok({
+          status: "order",
+          order: { status: "open", order: venue.resting ?? venue.orders.find((o) => o.oid === body.oid) },
+        })
       if (body.type === "activeAssetData") return ok({ leverage: venue.leverage ?? { type: "cross", value: 10 } })
       if (body.type === "spotMetaAndAssetCtxs") return ok([SPOT.meta, SPOT.ctxs])
       throw new Error(`unexpected info ${body.type}`)
@@ -483,9 +511,9 @@ describe("plans", () => {
 
     const close = {
       type: "order",
-      orders: [{ a: 0, b: false, p: "57000", s: "0.5", r: true, t: { limit: { tif: "Ioc" } }, c: CLOID }],
+      orders: [{ a: 0, b: false, p: "59400", s: "0.5", r: true, t: { limit: { tif: "Ioc" } }, c: CLOID }],
       grouping: "na",
-      builder: { b: BUILDER, f: 100 },
+      builder: { b: BUILDER, f: 50 },
     }
     const g = await fixture({
       venue: { positions: [{ coin: "BTC", szi: "0.5" }] },
@@ -498,6 +526,121 @@ describe("plans", () => {
     expect(result.complete).toBe(false)
     expect(result.steps[0]).toMatchObject({ kind: "close", status: "unknown" })
     expect(result.steps[0].exchangeBody).toBeDefined()
+  })
+
+  /** BTC open on the main exchange and xyz:TSLA on the builder-deployed xyz exchange. */
+  const twoExchanges = () => {
+    const positions = [{ coin: "BTC", szi: "0.5" }]
+    const builderPositions = { xyz: [{ coin: "xyz:TSLA", szi: "3" }] }
+    const closeOf = (coin: string, clientId: string) =>
+      stamp({
+        type: "order",
+        orders: [
+          coin === "BTC"
+            ? { a: 0, b: false, p: "59400", s: "0.5", r: true, t: { limit: { tif: "Ioc" } }, c: clientId }
+            : { a: 110000, b: false, p: "396", s: "3", r: true, t: { limit: { tif: "Ioc" } }, c: clientId },
+        ],
+        grouping: "na",
+        builder: { b: BUILDER, f: 25 },
+      })
+    return {
+      venue: { positions, builderDexes: ["xyz"], builderPositions },
+      build: (path: string, body: Record<string, unknown>) =>
+        path.endsWith("/close") ? closeOf(String(body.coin), String(body.clientId)) : undefined,
+      exchange: (action: Record<string, unknown>) => {
+        const asset = (action.orders as { a: number }[])[0]?.a
+        if (asset === 0) positions.splice(0, 1)
+        if (asset === 110000) builderPositions.xyz.splice(0, 1)
+        return Response.json({ status: "ok", response: { type: "order", data: { statuses: [{ filled: {} }] } } })
+      },
+    } satisfies Options
+  }
+  const closed = (f: Awaited<ReturnType<typeof fixture>>) =>
+    f.calls
+      .filter((c) => c.host === "api.hyperliquid.xyz" && c.path === "/exchange")
+      .map((c) => ((c.body?.action as { orders: { a: number }[] }).orders[0] as { a: number }).a)
+  const command = `candle perps flatten --wallet ${ADDRESS} --scope all`
+
+  test("flatten --yes with no scope while xyz is open: main closes, exit 0 (complete for main), xyz untouched and named with the command that reaches it", async () => {
+    for (const json of [true, false]) {
+      const f = await fixture(twoExchanges())
+      expect(await run(["perps", "flatten", "--wallet", ADDRESS, "--yes", ...(json ? ["--json"] : [])], f.deps)).toBe(0)
+      expect(closed(f)).toEqual([0])
+      if (json) {
+        const result = JSON.parse(f.stdout.text.trim())
+        expect(result).toMatchObject({
+          operation: "flatten",
+          scope: "main-perps",
+          complete: true,
+          accountFlat: false,
+          unread: [],
+        })
+        expect(result.remaining).toEqual([
+          { kind: "position", dex: "xyz", coin: "xyz:TSLA", szi: "3", reason: "scope" },
+        ])
+        expect(result.warnings.join("\n")).toContain(command)
+        expect(result.warnings.join("\n")).toContain("xyz:TSLA")
+      } else {
+        const text = humanText(f.stdout.text)
+        expect(text).toContain(humanText(command))
+        expect(text).toContain(humanText("The main perp exchange is flat, but the account is not flat"))
+        expect(text).toContain("xyz:TSLA")
+        expect(text).toContain(humanText("No perps position or order left on Hyperliquid's main perp exchange"))
+        expect(text).not.toContain("on any Hyperliquid exchange")
+      }
+    }
+  })
+
+  test("flatten asks with what is open elsewhere and the command on screen; --scope all lists and closes every exchange's rows", async () => {
+    const main = await fixture(twoExchanges())
+    let screen = ""
+    main.deps.promptLine = async () => {
+      screen = humanText(main.stdout.text)
+      return "y"
+    }
+    expect(await run(["perps", "flatten", "--wallet", ADDRESS], main.deps)).toBe(0)
+    expect(screen).toContain(humanText(command))
+    expect(screen).toContain("xyz:TSLA")
+    expect(screen).not.toContain("close xyz:TSLA")
+
+    const all = await fixture(twoExchanges())
+    all.deps.promptLine = async () => {
+      screen = humanText(all.stdout.text)
+      return "y"
+    }
+    expect(await run(["perps", "flatten", "--wallet", ADDRESS, "--scope", "all"], all.deps)).toBe(0)
+    expect(screen).toContain("close BTC")
+    expect(screen).toContain("close xyz:TSLA")
+    expect(screen).not.toContain(humanText(command))
+    expect(closed(all)).toEqual([0, 110000])
+    expect(humanText(all.stdout.text)).toContain("No perps position or order on any Hyperliquid exchange")
+
+    const json = await fixture(twoExchanges())
+    expect(await run(["perps", "flatten", "--wallet", ADDRESS, "--scope", "all", "--yes", "--json"], json.deps)).toBe(0)
+    expect(JSON.parse(json.stdout.text.trim())).toMatchObject({
+      scope: "all",
+      complete: true,
+      accountFlat: true,
+      remaining: [],
+    })
+
+    // all stays strict: xyz unread is exit 1, main still closes.
+    const unread = twoExchanges()
+    const down = await fixture({ ...unread, venue: { ...unread.venue, builderDown: ["xyz"] } })
+    expect(await run(["perps", "flatten", "--wallet", ADDRESS, "--scope", "all", "--yes", "--json"], down.deps)).toBe(1)
+    expect(JSON.parse(down.stdout.text.trim())).toMatchObject({
+      scope: "all",
+      complete: false,
+      accountFlat: null,
+      unread: [{ dex: "xyz" }],
+    })
+    expect(closed(down)).toEqual([0])
+  })
+
+  test("flatten --scope takes main-perps or all, checked before any request", async () => {
+    const f = await fixture()
+    expect(await run(["perps", "flatten", "--scope", "builder", "--json"], f.deps)).toBe(2)
+    expect(f.calls).toEqual([])
   })
 })
 
@@ -577,7 +720,8 @@ describe("3b: perps writes on candle mcp's keychain runner", () => {
       {
         a: coin === "BTC" ? 0 : 1,
         b: false,
-        p: coin === "BTC" ? "57000" : "142.5",
+        // 1% past the mid, as the API prices a close (its default slippage, at most 100 bps).
+        p: coin === "BTC" ? "59400" : "148.5",
         s: size,
         r: true,
         t: { limit: { tif: "Ioc" } },
@@ -635,7 +779,8 @@ describe("3b: perps writes on candle mcp's keychain runner", () => {
       {
         tool: "candle_perps_flatten",
         argv: ["flatten"],
-        args: {},
+        // The MCP server resolves the scope before the runner: the CLI's own default is main-perps.
+        args: { scope: "main-perps" },
         options: () => {
           const positions = [
             { coin: "BTC", szi: "0.5" },
@@ -795,6 +940,14 @@ describe("3b: perps writes on candle mcp's keychain runner", () => {
       expect(signs(f)).toBe(tool === "candle_perps_flatten" ? 2 : 1)
     })
 
+  test("flatten: a refusal before anything is built reaches the caller with a top-level code, exit 1", async () => {
+    const f = await fixture({ venue: { infoStatus: 500 } })
+    const outcome = await viaRunner(f, "candle_perps_flatten", { scope: "main-perps" })
+    expect(outcome.exitCode).toBe(1)
+    expect(JSON.parse(outcome.output)).toMatchObject({ ok: false, code: "PERPS_UNAVAILABLE" })
+    expect([signs(f), submits(f)]).toEqual([0, 0])
+  })
+
   test("flatten: once its first close is signed it runs on, and its answer says what closed and what did not", async () => {
     const cancel = new AbortController()
     const flatten = CASES.find((entry) => entry.tool === "candle_perps_flatten")?.options() as Options
@@ -803,7 +956,7 @@ describe("3b: perps writes on candle mcp's keychain runner", () => {
       onSign: () => cancel.abort(),
       exchange: (action) => ((action.orders as { a: number }[])[0]?.a === 1 ? new Error("socket hang up") : filled()),
     })
-    const outcome = await viaRunner(f, "candle_perps_flatten", {}, cancel)
+    const outcome = await viaRunner(f, "candle_perps_flatten", { scope: "main-perps" }, cancel)
     expect(outcome.exitCode).toBe(3)
     const answer = JSON.parse(outcome.output)
     expect(answer.complete).toBe(false)

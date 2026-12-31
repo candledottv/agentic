@@ -81,6 +81,7 @@ function venue(call: Call, opts: { positions?: unknown[]; orders?: unknown[]; le
   const universe = [{ name: "BTC", szDecimals: 5, maxLeverage: 40 }]
   if (type === "metaAndAssetCtxs") return [{ universe }, [{ markPx: "60000", midPx: "60000" }]]
   if (type === "meta") return { universe }
+  if (type === "perpDexs") return [null]
   if (type === "clearinghouseState") return { assetPositions: opts.positions ?? [] }
   if (type === "frontendOpenOrders") return opts.orders ?? []
   if (type === "activeAssetData") return { leverage: opts.leverage ?? { type: "cross", value: 10 } }
@@ -293,7 +294,9 @@ describe("plans", () => {
           : undefined),
     )
     const result = await c.perpsFlatten(REF)
-    expect(result).toMatchObject({ operation: "flatten", complete: true, steps: [], scope: "main-perps" })
+    expect(result).toMatchObject({ operation: "flatten", complete: true, steps: [], scope: "all", unread: [] })
+    const plan = await c.perpsFlattenPlan({ walletId: WALLET })
+    expect(plan).toMatchObject({ operation: "flatten-plan", scope: "all", steps: 0, positions: [], orders: [] })
     expect(calls.some((x) => x.url.endsWith("/sign"))).toBe(false)
   })
 

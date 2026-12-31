@@ -131,6 +131,10 @@ export const TOOL_CLASSES: Readonly<Record<string, ToolClass>> = {
   candle_perps_market: READ,
   candle_perps_book: READ,
   candle_perps_candles: READ,
+  candle_perps_funding_rates: READ,
+  candle_perps_predicted_funding: READ,
+  // The flatten plan reads every exchange and signs nothing.
+  candle_perps_flatten_plan: READ,
   candle_perps_orders: READ,
   candle_perps_positions: READ,
   candle_perps_activity: READ,

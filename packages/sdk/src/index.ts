@@ -787,7 +787,15 @@ export {
 // BE-1584: the management plans the CLI and MCP run the same way.
 export {
   PERPS_FLATTEN_MAX_STEPS,
+  PERPS_FLATTEN_MAX_WEIGHT,
+  PERPS_FLATTEN_SCOPES,
   type PerpsBuildReview,
+  type PerpsFlattenOrder,
+  type PerpsFlattenPlan,
+  type PerpsFlattenPosition,
+  type PerpsFlattenScope,
+  type PerpsFlattenUnread,
+  type PerpsFlattenUntouched,
   type PerpsStepStatus,
   type PerpsTpslParams,
   PerpsWorkflowError,

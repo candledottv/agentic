@@ -205,7 +205,7 @@ function keyedRedirectGuard(doFetch) {
 }
 
 // src/version.ts
-var SERVER_VERSION = "0.10.99";
+var SERVER_VERSION = "0.10.100";
 
 // src/client.ts
 var DEFAULT_API_URL = "https://api.alpha.candle.tv";
@@ -1353,6 +1353,16 @@ function canonical(value) {
 function sameValue(a, b) {
   return canonical(a) === canonical(b);
 }
+
+class HyperliquidOrderGone extends Error {
+}
+var ORDER_FINISHED_RE = /^(?:filled|canceled|rejected|scheduledCancel|[a-zA-Z]+Canceled|[a-zA-Z]+Rejected)$/;
+var CANCEL_TARGET_GONE_RE = /^Order was never placed, already canceled, or filled\b/;
+function hyperliquidCancelTargetGone(outcome) {
+  if (outcome.status !== "rejected" || outcome.legs.length === 0)
+    return false;
+  return outcome.legs.every((s) => !!s && typeof s === "object" && CANCEL_TARGET_GONE_RE.test(String(s.error ?? "")));
+}
 var EVM_ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
 var HYPERLIQUID_CLOID_RE = /^0x[0-9a-f]{32}$/;
 var HYPERLIQUID_STANDARD_ACCOUNT_MODES = ["default", "disabled"];
@@ -1727,10 +1737,16 @@ async function hyperliquidCloseOrder(fetcher, network, address2, params) {
     venueUniverse(read, dex, false),
     read(dex === "" ? { type: "clearinghouseState", user: address2 } : { type: "clearinghouseState", user: address2, dex })
   ]);
+  return closeOrderFrom(venue, state, dex, params);
+}
+function closeOrderFrom(venue, state, dex, params) {
   const coin = String(params.coin).toUpperCase();
   const universe = venue.universe;
   const index = venueIndex(venue, coin);
-  const szi = state.assetPositions.find((p) => p.position.coin.toUpperCase() === coin)?.position.szi;
+  const rows = state?.assetPositions;
+  if (!Array.isArray(rows))
+    throw new Error("Hyperliquid returned an unreadable account state");
+  const szi = rows.find((p) => typeof p?.position?.coin === "string" && p.position.coin.toUpperCase() === coin)?.position?.szi;
   const signed = decimal2(szi);
   if (index < 0 || index >= 1e4 || signed === null || signed === 0n)
     throw new Error(dex === "" ? "No main-universe position to close" : `No position to close on builder dex ${dex}`);
@@ -1869,6 +1885,12 @@ function verifyPerpsBuild(build, opts) {
       const order = action.orders[0];
       if (!order || order.a !== opts.closeOrder.asset || order.b !== opts.closeOrder.isBuy || decimal2(order.s) !== decimal2(opts.closeOrder.size) || order.r !== true)
         return { ok: false, reason: "close side, asset or size does not match the requested position" };
+      if (opts.closeOrder.midPx !== undefined) {
+        const mid = decimal2(opts.closeOrder.midPx) ?? 0n;
+        const bound = HYPERLIQUID_DEFAULT_SLIPPAGE_BPS + HYPERLIQUID_MID_DRIFT_BPS;
+        if (mid <= 0n || !withinBps(decimal2(order.p) ?? 0n, mid, opts.closeOrder.isBuy, bound))
+          return { ok: false, reason: "close price is outside its slippage of Hyperliquid's price", limit: "price" };
+      }
     }
     if (opts.market) {
       if (opts.intent?.method !== "open" && opts.intent?.method !== "modify")
@@ -1925,6 +1947,10 @@ function verifyPerpsBuild(build, opts) {
 }
 var HYPERLIQUID_SCHEDULE_CANCEL_MIN_LEAD_MS = 5000;
 var HYPERLIQUID_SCHEDULE_CANCEL_DRIFT_MS = 60000;
+var HYPERLIQUID_SNAPSHOT_MAX_AGE_MS = 30000;
+async function hyperliquidInfoRead(fetcher, network, body) {
+  return infoRead(fetcher, network, body);
+}
 async function infoRead(fetcher, network, body) {
   const res = await fetcher(HYPERLIQUID_INFO_URLS[network], {
     method: "POST",
@@ -1958,7 +1984,11 @@ async function hyperliquidWalletSnapshot(fetcher, network, address2, now = Date.
     infoRead(fetcher, network, withDex({ type: "clearinghouseState", user })),
     infoRead(fetcher, network, withDex({ type: "frontendOpenOrders", user }))
   ]);
-  const readAt = now();
+  return hyperliquidSnapshotFrom({ metaAndCtxs, state, open }, { dex, assetBase, readAt: now() });
+}
+function hyperliquidSnapshotFrom(answers, at2) {
+  const { metaAndCtxs, state, open } = answers;
+  const { dex, assetBase, readAt } = at2;
   if (!Array.isArray(metaAndCtxs) || metaAndCtxs.length < 2 || !Array.isArray(metaAndCtxs[1]))
     throw new Error("Hyperliquid returned an unreadable market list");
   const rawUniverse = metaAndCtxs[0]?.universe;
@@ -2055,9 +2085,11 @@ async function hyperliquidWalletSnapshot(fetcher, network, address2, now = Date.
   orders.sort((a, b) => a.asset - b.asset || a.oid - b.oid);
   spotOrders.sort((a, b) => a.oid - b.oid);
   positions.sort((a, b) => a.asset - b.asset);
+  const collateralToken = metaAndCtxs[0]?.collateralToken;
   return {
     readAt,
     ...dex === "" ? {} : { dex, assetBase },
+    ...Number.isSafeInteger(collateralToken) ? { collateralToken } : {},
     universe,
     marks,
     positions,
@@ -2083,7 +2115,7 @@ function hyperliquidTpslTarget(snapshot, coin) {
   const size = hyperliquidFloorSize(held, szDecimals);
   return { asset: position.asset, isBuy: position.szi.startsWith("-"), size, markPx: mark };
 }
-async function venueEvidence(fetcher, network, address2, intent, now) {
+async function venueEvidence(fetcher, network, address2, intent, now, venues) {
   const p = intent.params;
   const coinDex = p.coin === undefined ? "" : hyperliquidCoinDex(p.coin);
   if (coinDex === null)
@@ -2093,8 +2125,47 @@ async function venueEvidence(fetcher, network, address2, intent, now) {
     case "modify":
       return { market: await hyperliquidOrderMarket(fetcher, network, address2, intent.method, p) };
     case "close":
+      if (venues)
+        return flattenCloseEvidence(fetcher, network, address2, p, coinDex, freshVenue(venues, coinDex, now));
       return { closeOrder: await hyperliquidCloseOrder(fetcher, network, address2, p) };
     case "cancel": {
+      if (p.oid !== undefined && venues) {
+        const answer = await infoRead(fetcher, network, {
+          type: "orderStatus",
+          user: address2.toLowerCase(),
+          oid: p.oid
+        });
+        const resting2 = answer?.order?.order;
+        if (answer?.status !== "order" || typeof resting2?.coin !== "string" || resting2.oid !== p.oid)
+          throw new Error("Hyperliquid shows no such open order on this wallet");
+        if (p.coin !== undefined && resting2.coin.toUpperCase() !== String(p.coin).toUpperCase())
+          throw new Error("Hyperliquid shows that order in another coin");
+        const restingDex2 = hyperliquidCoinDex(resting2.coin);
+        if (restingDex2 === null)
+          throw new Error("The order is not on a Hyperliquid perp exchange");
+        const status2 = answer.order?.status;
+        if (typeof status2 === "string" && ORDER_FINISHED_RE.test(status2))
+          throw new HyperliquidOrderGone(`Hyperliquid shows the order ${status2}`);
+        if (status2 !== "open") {
+          const open = await infoRead(fetcher, network, {
+            type: "frontendOpenOrders",
+            user: address2.toLowerCase(),
+            ...restingDex2 === "" ? {} : { dex: restingDex2 }
+          });
+          if (!Array.isArray(open))
+            throw new Error("Hyperliquid's open orders could not be read");
+          const listed = open.find((o) => o?.oid === p.oid);
+          if (!listed)
+            throw new HyperliquidOrderGone(`Hyperliquid shows the order ${String(status2)} and no longer open`);
+          if (listed.coin !== resting2.coin)
+            throw new Error("Hyperliquid lists that order in another coin");
+        }
+        const venue2 = freshVenue(venues, restingDex2, now);
+        const index2 = venue2.universe.findIndex((m) => m.name === resting2.coin);
+        if (index2 < 0 || index2 >= 1e4)
+          throw new Error("The order is not on a Hyperliquid perp exchange");
+        return { cancelTarget: { asset: venue2.base + index2, oid: p.oid } };
+      }
       if (p.oid !== undefined) {
         const snapshot = await hyperliquidWalletSnapshot(fetcher, network, address2, now, coinDex);
         const order = snapshot.orders.find((o) => o.oid === p.oid && (p.coin === undefined || o.coin.toUpperCase() === String(p.coin).toUpperCase()));
@@ -2156,20 +2227,54 @@ async function venueEvidence(fetcher, network, address2, intent, now) {
   }
 }
 async function verifyPerpsBuildAgainstVenue(build, opts) {
-  const { fetcher, now = Date.now, ...verify } = opts;
+  const { fetcher, now = Date.now, venues, ...verify } = opts;
   const first = verifyPerpsBuild(build, { ...verify, awaitingVenue: true });
   if (!first.ok)
     return first;
   let evidence;
   try {
-    evidence = await venueEvidence(fetcher, verify.network ?? "mainnet", opts.address, opts.intent, now);
+    evidence = await venueEvidence(fetcher, verify.network ?? "mainnet", opts.address, opts.intent, now, venues);
   } catch (err) {
+    if (err instanceof HyperliquidOrderGone)
+      return { ok: false, reason: err.message, limit: "orderGone" };
     return {
       ok: false,
       reason: `could not check it against Hyperliquid: ${err instanceof Error ? err.message : "read failed"}`
     };
   }
-  return verifyPerpsBuild(build, { ...verify, ...evidence });
+  const { note, ...found } = evidence;
+  const check = verifyPerpsBuild(build, { ...verify, ...found });
+  return check.ok && note ? { ...check, note } : check;
+}
+function freshVenue(venues, dex, now) {
+  const venue = venues.get(dex);
+  if (!venue || now() - venue.readAt > HYPERLIQUID_SNAPSHOT_MAX_AGE_MS)
+    throw new Error(`no fresh market list for ${dex === "" ? "the main exchange" : `builder dex ${dex}`}`);
+  return venue;
+}
+async function flattenCloseEvidence(fetcher, network, address2, p, dex, venue) {
+  const user = address2.toLowerCase();
+  const withDex = (body) => dex === "" ? body : { ...body, dex };
+  const [state, mids] = await Promise.all([
+    infoRead(fetcher, network, withDex({ type: "clearinghouseState", user })),
+    infoRead(fetcher, network, withDex({ type: "allMids" }))
+  ]);
+  const close = closeOrderFrom(venue, state, dex, p);
+  const index = close.asset - venue.base;
+  const name = venue.universe[index]?.name;
+  const mid = mids?.[name];
+  if (typeof mid === "string" && (decimal2(mid) ?? 0n) > 0n)
+    return { closeOrder: { ...close, midPx: mid } };
+  const answer = await infoRead(fetcher, network, withDex({ type: "metaAndAssetCtxs" }));
+  const listed = Array.isArray(answer) ? answer[0]?.universe : null;
+  const ctx = Array.isArray(answer) && Array.isArray(answer[1]) ? answer[1][index] : null;
+  const mark = ctx?.markPx;
+  if (!Array.isArray(listed) || listed[index]?.name !== name || typeof mark !== "string" || (decimal2(mark) ?? 0n) <= 0n)
+    throw new Error(`Hyperliquid shows no mid and no mark price for ${name}`);
+  return {
+    closeOrder: { ...close, midPx: mark },
+    note: `Checked against Hyperliquid's mark price for ${name}: the market had no mid.`
+  };
 }
 var HYPERLIQUID_SPOT_ASSET_OFFSET = 1e4;
 function hyperliquidSpotAsset(a) {
@@ -2527,7 +2632,7 @@ function errorCode(err) {
 function errorText(err) {
   return err instanceof Error ? err.message : String(err);
 }
-async function runStep(io, step, warnings, path, body, intent) {
+async function runStep(io, step, warnings, path, body, intent, venues) {
   const embedded = io.walletId === "embedded";
   const unsent = embedded ? "Nothing was sent." : "Nothing was signed.";
   let build;
@@ -2536,12 +2641,12 @@ async function runStep(io, step, warnings, path, body, intent) {
   } catch (err) {
     step.status = "rejected";
     step.detail = `${errorCode(err)}: ${errorText(err)}`;
-    return false;
+    return "failed";
   }
   if (body.hide === true && build.hide !== true) {
     step.status = "rejected";
     step.detail = `HIDE_NOT_CONFIRMED: the API did not echo hide: true. ${unsent}`;
-    return false;
+    return "failed";
   }
   if (build.preview && typeof build.preview === "object" && !Array.isArray(build.preview)) {
     step.preview = build.preview;
@@ -2552,7 +2657,7 @@ async function runStep(io, step, warnings, path, body, intent) {
   if (build.replayed === true) {
     step.status = "skipped";
     step.detail = "This client id already names an operation; nothing was signed";
-    return false;
+    return "failed";
   }
   step.perpOrderId = typeof build.perpOrderId === "string" ? build.perpOrderId : null;
   step.nonce = typeof build.nonce === "number" ? build.nonce : null;
@@ -2565,21 +2670,29 @@ async function runStep(io, step, warnings, path, body, intent) {
     intent,
     fetcher: io.fetcher,
     now: io.now,
-    keyReduceOnly: io.keyReduceOnly
+    keyReduceOnly: io.keyReduceOnly,
+    ...venues ? { venues } : {}
   });
   if (!check.ok) {
+    if (check.limit === "orderGone") {
+      step.status = "skipped";
+      step.detail = `${check.reason}; nothing to cancel. ${unsent}`;
+      return "gone";
+    }
     step.status = "rejected";
     step.detail = `${embedded ? "Refused to send this build" : "Refused to sign this build"}: ${check.reason}. ${unsent}`;
-    return false;
+    return check.limit === "price" ? "price" : "failed";
   }
+  if (check.note)
+    step.note = check.note;
   step.status = "built";
   if (io.mode === "no-submit")
-    return false;
+    return "failed";
   if (io.reviewBuild) {
     if (!await io.reviewBuild(step, step.preview ?? {})) {
       step.status = "skipped";
       step.detail = `Declined at the market terms review. ${unsent}`;
-      return false;
+      return "failed";
     }
   }
   let signature;
@@ -2588,13 +2701,13 @@ async function runStep(io, step, warnings, path, body, intent) {
   } catch (err) {
     step.status = "rejected";
     step.detail = `The relay did not sign (${errorCode(err)}: ${errorText(err)}). Nothing was submitted.`;
-    return false;
+    return "failed";
   }
   step.signature = signature;
   const exchangeBody = hyperliquidExchangeBody(build.action, build.nonce, signature);
   if (io.mode === "sign-only") {
     step.exchangeBody = exchangeBody;
-    return false;
+    return "failed";
   }
   let exchange;
   try {
@@ -2611,19 +2724,24 @@ async function runStep(io, step, warnings, path, body, intent) {
     step.status = "unknown";
     step.detail = `Signed, but the submit to Hyperliquid did not answer (${errorText(err)}). Reconcile before acting again.`;
     step.exchangeBody = exchangeBody;
-    return false;
+    return "failed";
   }
   step.exchange = exchange;
   const outcome = hyperliquidExchangeOutcome(exchange);
   if (outcome.status === "confirmed") {
     step.status = "confirmed";
-    return true;
+    return "confirmed";
+  }
+  if (venues && intent.method === "cancel" && hyperliquidCancelTargetGone(outcome)) {
+    step.status = "skipped";
+    step.detail = `Hyperliquid answered that the order was already filled or canceled: ${outcome.error}`;
+    return "gone";
   }
   step.status = outcome.status;
   step.detail = outcome.error;
   if (outcome.status === "unknown")
     step.exchangeBody = exchangeBody;
-  return false;
+  return "failed";
 }
 function blankStep(n, kind, coin, extra = {}) {
   return {
@@ -2781,7 +2899,7 @@ async function runPerpsTpsl(io, params) {
         ...step.target?.cloid ? { targetCloid: step.target.cloid } : {},
         workflowId,
         workflowStep: step.step
-      }, { method: "cancel", params: { coin, oid: step.target?.oid } });
+      }, { method: "cancel", params: { coin, oid: step.target?.oid } }) === "confirmed";
       if (!ok) {
         stopped = true;
         break;
@@ -2815,7 +2933,7 @@ async function runPerpsTpsl(io, params) {
         triggerPx: plan.triggerPx,
         workflowId,
         workflowStep: plan.attach.step
-      }, { method: "tpsl", params: { coin, leg: plan.leg, triggerPx: plan.triggerPx } });
+      }, { method: "tpsl", params: { coin, leg: plan.leg, triggerPx: plan.triggerPx } }) === "confirmed";
       if (!ok)
         stopped = true;
     }
@@ -2829,11 +2947,10 @@ async function runPerpsTpsl(io, params) {
   result.complete = steps.every((s) => s.status === "confirmed" || s.status === "skipped") && !stopped;
   return result;
 }
-function orderTarget(o) {
-  return { oid: o.oid, cloid: o.cloid };
-}
-function snapshotOrError(io) {
-  return hyperliquidWalletSnapshot(io.fetcher, io.network, io.address, io.now);
+function outcomeLeftWarning(outcome) {
+  const named = outcome.slice(0, 5).map((o) => `${o.coin} order ${o.oid}`);
+  const more = outcome.length > 5 ? `, and ${outcome.length - 5} more` : "";
+  return `${outcome.length} outcome-market order(s) left resting; they are not perps, and flatten does not reach outcome markets: ${named.join(", ")}${more}. Cancel them where they were placed.`;
 }
 function spotLeftWarning(io, spot) {
   const named = spot.slice(0, 5).map((o) => `${o.coin} order ${o.oid}${o.cloid ? ` (cloid ${o.cloid})` : ""}`);
@@ -2841,164 +2958,692 @@ function spotLeftWarning(io, spot) {
   const how = io.walletId === "embedded" ? "Candle trades no spot from the embedded wallet; cancel them where they were placed." : "Cancel a spot order Candle built with candle mcp's candle_perps_spot_cancel and its cloid (or the SDK's perpsSpotCancel); cancel any other where it was placed.";
   return `${spot.length} spot order(s) left resting; flatten does not reach spot: ${named.join(", ")}${more}. ${how}`;
 }
-async function runPerpsFlatten(io) {
-  let snapshot;
-  try {
-    snapshot = await snapshotOrError(io);
-  } catch (err) {
-    throw new PerpsWorkflowError("PERPS_UNAVAILABLE", `Cannot read the account from Hyperliquid: ${errorText(err)}`);
+var PERPS_FLATTEN_SCOPES = ["all", "main-perps"];
+var PERPS_FLATTEN_MAX_WEIGHT = 1100;
+var INFO_WEIGHT_2 = new Set([
+  "l2Book",
+  "allMids",
+  "clearinghouseState",
+  "orderStatus",
+  "spotClearinghouseState",
+  "exchangeStatus"
+]);
+function hyperliquidRequestWeight(url, body) {
+  const b = body ?? {};
+  if (url.endsWith("/exchange")) {
+    const batch = b.action?.orders ?? b.action?.cancels;
+    return 1 + Math.floor((Array.isArray(batch) ? batch.length : 1) / 40);
   }
-  if (snapshot.unsupported.length > 0)
-    throw new PerpsWorkflowError("PERPS_MARKET_REFUSED", `Flatten reaches Hyperliquid's main perp exchange only, and this wallet holds rows it cannot classify there: ${snapshot.unsupported.slice(0, 5).join(", ")}. Nothing was built.`, { unsupported: snapshot.unsupported });
+  const type = typeof b.type === "string" ? b.type : "";
+  if (INFO_WEIGHT_2.has(type))
+    return 2;
+  if (type === "userRole")
+    return 60;
+  return 20;
+}
+var PERPS_WEIGHT_HEADER = "x-candle-hyperliquid-weight";
+var SCAN_ORDERS_MAX_WEIGHT = 600;
+function meteredFetcher(fetcher, meter, budget) {
+  return async (url, init) => {
+    let body = null;
+    try {
+      body = typeof init?.body === "string" ? JSON.parse(init.body) : null;
+    } catch {}
+    const weight = hyperliquidRequestWeight(url, body);
+    meter.used += weight;
+    budget?.spend?.(weight);
+    const res = await fetcher(url, init);
+    const sent = res.headers?.get(PERPS_WEIGHT_HEADER);
+    if (typeof sent === "string" && /^[0-9]{1,4}$/.test(sent))
+      meter.used += Number(sent) - weight;
+    return res;
+  };
+}
+function info2(ctx, dex, body) {
+  return hyperliquidInfoRead(ctx.fetcher, ctx.network, dex === "" ? body : { ...body, dex });
+}
+var ZERO_RE = /^-?0+(\.0+)?$/;
+var OUTCOME_COIN_RE = /^#(0|[1-9][0-9]{0,15})$/;
+function looseRows(x) {
+  const rows = { positions: [], orders: [], spot: [], outcome: [], unreadable: [] };
+  const assetPositions = x.state?.assetPositions;
+  for (const entry of Array.isArray(assetPositions) ? assetPositions : []) {
+    const p = entry?.position;
+    if (typeof p?.coin !== "string" || typeof p.szi !== "string" || !DECIMAL_SIGNED_RE.test(p.szi)) {
+      rows.unreadable.push("an unreadable position");
+      continue;
+    }
+    if (!ZERO_RE.test(p.szi))
+      rows.positions.push({ coin: p.coin, szi: p.szi });
+  }
+  for (const raw of Array.isArray(x.open) ? x.open : []) {
+    const o = raw;
+    const coin = o?.coin;
+    if (typeof coin !== "string") {
+      rows.unreadable.push("an unreadable order");
+      continue;
+    }
+    const cloid = typeof o.cloid === "string" ? o.cloid.toLowerCase() : null;
+    if (!Number.isSafeInteger(o.oid)) {
+      rows.unreadable.push(`order ${coin}`);
+      continue;
+    }
+    if (x.dex === "" && isSpotVenueCoin(coin)) {
+      rows.spot.push({ coin, oid: o.oid, cloid });
+      continue;
+    }
+    if (x.dex === "" && OUTCOME_COIN_RE.test(coin)) {
+      rows.outcome.push({ coin, oid: o.oid, cloid });
+      continue;
+    }
+    const orderType = typeof o.orderType === "string" ? o.orderType : "";
+    rows.orders.push({
+      coin,
+      oid: o.oid,
+      cloid,
+      side: o.side === "B" ? "buy" : "sell",
+      size: typeof o.sz === "string" ? o.sz : "?",
+      limitPx: typeof o.limitPx === "string" ? o.limitPx : "?",
+      triggerPx: typeof o.triggerPx === "string" && o.isTrigger === true ? o.triggerPx : null,
+      tpsl: o.isTrigger === true ? orderType.startsWith("Take Profit") ? "tp" : orderType.startsWith("Stop") ? "sl" : null : null,
+      orderType: typeof o.orderType === "string" ? o.orderType : null,
+      reduceOnly: o.reduceOnly === true
+    });
+  }
+  rows.spot.sort((a, b) => a.oid - b.oid);
+  rows.outcome.sort((a, b) => a.oid - b.oid);
+  return rows;
+}
+var DECIMAL_SIGNED_RE = /^-?(0|[1-9][0-9]*)(\.[0-9]+)?$/;
+function readable(x) {
+  return x.error === undefined && Array.isArray(x.open) && x.state !== undefined;
+}
+function inScope(scope, dex) {
+  return scope === "all" || dex === "";
+}
+async function readPositions(ctx, x) {
+  try {
+    const state = await info2(ctx, x.dex, { type: "clearinghouseState", user: ctx.address.toLowerCase() });
+    if (!Array.isArray(state?.assetPositions))
+      throw new Error("Hyperliquid returned an unreadable account state");
+    x.state = state;
+  } catch (err) {
+    x.error = `positions: ${errorText(err)}`;
+  }
+}
+var RUN_BUDGET_SPENT = "not read; this run's Hyperliquid read budget is spent";
+async function readOrders(ctx, x, opts = {}) {
+  if (x.error !== undefined)
+    return;
+  const holds = opts.acted === true || looseRows(x).positions.length > 0;
+  if (ctx.meter.used + 20 + (opts.reserve ?? 0) > PERPS_FLATTEN_MAX_WEIGHT) {
+    x.error = `orders: ${RUN_BUDGET_SPENT}`;
+    return;
+  }
+  if (!holds && ctx.meter.used + 20 > (opts.line ?? PERPS_FLATTEN_MAX_WEIGHT)) {
+    x.error = "orders: not read; this run keeps its Hyperliquid read budget for its steps";
+    return;
+  }
+  if (!holds && ctx.budget) {
+    const admitted = ctx.budget.admit(20);
+    if (!admitted.ok) {
+      x.error = "orders: held back by Candle's shared Hyperliquid read budget for flatten";
+      x.heldMs = admitted.retryAfterMs;
+      return;
+    }
+  }
+  try {
+    const open = await info2(ctx, x.dex, { type: "frontendOpenOrders", user: ctx.address.toLowerCase() });
+    if (!Array.isArray(open))
+      throw new Error("Hyperliquid returned an unreadable order list");
+    x.open = open;
+  } catch (err) {
+    x.error = `orders: ${errorText(err)}`;
+  }
+}
+async function readMarket(ctx, x) {
+  try {
+    x.market = await info2(ctx, x.dex, { type: "metaAndAssetCtxs" });
+    x.marketAt = ctx.now();
+    classify(x);
+  } catch (err) {
+    x.market = undefined;
+    x.snapshot = undefined;
+    x.error = `market list: ${errorText(err)}`;
+  }
+}
+function classify(x) {
+  x.snapshot = hyperliquidSnapshotFrom({ metaAndCtxs: x.market, state: x.state, open: x.open }, { dex: x.dex, assetBase: x.base, readAt: x.marketAt ?? 0 });
+}
+function holdsAnything(x) {
+  const rows = looseRows(x);
+  return rows.positions.length > 0 || rows.orders.length > 0 || rows.unreadable.length > 0;
+}
+async function perpsFlattenScan(ctx, scope, dexes) {
+  const scan = { address: ctx.address, scope, readAt: 0, dexes: dexes ?? null, exchanges: [] };
+  if (!scan.dexes) {
+    try {
+      scan.dexes = parsePerpDexs(await hyperliquidInfoRead(ctx.fetcher, ctx.network, { type: "perpDexs" })).map((d) => ({ name: d.name, index: d.index }));
+    } catch (err) {
+      scan.dexesError = errorText(err);
+    }
+  }
+  scan.exchanges = [
+    { dex: "", base: 0 },
+    ...(scan.dexes ?? []).map((d) => ({ dex: d.name, base: perpsAssetId(d.index, 0) }))
+  ];
+  const reserve = 2 * scan.exchanges.length + (scan.dexesError !== undefined ? 20 : 0);
+  await Promise.all(scan.exchanges.map((x) => readPositions(ctx, x)));
+  await Promise.all(scan.exchanges.map((x) => readOrders(ctx, x, { reserve, line: SCAN_ORDERS_MAX_WEIGHT })));
+  await Promise.all(scan.exchanges.filter((x) => readable(x) && inScope(scope, x.dex) && holdsAnything(x)).map(async (x) => {
+    if (ctx.meter.used + 20 + reserve <= PERPS_FLATTEN_MAX_WEIGHT)
+      return readMarket(ctx, x);
+    x.error = `market list: ${RUN_BUDGET_SPENT}`;
+  }));
+  scan.readAt = ctx.now();
+  return scan;
+}
+function untouchedWhy(scope, x) {
+  if (!inScope(scope, x.dex))
+    return "scope";
+  if (!readable(x))
+    return "unread";
+  if (!holdsAnything(x))
+    return null;
+  if (!x.snapshot)
+    return "unread";
+  if (x.dex !== "" && (x.snapshot.collateralToken ?? 0) !== 0)
+    return "collateral";
+  return null;
+}
+function knownAsset(x, coin) {
+  const index = x.snapshot?.universe.findIndex((m) => m.name === coin) ?? -1;
+  return index < 0 || index >= 1e4 ? null : (x.snapshot?.assetBase ?? 0) + index;
+}
+function rowWhy(x, why, row) {
+  if (why !== null || !x.snapshot)
+    return why;
+  if (row.oid !== undefined)
+    return knownAsset(x, row.coin) === null ? "unclassified" : null;
+  return x.snapshot.positions.some((p) => p.coin === row.coin) ? null : "unclassified";
+}
+function unreadOf(scan) {
+  const unread = [];
+  if (scan.dexesError !== undefined)
+    unread.push({ dex: null, error: scan.dexesError });
+  for (const x of scan.exchanges)
+    if (x.error !== undefined)
+      unread.push({ dex: x.dex, error: x.error, ...x.heldMs !== undefined ? { retryAfterMs: x.heldMs } : {} });
+  return unread;
+}
+function exchangeName(dex) {
+  return dex === null ? "the builder-exchange list" : dex === "" ? "the main exchange" : `builder dex ${dex}`;
+}
+function rowsOf(scan) {
+  const positions = [];
+  const orders = [];
+  let spotOrders = [];
+  let outcomeOrders = [];
+  const unclassified = [];
+  const unreadableOutside = [];
+  for (const x of scan.exchanges) {
+    const why = untouchedWhy(scan.scope, x);
+    const rows = looseRows(x);
+    if (x.dex === "") {
+      spotOrders = rows.spot;
+      outcomeOrders = rows.outcome;
+    }
+    for (const p of rows.positions) {
+      const reason = rowWhy(x, why, p);
+      positions.push({
+        dex: x.dex,
+        coin: p.coin,
+        side: p.szi.startsWith("-") ? "short" : "long",
+        size: p.szi.replace(/^-/, ""),
+        szi: p.szi,
+        touched: reason === null,
+        ...reason ? { reason } : {}
+      });
+    }
+    for (const o of rows.orders) {
+      const reason = rowWhy(x, why, o);
+      orders.push({ dex: x.dex, ...o, touched: reason === null, ...reason ? { reason } : {} });
+    }
+    if (rows.unreadable.length > 0)
+      (inScope(scan.scope, x.dex) ? unclassified : unreadableOutside).push(`${exchangeName(x.dex)}: ${rows.unreadable.slice(0, 5).join(", ")}`);
+  }
+  return { positions, orders, spotOrders, outcomeOrders, unclassified, unreadableOutside };
+}
+function accountFlatOf(rows, unread) {
+  if (rows.positions.length + rows.orders.length + rows.unclassified.length + rows.unreadableOutside.length > 0)
+    return false;
+  return unread.length > 0 ? null : true;
+}
+function unreadInScope(scope, u) {
+  return scope === "all" || u.dex === "";
+}
+function rowWords(r) {
+  return "oid" in r ? `${r.coin} ${r.side} ${r.size} order ${r.oid}${r.triggerPx ? ` (trigger ${r.triggerPx})` : ""}` : `${r.coin} ${r.side} ${r.size}`;
+}
+function scanWarnings(scan, rows, widerScope) {
   const warnings = [
-    "Scope: Hyperliquid's main perp exchange only. Spot, HIP-3 and vault exposure is not read or closed.",
-    "Every open order is canceled first, take-profit and stop-loss protection included.",
+    scan.scope === "all" ? "Scope: every Hyperliquid perp exchange, the main one and each builder-deployed (HIP-3) one. Spot and vaults are not touched." : "Scope: Hyperliquid's main perp exchange only. Builder-deployed (HIP-3) exchanges are read and named, not touched. Spot and vaults are not touched.",
+    "Every open order on an exchange is canceled before its positions close, take-profit and stop-loss protection included.",
     "The final state is an observed snapshot; another client can open exposure afterwards."
   ];
+  const outside = [...rows.positions, ...rows.orders].filter((r) => r.reason === "scope");
+  if (outside.length > 0)
+    warnings.push(`Open outside this run's scope, left as they are: ${outside.map(rowWords).join(", ")}. ${widerScope ?? "Flatten with scope all reaches them."}`);
+  for (const x of scan.exchanges)
+    if (untouchedWhy(scan.scope, x) === "collateral")
+      warnings.push(`${exchangeName(x.dex)} is collateralised in ${perpsCollateralName(x.snapshot?.collateralToken ?? 0)}; Candle trades builder dexes collateralised in USDC only, so its positions and orders are left open.`);
+  const odd = [...rows.positions, ...rows.orders].filter((r) => r.reason === "unclassified");
+  if (odd.length > 0)
+    warnings.push(`Left as they are, rows Candle cannot classify: ${odd.map((r) => `${rowWords(r)} on ${exchangeName(r.dex)}`).join(", ")}. Everything else on those exchanges is cancelled and closed.`);
+  for (const line of rows.unclassified)
+    warnings.push(`Left as they are, rows Candle cannot read: ${line}.`);
+  for (const line of rows.unreadableOutside)
+    warnings.push(`Rows Candle cannot read, outside this run's scope: ${line}.`);
+  for (const u of unreadOf(scan))
+    warnings.push(`Could not read ${exchangeName(u.dex)} (${u.error}); what it holds is not known${u.retryAfterMs !== undefined ? `; try again in ${Math.ceil(u.retryAfterMs / 1000)} s` : ""}.`);
+  return warnings;
+}
+function stepsOf(scan, cloid) {
   const steps = [];
-  for (const o of snapshot.orders)
-    steps.push(blankStep(steps.length, "cancel", o.coin, { target: orderTarget(o) }));
   const closeIds = new Map;
-  for (const p of snapshot.positions) {
-    const id = io.cloid();
-    closeIds.set(p.coin, id);
-    steps.push(blankStep(steps.length, "close", p.coin, { cloid: id }));
+  for (const x of scan.exchanges) {
+    if (untouchedWhy(scan.scope, x) !== null || !x.snapshot)
+      continue;
+    const cancels = looseRows(x).orders.map((o) => ({ o, asset: knownAsset(x, o.coin) })).filter((c) => c.asset !== null).sort((a, b) => a.asset - b.asset || a.o.oid - b.o.oid);
+    for (const { o } of cancels)
+      steps.push(blankStep(steps.length, "cancel", o.coin, { target: { oid: o.oid, cloid: o.cloid } }));
+    for (const p of x.snapshot.positions) {
+      const id = cloid();
+      closeIds.set(p.coin, id);
+      steps.push(blankStep(steps.length, "close", p.coin, { cloid: id }));
+    }
   }
+  return { steps, closeIds };
+}
+async function planPerpsFlatten(io, params = {}) {
+  const scope = params.scope ?? "all";
+  const meter = params.meter ?? { used: 0 };
+  const ctx = {
+    fetcher: meteredFetcher(io.fetcher, meter, io.budget),
+    network: io.network,
+    address: io.address,
+    now: io.now,
+    meter,
+    ...io.budget ? { budget: io.budget } : {}
+  };
+  const scan = freshScan(params, io, scope) ?? await perpsFlattenScan(ctx, scope);
+  const rows = rowsOf(scan);
+  const { steps } = stepsOf(scan, () => "");
+  const warnings = scanWarnings(scan, rows, params.widerScope);
+  if (rows.spotOrders.length > 0)
+    warnings.push(spotLeftWarning(io, rows.spotOrders));
+  if (rows.outcomeOrders.length > 0)
+    warnings.push(outcomeLeftWarning(rows.outcomeOrders));
+  if (steps.length > PERPS_FLATTEN_MAX_STEPS)
+    warnings.push(`${steps.length} steps; a run signs at most ${PERPS_FLATTEN_MAX_STEPS} and names the rest.`);
+  return {
+    operation: "flatten-plan",
+    scope,
+    walletId: io.walletId,
+    address: io.address,
+    network: io.network,
+    readAt: scan.readAt,
+    dexes: scan.exchanges.map((x) => x.dex),
+    positions: rows.positions,
+    orders: rows.orders,
+    spotOrders: rows.spotOrders,
+    outcomeOrders: rows.outcomeOrders,
+    unread: unreadOf(scan),
+    accountFlat: accountFlatOf(rows, unreadOf(scan)),
+    steps: steps.length,
+    maxSteps: PERPS_FLATTEN_MAX_STEPS,
+    warnings,
+    weight: meter.used
+  };
+}
+function freshScan(params, io, scope) {
+  const s = params.scan;
+  if (!s || s.scope !== scope || s.address.toLowerCase() !== io.address.toLowerCase())
+    return null;
+  return io.now() - s.readAt <= HYPERLIQUID_SNAPSHOT_FRESH_MS ? s : null;
+}
+var HYPERLIQUID_SNAPSHOT_FRESH_MS = 1e4;
+var MARKET_REFRESH_MS = 20000;
+var RATE_LIMIT_RE = /\b429\b|rate.?limit/i;
+function rateLimited(step) {
+  return step.status === "unknown" || RATE_LIMIT_RE.test(step.detail ?? "");
+}
+async function runPerpsFlatten(io, params = {}) {
+  const scope = params.scope ?? "all";
+  const meter = params.meter ?? { used: 0 };
+  let limited = false;
+  const watched = async (url, init) => {
+    const res = await io.fetcher(url, init);
+    if (res.status === 429)
+      limited = true;
+    return res;
+  };
+  const fetcher = meteredFetcher(watched, meter, io.budget);
+  const run = { ...io, fetcher };
+  const ctx = {
+    fetcher,
+    network: io.network,
+    address: io.address,
+    now: io.now,
+    meter,
+    ...io.budget ? { budget: io.budget } : {}
+  };
+  const scan = freshScan(params, io, scope) ?? await perpsFlattenScan(ctx, scope);
+  limited = false;
+  if (scan.exchanges.filter((x) => inScope(scope, x.dex)).every((x) => !readable(x)))
+    throw new PerpsWorkflowError("PERPS_UNAVAILABLE", `Cannot read the account from Hyperliquid: ${unreadOf(scan).map((u) => `${exchangeName(u.dex)} (${u.error})`).join("; ")}`, { unread: unreadOf(scan) });
+  const rows = rowsOf(scan);
+  const warnings = scanWarnings(scan, rows, params.widerScope);
+  const { steps, closeIds } = stepsOf(scan, io.cloid);
   const result = {
     operation: "flatten",
     walletId: io.walletId,
     address: io.address,
     network: io.network,
-    readAt: snapshot.readAt,
+    readAt: scan.readAt,
     complete: false,
     steps,
     remaining: [],
     warnings,
-    scope: "main-perps"
+    scope,
+    unread: [],
+    weight: 0
   };
   let spotNote = null;
-  const leaveSpot = (spot) => {
-    result.spotOrders = spot;
-    const at2 = spotNote === null ? -1 : warnings.indexOf(spotNote);
-    if (at2 >= 0)
-      warnings.splice(at2, 1);
-    spotNote = spot.length > 0 ? spotLeftWarning(io, spot) : null;
-    if (spotNote !== null)
-      warnings.push(spotNote);
+  let outcomeNote = null;
+  const leaveSpot = (r) => {
+    result.spotOrders = r.spotOrders;
+    result.outcomeOrders = r.outcomeOrders;
+    for (const note of [spotNote, outcomeNote]) {
+      const at2 = note === null ? -1 : warnings.indexOf(note);
+      if (at2 >= 0)
+        warnings.splice(at2, 1);
+    }
+    spotNote = r.spotOrders.length > 0 ? spotLeftWarning(io, r.spotOrders) : null;
+    outcomeNote = r.outcomeOrders.length > 0 ? outcomeLeftWarning(r.outcomeOrders) : null;
+    for (const note of [spotNote, outcomeNote])
+      if (note !== null)
+        warnings.push(note);
   };
-  leaveSpot(snapshot.spotOrders);
-  if (steps.length === 0) {
-    result.complete = true;
-    return result;
-  }
+  leaveSpot(rows);
   if (steps.length > PERPS_FLATTEN_MAX_STEPS)
     warnings.push(`${steps.length} steps planned; this run signs at most ${PERPS_FLATTEN_MAX_STEPS} and reports the rest as remaining. Run flatten again.`);
-  if (io.mode !== "no-submit" && io.confirm && !await io.confirm({ steps, warnings }))
+  const byDex = new Map(scan.exchanges.map((x) => [x.dex, x]));
+  const dexOf = (coin) => hyperliquidCoinDex(coin) ?? "";
+  const venues = new Map;
+  const keepVenue = (x) => {
+    if (x.snapshot && x.marketAt !== undefined)
+      venues.set(x.dex, {
+        dex: x.dex,
+        base: x.base,
+        universe: x.snapshot.universe.map((m) => ({ name: m.name, szDecimals: m.szDecimals })),
+        readAt: x.marketAt
+      });
+  };
+  for (const x of scan.exchanges)
+    keepVenue(x);
+  if (steps.length > 0 && io.mode !== "no-submit" && io.confirm && !await io.confirm({ steps, warnings }))
     throw new PerpsWorkflowError("CANCELLED", "Nothing was signed.");
   const workflowId = `flat-${io.cloid().slice(2, 18)}`;
-  const cancelStep = (step) => runStep(io, step, warnings, "/api/v1/agent/perps/flatten/cancel", { coin: step.coin, oid: step.target?.oid, workflowId, workflowStep: step.step }, { method: "cancel", params: { coin: step.coin, oid: step.target?.oid } });
+  const cancelStep = (step) => runStep(run, step, warnings, "/api/v1/agent/perps/flatten/cancel", { coin: step.coin, oid: step.target?.oid, workflowId, workflowStep: step.step }, { method: "cancel", params: { coin: step.coin, oid: step.target?.oid } }, venues);
   const closeStep = (step) => {
     const clientId = closeIds.get(step.coin);
-    return runStep(io, step, warnings, "/api/v1/agent/perps/close", { coin: step.coin, clientId, workflowId, workflowStep: step.step }, { method: "close", params: { coin: step.coin, clientId } });
+    return runStep(run, step, warnings, "/api/v1/agent/perps/close", { coin: step.coin, clientId, workflowId, workflowStep: step.step }, { method: "close", params: { coin: step.coin, clientId } }, venues);
+  };
+  const acted = new Set;
+  const fullFinal = (scan.dexesError !== undefined ? 20 : 0) + 22 * scan.exchanges.length;
+  const finalCost = (next) => {
+    if (fullFinal <= PERPS_FLATTEN_MAX_WEIGHT / 2)
+      return fullFinal;
+    let cost = scan.dexesError !== undefined ? 20 : 0;
+    for (const x of scan.exchanges)
+      cost += acted.has(x.dex) || x.dex === next ? 22 : 2;
+    return cost;
+  };
+  let stopped = false;
+  let spent = false;
+  const afford = (dex, cost) => {
+    if (meter.used + cost + finalCost(dex) <= PERPS_FLATTEN_MAX_WEIGHT)
+      return true;
+    if (!spent)
+      warnings.push(`This run's Hyperliquid read budget (${PERPS_FLATTEN_MAX_WEIGHT} weight, the final read kept in reserve) is spent; what it did not reach is named in remaining. Run flatten again in a minute.`);
+    spent = true;
+    return false;
+  };
+  const ensureMarket = async (x) => {
+    if (x.marketAt !== undefined && io.now() - x.marketAt <= MARKET_REFRESH_MS)
+      return true;
+    await readMarket(ctx, x);
+    keepVenue(x);
+    return x.snapshot !== undefined;
   };
   if (io.mode !== "submit") {
     const first = steps[0];
-    await (first.kind === "cancel" ? cancelStep(first) : closeStep(first));
+    if (first)
+      await (first.kind === "cancel" ? cancelStep(first) : closeStep(first));
     for (const s of steps)
       if (s.status === "planned")
-        result.remaining.push({ step: s.step, kind: s.kind, coin: s.coin, target: s.target });
+        result.remaining.push({ step: s.step, kind: s.kind, dex: dexOf(s.coin), coin: s.coin, target: s.target });
+    result.unread = unreadOf(scan);
+    for (const u of result.unread)
+      result.remaining.push({ kind: "exchange", ...u, reason: "unread" });
+    result.accountFlat = accountFlatOf(rows, result.unread);
+    result.weight = meter.used;
     return result;
   }
   let signed = 0;
-  let stopped = false;
-  const budgetLeft = () => signed < PERPS_FLATTEN_MAX_STEPS;
-  for (const step of steps.filter((s) => s.kind === "cancel")) {
-    if (stopped || !budgetLeft())
+  for (const x of scan.exchanges) {
+    if (stopped || spent || limited)
       break;
-    signed++;
-    if (await cancelStep(step))
+    if (untouchedWhy(scope, x) !== null || !x.snapshot)
       continue;
-    if (step.status === "rejected" && step.detail?.startsWith("PERPS_ORDER_NOT_OPEN")) {
-      step.status = "skipped";
-      continue;
-    }
-    stopped = true;
-  }
-  if (!stopped && budgetLeft()) {
-    let after = null;
-    try {
-      after = await snapshotOrError(io);
-      result.readAt = after.readAt;
-    } catch (err) {
-      warnings.push(`The read after the cancels failed (${errorText(err)}); no position was closed.`);
-      stopped = true;
-    }
-    if (after) {
-      const fresh = after.orders.filter((o) => !steps.some((s) => s.kind === "cancel" && s.target?.oid === o.oid));
-      if (fresh.length > 0)
-        warnings.push(`${fresh.length} order(s) appeared during the cancels and were not part of this run's plan.`);
-      for (const p of after.positions)
-        if (!closeIds.has(p.coin)) {
-          const id = io.cloid();
-          closeIds.set(p.coin, id);
-          steps.push(blankStep(steps.length, "close", p.coin, { cloid: id }));
-        }
-      for (const step of steps.filter((s) => s.kind === "close")) {
-        if (stopped || !budgetLeft())
-          break;
-        let now;
-        try {
-          now = await snapshotOrError(io);
-          result.readAt = now.readAt;
-        } catch (err) {
-          step.detail = `The read before this close failed (${errorText(err)})`;
-          stopped = true;
-          break;
-        }
-        const held = snapshotPosition(now, step.coin);
-        if (!held) {
-          step.status = "skipped";
-          step.detail = "No position left to close";
-          continue;
-        }
-        signed++;
-        if (await closeStep(step)) {
-          const leg = step.exchange?.response?.data?.statuses?.[0];
-          const filled = typeof leg?.filled?.totalSz === "string" ? leg.filled.totalSz : null;
-          const planned = held.szi.replace(/^-/, "");
-          if (filled !== null) {
-            step.filledSz = filled;
-            if (!sameDecimal(filled, planned)) {
-              step.remainingSz = `${planned} planned, ${filled} filled`;
-              step.detail = "Partly filled; the rest of the position is still open";
-            }
-          }
-          continue;
-        }
-        if (step.status !== "rejected" || /429|rate limit/i.test(step.detail ?? ""))
-          stopped = true;
+    const mine = (kind) => steps.filter((s) => s.kind === kind && dexOf(s.coin) === x.dex && s.status === "planned");
+    let halted = false;
+    for (const step of mine("cancel")) {
+      if (limited || signed >= PERPS_FLATTEN_MAX_STEPS || !afford(x.dex, 3 + 20 + 20)) {
+        halted = true;
+        break;
       }
+      if (!await ensureMarket(x)) {
+        step.detail = `The market list could not be read again (${x.error ?? "read failed"}); nothing was built`;
+        halted = true;
+        break;
+      }
+      acted.add(x.dex);
+      signed++;
+      const cancelled = await cancelStep(step);
+      if (cancelled === "confirmed" || cancelled === "gone")
+        continue;
+      if (step.status === "rejected" && step.detail?.startsWith("PERPS_ORDER_NOT_OPEN")) {
+        step.status = "skipped";
+        continue;
+      }
+      if (rateLimited(step))
+        stopped = true;
+      halted = true;
+      break;
+    }
+    if (halted || stopped || spent || limited)
+      continue;
+    const closes = mine("close");
+    if (closes.length === 0 && !acted.has(x.dex))
+      continue;
+    if (!afford(x.dex, 2))
+      break;
+    acted.add(x.dex);
+    let held;
+    let fresh2;
+    try {
+      fresh2 = snapshotFromState(x, await info2(ctx, x.dex, { type: "clearinghouseState", user: io.address.toLowerCase() }));
+      held = fresh2.positions;
+    } catch (err) {
+      warnings.push(`The read of ${exchangeName(x.dex)} after its cancels failed (${errorText(err)}); none of its positions was closed.`);
+      if (RATE_LIMIT_RE.test(errorText(err)))
+        stopped = true;
+      continue;
+    }
+    for (const p of held)
+      if (!closeIds.has(p.coin)) {
+        const id = io.cloid();
+        closeIds.set(p.coin, id);
+        steps.push(blankStep(steps.length, "close", p.coin, { cloid: id }));
+      }
+    for (const step of mine("close")) {
+      if (stopped || limited)
+        break;
+      if (signed >= PERPS_FLATTEN_MAX_STEPS || !afford(x.dex, 2 + 2 * (7 + 20) + 20))
+        break;
+      if (!await ensureMarket(x)) {
+        step.detail = `The market list could not be read again (${x.error ?? "read failed"}); nothing was built`;
+        break;
+      }
+      let now;
+      try {
+        now = fresh2 ?? snapshotFromState(x, await info2(ctx, x.dex, { type: "clearinghouseState", user: io.address.toLowerCase() }));
+        fresh2 = null;
+        result.readAt = io.now();
+      } catch (err) {
+        step.detail = `The read before this close failed (${errorText(err)})`;
+        if (RATE_LIMIT_RE.test(errorText(err)))
+          stopped = true;
+        break;
+      }
+      const position = snapshotPosition(now, step.coin);
+      if (!position) {
+        step.status = "skipped";
+        step.detail = "No position left to close";
+        continue;
+      }
+      signed++;
+      let outcome = await closeStep(step);
+      if (outcome === "price") {
+        const id = io.cloid();
+        closeIds.set(step.coin, id);
+        step.cloid = id;
+        step.status = "planned";
+        delete step.detail;
+        outcome = await closeStep(step);
+      }
+      if (outcome === "confirmed") {
+        const leg = step.exchange?.response?.data?.statuses?.[0];
+        const filled = typeof leg?.filled?.totalSz === "string" ? leg.filled.totalSz : null;
+        const planned = position.szi.replace(/^-/, "");
+        if (filled !== null) {
+          step.filledSz = filled;
+          if (!sameDecimal(filled, planned)) {
+            step.remainingSz = `${planned} planned, ${filled} filled`;
+            step.detail = "Partly filled; the rest of the position is still open";
+          }
+        }
+        continue;
+      }
+      if (step.status !== "rejected" || rateLimited(step))
+        stopped = true;
     }
   }
-  let final = null;
-  try {
-    final = await snapshotOrError(io);
-    result.readAt = final.readAt;
-  } catch (err) {
-    warnings.push(`The final read failed (${errorText(err)}); the outcome is not known.`);
-  }
+  const stepsLimited = limited;
+  const final = steps.length === 0 ? scan : await finalRead(ctx, scan, acted);
+  result.readAt = final.readAt;
   for (const s of steps)
     if (s.status === "planned")
-      result.remaining.push({ step: s.step, kind: s.kind, coin: s.coin, target: s.target });
-  if (final) {
-    leaveSpot(final.spotOrders);
-    for (const p of final.positions)
-      result.remaining.push({ kind: "position", coin: p.coin, szi: p.szi });
-    for (const o of final.orders)
-      result.remaining.push({ kind: "order", coin: o.coin, oid: o.oid });
+      result.remaining.push({ step: s.step, kind: s.kind, dex: dexOf(s.coin), coin: s.coin, target: s.target });
+  const finalRows = rowsOf(final);
+  leaveSpot(finalRows);
+  for (const p of finalRows.positions)
+    result.remaining.push({
+      kind: "position",
+      dex: p.dex,
+      coin: p.coin,
+      szi: p.szi,
+      ...p.reason && p.reason !== "unread" ? { reason: p.reason } : {}
+    });
+  for (const o of finalRows.orders)
+    result.remaining.push({
+      kind: "order",
+      dex: o.dex,
+      coin: o.coin,
+      oid: o.oid,
+      ...o.reason && o.reason !== "unread" ? { reason: o.reason } : {}
+    });
+  result.unread = unreadOf(final);
+  for (const u of result.unread) {
+    result.remaining.push({ kind: "exchange", ...u, reason: "unread" });
+    const known = unreadOf(scan).some((v) => v.dex === u.dex && v.error === u.error);
+    if (!known)
+      warnings.push(`The final read of ${exchangeName(u.dex)} failed (${u.error}); what it holds is not known.`);
   }
-  result.complete = final !== null && final.positions.length === 0 && final.orders.length === 0 && final.unsupported.length === 0 && !stopped && steps.every((s) => s.status === "confirmed" || s.status === "skipped");
+  const fresh = finalRows.orders.filter((o) => byDex.has(o.dex) && !steps.some((s) => s.kind === "cancel" && s.target?.oid === o.oid));
+  if (fresh.length > 0 && fresh.some((o) => o.reason === undefined))
+    warnings.push(`${fresh.filter((o) => o.reason === undefined).length} order(s) appeared during the run and were not part of its plan.`);
+  if (stepsLimited)
+    warnings.push("Hyperliquid answered 429 (rate limited) during this run, so it started no step after that; what it did not reach is named in remaining. Run flatten again in a minute.");
+  result.weight = meter.used;
+  result.accountFlat = accountFlatOf(finalRows, result.unread);
+  const inScopeLeft = finalRows.positions.some((p) => p.reason !== "scope") || finalRows.orders.some((o) => o.reason !== "scope") || finalRows.unclassified.length > 0 || result.unread.some((u) => unreadInScope(scope, u));
+  result.complete = !inScopeLeft && !stopped && !spent && steps.every((s) => s.status === "confirmed" || s.status === "skipped");
+  if (scope === "main-perps" && result.accountFlat !== true) {
+    const outside = [...finalRows.positions, ...finalRows.orders].filter((r) => r.reason === "scope");
+    const unreadOutside = result.unread.filter((u) => !unreadInScope(scope, u));
+    const parts = [
+      ...outside.length > 0 ? [`still open on other exchanges: ${outside.map(rowWords).join(", ")}`] : [],
+      ...unreadOutside.length > 0 ? [`not read: ${unreadOutside.map((u) => exchangeName(u.dex)).join(", ")}`] : [],
+      ...finalRows.unreadableOutside.map((line) => `rows Candle cannot read on ${line}`)
+    ];
+    warnings.push(`${result.complete ? "The main perp exchange is flat" : "This run covered the main perp exchange only"}, but the account is ${result.accountFlat === false ? "not" : "not known to be"} flat: ${parts.join("; ")}. ${params.widerScope ?? "Flatten with scope all reaches them."}`);
+  }
   return result;
+}
+function snapshotFromState(x, state) {
+  if (!Array.isArray(state?.assetPositions))
+    throw new Error("Hyperliquid returned an unreadable account state");
+  return hyperliquidSnapshotFrom({ metaAndCtxs: x.market, state, open: [] }, { dex: x.dex, assetBase: x.base, readAt: x.marketAt ?? 0 });
+}
+async function finalRead(ctx, scan, acted) {
+  const final = { ...scan, exchanges: [], readAt: 0 };
+  let dexes = scan.dexes;
+  if (!dexes) {
+    try {
+      dexes = parsePerpDexs(await hyperliquidInfoRead(ctx.fetcher, ctx.network, { type: "perpDexs" })).map((d) => ({
+        name: d.name,
+        index: d.index
+      }));
+      final.dexes = dexes;
+      delete final.dexesError;
+    } catch (err) {
+      final.dexesError = errorText(err);
+    }
+  }
+  const before = new Map(scan.exchanges.map((x) => [x.dex, x]));
+  final.exchanges = [
+    { dex: "", base: 0 },
+    ...(dexes ?? []).map((d) => ({ dex: d.name, base: perpsAssetId(d.index, 0) }))
+  ].map((x) => {
+    const was = before.get(x.dex);
+    return { ...x, ...was?.market !== undefined ? { market: was.market, marketAt: was.marketAt } : {} };
+  });
+  await Promise.all(final.exchanges.map((x) => readPositions(ctx, x)));
+  await Promise.all(final.exchanges.filter((x) => acted.has(x.dex)).map((x) => readOrders(ctx, x, { acted: true })));
+  await Promise.all(final.exchanges.filter((x) => !acted.has(x.dex)).map((x) => readOrders(ctx, x)));
+  for (const x of final.exchanges)
+    if (readable(x) && x.market !== undefined) {
+      try {
+        classify(x);
+      } catch {
+        x.snapshot = undefined;
+      }
+    }
+  final.readAt = ctx.now();
+  return final;
 }
 
 // src/hyperliquid-risk.ts
@@ -3078,9 +3723,9 @@ function pickSettings(raw) {
 class HyperliquidReadError extends Error {
   rateLimited;
   code = "PERPS_READ_FAILED";
-  constructor(message, rateLimited = false) {
+  constructor(message, rateLimited2 = false) {
     super(message);
-    this.rateLimited = rateLimited;
+    this.rateLimited = rateLimited2;
     this.name = "HyperliquidReadError";
   }
 }
@@ -4327,6 +4972,7 @@ var PERPS_TOOL_NAMES = [
   "candle_perps_tpsl",
   "candle_perps_schedule_cancel",
   "candle_perps_flatten",
+  "candle_perps_flatten_plan",
   "candle_perps_reduce_only",
   ...PERPS_SPOT_TOOL_NAMES,
   ...PERPS_RISK_TOOL_NAMES
@@ -4426,7 +5072,15 @@ var perpsShapes = {
     wallet: wallet2,
     submit
   },
-  candle_perps_flatten: { wallet: wallet2, submit },
+  candle_perps_flatten: {
+    wallet: wallet2,
+    submit,
+    scope: z3.enum(PERPS_FLATTEN_SCOPES).optional().describe("all (default): the main perp exchange and every builder-deployed (HIP-3) one. main-perps: the main one only; the rest is read and named, not touched. A client named candle-harness that sends no scope runs main-perps.")
+  },
+  candle_perps_flatten_plan: {
+    wallet: wallet2,
+    scope: z3.enum(PERPS_FLATTEN_SCOPES).optional().describe("The scope a flatten would run: all (default) or main-perps")
+  },
   candle_perps_spot_markets: {
     all: z3.boolean().optional().describe("true: also list the pairs Candle refuses, each with its refusal"),
     limit: z3.number().int().min(1).max(500).optional().describe("Rows (1 to 500, default 50), by 24 h volume")
@@ -4465,6 +5119,7 @@ var PATHS = {
   candle_perps_tpsl: "/api/v1/agent/perps/tpsl",
   candle_perps_schedule_cancel: "/api/v1/agent/perps/schedule-cancel",
   candle_perps_flatten: "",
+  candle_perps_flatten_plan: "",
   candle_perps_reduce_only: "/api/v1/agent/keys/self/perps-reduce-only",
   candle_perps_spot_markets: "/api/v1/agent/perps/spot/markets",
   candle_perps_spot_balances: "/api/v1/agent/perps/spot/balances",
@@ -4506,6 +5161,25 @@ async function call(cfg, fetch2, method, path, body) {
     throw new Refusal(fail("INVALID_RESPONSE", "Not a JSON object"));
   return parsed;
 }
+async function holdsPositionAnywhere(fetch2, holding, address2, dexes) {
+  const fetcher = meteredFetcher(fetch2, holding.meter ?? { used: 0 });
+  dexes.list ??= hyperliquidInfoRead(fetcher, holding.network, { type: "perpDexs" }).then((value) => parsePerpDexs(value).map((d) => d.name));
+  const names = ["", ...await dexes.list];
+  const states = await Promise.all(names.map((dex) => hyperliquidInfoRead(fetcher, holding.network, {
+    type: "clearinghouseState",
+    user: address2.toLowerCase(),
+    ...dex ? { dex } : {}
+  })));
+  return states.some((state) => {
+    const rows = state?.assetPositions;
+    if (!Array.isArray(rows))
+      throw new Error("Hyperliquid returned an unreadable account state");
+    return rows.some((r) => {
+      const szi = r?.position?.szi;
+      return typeof szi === "string" && !/^-?0+(\.0+)?$/.test(szi);
+    });
+  });
+}
 async function holdsPosition(fetch2, holding, address2) {
   const fetcher = fetch2;
   const dex = holding.coin?.includes(":") ? holding.coin.split(":")[0] : undefined;
@@ -4540,9 +5214,10 @@ async function walletFor(cfg, fetch2, name, scope, choice = {}) {
   const candidates = [...own ? [own] : [], ...evm.map((row) => ({ row, appId }))];
   if (choice.holding && candidates.length > 1) {
     const holders = [];
+    const dexes = {};
     try {
       for (const candidate of candidates)
-        if (await holdsPosition(fetch2, choice.holding, candidate.row.address))
+        if (choice.holding.anyExchange ? await holdsPositionAnywhere(fetch2, choice.holding, candidate.row.address, dexes) : await holdsPosition(fetch2, choice.holding, candidate.row.address))
           holders.push(candidate);
     } catch {
       throw new Refusal(fail("PERPS_UNAVAILABLE", `Could not read which wallet holds the position. Name one with wallet: ${named(candidates.map((c) => c.row))}. Nothing was requested.`));
@@ -4572,6 +5247,12 @@ function builderPin(env) {
   } catch (error) {
     throw new Refusal(fail("PERPS_BUILD_REFUSED", error.message));
   }
+}
+var HARNESS_CLIENT_NAME = "candle-harness";
+function perpsFlattenScopeFor(args, clientName) {
+  if (args.scope === "all" || args.scope === "main-perps")
+    return args.scope;
+  return clientName === HARNESS_CLIENT_NAME ? "main-perps" : "all";
 }
 var EMBEDDED_PERPS_WALLET_FIELDS = [
   "wallet",
@@ -4620,6 +5301,15 @@ async function executePerps(tool, args, cfg, env, fetch2, options = {}) {
       if (tool === "candle_perps_positions")
         return { text: JSON.stringify({ ...result, ...await positionsAdditions(cfg, fetch2, env, row2) }) };
       return { text: JSON.stringify(result) };
+    }
+    if (tool === "candle_perps_flatten_plan") {
+      const meter = { used: 0 };
+      const { row: row2 } = await walletFor(cfg, fetch2, name, undefined, {
+        holding: { network: network2, anyExchange: true, meter }
+      });
+      const scope = args.scope === "main-perps" ? "main-perps" : "all";
+      const plan = await planPerpsFlatten({ network: network2, walletId: row2.id, address: row2.address, fetcher: fetch2, now: Date.now }, { scope, meter });
+      return { text: JSON.stringify(plan) };
     }
     if (tool === "candle_perps_activity") {
       const { row: row2 } = await walletFor(cfg, fetch2, name, undefined, { teeOnly: true });
@@ -4755,7 +5445,8 @@ async function executePerps(tool, args, cfg, env, fetch2, options = {}) {
       if (problem)
         return fail("MCP_VALIDATION", problem);
     }
-    const holding = tool === "candle_perps_close" || tool === "candle_perps_tpsl" ? { holding: { coin: String(fields.coin), network: network2 } } : tool === "candle_perps_flatten" ? { holding: { network: network2 } } : {};
+    const flattenMeter = { used: 0 };
+    const holding = tool === "candle_perps_close" || tool === "candle_perps_tpsl" ? { holding: { coin: String(fields.coin), network: network2 } } : tool === "candle_perps_flatten" ? { holding: { network: network2, anyExchange: true, meter: flattenMeter } } : {};
     const { row, appId } = isSpotTool(tool) ? await spotWalletFor(cfg, fetch2, name, "perps:write") : await walletFor(cfg, fetch2, name, "perps:write", holding);
     if (row.id === "embedded" && ["open", "close"].includes(method) && clientId2 === undefined) {
       clientId2 = `0x${randomBytes(16).toString("hex")}`;
@@ -4820,10 +5511,15 @@ async function executePerps(tool, args, cfg, env, fetch2, options = {}) {
         read: (p) => call(cfg, fetch2, "GET", p),
         sign: relaySign,
         mode: willSubmit ? "submit" : "no-submit",
-        cloid: () => `0x${randomBytes(16).toString("hex")}`
+        cloid: () => `0x${randomBytes(16).toString("hex")}`,
+        ...options.flattenBudget ? { budget: options.flattenBudget } : {}
       };
       try {
-        const result = tool === "candle_perps_tpsl" ? await runPerpsTpsl(io, fields) : await runPerpsFlatten(io);
+        const result = tool === "candle_perps_tpsl" ? await runPerpsTpsl(io, fields) : await runPerpsFlatten(io, {
+          scope: perpsFlattenScopeFor(args, options.clientName),
+          meter: flattenMeter,
+          widerScope: `Call candle_perps_flatten with scope "all"${row.id === "embedded" ? "" : ` and wallet "${row.label ?? row.address}"`} to reach them.`
+        });
         const failed = willSubmit ? !result.complete : result.steps.some((s) => s.status === "rejected");
         const settled = result.steps.some((s) => s.status === "confirmed") ? { settled: await settleBack() } : {};
         return { text: JSON.stringify({ ...result, ...settled }), ...failed ? { isError: true } : {} };
@@ -8239,7 +8935,7 @@ async function postJson(url, apiKey, payload, doFetch) {
     return { thrown };
   }
 }
-async function readMarket(mint, cfg, doFetch, extra, chain) {
+async function readMarket2(mint, cfg, doFetch, extra, chain) {
   const res = await doFetch(`${base(cfg)}/api/v1/markets/${chainForMint(mint, chain)}/${encodeURIComponent(mint)}`, {
     method: "GET",
     headers: headers()
@@ -8264,7 +8960,7 @@ async function normalizeTradeAmount(input, cfg, doFetch, extra) {
   } catch (err) {
     return { err: errText(err instanceof Error ? err.message : String(err), extra) };
   }
-  const read = await readMarket(input.mint, cfg, doFetch, extra, chain);
+  const read = await readMarket2(input.mint, cfg, doFetch, extra, chain);
   let decimals;
   if (input.side === "sell") {
     if (!("market" in read))
@@ -8772,7 +9468,7 @@ async function resolveToken(args, cfg, doFetch) {
   } catch (error) {
     return errText(error instanceof Error ? error.message : String(error), { mint: args.mint });
   }
-  const read = await readMarket(args.mint, cfg, doFetch, { mint: args.mint, chain }, chain);
+  const read = await readMarket2(args.mint, cfg, doFetch, { mint: args.mint, chain }, chain);
   if ("err" in read)
     return read.err;
   return { text: JSON.stringify({ success: true, chain, mint: args.mint, market: read.market }, null, 2) };
@@ -13977,7 +14673,9 @@ var PERPS_MARKET_TOOL_NAMES = [
   "candle_perps_markets",
   "candle_perps_market",
   "candle_perps_book",
-  "candle_perps_candles"
+  "candle_perps_candles",
+  "candle_perps_funding_rates",
+  "candle_perps_predicted_funding"
 ];
 var perpsMarketShapes = {
   candle_perps_markets: {
@@ -13999,7 +14697,13 @@ var perpsMarketShapes = {
     interval: z15.enum(PERPS_CANDLE_INTERVALS).optional(),
     count: z15.number().int().min(1).max(5000).optional(),
     end: z15.union([z15.string(), z15.number()]).optional()
-  }
+  },
+  candle_perps_funding_rates: {
+    coin: z15.string().describe("Market name: BTC on the main exchange, or dex:COIN on a builder dex, such as xyz:TSLA"),
+    start: z15.union([z15.string(), z15.number()]).optional().describe("ISO 8601 time or epoch milliseconds; default 24 hours before end. The window is at most 30 days."),
+    end: z15.union([z15.string(), z15.number()]).optional().describe("ISO 8601 time or epoch milliseconds; default now")
+  },
+  candle_perps_predicted_funding: {}
 };
 function createPerpsMarketExecutor(getConfig, env, fetcher, now = Date.now) {
   let previous;
@@ -14035,7 +14739,7 @@ function createPerpsMarketExecutor(getConfig, env, fetcher, now = Date.now) {
           text: JSON.stringify({ success: false, error: { code: "MCP_VALIDATION", message: parsed.error.message } }),
           isError: true
         };
-      const result = tool === "candle_perps_markets" ? await reader.markets(parsed.data) : tool === "candle_perps_market" ? await reader.market(args.coin) : tool === "candle_perps_book" ? await reader.book(args.coin, parsed.data) : await reader.candles(args.coin, parsed.data);
+      const result = tool === "candle_perps_markets" ? await reader.markets(parsed.data) : tool === "candle_perps_market" ? await reader.market(args.coin) : tool === "candle_perps_book" ? await reader.book(args.coin, parsed.data) : tool === "candle_perps_candles" ? await reader.candles(args.coin, parsed.data) : tool === "candle_perps_funding_rates" ? await reader.fundingHistory(args.coin, parsed.data) : await reader.predictedFunding();
       return { text: JSON.stringify(result) };
     } catch (error) {
       return {
@@ -15872,6 +16576,7 @@ var TOOL_NAMES = [
   "candle_perps_tpsl",
   "candle_perps_schedule_cancel",
   "candle_perps_flatten",
+  "candle_perps_flatten_plan",
   "candle_perps_reduce_only",
   "candle_perps_spot_markets",
   "candle_perps_spot_balances",
@@ -17772,10 +18477,14 @@ function registerToolSubset(server, options) {
     return { content: [{ type: "text", text: result2.text }], ...result2.isError ? { isError: true } : {} };
   });
   const marketRead = createPerpsMarketExecutor(getConfig, env, doFetch);
+  const marketDetail = {
+    candle_perps_funding_rates: "One market's hourly funding rate (with its premium and APR) over a window of at most 30 days, oldest first; truncated: true past 500 rows. This is the market's rate, not a wallet's payments: candle_perps_funding reads those. ",
+    candle_perps_predicted_funding: "Hyperliquid's predicted next funding rate, its APR and the next funding time for every main-exchange market. "
+  };
   for (const name of PERPS_MARKET_TOOL_NAMES) {
     register(name, {
-      title: name.replace("candle_perps_", "Hyperliquid "),
-      description: "Read live market data directly from Hyperliquid's public API on this machine. Needs a Candle agent key of any scope, no signer. candle.tradeable is Candle's build gate at read time, not a promise; OI caps may still refuse an order. Builder-deployed (HIP-3) markets are named dex:COIN (xyz:TSLA); each market's terms give its dex, oracle source, deployer, margin mode and fee (feeWarning when above 2x the main exchange's), to show before an order. The hosted connector offers the same four reads at its Read level, read by Candle's server instead of this machine.",
+      title: name.replace("candle_perps_", "Hyperliquid ").replaceAll("_", " "),
+      description: (marketDetail[name] ?? "") + "Read live market data directly from Hyperliquid's public API on this machine. Needs a Candle agent key of any scope, no signer. candle.tradeable is Candle's build gate at read time, not a promise; OI caps may still refuse an order. Builder-deployed (HIP-3) markets are named dex:COIN (xyz:TSLA); each market's terms give its dex, oracle source, deployer, margin mode and fee (feeWarning when above 2x the main exchange's), to show before an order. The hosted connector offers the same six reads at its Read level, read by Candle's server instead of this machine.",
       inputSchema: perpsMarketShapes[name],
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true }
     }, async (args) => {
@@ -17783,16 +18492,23 @@ function registerToolSubset(server, options) {
       return { content: [{ type: "text", text: result2.text }], ...result2.isError ? { isError: true } : {} };
     });
   }
-  const perpsOptions = { embeddedPerpsOnly: options.embeddedPerpsOnly === true };
+  const perpsOptions = {
+    embeddedPerpsOnly: options.embeddedPerpsOnly === true,
+    ...options.flattenBudget ? { flattenBudget: options.flattenBudget } : {}
+  };
   const keychainPerps = (tool) => agentWallets?.runner !== undefined && isAgentWalletPerpsTool(tool) && !env.CANDLE_KEY_SIGNER_PEM_FILE?.trim();
   const perpsShapeFor = (shape) => options.embeddedPerpsOnly ? embeddedPerpsShape(shape) : shape;
   const perpsTool = (tool) => async (args, extra) => {
     const keychain = keychainPerps(tool);
+    const clientName = server.server?.getClientVersion()?.name;
+    if (tool === "candle_perps_flatten")
+      args = { ...args, scope: perpsFlattenScopeFor(args, clientName) };
     if (keychain && agentWallets?.runner && isAgentWalletPerpsTool(tool) && namesAgentWallet(args.wallet))
       return runAgentWallet(agentWallets, { tool, args }, agentWalletRequest(extra));
     const result2 = await executePerps(tool, args, getConfig(), env, doFetch, {
       ...perpsOptions,
-      keychainRunner: keychain
+      keychainRunner: keychain,
+      ...clientName ? { clientName } : {}
     });
     return { content: [{ type: "text", text: result2.text }], ...result2.isError ? { isError: true } : {} };
   };
@@ -17802,12 +18518,12 @@ function registerToolSubset(server, options) {
   const perpsWrite = options.embeddedPerpsOnly ? " MOVES REAL FUNDS on Hyperliquid unless submit is false. Acts only from the account's delegated embedded EVM wallet " + "(no PEM signer required). Candle builds and signs the action within this key's limits (USD window, maximum leverage, " + "maximum position, slippage and price bands, including builder-dex perps), verifies the hash and Candle's builder, " + "and submits it to Hyperliquid. Needs perps:write. Embedded open/close generate client ids; repeat only the same id " + "after an uncertain result. A refusal names the limit that refused it (error.limit)." : " MOVES REAL FUNDS on Hyperliquid unless submit is false. Candle builds the action within this key's limits " + "(USD window, maximum leverage, maximum position, slippage and price bands, including builder-dex perps); this " + "server recomputes its hash and checks the action type and Candle's builder before signing, then submits it to " + "Hyperliquid itself. Needs perps:write on the key and CANDLE_KEY_SIGNER_PEM_FILE for TEE signing. wallet=embedded uses the recorded server signature and requires no PEM; the embedded switch ships off. Embedded open/close generate client ids; repeat only the same id after an uncertain result. A refusal names the limit " + "that refused it (error.limit).";
   register("candle_perps_setup", {
     title: "Set up Hyperliquid perps",
-    description: "Approve Candle's Hyperliquid builder fee (0.1%) once for the key's EVM TEE or embedded wallet, and report the " + "account's mode and balance. Idempotent: nothing is signed when the approval is already on Hyperliquid. " + "Refused (PERPS_ACCOUNT_MODE) unless Hyperliquid itself shows the account in standard mode." + perpsWrite,
+    description: "Approve Candle's Hyperliquid builder fee, up to 0.1%, once for the key's EVM TEE or embedded wallet, and report the " + "account's mode and balance. Idempotent: nothing is signed when the approval is already on Hyperliquid. " + "Refused (PERPS_ACCOUNT_MODE) unless Hyperliquid itself shows the account in standard mode." + perpsWrite,
     inputSchema: perpsShapeFor(perpsShapes.candle_perps_setup)
   }, perpsTool("candle_perps_setup"));
   register("candle_perps_open", {
     title: "Open a perps position",
-    description: "Open or add to a perpetual position on Hyperliquid's main perp exchange: a market order (IOC within " + "slippageBps of the mid) without `price`, a limit order with it, and optional reduce-only takeProfit and " + "stopLoss triggers. Every plan except Max pays Candle a builder fee on each order (0.1% today; perpFeeBps in " + "candle_get_plans); Max pays none. Pass clientId to make a retry return the original order instead of placing another." + perpsWrite + perpsCapsNote + perpsRunnerNote,
+    description: "Open or add to a perpetual position on Hyperliquid's main perp exchange: a market order (IOC within " + "slippageBps of the mid) without `price`, a limit order with it, and optional reduce-only takeProfit and " + "stopLoss triggers. Each order carries Candle's builder fee at the key's plan rate (perpFeeBps in " + "candle_get_plans); Max pays none. Pass clientId to make a retry return the original order instead of placing another." + perpsWrite + perpsCapsNote + perpsRunnerNote,
     inputSchema: perpsShapeFor(perpsShapes.candle_perps_open)
   }, perpsTool("candle_perps_open"));
   register("candle_perps_close", {
@@ -17894,9 +18610,15 @@ function registerToolSubset(server, options) {
   }, perpsTool("candle_perps_schedule_cancel"));
   register("candle_perps_flatten", {
     title: "Flatten perps",
-    description: "Cancel every open main-perp order on the wallet (protection included), then close every main-perp position " + "with a reduce-only IOC, then read again. complete is true only when that read shows nothing left. At most 100 " + "signed steps a call; call again for the rest. Spot, HIP-3 and vault exposure is not reached: resting spot orders are " + "left alone and named in spotOrders and a warning, and any other order or position it cannot classify refuses " + "PERPS_MARKET_REFUSED before anything is built." + perpsWrite + perpsRunnerNote,
+    description: "On each Hyperliquid perp exchange in scope, the main one and then each builder-deployed (HIP-3) one: cancel " + "every open order (protection included), then close every position with a reduce-only IOC. scope all (default) " + "reaches every exchange; main-perps the main one only, and still reads and names what is open elsewhere " + "(a client named candle-harness that sends no scope runs main-perps). The result states the scope that ran. " + "complete covers the scope: true only when every step ended and a final read shows no perps position or order " + "left, and nothing unread, on the exchanges in scope. accountFlat covers the account, whatever the scope: true " + "when every exchange was read and holds nothing, false when anything is open on any exchange, null when nothing " + "is known open but an exchange went unread. What is open or unread outside the scope is named in remaining " + "(reason scope), unread and warnings, with how to reach it. One exchange's failure never stops " + "the others; an unknown answer or a rate limit stops the run. At most 100 signed steps and 1,100 Hyperliquid " + "request weight (weight in the result) a call; call again for the rest. Every order on a coin the exchange's " + "market list names is cancelled, whatever its type; a row Candle cannot classify is left and named (reason " + "unclassified) while the rest of its exchange still closes. Candle cannot close or cancel on an exchange " + "collateralised in anything but USDC; flatten names those rows (reason collateral). Spot, outcome markets and " + "vaults are never touched: resting spot and outcome-market orders are named in spotOrders and outcomeOrders." + (options.embeddedPerpsOnly ? "" : " candle_perps_flatten_plan reads the same plan first.") + perpsWrite + perpsRunnerNote,
     inputSchema: perpsShapeFor(perpsShapes.candle_perps_flatten)
   }, perpsTool("candle_perps_flatten"));
+  register("candle_perps_flatten_plan", {
+    title: "Flatten perps: plan",
+    description: "What candle_perps_flatten would touch, read now, by the same scan, rules and wallet choice: every perps " + "position and order on the main exchange and each builder-deployed (HIP-3) one, each with touched and, when " + "left, its reason (scope, collateral, unclassified, unread); the spot orders it leaves; the exchanges it could " + "not read (unread); the steps a run would sign. scope all (default) or main-perps. Builds, signs and records " + "nothing, and needs no signer. Needs a Candle agent key of any scope. Reads only; moves nothing.",
+    inputSchema: perpsShapeFor(perpsShapes.candle_perps_flatten_plan),
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true }
+  }, perpsTool("candle_perps_flatten_plan"));
   register("candle_perps_reduce_only", {
     title: "Perps reduce-only",
     description: "Read this key's perps reduce-only setting, or turn it on (on: true). While on, the key may close, cancel, " + "protect, schedule a cancel and add isolated margin, and nothing that opens or grows exposure. This tool can " + "never turn it off; the owner does. It cancels no resting order and revokes no signed action. Needs perps:write to turn on.",
@@ -17918,7 +18640,7 @@ function registerToolSubset(server, options) {
   }, perpsTool("candle_perps_spot_balances"));
   register("candle_perps_spot_order", {
     title: "Buy or sell Hyperliquid spot",
-    description: "Buy or sell a Hyperliquid spot pair: a market order (IOC within slippageBps of the mid) without price, a " + "limit order with it. size is in the base token (HYPE for HYPE/USDC), price in USDC. The build's preview " + "shows the fee before the order: terms (Hyperliquid's taker and maker fee) and builderFee (Candle's builder " + "fee: none on a buy, on a sell the plan's rate, 0.1% today, none on Max). A buy is refused beyond the " + "wallet's free spot USDC, a sell beyond its free base token. Pass clientId to make a retry return the original " + "order instead of placing another. hide: true keeps the fills out of the public activity stream, and a build " + "without the API's hide confirmation is refused before signing." + spotNote + spotWrite + spotCapsNote + perpsRunnerNote,
+    description: "Buy or sell a Hyperliquid spot pair: a market order (IOC within slippageBps of the mid) without price, a " + "limit order with it. size is in the base token (HYPE for HYPE/USDC), price in USDC. The build's preview " + "shows the fee before the order: terms (Hyperliquid's taker and maker fee) and builderFee (Candle's builder " + "fee: none on a buy, on a sell the plan's rate, perpFeeBps in candle_get_plans, none on Max). A buy is refused beyond the " + "wallet's free spot USDC, a sell beyond its free base token. Pass clientId to make a retry return the original " + "order instead of placing another. hide: true keeps the fills out of the public activity stream, and a build " + "without the API's hide confirmation is refused before signing." + spotNote + spotWrite + spotCapsNote + perpsRunnerNote,
     inputSchema: perpsShapes.candle_perps_spot_order
   }, perpsTool("candle_perps_spot_order"));
   register("candle_perps_spot_cancel", {

@@ -20,7 +20,7 @@ type Registered = { config: { inputSchema: Record<string, unknown>; description:
 
 type ToolNames = Parameters<typeof registerToolSubset>[1]["tools"]
 
-function register(agentWallets?: AgentWalletOptions, names: ToolNames = AGENT_WALLET_TOOLS) {
+function register(agentWallets?: AgentWalletOptions, names: ToolNames = AGENT_WALLET_TOOLS, client = "test-client") {
   const tools = new Map<string, Registered>()
   const requests: string[] = []
   registerToolSubset(
@@ -28,6 +28,7 @@ function register(agentWallets?: AgentWalletOptions, names: ToolNames = AGENT_WA
       registerTool(name: string, config: Registered["config"], handler: Handler) {
         tools.set(name, { config, handler })
       },
+      server: { getClientVersion: () => ({ name: client, version: "1" }) },
     } as unknown as Parameters<typeof registerToolSubset>[0],
     {
       tools: names,
@@ -187,8 +188,12 @@ test("3b: under candle mcp a perps write naming a TEE wallet runs on the runner;
       { ok: true, tool: name },
     ])
   }
+  // A flatten reaches the runner with its scope resolved: all, for a client other than candle-harness.
   expect(calls.map((call) => [call.tool, call.args])).toEqual(
-    AGENT_WALLET_PERPS_TOOLS.map((name) => [name, PERPS_CALLS[name]]),
+    AGENT_WALLET_PERPS_TOOLS.map((name) => [
+      name,
+      name === "candle_perps_flatten" ? { ...PERPS_CALLS[name], scope: "all" } : PERPS_CALLS[name],
+    ]),
   )
   expect(requests).toEqual([])
   for (const name of AGENT_WALLET_PERPS_TOOLS)
@@ -197,6 +202,26 @@ test("3b: under candle mcp a perps write naming a TEE wallet runs on the runner;
       await tool(name).handler(wallet ? { ...rest, wallet } : rest)
     }
   expect(calls).toHaveLength(AGENT_WALLET_PERPS_TOOLS.length)
+})
+
+test("flatten's scope by client: candle-harness with none is main-perps, its scope all is all, any other client with none is all", async () => {
+  const cases: [string, Record<string, unknown>, string][] = [
+    ["candle-harness", {}, "main-perps"],
+    ["candle-harness", { scope: "all" }, "all"],
+    ["candle-harness", { scope: "main-perps" }, "main-perps"],
+    ["claude-code", {}, "all"],
+    ["claude-code", { scope: "main-perps" }, "main-perps"],
+  ]
+  for (const [client, scope, resolved] of cases) {
+    const calls: AgentWalletCall[] = []
+    const runner = async (call: AgentWalletCall) => {
+      calls.push(call)
+      return { exitCode: 0, output: "{}\n" }
+    }
+    const { tool } = register({ runner }, AGENT_WALLET_PERPS_TOOLS, client)
+    await tool("candle_perps_flatten").handler({ wallet: "tee", ...scope })
+    expect([client, scope, calls.map((call) => call.args.scope)]).toEqual([client, scope, [resolved]])
+  }
 })
 
 test("3b: with no runner a perps write naming a TEE wallet keeps its own path and text", async () => {

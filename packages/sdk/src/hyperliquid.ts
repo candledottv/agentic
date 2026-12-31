@@ -286,7 +286,12 @@ export interface VerifyPerpsBuildOptions {
   builder: string
   /** The wallet address this client expects to act for, when it knows it. */
   address?: string
-  closeOrder?: { asset: number; isBuy: boolean; size: string }
+  /**
+   * The position a close reduces, read from Hyperliquid by this client. With `midPx` (a flatten
+   * close, read in the same step), the close's limit price must also sit within
+   * `HYPERLIQUID_DEFAULT_SLIPPAGE_BPS + HYPERLIQUID_MID_DRIFT_BPS` of it, the bound a market open has.
+   */
+  closeOrder?: { asset: number; isBuy: boolean; size: string; midPx?: string }
   /**
    * Phase 1 D (spec 2026-10-17 D, section 4): the venue order a targeted cancel must name, read from
    * Hyperliquid by this client (`hyperliquidCancelTarget`).
@@ -339,7 +344,34 @@ export type PerpsIntentMethod =
   | "tpsl"
   | "scheduleCancel"
 
-export type PerpsBuildCheck = { ok: true; kind: "l1" | "approveBuilderFee" } | { ok: false; reason: string }
+/**
+ * `note` says what the venue check rested on when it was not the usual read (a close checked against
+ * the mark because the market had no mid). `limit: "price"` marks a close refused only for its price
+ * bound, which a caller may build once more against fresh reads.
+ */
+export type PerpsBuildCheck =
+  | { ok: true; kind: "l1" | "approveBuilderFee"; note?: string }
+  | { ok: false; reason: string; limit?: "price" | "orderGone" }
+
+/**
+ * A flatten cancel's target is no longer open on Hyperliquid (filled, canceled or otherwise finished):
+ * there is nothing to cancel, and nothing is signed.
+ */
+export class HyperliquidOrderGone extends Error {}
+
+/** An `orderStatus` status that has ended: `filled`, or a cancel or rejection of any kind. */
+const ORDER_FINISHED_RE = /^(?:filled|canceled|rejected|scheduledCancel|[a-zA-Z]+Canceled|[a-zA-Z]+Rejected)$/
+
+/** Hyperliquid's answer to a cancel whose order is already gone (its message, followed by the asset). */
+const CANCEL_TARGET_GONE_RE = /^Order was never placed, already canceled, or filled\b/
+
+/** A cancel Hyperliquid refused only because its order was already filled or canceled. */
+export function hyperliquidCancelTargetGone(outcome: HyperliquidSubmitOutcome): boolean {
+  if (outcome.status !== "rejected" || outcome.legs.length === 0) return false
+  return outcome.legs.every(
+    (s) => !!s && typeof s === "object" && CANCEL_TARGET_GONE_RE.test(String((s as { error?: unknown }).error ?? "")),
+  )
+}
 
 const EVM_ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/
 
@@ -855,12 +887,24 @@ export async function hyperliquidCloseOrder(
       dex === "" ? { type: "clearinghouseState", user: address } : { type: "clearinghouseState", user: address, dex },
     ),
   ])
+  return closeOrderFrom(venue, state, dex, params)
+}
+
+/** The close a request names, sized from the position in `state` (a fresh `clearinghouseState`). */
+function closeOrderFrom(
+  venue: Pick<VenueUniverse, "base" | "universe">,
+  state: unknown,
+  dex: string,
+  params: Record<string, unknown>,
+): { asset: number; isBuy: boolean; size: string } {
   const coin = String(params.coin).toUpperCase()
   const universe = venue.universe
-  const index = venueIndex(venue, coin)
-  const szi = (state.assetPositions as { position: { coin: string; szi: string } }[]).find(
-    (p) => p.position.coin.toUpperCase() === coin,
-  )?.position.szi
+  const index = venueIndex(venue as VenueUniverse, coin)
+  const rows = (state as { assetPositions?: unknown } | null)?.assetPositions
+  if (!Array.isArray(rows)) throw new Error("Hyperliquid returned an unreadable account state")
+  const szi = (rows as { position?: { coin?: unknown; szi?: unknown } }[]).find(
+    (p) => typeof p?.position?.coin === "string" && p.position.coin.toUpperCase() === coin,
+  )?.position?.szi
   const signed = decimal(szi)
   if (index < 0 || index >= 10000 || signed === null || signed === 0n)
     throw new Error(dex === "" ? "No main-universe position to close" : `No position to close on builder dex ${dex}`)
@@ -1065,6 +1109,12 @@ export function verifyPerpsBuild(build: PerpsBuildToVerify, opts: VerifyPerpsBui
         order.r !== true
       )
         return { ok: false, reason: "close side, asset or size does not match the requested position" }
+      if (opts.closeOrder.midPx !== undefined) {
+        const mid = decimal(opts.closeOrder.midPx) ?? 0n
+        const bound = HYPERLIQUID_DEFAULT_SLIPPAGE_BPS + HYPERLIQUID_MID_DRIFT_BPS
+        if (mid <= 0n || !withinBps(decimal(order.p) ?? 0n, mid, opts.closeOrder.isBuy, bound))
+          return { ok: false, reason: "close price is outside its slippage of Hyperliquid's price", limit: "price" }
+      }
     }
     if (opts.market) {
       if (opts.intent?.method !== "open" && opts.intent?.method !== "modify")
@@ -1137,6 +1187,15 @@ type InfoFetcher = (
   init?: RequestInit,
 ) => Promise<{ ok: boolean; status?: number; text(): Promise<string> }>
 
+/** One Hyperliquid `/info` read, parsed. Throws on an HTTP error (its status in the message) or unreadable JSON. */
+export async function hyperliquidInfoRead(
+  fetcher: InfoFetcher,
+  network: HyperliquidNetwork,
+  body: Record<string, unknown>,
+): Promise<unknown> {
+  return infoRead(fetcher, network, body)
+}
+
 async function infoRead(
   fetcher: InfoFetcher,
   network: HyperliquidNetwork,
@@ -1184,7 +1243,8 @@ export interface HyperliquidSnapshotPosition {
  * each market's size precision), marks, positions and every open order including triggers.
  * `spotOrders` holds the resting spot orders Hyperliquid lists beside the main exchange's perp
  * orders. `unsupported` names any other row outside the main perp universe, or any row that could
- * not be classified; flatten refuses on one rather than silently skip it (spec D, section 8).
+ * not be classified; flatten names each one and leaves it, never skipping one silently, and acts on
+ * the rest (spec D, section 8).
  * Throws on a failed or malformed read: that is an error, never permission to trust a server's
  * preview.
  */
@@ -1194,6 +1254,8 @@ export interface HyperliquidWalletSnapshot {
   dex?: string
   /** BE-3755: the asset id of `universe[0]`: 0 on the main exchange, `100000 + dex * 10000` on a builder dex. */
   assetBase?: number
+  /** The dex's collateral, a spot token index (0 is USDC), when its market list names one. */
+  collateralToken?: number
   universe: { name: string; szDecimals: number; maxLeverage: number; onlyIsolated: boolean }[]
   /** Mark price per universe index (asset id minus `assetBase`), null when the venue gave none. */
   marks: (string | null)[]
@@ -1207,7 +1269,8 @@ export interface HyperliquidWalletSnapshot {
 /** A spot pair as Hyperliquid's order rows name it: `@<pair index>`, or `PURR/USDC` (docs, "Perpetuals vs Spot"). */
 const SPOT_INDEX_COIN_RE = /^@(0|[1-9][0-9]{0,5})$/
 
-function isSpotVenueCoin(coin: string): boolean {
+/** Whether an order row's coin names a spot pair (`@107`, `PURR/USDC`), as only the main exchange's read lists them. */
+export function isSpotVenueCoin(coin: string): boolean {
   return SPOT_INDEX_COIN_RE.test(coin) || coin === "PURR/USDC"
 }
 
@@ -1232,7 +1295,19 @@ export async function hyperliquidWalletSnapshot(
     infoRead(fetcher, network, withDex({ type: "clearinghouseState", user })),
     infoRead(fetcher, network, withDex({ type: "frontendOpenOrders", user })),
   ])
-  const readAt = now()
+  return hyperliquidSnapshotFrom({ metaAndCtxs, state, open }, { dex, assetBase, readAt: now() })
+}
+
+/**
+ * The snapshot `hyperliquidWalletSnapshot` makes, from answers already read: one dex's
+ * `metaAndAssetCtxs`, `clearinghouseState` and `frontendOpenOrders`. Throws on a malformed answer.
+ */
+export function hyperliquidSnapshotFrom(
+  answers: { metaAndCtxs: unknown; state: unknown; open: unknown },
+  at: { dex: string; assetBase: number; readAt: number },
+): HyperliquidWalletSnapshot {
+  const { metaAndCtxs, state, open } = answers
+  const { dex, assetBase, readAt } = at
   if (!Array.isArray(metaAndCtxs) || metaAndCtxs.length < 2 || !Array.isArray(metaAndCtxs[1]))
     throw new Error("Hyperliquid returned an unreadable market list")
   const rawUniverse = (metaAndCtxs[0] as { universe?: unknown })?.universe
@@ -1339,9 +1414,11 @@ export async function hyperliquidWalletSnapshot(
   orders.sort((a, b) => a.asset - b.asset || a.oid - b.oid)
   spotOrders.sort((a, b) => a.oid - b.oid)
   positions.sort((a, b) => a.asset - b.asset)
+  const collateralToken = (metaAndCtxs[0] as { collateralToken?: unknown })?.collateralToken
   return {
     readAt,
     ...(dex === "" ? {} : { dex, assetBase }),
+    ...(Number.isSafeInteger(collateralToken) ? { collateralToken: collateralToken as number } : {}),
     universe,
     marks,
     positions,
@@ -1388,7 +1465,8 @@ async function venueEvidence(
   address: string,
   intent: NonNullable<VerifyPerpsBuildOptions["intent"]>,
   now: () => number,
-): Promise<Partial<VerifyPerpsBuildOptions>> {
+  venues?: ReadonlyMap<string, HyperliquidVenueMarkets>,
+): Promise<Partial<VerifyPerpsBuildOptions> & { note?: string }> {
   const p = intent.params
   // BE-3755: the dex the request's coin names; account reads below read that dex's state.
   const coinDex = p.coin === undefined ? "" : hyperliquidCoinDex(p.coin)
@@ -1398,8 +1476,48 @@ async function venueEvidence(
     case "modify":
       return { market: await hyperliquidOrderMarket(fetcher as never, network, address, intent.method, p) }
     case "close":
+      if (venues) return flattenCloseEvidence(fetcher, network, address, p, coinDex, freshVenue(venues, coinDex, now))
       return { closeOrder: await hyperliquidCloseOrder(fetcher as never, network, address, p) }
     case "cancel": {
+      if (p.oid !== undefined && venues) {
+        // A flatten cancel: this wallet's order by oid (orderStatus), exactly "open" now, in the named
+        // coin; its asset id from the run's own market list for that exchange. A finished order is
+        // gone (nothing to cancel). Any other status that names it (such as "triggered") is checked
+        // against that exchange's open orders, as a cancel was checked before orderStatus.
+        const answer = (await infoRead(fetcher, network, {
+          type: "orderStatus",
+          user: address.toLowerCase(),
+          oid: p.oid,
+        })) as { status?: unknown; order?: { status?: unknown; order?: { coin?: unknown; oid?: unknown } } } | null
+        const resting = answer?.order?.order
+        if (answer?.status !== "order" || typeof resting?.coin !== "string" || resting.oid !== p.oid)
+          throw new Error("Hyperliquid shows no such open order on this wallet")
+        if (p.coin !== undefined && resting.coin.toUpperCase() !== String(p.coin).toUpperCase())
+          throw new Error("Hyperliquid shows that order in another coin")
+        const restingDex = hyperliquidCoinDex(resting.coin)
+        if (restingDex === null) throw new Error("The order is not on a Hyperliquid perp exchange")
+        const status = answer.order?.status
+        if (typeof status === "string" && ORDER_FINISHED_RE.test(status))
+          throw new HyperliquidOrderGone(`Hyperliquid shows the order ${status}`)
+        if (status !== "open") {
+          const open = await infoRead(fetcher, network, {
+            type: "frontendOpenOrders",
+            user: address.toLowerCase(),
+            ...(restingDex === "" ? {} : { dex: restingDex }),
+          })
+          if (!Array.isArray(open)) throw new Error("Hyperliquid's open orders could not be read")
+          const listed = open.find((o) => (o as { oid?: unknown } | null)?.oid === p.oid) as
+            | { coin?: unknown }
+            | undefined
+          if (!listed)
+            throw new HyperliquidOrderGone(`Hyperliquid shows the order ${String(status)} and no longer open`)
+          if (listed.coin !== resting.coin) throw new Error("Hyperliquid lists that order in another coin")
+        }
+        const venue = freshVenue(venues, restingDex, now)
+        const index = venue.universe.findIndex((m) => m.name === resting.coin)
+        if (index < 0 || index >= 10000) throw new Error("The order is not on a Hyperliquid perp exchange")
+        return { cancelTarget: { asset: venue.base + index, oid: p.oid as number } }
+      }
       if (p.oid !== undefined) {
         // A targeted cancel (flatten, a TP/SL leg): the order must be open on this wallet now.
         const snapshot = await hyperliquidWalletSnapshot(fetcher, network, address, now, coinDex)
@@ -1477,23 +1595,92 @@ export async function verifyPerpsBuildAgainstVenue(
     address: string
     fetcher: InfoFetcher
     now?: () => number
+    /**
+     * A flatten run's own market lists, by dex. With them a targeted cancel reads the order's status
+     * (`orderStatus`) and a close reads the position and the price in this step, taking asset ids
+     * from these lists; without them every check reads as it always has.
+     */
+    venues?: ReadonlyMap<string, HyperliquidVenueMarkets>
   },
 ): Promise<PerpsBuildCheck> {
-  const { fetcher, now = Date.now, ...verify } = opts
+  const { fetcher, now = Date.now, venues, ...verify } = opts
   // A build refused on its face costs no venue read. The one fact only the venue can supply (the
   // current leverage a mode change keeps) waits for the second pass, which always runs.
   const first = verifyPerpsBuild(build, { ...verify, awaitingVenue: true })
   if (!first.ok) return first
-  let evidence: Partial<VerifyPerpsBuildOptions>
+  let evidence: Partial<VerifyPerpsBuildOptions> & { note?: string }
   try {
-    evidence = await venueEvidence(fetcher, verify.network ?? "mainnet", opts.address, opts.intent, now)
+    evidence = await venueEvidence(fetcher, verify.network ?? "mainnet", opts.address, opts.intent, now, venues)
   } catch (err) {
+    if (err instanceof HyperliquidOrderGone) return { ok: false, reason: err.message, limit: "orderGone" }
     return {
       ok: false,
       reason: `could not check it against Hyperliquid: ${err instanceof Error ? err.message : "read failed"}`,
     }
   }
-  return verifyPerpsBuild(build, { ...verify, ...evidence })
+  const { note, ...found } = evidence
+  const check = verifyPerpsBuild(build, { ...verify, ...found })
+  return check.ok && note ? { ...check, note } : check
+}
+
+/**
+ * One exchange's market list as this client read it earlier in the same flatten run: its asset-id
+ * base and universe. A listing appends to a universe and a delisting keeps its index, so a list read
+ * moments ago names the same asset ids. Never Candle's read; refused once older than
+ * `HYPERLIQUID_SNAPSHOT_MAX_AGE_MS`.
+ */
+export interface HyperliquidVenueMarkets {
+  dex: string
+  base: number
+  universe: { name: string; szDecimals: number }[]
+  readAt: number
+}
+
+function freshVenue(
+  venues: ReadonlyMap<string, HyperliquidVenueMarkets>,
+  dex: string,
+  now: () => number,
+): HyperliquidVenueMarkets {
+  const venue = venues.get(dex)
+  if (!venue || now() - venue.readAt > HYPERLIQUID_SNAPSHOT_MAX_AGE_MS)
+    throw new Error(`no fresh market list for ${dex === "" ? "the main exchange" : `builder dex ${dex}`}`)
+  return venue
+}
+
+/**
+ * A flatten close's evidence, read in this step: the position (side and size) from
+ * `clearinghouseState`, and the price its limit is bound to from `allMids`, or from that exchange's
+ * mark price when the market has no mid. Neither is a refusal: nothing is signed.
+ */
+async function flattenCloseEvidence(
+  fetcher: InfoFetcher,
+  network: HyperliquidNetwork,
+  address: string,
+  p: Record<string, unknown>,
+  dex: string,
+  venue: HyperliquidVenueMarkets,
+): Promise<Partial<VerifyPerpsBuildOptions> & { note?: string }> {
+  const user = address.toLowerCase()
+  const withDex = (body: Record<string, unknown>) => (dex === "" ? body : { ...body, dex })
+  const [state, mids] = await Promise.all([
+    infoRead(fetcher, network, withDex({ type: "clearinghouseState", user })),
+    infoRead(fetcher, network, withDex({ type: "allMids" })),
+  ])
+  const close = closeOrderFrom(venue, state, dex, p)
+  const index = close.asset - venue.base
+  const name = venue.universe[index]?.name as string
+  const mid = (mids as Record<string, unknown> | null)?.[name]
+  if (typeof mid === "string" && (decimal(mid) ?? 0n) > 0n) return { closeOrder: { ...close, midPx: mid } }
+  const answer = await infoRead(fetcher, network, withDex({ type: "metaAndAssetCtxs" }))
+  const listed = Array.isArray(answer) ? (answer[0] as { universe?: { name?: unknown }[] } | null)?.universe : null
+  const ctx = Array.isArray(answer) && Array.isArray(answer[1]) ? (answer[1][index] as { markPx?: unknown }) : null
+  const mark = ctx?.markPx
+  if (!Array.isArray(listed) || listed[index]?.name !== name || typeof mark !== "string" || (decimal(mark) ?? 0n) <= 0n)
+    throw new Error(`Hyperliquid shows no mid and no mark price for ${name}`)
+  return {
+    closeOrder: { ...close, midPx: mark },
+    note: `Checked against Hyperliquid's mark price for ${name}: the market had no mid.`,
+  }
 }
 
 // ── Hyperliquid spot (BE-3771, HM2): the pre-sign check for a spot order or cancel ────────────

@@ -187,7 +187,8 @@ anyone signs up for anything.
 | `candle_perps_margin` | yes | add isolated margin, or set a coin's margin mode |
 | `candle_perps_tpsl` | yes | attach, move or remove position take-profit / stop-loss |
 | `candle_perps_schedule_cancel` | yes | set or clear Hyperliquid's wallet-wide cancel-all timer |
-| `candle_perps_flatten` | yes | cancel every main-perp order, then close every main-perp position |
+| `candle_perps_flatten` | yes | cancel every perps order on Hyperliquid's main exchange and every builder-deployed one (`scope: "main-perps"` for main only), then close every position; `complete` covers the scope, `accountFlat` the account; spot and outcome-market orders are left alone |
+| `candle_perps_flatten_plan` | yes | what flatten would cancel and close on every exchange, and what it would leave and why; signs nothing; local server only |
 | `candle_perps_reduce_only` | yes | read the key's reduce-only setting, or turn it on |
 | `candle_perps_deposit` | yes | deposit onto the Hyperliquid account through Relay from the embedded wallet (Hosted MCP requires both `swap:write` and `perps:write`) or a local Solana/Hood TEE wallet (needs `swap:write`) |
 | `candle_perps_transfer` | yes | source-only local MCP own-account USDC moves between main perps and a builder dex; `perps:write`, no caller destination/subaccount; recorded probe receipt and authorized policy rollout required; unavailable through core/TUI |
@@ -208,6 +209,8 @@ anyone signs up for anything.
 | `candle_perps_market` | yes, any scope | one Hyperliquid market in detail; read-only, no signer, local server only |
 | `candle_perps_book` | yes, any scope | one market's order book; read-only, no signer, local server only |
 | `candle_perps_candles` | yes, any scope | one market's candles; read-only, no signer, local server only |
+| `candle_perps_funding_rates` | yes, any scope | one market's funding rate history (main or `dex:COIN`), at most 30 days; read-only, no signer |
+| `candle_perps_predicted_funding` | yes, any scope | next predicted funding per market and venue; read-only, no signer |
 
 **Strategy lab (hacc), local server only, a production key:** `candle_lab_status` first; `candle_lab_replay` returns a job id at once and `candle_lab_replay_result` reads it (no more often than every 5 seconds; read the lead card first), and `candle_lab_replay_cancel` cancels it; `candle_lab_runners` and `candle_lab_edges` read its tables; `candle_lab_export` exports filtered ledger rows or 90-day alpha-mining dataset rows. The plan decides access, and a refusal's `code` (`lab_plan`, `lab_quota`, `lab_active`, `lab_busy`) says why. Backtests are a model of the past; the lab never trades.
 

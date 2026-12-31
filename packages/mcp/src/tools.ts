@@ -107,6 +107,7 @@ import {
   isHideFlag,
   missingHideEcho,
 } from "./hide"
+import type { PerpsFlattenBudget } from "./hyperliquid-manage"
 import {
   checkedFields,
   configuredImageDir,
@@ -166,6 +167,7 @@ import {
   PERPS_TOOL_NAMES,
   type PerpsToolName,
   perpsDepositShape,
+  perpsFlattenScopeFor,
   perpsShapes,
 } from "./perps"
 import {
@@ -377,6 +379,7 @@ export const TOOL_NAMES = [
   "candle_perps_tpsl",
   "candle_perps_schedule_cancel",
   "candle_perps_flatten",
+  "candle_perps_flatten_plan",
   "candle_perps_reduce_only",
   // BE-4217 (BE-3771 HM2): Hyperliquid spot from the EVM TEE wallet (perps.ts). Local only.
   "candle_perps_spot_markets",
@@ -2356,6 +2359,8 @@ export interface ToolSubsetOptions {
    * non-embedded wallet selection fields, and skip local PEM signer checks.
    */
   embeddedPerpsOnly?: boolean
+  /** Hosted MCP: the process-wide budget a flatten's optional order reads wait on (hosted-flatten.ts). */
+  flattenBudget?: PerpsFlattenBudget
   /** Resolved at invocation, so request credentials/config never become process-wide state. */
   getConfig: () => RequestConfig
   fetch?: FetchLike
@@ -4132,13 +4137,20 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
   )
 
   const marketRead = createPerpsMarketExecutor(getConfig, env, doFetch)
+  const marketDetail: Partial<Record<(typeof PERPS_MARKET_TOOL_NAMES)[number], string>> = {
+    candle_perps_funding_rates:
+      "One market's hourly funding rate (with its premium and APR) over a window of at most 30 days, oldest first; truncated: true past 500 rows. This is the market's rate, not a wallet's payments: candle_perps_funding reads those. ",
+    candle_perps_predicted_funding:
+      "Hyperliquid's predicted next funding rate, its APR and the next funding time for every main-exchange market. ",
+  }
   for (const name of PERPS_MARKET_TOOL_NAMES) {
     register(
       name,
       {
-        title: name.replace("candle_perps_", "Hyperliquid "),
+        title: name.replace("candle_perps_", "Hyperliquid ").replaceAll("_", " "),
         description:
-          "Read live market data directly from Hyperliquid's public API on this machine. Needs a Candle agent key of any scope, no signer. candle.tradeable is Candle's build gate at read time, not a promise; OI caps may still refuse an order. Builder-deployed (HIP-3) markets are named dex:COIN (xyz:TSLA); each market's terms give its dex, oracle source, deployer, margin mode and fee (feeWarning when above 2x the main exchange's), to show before an order. The hosted connector offers the same four reads at its Read level, read by Candle's server instead of this machine.",
+          (marketDetail[name] ?? "") +
+          "Read live market data directly from Hyperliquid's public API on this machine. Needs a Candle agent key of any scope, no signer. candle.tradeable is Candle's build gate at read time, not a promise; OI caps may still refuse an order. Builder-deployed (HIP-3) markets are named dex:COIN (xyz:TSLA); each market's terms give its dex, oracle source, deployer, margin mode and fee (feeWarning when above 2x the main exchange's), to show before an order. The hosted connector offers the same six reads at its Read level, read by Candle's server instead of this machine.",
         inputSchema: perpsMarketShapes[name],
         annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       },
@@ -4153,7 +4165,10 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
   // Candle, checked here before signing (hash, action type, builder), relay-signed, and submitted
   // to Hyperliquid by this server. Writes need CANDLE_KEY_SIGNER_PEM_FILE for TEE wallets; embedded
   // wallets use the server-recorded signature and require no PEM.
-  const perpsOptions = { embeddedPerpsOnly: options.embeddedPerpsOnly === true }
+  const perpsOptions = {
+    embeddedPerpsOnly: options.embeddedPerpsOnly === true,
+    ...(options.flattenBudget ? { flattenBudget: options.flattenBudget } : {}),
+  }
   // 3b: a server given a PEM keeps signing these five with it, as before; only without one does the
   // CLI that started it sign them from its keychain.
   const keychainPerps = (tool: PerpsToolName) =>
@@ -4164,11 +4179,15 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
     // 3b: under candle mcp with no PEM, a perps write naming a TEE wallet runs as candle perps does,
     // signed from this machine's keychain. Elsewhere, and for the embedded wallet, it keeps this server's path.
     const keychain = keychainPerps(tool)
+    const clientName = server.server?.getClientVersion()?.name
+    // The harness names itself; its flatten with no scope stays main-perps, on either path.
+    if (tool === "candle_perps_flatten") args = { ...args, scope: perpsFlattenScopeFor(args, clientName) }
     if (keychain && agentWallets?.runner && isAgentWalletPerpsTool(tool) && namesAgentWallet(args.wallet))
       return runAgentWallet(agentWallets, { tool, args }, agentWalletRequest(extra))
     const result = await executePerps(tool, args, getConfig(), env, doFetch, {
       ...perpsOptions,
       keychainRunner: keychain,
+      ...(clientName ? { clientName } : {}),
     })
     return { content: [{ type: "text" as const, text: result.text }], ...(result.isError ? { isError: true } : {}) }
   }
@@ -4202,7 +4221,7 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
     {
       title: "Set up Hyperliquid perps",
       description:
-        "Approve Candle's Hyperliquid builder fee (0.1%) once for the key's EVM TEE or embedded wallet, and report the " +
+        "Approve Candle's Hyperliquid builder fee, up to 0.1%, once for the key's EVM TEE or embedded wallet, and report the " +
         "account's mode and balance. Idempotent: nothing is signed when the approval is already on Hyperliquid. " +
         "Refused (PERPS_ACCOUNT_MODE) unless Hyperliquid itself shows the account in standard mode." +
         perpsWrite,
@@ -4218,7 +4237,7 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
       description:
         "Open or add to a perpetual position on Hyperliquid's main perp exchange: a market order (IOC within " +
         "slippageBps of the mid) without `price`, a limit order with it, and optional reduce-only takeProfit and " +
-        "stopLoss triggers. Every plan except Max pays Candle a builder fee on each order (0.1% today; perpFeeBps in " +
+        "stopLoss triggers. Each order carries Candle's builder fee at the key's plan rate (perpFeeBps in " +
         "candle_get_plans); Max pays none. Pass clientId to make a retry return the original order instead of placing another." +
         perpsWrite +
         perpsCapsNote +
@@ -4483,16 +4502,43 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
     {
       title: "Flatten perps",
       description:
-        "Cancel every open main-perp order on the wallet (protection included), then close every main-perp position " +
-        "with a reduce-only IOC, then read again. complete is true only when that read shows nothing left. At most 100 " +
-        "signed steps a call; call again for the rest. Spot, HIP-3 and vault exposure is not reached: resting spot orders are " +
-        "left alone and named in spotOrders and a warning, and any other order or position it cannot classify refuses " +
-        "PERPS_MARKET_REFUSED before anything is built." +
+        "On each Hyperliquid perp exchange in scope, the main one and then each builder-deployed (HIP-3) one: cancel " +
+        "every open order (protection included), then close every position with a reduce-only IOC. scope all (default) " +
+        "reaches every exchange; main-perps the main one only, and still reads and names what is open elsewhere " +
+        "(a client named candle-harness that sends no scope runs main-perps). The result states the scope that ran. " +
+        "complete covers the scope: true only when every step ended and a final read shows no perps position or order " +
+        "left, and nothing unread, on the exchanges in scope. accountFlat covers the account, whatever the scope: true " +
+        "when every exchange was read and holds nothing, false when anything is open on any exchange, null when nothing " +
+        "is known open but an exchange went unread. What is open or unread outside the scope is named in remaining " +
+        "(reason scope), unread and warnings, with how to reach it. One exchange's failure never stops " +
+        "the others; an unknown answer or a rate limit stops the run. At most 100 signed steps and 1,100 Hyperliquid " +
+        "request weight (weight in the result) a call; call again for the rest. Every order on a coin the exchange's " +
+        "market list names is cancelled, whatever its type; a row Candle cannot classify is left and named (reason " +
+        "unclassified) while the rest of its exchange still closes. Candle cannot close or cancel on an exchange " +
+        "collateralised in anything but USDC; flatten names those rows (reason collateral). Spot, outcome markets and " +
+        "vaults are never touched: resting spot and outcome-market orders are named in spotOrders and outcomeOrders." +
+        (options.embeddedPerpsOnly ? "" : " candle_perps_flatten_plan reads the same plan first.") +
         perpsWrite +
         perpsRunnerNote,
       inputSchema: perpsShapeFor(perpsShapes.candle_perps_flatten),
     },
     perpsTool("candle_perps_flatten"),
+  )
+
+  register(
+    "candle_perps_flatten_plan",
+    {
+      title: "Flatten perps: plan",
+      description:
+        "What candle_perps_flatten would touch, read now, by the same scan, rules and wallet choice: every perps " +
+        "position and order on the main exchange and each builder-deployed (HIP-3) one, each with touched and, when " +
+        "left, its reason (scope, collateral, unclassified, unread); the spot orders it leaves; the exchanges it could " +
+        "not read (unread); the steps a run would sign. scope all (default) or main-perps. Builds, signs and records " +
+        "nothing, and needs no signer. Needs a Candle agent key of any scope. Reads only; moves nothing.",
+      inputSchema: perpsShapeFor(perpsShapes.candle_perps_flatten_plan),
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    },
+    perpsTool("candle_perps_flatten_plan"),
   )
 
   register(
@@ -4561,7 +4607,7 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
         "Buy or sell a Hyperliquid spot pair: a market order (IOC within slippageBps of the mid) without price, a " +
         "limit order with it. size is in the base token (HYPE for HYPE/USDC), price in USDC. The build's preview " +
         "shows the fee before the order: terms (Hyperliquid's taker and maker fee) and builderFee (Candle's builder " +
-        "fee: none on a buy, on a sell the plan's rate, 0.1% today, none on Max). A buy is refused beyond the " +
+        "fee: none on a buy, on a sell the plan's rate, perpFeeBps in candle_get_plans, none on Max). A buy is refused beyond the " +
         "wallet's free spot USDC, a sell beyond its free base token. Pass clientId to make a retry return the original " +
         "order instead of placing another. hide: true keeps the fills out of the public activity stream, and a build " +
         "without the API's hide confirmation is refused before signing." +

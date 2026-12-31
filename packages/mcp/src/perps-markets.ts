@@ -5,6 +5,7 @@ import {
   PERPS_CANDLE_INTERVALS,
   type PerpsBookOptions,
   type PerpsCandlesOptions,
+  type PerpsFundingHistoryOptions,
   PerpsMarketError,
   PerpsMarketReader,
   type PerpsMarketsOptions,
@@ -16,6 +17,8 @@ export const PERPS_MARKET_TOOL_NAMES = [
   "candle_perps_market",
   "candle_perps_book",
   "candle_perps_candles",
+  "candle_perps_funding_rates",
+  "candle_perps_predicted_funding",
 ] as const
 export type PerpsMarketToolName = (typeof PERPS_MARKET_TOOL_NAMES)[number]
 export const perpsMarketShapes = {
@@ -44,6 +47,15 @@ export const perpsMarketShapes = {
     count: z.number().int().min(1).max(5000).optional(),
     end: z.union([z.string(), z.number()]).optional(),
   },
+  candle_perps_funding_rates: {
+    coin: z.string().describe("Market name: BTC on the main exchange, or dex:COIN on a builder dex, such as xyz:TSLA"),
+    start: z
+      .union([z.string(), z.number()])
+      .optional()
+      .describe("ISO 8601 time or epoch milliseconds; default 24 hours before end. The window is at most 30 days."),
+    end: z.union([z.string(), z.number()]).optional().describe("ISO 8601 time or epoch milliseconds; default now"),
+  },
+  candle_perps_predicted_funding: {},
 }
 export function createPerpsMarketExecutor(
   getConfig: () => RequestConfig,
@@ -93,7 +105,11 @@ export function createPerpsMarketExecutor(
             ? await reader.market(args.coin as string)
             : tool === "candle_perps_book"
               ? await reader.book(args.coin as string, parsed.data as PerpsBookOptions)
-              : await reader.candles(args.coin as string, parsed.data as PerpsCandlesOptions)
+              : tool === "candle_perps_candles"
+                ? await reader.candles(args.coin as string, parsed.data as PerpsCandlesOptions)
+                : tool === "candle_perps_funding_rates"
+                  ? await reader.fundingHistory(args.coin as string, parsed.data as PerpsFundingHistoryOptions)
+                  : await reader.predictedFunding()
       return { text: JSON.stringify(result) }
     } catch (error) {
       return {

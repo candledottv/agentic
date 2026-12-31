@@ -23,6 +23,7 @@ import { resolveDeviceToken } from "../deps"
 import { writeFields, writeSuccess } from "../human-output"
 import { HYPERLIQUID_CLOID_RE, type HyperliquidTypedData, hyperliquidSignatureHex } from "../hyperliquid"
 import {
+  type PerpsFlattenScope,
   PerpsWorkflowError,
   type PerpsWorkflowIo,
   type PerpsWorkflowResult,
@@ -319,7 +320,12 @@ function workflowExit(ctx: CommandContext, result: PerpsWorkflowResult, mode: Pe
       writeSuccess(
         ctx.deps,
         "stdout",
-        (result.operation === "flatten" ? "Main perps flat (an observed snapshot).\n" : "Done.\n").trim(),
+        (result.operation !== "flatten"
+          ? "Done.\n"
+          : result.accountFlat === true
+            ? "No perps position or order on any Hyperliquid exchange (an observed snapshot).\n"
+            : "No perps position or order left on Hyperliquid's main perp exchange (an observed snapshot); what is open or unread elsewhere is named above.\n"
+        ).trim(),
       )
     else notice(ctx.deps, "stdout", "warning", `Incomplete. Remaining: ${safeText(JSON.stringify(result.remaining))}`)
   }
@@ -379,18 +385,33 @@ export async function perpsTpsl(args: string[], ctx: CommandContext): Promise<nu
   }
 }
 
+const FLATTEN_USAGE = "Usage: candle perps flatten [--wallet <tee>] [--scope main-perps|all] [--yes]"
+
 /**
- * Cancel every open main-perp order on the wallet (protection included), then close every main-perp
- * position, then read again. At most 100 signed steps a run; run it again for the rest. Spot, HIP-3
- * and vault exposure is not reached; resting spot orders are left alone and named.
+ * Cancel every open perps order (protection included), then close every perps position, exchange by
+ * exchange, then read every exchange again. The default scope is main-perps, unlike the SDK and MCP
+ * (all): harness releases 0.6.0 to 0.7.11 run `candle perps flatten --wallet <address> --yes` as
+ * their main-perps card, so that command keeps doing exactly that. It still reads every builder
+ * exchange and names what is open or unread there with the command that reaches it; `complete` and
+ * the exit code answer for the scope, `accountFlat` for the whole account. --scope all reaches every
+ * exchange, and exits 1 while anything is open or unread on any of them. At most 100 signed steps a
+ * run; spot and vaults are never touched.
  */
 export async function perpsFlatten(args: string[], ctx: CommandContext): Promise<number> {
-  const parsed = parseArgs(args, { valueFlags: ["--wallet"], booleanFlags: WRITE_BOOLEANS })
+  const parsed = parseArgs(args, { valueFlags: ["--wallet", "--scope"], booleanFlags: WRITE_BOOLEANS })
   if ("error" in parsed) return usage(ctx, parsed.error)
-  if (parsed.positionals.length !== 0) return usage(ctx, "Usage: candle perps flatten [--wallet <tee>] [--yes]")
+  if (parsed.positionals.length !== 0) return usage(ctx, FLATTEN_USAGE)
+  const scopeArg = parsed.values["--scope"] ?? "main-perps"
+  if (scopeArg !== "main-perps" && scopeArg !== "all")
+    return usage(ctx, `--scope is main-perps or all. ${FLATTEN_USAGE}`)
+  const scope: PerpsFlattenScope = scopeArg
   try {
     const io = await workflowIo(ctx, sharedWrite(parsed.values, parsed.booleans))
-    return workflowExit(ctx, await settledPlan(io, stoppedPlan(ctx, await runPerpsFlatten(io))), io.mode)
+    const result = await runPerpsFlatten(io, {
+      scope,
+      widerScope: `candle perps flatten --wallet ${io.address} --scope all reaches them.`,
+    })
+    return workflowExit(ctx, await settledPlan(io, stoppedPlan(ctx, result)), io.mode)
   } catch (error) {
     return workflowFailure(ctx, error)
   }

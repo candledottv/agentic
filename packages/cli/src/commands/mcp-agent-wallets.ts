@@ -127,7 +127,7 @@ const ACCEPTED: Record<FlagTool, readonly string[]> = {
     "submit",
   ],
   candle_perps_schedule_cancel: ["wallet", "seconds", "clear", "submit"],
-  candle_perps_flatten: ["wallet", "submit"],
+  candle_perps_flatten: ["wallet", "submit", "scope"],
   candle_perps_spot_order: [
     "wallet",
     "pair",
@@ -514,7 +514,10 @@ function perpsArgv(tool: AgentWalletPerpsTool, args: Args): string[] {
         ...shared,
       ]
     case "candle_perps_flatten":
-      return shared
+      // The MCP server has already resolved the scope (all, or main-perps for candle-harness): the
+      // CLI's own default is main-perps, so it is always sent.
+      if (args.scope !== "all" && args.scope !== "main-perps") throw new Unsupported("scope is all or main-perps.")
+      return ["--scope", args.scope, ...shared]
   }
 }
 

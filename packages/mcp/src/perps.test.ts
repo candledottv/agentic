@@ -86,6 +86,7 @@ function fake(
     const ok = (value: unknown) => ({ ok: true, status: 200, text: async () => JSON.stringify(value) })
     if (url === "https://api.hyperliquid.xyz/info") {
       if (body?.type === "meta") return ok({ universe: [{ name: "BTC" }] })
+      if (body?.type === "perpDexs") return ok([null])
       if (body?.type === "userAbstraction") return ok(opts.mode ?? "default")
       if (body?.type === "userFillsByTime" || body?.type === "userFunding") return ok(opts.history?.(body) ?? [])
       if (body?.type === "frontendOpenOrders") return ok(opts.orders ?? [])
@@ -816,7 +817,7 @@ describe("the management tools (BE-1584)", () => {
     expect(JSON.parse(result.text)).toMatchObject({
       operation: "flatten",
       complete: true,
-      scope: "main-perps",
+      scope: "all",
       steps: [],
     })
     expect(JSON.parse(result.text)).not.toHaveProperty("settled")
@@ -824,6 +825,27 @@ describe("the management tools (BE-1584)", () => {
     const g = fake()
     const noSigner = await executePerps("candle_perps_tpsl", { coin: "BTC", takeProfit: "66000" }, cfg, {}, g.fetch)
     expect(JSON.parse(noSigner.text).error.code).toBe("SIGNER_UNAVAILABLE")
+  })
+
+  test("flatten_plan reads the run's plan with no signer: nothing is built, signed or recorded", async () => {
+    const f = fake({
+      positions: [{ position: { coin: "BTC", szi: "0.5", leverage: { type: "cross", value: 10 } } }],
+      orders: [{ coin: "BTC", oid: 7, side: "A", limitPx: "70000", sz: "0.5", orderType: "Limit", reduceOnly: false }],
+    })
+    for (const args of [{}, { scope: "all" }, { scope: "main-perps" }]) {
+      const result = await executePerps("candle_perps_flatten_plan", args, cfg, {}, f.fetch)
+      expect(result.isError).not.toBe(true)
+      const plan = JSON.parse(result.text)
+      expect(plan).toMatchObject({ operation: "flatten-plan", scope: args.scope ?? "all", steps: 2, unread: [] })
+      expect(plan.positions).toMatchObject([{ dex: "", coin: "BTC", szi: "0.5", touched: true }])
+      expect(plan.orders).toMatchObject([{ dex: "", coin: "BTC", oid: 7, touched: true }])
+    }
+    // Candle is asked only which wallet to read; Hyperliquid only /info.
+    const candle = f.calls.filter((c) => !c.url.startsWith("https://api.hyperliquid.xyz/"))
+    expect(new Set(candle.map((c) => [c.url, c.body]).map(String))).toEqual(
+      new Set(["https://api.test/api/v1/agent/wallets/trading,", "https://api.test/api/v1/agent/wallets/embedded,"]),
+    )
+    expect(f.calls.filter((c) => c.url === "https://api.hyperliquid.xyz/exchange")).toEqual([])
   })
 
   test("tpsl attaches through the plan and reports it complete", async () => {

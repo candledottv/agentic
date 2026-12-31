@@ -304,7 +304,8 @@ export const STAYS: Record<string, string> = {
   "perps risk": "the account's own risk limits",
   "perps thresholds": "the account's own risk limits",
   "perps setup": "not on the going list: approves Candle's builder fee once",
-  "perps flatten": "the way out: closes the main perp positions so the account can be withdrawn",
+  "perps flatten":
+    "the way out: closes perp positions (main exchange by default, every exchange with --scope all) so the account can be withdrawn",
   "perps reduce-only": "access: the key's own reduce-only restriction",
   "perps orders": "not on the going list: reads the account's own orders",
   "perps activity": "not on the going list: reads the account's own activity",

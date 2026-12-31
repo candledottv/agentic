@@ -184,7 +184,8 @@ signs up.
 | | `candle_perps_margin` | yes | add isolated margin, or set a coin's margin mode |
 | | `candle_perps_tpsl` | yes | attach, move or remove position take-profit / stop-loss |
 | | `candle_perps_schedule_cancel` | yes | set or clear Hyperliquid's wallet-wide cancel-all timer |
-| | `candle_perps_flatten` | yes | cancel every main-perp order, then close every main-perp position |
+| | `candle_perps_flatten` | yes | cancel every perps order on Hyperliquid's main exchange and every builder-deployed one (`scope: "main-perps"` for main only), then close every position; `complete` covers the scope, `accountFlat` the account; spot and outcome-market orders are left alone |
+| | `candle_perps_flatten_plan` | yes | what flatten would cancel and close on every exchange, and what it would leave and why; signs nothing; local server only |
 | | `candle_perps_reduce_only` | yes | read the key's reduce-only setting, or turn it on |
 | | `candle_perps_deposit` | yes | deposit onto the Hyperliquid account through Relay (needs `swap:write`) |
 | | `candle_perps_transfer` | yes | source-only own-account USDC moves between main perps and a builder dex; `perps:write`, local signer, stable client id; no other destination or subaccount; recorded probe receipt and policy rollout required |
@@ -205,6 +206,8 @@ signs up.
 | | `candle_perps_market` | yes, any scope | one Hyperliquid market in detail; read-only, no signer, local server only |
 | | `candle_perps_book` | yes, any scope | one market's order book; read-only, no signer, local server only |
 | | `candle_perps_candles` | yes, any scope | one market's candles; read-only, no signer, local server only |
+| | `candle_perps_funding_rates` | yes, any scope | one market's funding rate history (main or `dex:COIN`), at most 30 days; read-only, no signer |
+| | `candle_perps_predicted_funding` | yes, any scope | next predicted funding per market and venue; read-only, no signer |
 | **Measured signals (hacc, source only)** | `candle_signal_scorecard` | yes, production | daily signal aggregates for the latest day or `date`; read-only, local server only |
 | | `candle_signal_records` | yes, production | measured signal records, newest first; filter by `source`, page with `before`, set `limit` from 1 to 100 |
 | | `candle_signal_record` | yes, production | one measured record by `source` and `source_id`; read-only, local server only |
