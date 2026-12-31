@@ -569,7 +569,8 @@ export type TokenEvent = {
     kind: "trade";
     side: "buy" | "sell";
     usd: number | null;
-    tokenAmount: number;
+    /** Whole tokens. Null when Candle recorded a raw amount whose scale it does not know. */
+    tokenAmount: number | null;
     priceUsd: number | null;
     marketCapUsd: number | null;
     tx: string;
@@ -775,15 +776,27 @@ export interface TokenCard {
         launchpad: string | null;
         isCandle: boolean | null;
     };
+    /**
+     * The price group (`priceUsd` to `marketCapUsd`) is the market read's (`getMarket()`), served by
+     * the same function at the same moment, so the two print one price; `priceStatus` has
+     * `MarketState`'s meanings and is null only when that read did not answer in time. The 5 minute
+     * group is the feed row's. Every figure is null when unknown, never 0, and `nullReasons` says why
+     * a group is null. The optional keys are absent from an older API.
+     */
     market: {
         priceUsd: number | null;
-        marketCapUsd: number | null;
+        priceSol?: number | null;
         liquidityUsd: number | null;
+        priceObservedAt?: number | null;
+        priceSource?: "feed" | "curve" | "jupiter" | null;
+        priceStatus?: "ok" | "stale" | "held" | "unavailable" | null;
+        marketCapUsd: number | null;
         change5mPct: number | null;
         volume5mUsd: number | null;
         buys5m: number | null;
         sells5m: number | null;
         updatedAt: number | null;
+        nullReasons?: Partial<Record<"price" | "marketCap" | "activity", string>>;
     };
     /** The highest daily price since launch times current supply; null when no source covers it. */
     ath: {
@@ -847,6 +860,8 @@ export interface MarketState {
      * milliseconds (a Jupiter price is aged by its block). `priceStatus`: `ok` was observed within
      * 60 seconds, `stale` is older or of unknown age, `held` is a more than 10x rise waiting for a
      * second source (`priceUsd` is then the last accepted price), `unavailable` has no price.
+     * `priceSource` `curve` is an exact read of the token's bonding curve: Candle's own for a coin
+     * launched on Candle, or the pump.fun curve for a token on the Final Stretch list.
      */
     priceUsd?: number | null;
     priceSol?: number | null;
