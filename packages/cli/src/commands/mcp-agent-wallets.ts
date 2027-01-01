@@ -50,7 +50,14 @@ import {
 import { launch } from "./launch"
 import { lpAdd, lpClaim, lpRemove } from "./lp"
 import { perpsCancel, perpsClose, perpsLeverage, perpsOpen } from "./perps"
-import { perpsFlatten, perpsMargin, perpsModify, perpsScheduleCancel, perpsTpsl } from "./perps-manage"
+import {
+  perpsFlatten,
+  perpsMargin,
+  perpsModify,
+  perpsScheduleCancel,
+  perpsTpsl,
+  perpsTrailingStop,
+} from "./perps-manage"
 import { perpsSpot } from "./perps-spot"
 import { decimalsFor, swap, swapStatus, validClientId } from "./swap"
 
@@ -141,6 +148,18 @@ const ACCEPTED: Record<FlagTool, readonly string[]> = {
     "submit",
   ],
   candle_perps_spot_cancel: ["wallet", "cloid", "submit"],
+  candle_perps_trailing_stop: [
+    "wallet",
+    "action",
+    "coin",
+    "size",
+    "trailPct",
+    "trailPx",
+    "activationPx",
+    "oid",
+    "hide",
+    "submit",
+  ],
 }
 
 const ID_FLAG = "--client-trade-id"
@@ -173,6 +192,7 @@ const ID: Record<AgentWalletTool, { field: string; flag: string } | undefined> =
   candle_perps_flatten: undefined,
   candle_perps_spot_order: { field: "clientId", flag: "--client-id" },
   candle_perps_spot_cancel: undefined,
+  candle_perps_trailing_stop: undefined,
 }
 
 const QUOTE_DECIMALS: Record<string, number> = LAUNCH_DEFINITION.quoteDecimals
@@ -513,6 +533,27 @@ function perpsArgv(tool: AgentWalletPerpsTool, args: Args): string[] {
         ...(args.seconds === undefined ? [] : [text("seconds", args.seconds)]),
         ...shared,
       ]
+    case "candle_perps_trailing_stop":
+      if (args.action === "cancel" || args.action === "list") {
+        const only = args.action === "cancel" ? ["oid"] : []
+        for (const field of ["size", "trailPct", "trailPx", "activationPx", "hide", "oid"])
+          if (args[field] !== undefined && !only.includes(field))
+            throw new Unsupported(`${field} goes with placing a trailing stop, not action ${args.action}.`)
+        return args.action === "cancel"
+          ? ["cancel", text("coin", args.coin), text("oid", args.oid), ...shared]
+          : ["list", text("coin", args.coin), "--wallet", text("wallet", args.wallet)]
+      }
+      if (args.action !== undefined) throw new Unsupported("action is cancel or list, or omitted to place one.")
+      if (args.oid !== undefined) throw new Unsupported("oid goes with action cancel.")
+      return [
+        text("coin", args.coin),
+        ...optional("--size", "size", args.size),
+        ...optional("--trail-pct", "trailPct", args.trailPct),
+        ...optional("--trail-px", "trailPx", args.trailPx),
+        ...optional("--activation-px", "activationPx", args.activationPx),
+        ...flag("--hide", args.hide),
+        ...shared,
+      ]
     case "candle_perps_flatten":
       // The MCP server has already resolved the scope (all, or main-perps for candle-harness): the
       // CLI's own default is main-perps, so it is always sent.
@@ -539,6 +580,7 @@ const COMMANDS: Record<AgentWalletTool, Command> = {
   candle_perps_flatten: perpsFlatten,
   candle_perps_spot_order: perpsSpot,
   candle_perps_spot_cancel: perpsSpot,
+  candle_perps_trailing_stop: perpsTrailingStop,
 }
 
 /** The command line a call runs as, `--yes` not yet added; a call this runner cannot send throws. */

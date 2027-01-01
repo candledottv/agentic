@@ -1,0 +1,51 @@
+{
+  "note": "Hyperliquid trailingStop bodies as Candle signs them. Checked against Hyperliquid's /exchange on 2026-12-31 with an empty throwaway key: this key order hashes as the venue hashes, an absent activationPx hashes as null, and the pct string is hashed as sent, so 1.5% and 1.50% sign different hashes.",
+  "nonce": 1767200000000,
+  "cases": [
+    {
+      "name": "pct, no activation, main exchange",
+      "spec": { "asset": 0, "isBuy": false, "sz": "0.001", "retracement": { "pct": "1.5" } },
+      "action": {
+        "type": "trailingStop",
+        "asset": 0,
+        "isBuy": false,
+        "sz": "0.001",
+        "reduceOnly": true,
+        "retracement": { "pct": "1.5%" },
+        "activationPx": null
+      },
+      "msgpackHex": "87a474797065ac747261696c696e6753746f70a5617373657400a56973427579c2a2737aa5302e303031aa7265647563654f6e6c79c3ab726574726163656d656e7481a3706374a4312e3525ac61637469766174696f6e5078c0",
+      "actionHash": "0x3820278fa58376da1b52d5af38faaef84be04ef246111d2b9627de830f52b5a0"
+    },
+    {
+      "name": "px with an activation price, a buy",
+      "spec": { "asset": 3, "isBuy": true, "sz": "12.5", "retracement": { "px": "500.50" }, "activationPx": "118000" },
+      "action": {
+        "type": "trailingStop",
+        "asset": 3,
+        "isBuy": true,
+        "sz": "12.5",
+        "reduceOnly": true,
+        "retracement": { "px": "500.5" },
+        "activationPx": "118000"
+      },
+      "msgpackHex": "87a474797065ac747261696c696e6753746f70a5617373657403a56973427579c3a2737aa431322e35aa7265647563654f6e6c79c3ab726574726163656d656e7481a27078a53530302e35ac61637469766174696f6e5078a6313138303030",
+      "actionHash": "0x89ad654543839935560cb44868e86b4a32767dc1605c57a01bbefd4c233c0473"
+    },
+    {
+      "name": "pct with trailing zeros, builder dex asset",
+      "spec": { "asset": 110000, "isBuy": false, "sz": "1", "retracement": { "pct": "0.2500" } },
+      "action": {
+        "type": "trailingStop",
+        "asset": 110000,
+        "isBuy": false,
+        "sz": "1",
+        "reduceOnly": true,
+        "retracement": { "pct": "0.25%" },
+        "activationPx": null
+      },
+      "msgpackHex": "87a474797065ac747261696c696e6753746f70a56173736574ce0001adb0a56973427579c2a2737aa131aa7265647563654f6e6c79c3ab726574726163656d656e7481a3706374a5302e323525ac61637469766174696f6e5078c0",
+      "actionHash": "0xd0be70255e47a9d9161554aadbaa6d685bfb235cef520bee82c7c0a928ac4534"
+    }
+  ]
+}

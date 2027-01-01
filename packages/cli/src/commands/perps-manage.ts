@@ -385,6 +385,64 @@ export async function perpsTpsl(args: string[], ctx: CommandContext): Promise<nu
   }
 }
 
+const TRAILING_USAGE =
+  "Usage: trailing-stop <coin> (--trail-pct <pct> | --trail-px <px>) [--size <n>] [--activation-px <px>] [--hide] | trailing-stop cancel <coin> <oid> | trailing-stop list <coin>  [--wallet <tee>] [--yes]"
+
+/**
+ * One reduce-only trailing stop on a held position, or the cancel of one by its oid. Run by `candle
+ * mcp` for a TEE wallet whose signer is in this machine's keychain; not a `candle perps` command yet.
+ */
+export async function perpsTrailingStop(args: string[], ctx: CommandContext): Promise<number> {
+  const parsed = parseArgs(args, {
+    valueFlags: ["--wallet", "--size", "--trail-pct", "--trail-px", "--activation-px"],
+    booleanFlags: [...WRITE_BOOLEANS, "--hide"],
+  })
+  if ("error" in parsed) return usage(ctx, parsed.error)
+  const { values, booleans, positionals } = parsed
+  try {
+    if (positionals[0] === "list") {
+      const [, coin] = positionals
+      if (positionals.length !== 2 || !coin) return usage(ctx, TRAILING_USAGE)
+      const key = await tradingKey(ctx)
+      const { row } = await perpsWallet(ctx, key, values["--wallet"])
+      const query = new URLSearchParams({ walletId: row.id, coin })
+      return printTradingResult(ctx, await perpsRequest(ctx, key, `/api/v1/agent/perps/trailing-stop?${query}`))
+    }
+    if (positionals[0] === "cancel") {
+      const [, coin, oid] = positionals
+      if (positionals.length !== 3 || !coin || !oid || !/^(0|[1-9][0-9]*)$/.test(oid)) return usage(ctx, TRAILING_USAGE)
+      return await runPerpsWrite(ctx, {
+        path: "/api/v1/agent/perps/trailing-stop/cancel",
+        body: { coin, oid: Number(oid) },
+        method: "cancel",
+        ...sharedWrite(values, booleans),
+      })
+    }
+    const [coin] = positionals
+    const pct = values["--trail-pct"]
+    const px = values["--trail-px"]
+    if (positionals.length !== 1 || !coin || (pct === undefined) === (px === undefined))
+      return usage(ctx, TRAILING_USAGE)
+    for (const v of [pct, px, values["--size"], values["--activation-px"]])
+      if (v !== undefined && !DEC_RE.test(v)) return usage(ctx, TRAILING_USAGE)
+    return await runPerpsWrite(ctx, {
+      path: "/api/v1/agent/perps/trailing-stop",
+      body: {
+        coin,
+        ...(values["--size"] !== undefined ? { size: values["--size"] } : {}),
+        ...(pct !== undefined ? { trailPct: pct } : {}),
+        ...(px !== undefined ? { trailPx: px } : {}),
+        ...(values["--activation-px"] !== undefined ? { activationPx: values["--activation-px"] } : {}),
+        ...(booleans.has("--hide") ? { hide: true } : {}),
+      },
+      method: "trailingStop",
+      ...sharedWrite(values, booleans),
+    })
+  } catch (error) {
+    return tradingFailure(ctx, error)
+  }
+}
+
 const FLATTEN_USAGE = "Usage: candle perps flatten [--wallet <tee>] [--scope main-perps|all] [--yes]"
 
 /**

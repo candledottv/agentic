@@ -1,6 +1,6 @@
 export type HyperliquidNetwork = "mainnet" | "testnet";
 /** The L1 action types a Candle build may carry. Anything else is refused before signing. */
-export declare const HYPERLIQUID_ALLOWED_ACTION_TYPES: readonly ["order", "cancel", "modify", "updateLeverage", "updateIsolatedMargin", "scheduleCancel", "agentSetAbstraction"];
+export declare const HYPERLIQUID_ALLOWED_ACTION_TYPES: readonly ["order", "cancel", "modify", "updateLeverage", "updateIsolatedMargin", "scheduleCancel", "agentSetAbstraction", "trailingStop"];
 /** Hyperliquid's `/exchange` endpoint per network. The client never takes this from the server. */
 export declare const HYPERLIQUID_EXCHANGE_URLS: Readonly<Record<HyperliquidNetwork, string>>;
 /** Hyperliquid's public `/info` endpoint per network. */
@@ -82,6 +82,8 @@ export interface VerifyPerpsBuildOptions {
         size: string;
         markPx: string;
     };
+    /** The held position a trailing stop closes, read from Hyperliquid by this client. */
+    trailingTarget?: HyperliquidTrailingTarget;
     /** Phase 1 D: an isolated top-up's market, where Hyperliquid shows an isolated position. */
     marginTarget?: {
         asset: number;
@@ -124,7 +126,7 @@ export interface VerifyPerpsBuildOptions {
     };
 }
 /** What a build may be bound to. `tpsl` attaches one leg; `scheduleCancel` sets or clears the timer. */
-export type PerpsIntentMethod = "setup" | "open" | "close" | "cancel" | "modify" | "leverage" | "margin" | "tpsl" | "scheduleCancel";
+export type PerpsIntentMethod = "setup" | "open" | "close" | "cancel" | "modify" | "leverage" | "margin" | "tpsl" | "scheduleCancel" | "trailingStop";
 /**
  * `note` says what the venue check rested on when it was not the usual read (a close checked against
  * the mark because the market had no mid). `limit: "price"` marks a close refused only for its price
@@ -175,6 +177,57 @@ export declare function perpsSetupStatusProblem(status: Record<string, unknown>,
     builder: string;
     mode: string;
 }): string | null;
+/**
+ * The smallest trailing distance Candle builds or signs: 0.1% of the price the stop starts from (the
+ * activation price, else the mark), so it cannot fire on the next tick.
+ */
+export declare const HYPERLIQUID_TRAILING_MIN_BPS = 10;
+/** The largest: 25% of that price. */
+export declare const HYPERLIQUID_TRAILING_MAX_BPS = 2500;
+/** The held position a trailing stop closes, as whoever checks it read it from Hyperliquid. */
+export interface HyperliquidTrailingTarget {
+    asset: number;
+    /** The closing side: true when the position is short. */
+    isBuy: boolean;
+    /** The size held, unsigned: the most one stop may close. */
+    held: string;
+    markPx: string;
+    szDecimals: number;
+}
+/**
+ * Why a trailing stop may not be signed against the position it closes, or null. Candle's API, its
+ * embedded signer and every client run this one rule. The stop must be exactly Hyperliquid's
+ * trailingStop shape, reduce-only, on the position's market and closing side, no larger than the size
+ * held, with an activation price (if any) the mark has yet to reach, and a distance within
+ * `HYPERLIQUID_TRAILING_MIN_BPS` to `HYPERLIQUID_TRAILING_MAX_BPS` of the price it starts from.
+ */
+export declare function hyperliquidTrailingStopProblem(action: Record<string, unknown>, target: HyperliquidTrailingTarget): string | null;
+/** The trailing stop target for `coin`: the held position, its mark and size precision, read by this client. */
+export declare function hyperliquidTrailingTarget(snapshot: HyperliquidWalletSnapshot, coin: string): HyperliquidTrailingTarget;
+/** What Hyperliquid shows of a trailing stop after its submit answer was lost. */
+export type HyperliquidTrailingStopSeen = {
+    seen: "resting";
+    oid: number;
+} | {
+    seen: "finished";
+    oid: number;
+    status: string;
+} | {
+    seen: "not_seen";
+} | {
+    seen: "unknown";
+    reason: string;
+};
+/**
+ * After a trailing stop's submit answer is lost: read the coin's open orders, then the wallet's order
+ * history, before anything else is sent. A trailing stop on this coin, side and size, placed inside
+ * the build's window (5 s before it to 120 s after), is this one only when it is the only such order
+ * in both: resting, or already finished (filled or canceled). Two such orders, or a history that does
+ * not reach back to the build, is no answer.
+ */
+export declare function hyperliquidTrailingStopSeen(fetcher: InfoFetcher, network: HyperliquidNetwork, address: string, coin: string, action: Record<string, unknown>, builtAtMs: number): Promise<HyperliquidTrailingStopSeen>;
+/** The plain words for a trailing stop whose submit answer was lost, by what its open orders show. */
+export declare function hyperliquidTrailingStopLostMessage(seen: HyperliquidTrailingStopSeen, failure: string): string;
 /**
  * A Hyperliquid perp asset id: the main exchange's `0..9999`, or a builder dex's
  * `100000 + perp_dex_index * 10000 + index_in_meta` with a dex index of at least 1. Spot ids
@@ -292,6 +345,8 @@ export interface HyperliquidSnapshotOrder {
     triggerPx: string | null;
     /** `tp` or `sl` for a take-profit or stop-loss trigger, null for any other order. */
     tpsl: "tp" | "sl" | null;
+    /** A trailing stop Hyperliquid runs (`Trailing Stop Market`): never a take-profit or stop-loss leg. */
+    trailing: boolean;
 }
 /** One main-perp position, as this client read it from `clearinghouseState`. */
 export interface HyperliquidSnapshotPosition {

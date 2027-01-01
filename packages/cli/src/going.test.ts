@@ -488,13 +488,13 @@ describe("surface roles Phase 5: candle mcp keeps every tool and every agent-wal
       const served = (await mcp.tools()).map((tool) => tool.name).sort()
       const upFront = TOOL_NAMES.filter((name) => !(PROFILE_EDIT_TOOL_NAMES as readonly string[]).includes(name))
       expect(served).toEqual([...upFront].sort())
-      expect(served.length).toBe(134)
+      expect(served.length).toBe(135)
     } finally {
       await mcp.close()
     }
   })
 
-  test("the agent-wallet tools candle mcp runs with this CLI's commands are these seventeen", () => {
+  test("the agent-wallet tools candle mcp runs with this CLI's commands are these eighteen", () => {
     expect([...AGENT_WALLET_TOOLS, ...AGENT_WALLET_PERPS_TOOLS].sort()).toEqual([
       "candle_launch_token",
       "candle_lp_add",
@@ -511,6 +511,7 @@ describe("surface roles Phase 5: candle mcp keeps every tool and every agent-wal
       "candle_perps_spot_cancel",
       "candle_perps_spot_order",
       "candle_perps_tpsl",
+      "candle_perps_trailing_stop",
       "candle_swap",
       "candle_trade",
     ])

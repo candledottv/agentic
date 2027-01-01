@@ -184,6 +184,7 @@ export const TOOL_CLASSES: Readonly<Record<string, ToolClass>> = {
   candle_perps_schedule_cancel: card("perps"),
   candle_perps_flatten: card("perps"),
   candle_perps_reduce_only: card("perps"),
+  candle_perps_trailing_stop: card("perps"),
   // BE-4217: a Hyperliquid spot order moves funds like a perps open; its retry key is clientId.
   candle_perps_spot_order: card("perps", "clientId"),
   candle_perps_spot_cancel: card("perps"),

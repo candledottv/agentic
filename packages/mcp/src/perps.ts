@@ -44,6 +44,8 @@ import {
   hyperliquidLandedWithRefusedLegs,
   hyperliquidRelayBody,
   hyperliquidSignatureHex,
+  hyperliquidTrailingStopLostMessage,
+  hyperliquidTrailingStopSeen,
   type PerpsIntentMethod,
   perpsSetupStatusProblem,
   resolveHyperliquidBuilder,
@@ -119,6 +121,8 @@ export const PERPS_TOOL_NAMES = [
   "candle_perps_flatten",
   "candle_perps_flatten_plan",
   "candle_perps_reduce_only",
+  // A reduce-only trailing stop Hyperliquid runs. Local only, never on the hosted server.
+  "candle_perps_trailing_stop",
   ...PERPS_SPOT_TOOL_NAMES,
   ...PERPS_RISK_TOOL_NAMES,
 ] as const
@@ -301,6 +305,31 @@ export const perpsShapes = {
       .optional()
       .describe("The scope a flatten would run: all (default) or main-perps"),
   },
+  candle_perps_trailing_stop: {
+    action: z
+      .enum(["cancel", "list"])
+      .optional()
+      .describe(
+        "Omitted: place one trailing stop on the position. cancel: one by its oid. list: the coin's trailing stops",
+      ),
+    coin: z.string().describe("The position's market, e.g. BTC or xyz:TSLA"),
+    size: decimal.optional().describe("place: part of the position to protect; the whole position when omitted"),
+    trailPct: z
+      .string()
+      .regex(/^(0|[1-9][0-9]*)(\.[0-9]{1,4})?$/, "a percentage with at most 4 decimals")
+      .optional()
+      .describe('place: the trailing distance as a percent of the price, e.g. "1.5" for 1.5%. Give this or trailPx'),
+    trailPx: decimal.optional().describe("place: the trailing distance in price units instead of trailPct"),
+    activationPx: decimal
+      .optional()
+      .describe(
+        "place: start trailing only once the mark reaches this price (above the mark to close a long, below to close a short); at once when omitted",
+      ),
+    oid: z.number().int().min(0).optional().describe("cancel: the trailing stop's Hyperliquid order id, from list"),
+    hide: hideSchema,
+    wallet,
+    submit,
+  },
   candle_perps_spot_markets: {
     all: z.boolean().optional().describe("true: also list the pairs Candle refuses, each with its refusal"),
     limit: z.number().int().min(1).max(500).optional().describe("Rows (1 to 500, default 50), by 24 h volume"),
@@ -353,6 +382,7 @@ const PATHS: Record<Exclude<PerpsToolName, PerpsRiskToolName>, string> = {
   candle_perps_flatten: "",
   candle_perps_flatten_plan: "",
   candle_perps_reduce_only: "/api/v1/agent/keys/self/perps-reduce-only",
+  candle_perps_trailing_stop: "/api/v1/agent/perps/trailing-stop",
   candle_perps_spot_markets: "/api/v1/agent/perps/spot/markets",
   candle_perps_spot_balances: "/api/v1/agent/perps/spot/balances",
   candle_perps_spot_order: "/api/v1/agent/perps/spot/order",
@@ -727,6 +757,11 @@ export async function executePerps(
     }
 
     if (tool === "candle_perps_reduce_only") return await executeReduceOnly(args, cfg, fetch)
+    if (tool === "candle_perps_trailing_stop" && args.action === "list") {
+      const { row } = await walletFor(cfg, fetch, name, undefined, { holding: { coin: String(args.coin), network } })
+      const query = new URLSearchParams({ walletId: row.id, coin: String(args.coin) })
+      return { text: JSON.stringify(await call(cfg, fetch, "GET", `${PATHS[tool]}?${query}`)) }
+    }
 
     // BE-4217: spot reads. Markets names no wallet; balances is the EVM TEE wallet's, never embedded.
     if (isSpotTool(tool) && name === "embedded") return fail("TEE_WALLET_REQUIRED", SPOT_TEE_ONLY)
@@ -759,6 +794,7 @@ export async function executePerps(
       hide: hideArg,
       ...rest
     } = args
+    const trailingCancel = tool === "candle_perps_trailing_stop" && args.action === "cancel"
     // BE-3996: sent as `hide: true` only when asked, so no other body carries the word.
     const hide =
       isHideFlag(hideArg) &&
@@ -768,7 +804,9 @@ export async function executePerps(
         "candle_perps_modify",
         "candle_perps_tpsl",
         "candle_perps_spot_order",
-      ].includes(tool)
+        "candle_perps_trailing_stop",
+      ].includes(tool) &&
+      !trailingCancel
     let clientId = typeof rest.clientId === "string" ? rest.clientId.toLowerCase() : undefined
     let fields: Record<string, unknown> = {
       ...rest,
@@ -829,10 +867,34 @@ export async function executePerps(
       const problem = perpsTpslParamsProblem(fields as never)
       if (problem) return fail("MCP_VALIDATION", problem)
     }
+    if (tool === "candle_perps_trailing_stop") {
+      const { action: _a, oid, coin, size, trailPct, trailPx, activationPx } = fields
+      if (trailingCancel) {
+        if (oid === undefined) return fail("MCP_VALIDATION", "cancel needs the trailing stop's oid.")
+        if ([size, trailPct, trailPx, activationPx].some((v) => v !== undefined))
+          return fail("MCP_VALIDATION", "cancel takes coin and oid only.")
+        path = `${path}/cancel`
+        method = "cancel"
+        fields = { coin, oid }
+      } else {
+        if (oid !== undefined) return fail("MCP_VALIDATION", "oid goes with action cancel.")
+        if ((trailPct === undefined) === (trailPx === undefined))
+          return fail("MCP_VALIDATION", "Give one trailing distance: trailPct or trailPx.")
+        method = "trailingStop"
+        fields = {
+          coin,
+          ...(size !== undefined ? { size } : {}),
+          ...(trailPct !== undefined ? { trailPct } : {}),
+          ...(trailPx !== undefined ? { trailPx } : {}),
+          ...(activationPx !== undefined ? { activationPx } : {}),
+          ...(hide ? { hide: true } : {}),
+        }
+      }
+    }
     // A flatten counts the reads that chose its wallet toward its own weight cap.
     const flattenMeter: PerpsWeightMeter = { used: 0 }
     const holding =
-      tool === "candle_perps_close" || tool === "candle_perps_tpsl"
+      tool === "candle_perps_close" || tool === "candle_perps_tpsl" || tool === "candle_perps_trailing_stop"
         ? { holding: { coin: String(fields.coin), network } }
         : tool === "candle_perps_flatten"
           ? { holding: { network, anyExchange: true, meter: flattenMeter } }
@@ -1052,6 +1114,33 @@ export async function executePerps(
       build.nonce as number,
       signature,
     )
+    const trailingStopLost = async (failure: string, answer: unknown): Promise<ToolText> => {
+      const seen = await hyperliquidTrailingStopSeen(
+        fetch as never,
+        network,
+        row.address,
+        String(fields.coin),
+        build.action as Record<string, unknown>,
+        build.nonce as number,
+      )
+      const ids = { perpOrderId: build.perpOrderId, exchangeBody, ...(answer === null ? {} : { exchange: answer }) }
+      if (seen.seen === "resting" || seen.seen === "finished")
+        return {
+          text: JSON.stringify({
+            success: true,
+            perpOrderId: build.perpOrderId,
+            kind: build.kind,
+            oid: seen.oid,
+            ...(seen.seen === "finished" ? { venueStatus: seen.status } : {}),
+            note: hyperliquidTrailingStopLostMessage(seen, failure),
+            settled: await settleBack(),
+          }),
+        }
+      return fail("PERPS_SUBMIT_FAILED", hyperliquidTrailingStopLostMessage(seen, failure), {
+        ...ids,
+        landed: seen.seen === "not_seen" ? false : null,
+      })
+    }
     let exchange: unknown
     try {
       const res = await fetch(HYPERLIQUID_EXCHANGE_URLS[network], {
@@ -1063,15 +1152,21 @@ export async function executePerps(
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       exchange = JSON.parse(text)
     } catch (error) {
+      const failure = `Signed, but the submit to Hyperliquid failed (${error instanceof Error ? error.message : "unknown"})`
+      // A trailing stop carries no cloid, so its open orders are read before anything else is said.
+      if (method === "trailingStop") return await trailingStopLost(failure, null)
       // The signature stays valid until the nonce leaves the two-day window: hand it back.
-      return fail(
-        "PERPS_SUBMIT_FAILED",
-        `Signed, but the submit to Hyperliquid failed (${error instanceof Error ? error.message : "unknown"}). POST exchangeBody to Hyperliquid's /exchange to resubmit.`,
-        { clientId: clientId ?? null, cloid: build.cloid ?? null, perpOrderId: build.perpOrderId, exchangeBody },
-      )
+      return fail("PERPS_SUBMIT_FAILED", `${failure}. POST exchangeBody to Hyperliquid's /exchange to resubmit.`, {
+        clientId: clientId ?? null,
+        cloid: build.cloid ?? null,
+        perpOrderId: build.perpOrderId,
+        exchangeBody,
+      })
     }
     // Judged per leg (spec D, section 3): HTTP 200 alone is not confirmation.
     const outcome = hyperliquidExchangeOutcome(exchange)
+    if (outcome.status === "unknown" && method === "trailingStop")
+      return await trailingStopLost(`Hyperliquid's answer could not be read (${outcome.error})`, exchange)
     const accepted = outcome.status === "confirmed"
     const extra: Record<string, unknown> = {}
     if (accepted && method === "scheduleCancel") {

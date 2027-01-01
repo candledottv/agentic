@@ -38,6 +38,9 @@ export const HYPERLIQUID_ALLOWED_ACTION_TYPES = [
   // U8: the one-way switch to a unified account. Signed only at setup, only with abstraction "u",
   // and only for an account this machine read as standard with Candle's builder approved.
   "agentSetAbstraction",
+  // A reduce-only trailing stop on a position this client read itself (`hyperliquidTrailingStopProblem`).
+  // It carries no builder and no cloid: no Candle fee, and Hyperliquid answers only its oid.
+  "trailingStop",
 ] as const
 
 /** Hyperliquid's `/exchange` endpoint per network. The client never takes this from the server. */
@@ -299,6 +302,8 @@ export interface VerifyPerpsBuildOptions {
   cancelTarget?: { asset: number; oid: number }
   /** Phase 1 D: the held position a take-profit / stop-loss attach protects, read from Hyperliquid. */
   tpslTarget?: { asset: number; isBuy: boolean; size: string; markPx: string }
+  /** The held position a trailing stop closes, read from Hyperliquid by this client. */
+  trailingTarget?: HyperliquidTrailingTarget
   /** Phase 1 D: an isolated top-up's market, where Hyperliquid shows an isolated position. */
   marginTarget?: { asset: number }
   /**
@@ -343,6 +348,7 @@ export type PerpsIntentMethod =
   | "margin"
   | "tpsl"
   | "scheduleCancel"
+  | "trailingStop"
 
 /**
  * `note` says what the venue check rested on when it was not the usual read (a close checked against
@@ -488,6 +494,10 @@ const ACTION_KEYS: Readonly<Record<string, { required: string[]; optional: strin
   updateIsolatedMargin: { required: ["type", "asset", "isBuy", "ntli"], optional: [] },
   scheduleCancel: { required: ["type"], optional: ["time"] },
   agentSetAbstraction: { required: ["type", "abstraction"], optional: [] },
+  trailingStop: {
+    required: ["type", "asset", "isBuy", "sz", "reduceOnly", "retracement", "activationPx"],
+    optional: [],
+  },
 }
 
 function exactKeys(value: unknown, required: string[], optional: string[] = []): boolean {
@@ -544,7 +554,241 @@ function actionShapeProblem(action: Record<string, unknown>): string | null {
     (!Number.isSafeInteger(action.time) || (action.time as number) <= 0)
   )
     return "the scheduled cancel carries an invalid time"
+  if (action.type === "trailingStop") return trailingShapeProblem(action)
   return null
+}
+
+// ── Trailing stops ─────────────────────────────────────────────────────────────────────────
+
+/**
+ * The smallest trailing distance Candle builds or signs: 0.1% of the price the stop starts from (the
+ * activation price, else the mark), so it cannot fire on the next tick.
+ */
+export const HYPERLIQUID_TRAILING_MIN_BPS = 10
+/** The largest: 25% of that price. */
+export const HYPERLIQUID_TRAILING_MAX_BPS = 2_500
+
+/** The held position a trailing stop closes, as whoever checks it read it from Hyperliquid. */
+export interface HyperliquidTrailingTarget {
+  asset: number
+  /** The closing side: true when the position is short. */
+  isBuy: boolean
+  /** The size held, unsigned: the most one stop may close. */
+  held: string
+  markPx: string
+  szDecimals: number
+}
+
+const TRAILING_PCT_RE = /^(0|[1-9][0-9]*)(\.[0-9]{0,3}[1-9])?%$/
+const WIRE_DECIMAL_RE = /^(0|[1-9][0-9]*)(\.[0-9]{0,7}[1-9])?$/
+
+/**
+ * A trailing distance in percent, in the one form Candle signs: at most 4 decimals, trailing zeros
+ * dropped, then `%` ("1.50" is "1.5%"). Hyperliquid hashes the string as sent, so a check compares
+ * this exact string. Null when it is not a plain decimal with at most 4 decimals.
+ */
+function trailingPctWire(percent: unknown): string | null {
+  if (typeof percent !== "string" || !/^(0|[1-9][0-9]*)(\.[0-9]+)?$/.test(percent)) return null
+  const [whole = "0", frac = ""] = percent.split(".")
+  const trimmed = frac.replace(/0+$/, "")
+  if (trimmed.length > 4) return null
+  return `${whole}${trimmed ? `.${trimmed}` : ""}%`
+}
+
+/** A price or size in Hyperliquid's wire form (at most 8 decimals, no trailing zeros), or null. */
+function wireDecimal(value: unknown): string | null {
+  if (typeof value !== "string" || !/^(0|[1-9][0-9]*)(\.[0-9]+)?$/.test(value)) return null
+  const [whole = "0", frac = ""] = value.split(".")
+  const trimmed = frac.replace(/0+$/, "")
+  return trimmed.length > 8 ? null : `${whole}${trimmed ? `.${trimmed}` : ""}`
+}
+
+function trailingShapeProblem(action: Record<string, unknown>): string | null {
+  // Hyperliquid hashes the fields in its own order, so a body in any other order would not match its signature.
+  if (Object.keys(action).join() !== (ACTION_KEYS.trailingStop?.required ?? []).join())
+    return "the trailingStop fields are not in Hyperliquid's order"
+  if (action.reduceOnly !== true) return "a trailing stop must be reduce-only"
+  if (!hyperliquidPerpAsset(action.asset)) return "the trailing stop is not on a Hyperliquid perp market"
+  if (typeof action.isBuy !== "boolean") return "the trailing stop has no side"
+  if (typeof action.sz !== "string" || !WIRE_DECIMAL_RE.test(action.sz) || (decimal(action.sz) ?? 0n) <= 0n)
+    return "the trailing stop's size is not a plain positive decimal"
+  const r = action.retracement
+  if (exactKeys(r, ["pct"])) {
+    if (!TRAILING_PCT_RE.test(String((r as { pct: unknown }).pct)))
+      return "the trailing percent is not in Candle's form (at most 4 decimals, then %)"
+  } else if (exactKeys(r, ["px"])) {
+    const px = (r as { px: unknown }).px
+    if (typeof px !== "string" || !WIRE_DECIMAL_RE.test(px) || (decimal(px) ?? 0n) <= 0n)
+      return "the trailing price distance is not a plain positive decimal"
+  } else return "the trailing distance must be one pct or one px"
+  const activation = action.activationPx
+  if (
+    activation !== null &&
+    (typeof activation !== "string" || !WIRE_DECIMAL_RE.test(activation) || (decimal(activation) ?? 0n) <= 0n)
+  )
+    return "the activation price is not a plain positive decimal or null"
+  return null
+}
+
+/**
+ * Why a trailing stop may not be signed against the position it closes, or null. Candle's API, its
+ * embedded signer and every client run this one rule. The stop must be exactly Hyperliquid's
+ * trailingStop shape, reduce-only, on the position's market and closing side, no larger than the size
+ * held, with an activation price (if any) the mark has yet to reach, and a distance within
+ * `HYPERLIQUID_TRAILING_MIN_BPS` to `HYPERLIQUID_TRAILING_MAX_BPS` of the price it starts from.
+ */
+export function hyperliquidTrailingStopProblem(
+  action: Record<string, unknown>,
+  target: HyperliquidTrailingTarget,
+): string | null {
+  if (action.type !== "trailingStop") return "the action is not a trailing stop"
+  const keys = ACTION_KEYS.trailingStop as { required: string[]; optional: string[] }
+  if (!exactKeys(action, keys.required, keys.optional))
+    return "the trailingStop action carries unexpected or missing fields"
+  const shape = trailingShapeProblem(action)
+  if (shape) return shape
+  if (action.asset !== target.asset) return "the trailing stop is not on the position's market"
+  if (action.isBuy !== target.isBuy) return "the trailing stop is not on the side that closes the position"
+  const held = decimal(target.held.replace(/^-/, ""))
+  if (held === null || held <= 0n) return "no position to protect"
+  if ((decimal(action.sz) ?? 0n) > held) return "the trailing stop is larger than the position held"
+  const mark = decimal(target.markPx)
+  if (mark === null || mark <= 0n) return "no mark price to check the trailing stop against"
+  const activation = action.activationPx === null ? null : decimal(action.activationPx)
+  // A stop that sells (closing a long) starts trailing once the mark rises to its activation price;
+  // one that buys, once the mark falls to it. One already reached would start at once.
+  if (activation !== null && (target.isBuy ? activation >= mark : activation <= mark))
+    return "the activation price must be above the mark for a stop that sells and below it for one that buys"
+  const reference = activation ?? mark
+  const r = action.retracement as { pct?: string; px?: string }
+  const lo = BigInt(HYPERLIQUID_TRAILING_MIN_BPS)
+  const hi = BigInt(HYPERLIQUID_TRAILING_MAX_BPS)
+  // Distance in basis points of the reference, compared as cross products so nothing rounds.
+  const [num, den] =
+    r.pct !== undefined
+      ? [(decimal(r.pct.slice(0, -1)) ?? 0n) * 100n, 10n ** 18n]
+      : [(decimal(r.px) ?? 0n) * 10_000n, reference]
+  if (num < lo * den || num > hi * den)
+    return `the trailing distance must be between ${Number(lo) / 100}% and ${Number(hi) / 100}% of the price it starts from`
+  return null
+}
+
+/** The trailing stop target for `coin`: the held position, its mark and size precision, read by this client. */
+export function hyperliquidTrailingTarget(
+  snapshot: HyperliquidWalletSnapshot,
+  coin: string,
+): HyperliquidTrailingTarget {
+  const position = snapshotPosition(snapshot, coin)
+  if (!position) throw new Error(`No ${coin} position on Hyperliquid to protect`)
+  const index = position.asset - (snapshot.assetBase ?? 0)
+  const mark = snapshot.marks[index]
+  const szDecimals = snapshot.universe[index]?.szDecimals
+  if (!mark || szDecimals === undefined) throw new Error(`No Hyperliquid mark for ${position.coin}`)
+  return {
+    asset: position.asset,
+    isBuy: position.szi.startsWith("-"),
+    held: position.szi.replace(/^-/, ""),
+    markPx: mark,
+    szDecimals,
+  }
+}
+
+/** What Hyperliquid shows of a trailing stop after its submit answer was lost. */
+export type HyperliquidTrailingStopSeen =
+  | { seen: "resting"; oid: number }
+  | { seen: "finished"; oid: number; status: string }
+  | { seen: "not_seen" }
+  | { seen: "unknown"; reason: string }
+
+/** `historicalOrders` answers at most this many rows, newest status first. */
+const HISTORICAL_ORDERS_CAP = 2_000
+
+/**
+ * After a trailing stop's submit answer is lost: read the coin's open orders, then the wallet's order
+ * history, before anything else is sent. A trailing stop on this coin, side and size, placed inside
+ * the build's window (5 s before it to 120 s after), is this one only when it is the only such order
+ * in both: resting, or already finished (filled or canceled). Two such orders, or a history that does
+ * not reach back to the build, is no answer.
+ */
+export async function hyperliquidTrailingStopSeen(
+  fetcher: InfoFetcher,
+  network: HyperliquidNetwork,
+  address: string,
+  coin: string,
+  action: Record<string, unknown>,
+  builtAtMs: number,
+): Promise<HyperliquidTrailingStopSeen> {
+  const dex = hyperliquidCoinDex(coin)
+  if (dex === null) return { seen: "unknown", reason: "the coin names no Hyperliquid perp exchange" }
+  const user = address.toLowerCase()
+  const matches = (raw: unknown): raw is { oid: number } => {
+    const o = raw as Record<string, unknown> | null
+    return (
+      o !== null &&
+      typeof o === "object" &&
+      o.coin === coin &&
+      typeof o.orderType === "string" &&
+      o.orderType.startsWith("Trailing Stop") &&
+      !o.cloid &&
+      (o.side === "B") === action.isBuy &&
+      sameDecimal(o.origSz, action.sz) &&
+      typeof o.timestamp === "number" &&
+      o.timestamp >= builtAtMs - 5_000 &&
+      o.timestamp <= builtAtMs + 120_000 &&
+      Number.isSafeInteger(o.oid)
+    )
+  }
+  let open: unknown
+  let history: unknown
+  try {
+    open = await infoRead(fetcher, network, { type: "frontendOpenOrders", user, ...(dex === "" ? {} : { dex }) })
+    history = await infoRead(fetcher, network, { type: "historicalOrders", user })
+  } catch (error) {
+    return { seen: "unknown", reason: error instanceof Error ? error.message : "the orders could not be read" }
+  }
+  if (!Array.isArray(open) || !Array.isArray(history))
+    return { seen: "unknown", reason: "Hyperliquid returned unreadable orders" }
+  const statusTimes = history.map((h) => (h as { statusTimestamp?: unknown } | null)?.statusTimestamp)
+  if (
+    history.length >= HISTORICAL_ORDERS_CAP &&
+    !statusTimes.some((t) => typeof t === "number" && t < builtAtMs - 5_000)
+  )
+    return { seen: "unknown", reason: "the order history does not reach back to the build" }
+  const resting = open.filter(matches).map((o) => o.oid)
+  const found = new Map<number, string>()
+  for (const oid of resting) found.set(oid, "open")
+  for (const entry of history) {
+    const h = entry as { order?: unknown; status?: unknown } | null
+    if (!h || !matches(h.order) || found.has(h.order.oid)) continue
+    found.set(h.order.oid, typeof h.status === "string" ? h.status : "unknown")
+  }
+  if (found.size > 1)
+    return {
+      seen: "unknown",
+      reason: "more than one trailing stop like this one was placed on the coin since the build",
+    }
+  const [one] = [...found]
+  if (!one) return { seen: "not_seen" }
+  const [oid, status] = one
+  // An order that landed between the two reads shows only in the history, still open.
+  return resting.includes(oid) || status === "open" ? { seen: "resting", oid } : { seen: "finished", oid, status }
+}
+
+function sameDecimal(a: unknown, b: unknown): boolean {
+  const x = typeof a === "string" ? decimal(a) : null
+  const y = typeof b === "string" ? decimal(b) : null
+  return x !== null && x === y
+}
+
+/** The plain words for a trailing stop whose submit answer was lost, by what its open orders show. */
+export function hyperliquidTrailingStopLostMessage(seen: HyperliquidTrailingStopSeen, failure: string): string {
+  if (seen.seen === "resting")
+    return `${failure}, but Hyperliquid's open orders show this trailing stop resting (oid ${seen.oid}): it landed. Send nothing again.`
+  if (seen.seen === "finished")
+    return `${failure}, but Hyperliquid's order history shows this trailing stop landed (oid ${seen.oid}) and is already ${seen.status}. Send nothing again.`
+  if (seen.seen === "not_seen")
+    return `${failure}, and neither Hyperliquid's open orders nor its order history show this trailing stop yet. It may still land. POST exchangeBody to Hyperliquid's /exchange again (one signed body cannot land twice); build no new one until it shows.`
+  return `${failure}, and whether it landed cannot be told (${seen.reason}). POST exchangeBody to Hyperliquid's /exchange again (one signed body cannot land twice), or read the open orders before acting; build no new one.`
 }
 
 // ── Builder-deployed (HIP-3) dexes (BE-3755) ─────────────────────────────────────────────
@@ -644,6 +888,7 @@ function checkActionIntent(action: Record<string, unknown>, opts: VerifyPerpsBui
     margin: "updateIsolatedMargin",
     tpsl: "order",
     scheduleCancel: "scheduleCancel",
+    trailingStop: "trailingStop",
   }
   const setupSwitch = method === "setup" && action.type === "agentSetAbstraction"
   if (action.type !== types[method] && !setupSwitch) return "action type does not match the requested method"
@@ -709,6 +954,29 @@ function checkActionIntent(action: Record<string, unknown>, opts: VerifyPerpsBui
           return "the scheduled time is not the requested delay from now"
       }
     }
+  }
+  if (method === "trailingStop") {
+    // The distance and activation are signed exactly as the caller asked, in Candle's one form.
+    const r = action.retracement as { pct?: unknown; px?: unknown } | undefined
+    if ((p.trailPct == null) === (p.trailPx == null)) return "a trailing stop takes one distance: trailPct or trailPx"
+    const wanted = p.trailPct != null ? { pct: trailingPctWire(p.trailPct) } : { px: wireDecimal(p.trailPx) }
+    if (Object.values(wanted)[0] === null || !sameValue(r, wanted))
+      return "the trailing distance does not match the request"
+    const activation = p.activationPx == null ? null : wireDecimal(p.activationPx)
+    if ((p.activationPx != null && activation === null) || action.activationPx !== activation)
+      return "the activation price does not match the request"
+    if (action.reduceOnly !== true) return "a trailing stop must be reduce-only"
+    const target = opts.trailingTarget
+    if (target) {
+      const problem = hyperliquidTrailingStopProblem(action, target)
+      if (problem) return problem
+      // The size asked for (all of it when none), at the market's size step, and never more than held.
+      const asked = p.size == null ? target.held : String(p.size)
+      if (decimal(asked) === null) return "the requested size is not a plain decimal"
+      if (action.sz !== hyperliquidFloorSize(asked, target.szDecimals))
+        return "the trailing stop's size does not match the request"
+    } else if (p.size != null && (decimal(action.sz) ?? 0n) > (decimal(String(p.size)) ?? 0n))
+      return "the trailing stop is larger than the request"
   }
   if (method === "tpsl") {
     // Spec D, section 6: one reducing market trigger per build, grouped with the position.
@@ -1228,6 +1496,8 @@ export interface HyperliquidSnapshotOrder {
   triggerPx: string | null
   /** `tp` or `sl` for a take-profit or stop-loss trigger, null for any other order. */
   tpsl: "tp" | "sl" | null
+  /** A trailing stop Hyperliquid runs (`Trailing Stop Market`): never a take-profit or stop-loss leg. */
+  trailing: boolean
 }
 
 /** One main-perp position, as this client read it from `clearinghouseState`. */
@@ -1387,7 +1657,8 @@ export function hyperliquidSnapshotFrom(
           ? "sl"
           : null
       : null
-    if (isTrigger && tpsl === null) {
+    const trailing = isTrigger && orderType.startsWith("Trailing Stop")
+    if (isTrigger && tpsl === null && !trailing) {
       unsupported.push(`order ${coin} ${oid} (${orderType || "unknown trigger"})`)
       continue
     }
@@ -1408,6 +1679,7 @@ export function hyperliquidSnapshotFrom(
       isTrigger,
       triggerPx: typeof o.triggerPx === "string" ? o.triggerPx : null,
       tpsl,
+      trailing,
     })
   }
   // Deterministic order (spec D, section 8): asset, then oid.
@@ -1573,6 +1845,10 @@ async function venueEvidence(
     case "tpsl": {
       const snapshot = await hyperliquidWalletSnapshot(fetcher, network, address, now, coinDex)
       return { tpslTarget: hyperliquidTpslTarget(snapshot, String(p.coin ?? "")) }
+    }
+    case "trailingStop": {
+      const snapshot = await hyperliquidWalletSnapshot(fetcher, network, address, now, coinDex)
+      return { trailingTarget: hyperliquidTrailingTarget(snapshot, String(p.coin ?? "")) }
     }
     case "scheduleCancel":
       return { clock: { now: now() } }

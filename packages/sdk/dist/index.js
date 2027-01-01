@@ -6531,7 +6531,8 @@ var HYPERLIQUID_ALLOWED_ACTION_TYPES = [
   "updateLeverage",
   "updateIsolatedMargin",
   "scheduleCancel",
-  "agentSetAbstraction"
+  "agentSetAbstraction",
+  "trailingStop"
 ];
 var HYPERLIQUID_EXCHANGE_URLS = {
   mainnet: "https://api.hyperliquid.xyz/exchange",
@@ -6798,7 +6799,11 @@ var ACTION_KEYS = {
   updateLeverage: { required: ["type", "asset", "isCross", "leverage"], optional: [] },
   updateIsolatedMargin: { required: ["type", "asset", "isBuy", "ntli"], optional: [] },
   scheduleCancel: { required: ["type"], optional: ["time"] },
-  agentSetAbstraction: { required: ["type", "abstraction"], optional: [] }
+  agentSetAbstraction: { required: ["type", "abstraction"], optional: [] },
+  trailingStop: {
+    required: ["type", "asset", "isBuy", "sz", "reduceOnly", "retracement", "activationPx"],
+    optional: []
+  }
 };
 function exactKeys(value, required, optional = []) {
   if (!value || typeof value !== "object" || Array.isArray(value))
@@ -6847,7 +6852,105 @@ function actionShapeProblem(action) {
   }
   if (action.type === "scheduleCancel" && "time" in action && (!Number.isSafeInteger(action.time) || action.time <= 0))
     return "the scheduled cancel carries an invalid time";
+  if (action.type === "trailingStop")
+    return trailingShapeProblem(action);
   return null;
+}
+var HYPERLIQUID_TRAILING_MIN_BPS = 10;
+var HYPERLIQUID_TRAILING_MAX_BPS = 2500;
+var TRAILING_PCT_RE = /^(0|[1-9][0-9]*)(\.[0-9]{0,3}[1-9])?%$/;
+var WIRE_DECIMAL_RE = /^(0|[1-9][0-9]*)(\.[0-9]{0,7}[1-9])?$/;
+function trailingPctWire(percent) {
+  if (typeof percent !== "string" || !/^(0|[1-9][0-9]*)(\.[0-9]+)?$/.test(percent))
+    return null;
+  const [whole = "0", frac = ""] = percent.split(".");
+  const trimmed = frac.replace(/0+$/, "");
+  if (trimmed.length > 4)
+    return null;
+  return `${whole}${trimmed ? `.${trimmed}` : ""}%`;
+}
+function wireDecimal(value) {
+  if (typeof value !== "string" || !/^(0|[1-9][0-9]*)(\.[0-9]+)?$/.test(value))
+    return null;
+  const [whole = "0", frac = ""] = value.split(".");
+  const trimmed = frac.replace(/0+$/, "");
+  return trimmed.length > 8 ? null : `${whole}${trimmed ? `.${trimmed}` : ""}`;
+}
+function trailingShapeProblem(action) {
+  if (Object.keys(action).join() !== (ACTION_KEYS.trailingStop?.required ?? []).join())
+    return "the trailingStop fields are not in Hyperliquid's order";
+  if (action.reduceOnly !== true)
+    return "a trailing stop must be reduce-only";
+  if (!hyperliquidPerpAsset(action.asset))
+    return "the trailing stop is not on a Hyperliquid perp market";
+  if (typeof action.isBuy !== "boolean")
+    return "the trailing stop has no side";
+  if (typeof action.sz !== "string" || !WIRE_DECIMAL_RE.test(action.sz) || (decimal2(action.sz) ?? 0n) <= 0n)
+    return "the trailing stop's size is not a plain positive decimal";
+  const r = action.retracement;
+  if (exactKeys(r, ["pct"])) {
+    if (!TRAILING_PCT_RE.test(String(r.pct)))
+      return "the trailing percent is not in Candle's form (at most 4 decimals, then %)";
+  } else if (exactKeys(r, ["px"])) {
+    const px = r.px;
+    if (typeof px !== "string" || !WIRE_DECIMAL_RE.test(px) || (decimal2(px) ?? 0n) <= 0n)
+      return "the trailing price distance is not a plain positive decimal";
+  } else
+    return "the trailing distance must be one pct or one px";
+  const activation = action.activationPx;
+  if (activation !== null && (typeof activation !== "string" || !WIRE_DECIMAL_RE.test(activation) || (decimal2(activation) ?? 0n) <= 0n))
+    return "the activation price is not a plain positive decimal or null";
+  return null;
+}
+function hyperliquidTrailingStopProblem(action, target) {
+  if (action.type !== "trailingStop")
+    return "the action is not a trailing stop";
+  const keys = ACTION_KEYS.trailingStop;
+  if (!exactKeys(action, keys.required, keys.optional))
+    return "the trailingStop action carries unexpected or missing fields";
+  const shape = trailingShapeProblem(action);
+  if (shape)
+    return shape;
+  if (action.asset !== target.asset)
+    return "the trailing stop is not on the position's market";
+  if (action.isBuy !== target.isBuy)
+    return "the trailing stop is not on the side that closes the position";
+  const held = decimal2(target.held.replace(/^-/, ""));
+  if (held === null || held <= 0n)
+    return "no position to protect";
+  if ((decimal2(action.sz) ?? 0n) > held)
+    return "the trailing stop is larger than the position held";
+  const mark = decimal2(target.markPx);
+  if (mark === null || mark <= 0n)
+    return "no mark price to check the trailing stop against";
+  const activation = action.activationPx === null ? null : decimal2(action.activationPx);
+  if (activation !== null && (target.isBuy ? activation >= mark : activation <= mark))
+    return "the activation price must be above the mark for a stop that sells and below it for one that buys";
+  const reference = activation ?? mark;
+  const r = action.retracement;
+  const lo = BigInt(HYPERLIQUID_TRAILING_MIN_BPS);
+  const hi = BigInt(HYPERLIQUID_TRAILING_MAX_BPS);
+  const [num, den] = r.pct !== undefined ? [(decimal2(r.pct.slice(0, -1)) ?? 0n) * 100n, 10n ** 18n] : [(decimal2(r.px) ?? 0n) * 10000n, reference];
+  if (num < lo * den || num > hi * den)
+    return `the trailing distance must be between ${Number(lo) / 100}% and ${Number(hi) / 100}% of the price it starts from`;
+  return null;
+}
+function hyperliquidTrailingTarget(snapshot, coin) {
+  const position = snapshotPosition(snapshot, coin);
+  if (!position)
+    throw new Error(`No ${coin} position on Hyperliquid to protect`);
+  const index = position.asset - (snapshot.assetBase ?? 0);
+  const mark = snapshot.marks[index];
+  const szDecimals = snapshot.universe[index]?.szDecimals;
+  if (!mark || szDecimals === undefined)
+    throw new Error(`No Hyperliquid mark for ${position.coin}`);
+  return {
+    asset: position.asset,
+    isBuy: position.szi.startsWith("-"),
+    held: position.szi.replace(/^-/, ""),
+    markPx: mark,
+    szDecimals
+  };
 }
 function hyperliquidPerpAsset(a) {
   return typeof a === "number" && Number.isSafeInteger(a) && a >= 0 && (a < 1e4 || a >= 110000 && a < 1e8);
@@ -6914,7 +7017,8 @@ function checkActionIntent(action, opts) {
     leverage: "updateLeverage",
     margin: "updateIsolatedMargin",
     tpsl: "order",
-    scheduleCancel: "scheduleCancel"
+    scheduleCancel: "scheduleCancel",
+    trailingStop: "trailingStop"
   };
   const setupSwitch = method === "setup" && action.type === "agentSetAbstraction";
   if (action.type !== types[method] && !setupSwitch)
@@ -6970,6 +7074,31 @@ function checkActionIntent(action, opts) {
           return "the scheduled time is not the requested delay from now";
       }
     }
+  }
+  if (method === "trailingStop") {
+    const r = action.retracement;
+    if (p.trailPct == null === (p.trailPx == null))
+      return "a trailing stop takes one distance: trailPct or trailPx";
+    const wanted = p.trailPct != null ? { pct: trailingPctWire(p.trailPct) } : { px: wireDecimal(p.trailPx) };
+    if (Object.values(wanted)[0] === null || !sameValue(r, wanted))
+      return "the trailing distance does not match the request";
+    const activation = p.activationPx == null ? null : wireDecimal(p.activationPx);
+    if (p.activationPx != null && activation === null || action.activationPx !== activation)
+      return "the activation price does not match the request";
+    if (action.reduceOnly !== true)
+      return "a trailing stop must be reduce-only";
+    const target = opts.trailingTarget;
+    if (target) {
+      const problem = hyperliquidTrailingStopProblem(action, target);
+      if (problem)
+        return problem;
+      const asked = p.size == null ? target.held : String(p.size);
+      if (decimal2(asked) === null)
+        return "the requested size is not a plain decimal";
+      if (action.sz !== hyperliquidFloorSize(asked, target.szDecimals))
+        return "the trailing stop's size does not match the request";
+    } else if (p.size != null && (decimal2(action.sz) ?? 0n) > (decimal2(String(p.size)) ?? 0n))
+      return "the trailing stop is larger than the request";
   }
   if (method === "tpsl") {
     const list = orderList;
@@ -7421,7 +7550,8 @@ function hyperliquidSnapshotFrom(answers, at2) {
     const orderType = typeof o.orderType === "string" ? o.orderType : "";
     const isTrigger = o.isTrigger === true;
     const tpsl = isTrigger ? orderType.startsWith("Take Profit") ? "tp" : orderType.startsWith("Stop") ? "sl" : null : null;
-    if (isTrigger && tpsl === null) {
+    const trailing = isTrigger && orderType.startsWith("Trailing Stop");
+    if (isTrigger && tpsl === null && !trailing) {
       unsupported.push(`order ${coin} ${oid} (${orderType || "unknown trigger"})`);
       continue;
     }
@@ -7441,7 +7571,8 @@ function hyperliquidSnapshotFrom(answers, at2) {
       reduceOnly: o.reduceOnly === true,
       isTrigger,
       triggerPx: typeof o.triggerPx === "string" ? o.triggerPx : null,
-      tpsl
+      tpsl,
+      trailing
     });
   }
   orders.sort((a, b) => a.asset - b.asset || a.oid - b.oid);
@@ -7581,6 +7712,10 @@ async function venueEvidence(fetcher, network, address2, intent, now, venues) {
     case "tpsl": {
       const snapshot = await hyperliquidWalletSnapshot(fetcher, network, address2, now, coinDex);
       return { tpslTarget: hyperliquidTpslTarget(snapshot, String(p.coin ?? "")) };
+    }
+    case "trailingStop": {
+      const snapshot = await hyperliquidWalletSnapshot(fetcher, network, address2, now, coinDex);
+      return { trailingTarget: hyperliquidTrailingTarget(snapshot, String(p.coin ?? "")) };
     }
     case "scheduleCancel":
       return { clock: { now: now() } };

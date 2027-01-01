@@ -154,6 +154,7 @@ export const MCP_TOOL_NAMES = [
   "candle_perps_flatten",
   "candle_perps_flatten_plan",
   "candle_perps_reduce_only",
+  "candle_perps_trailing_stop",
   // BE-4217: Hyperliquid spot from the EVM TEE wallet. They need the API key, so --read-only leaves them out.
   "candle_perps_spot_markets",
   "candle_perps_spot_balances",

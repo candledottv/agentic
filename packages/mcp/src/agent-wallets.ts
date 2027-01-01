@@ -36,6 +36,7 @@ export const AGENT_WALLET_PERPS_TOOLS = [
   "candle_perps_flatten",
   "candle_perps_spot_order",
   "candle_perps_spot_cancel",
+  "candle_perps_trailing_stop",
 ] as const
 export type AgentWalletPerpsTool = (typeof AGENT_WALLET_PERPS_TOOLS)[number]
 export type AgentWalletTool = (typeof AGENT_WALLET_TOOLS)[number] | AgentWalletPerpsTool

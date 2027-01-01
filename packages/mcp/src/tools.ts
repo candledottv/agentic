@@ -381,6 +381,8 @@ export const TOOL_NAMES = [
   "candle_perps_flatten",
   "candle_perps_flatten_plan",
   "candle_perps_reduce_only",
+  // A reduce-only trailing stop Hyperliquid runs (perps.ts). Local only: never on the hosted server.
+  "candle_perps_trailing_stop",
   // BE-4217 (BE-3771 HM2): Hyperliquid spot from the EVM TEE wallet (perps.ts). Local only.
   "candle_perps_spot_markets",
   "candle_perps_spot_balances",
@@ -4523,6 +4525,27 @@ export function registerToolSubset(server: McpServer, options: ToolSubsetOptions
       inputSchema: perpsShapeFor(perpsShapes.candle_perps_flatten),
     },
     perpsTool("candle_perps_flatten"),
+  )
+
+  register(
+    "candle_perps_trailing_stop",
+    {
+      title: "Perps trailing stop",
+      description:
+        "A reduce-only trailing stop that Hyperliquid itself runs on a position held now: its trigger follows the " +
+        "mark by trailPct (percent) or trailPx (price units) and fires a market close of size (the whole position " +
+        "when omitted, never more than held) when the mark turns back by that much. activationPx starts the trailing " +
+        "only once the mark reaches it. The distance must be between 0.1% and 25% of the price it starts from. One " +
+        "rests per coin: a second is refused while one rests. It carries no Candle fee on any plan. With action cancel it " +
+        "cancels one resting on the wallet by its oid, whoever placed it; action list reads the coin's trailing stops " +
+        "(candle: true for one Candle placed for this account). After a lost submit answer the coin's open orders and the " +
+        "wallet's order history are read before anything is said: it rests, it already finished, it has not landed (send the " +
+        "signed body handed back again, never build a second one), or it cannot be told." +
+        perpsWrite +
+        perpsRunnerNote,
+      inputSchema: perpsShapeFor(perpsShapes.candle_perps_trailing_stop),
+    },
+    perpsTool("candle_perps_trailing_stop"),
   )
 
   register(

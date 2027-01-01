@@ -167,6 +167,7 @@ const PERPS_CALLS: Record<(typeof AGENT_WALLET_PERPS_TOOLS)[number], Record<stri
   candle_perps_flatten: { wallet: "tee" },
   candle_perps_spot_order: { pair: "HYPE/USDC", side: "buy", size: "1", wallet: "tee" },
   candle_perps_spot_cancel: { cloid: CLOID, wallet: "tee" },
+  candle_perps_trailing_stop: { coin: "BTC", trailPct: "1.5", wallet: "tee" },
 }
 
 test("3b: under candle mcp a perps write naming a TEE wallet runs on the runner; omitted or embedded does not", async () => {

@@ -142,6 +142,11 @@ const BASES: Record<AgentWalletTool, Args[]> = {
     { pair: "HYPE/USDC", side: "sell", size: "1", clientId: `0x${"a".repeat(32)}`, wallet: "tee", submit: false },
   ],
   candle_perps_spot_cancel: [{ cloid: `0x${"c".repeat(32)}`, wallet: "tee", submit: false }],
+  candle_perps_trailing_stop: [
+    { coin: "BTC", trailPct: "1.5", wallet: "tee", submit: false },
+    { action: "cancel", coin: "BTC", oid: 77, wallet: "tee", submit: false },
+    { coin: "BTC", wallet: "tee", submit: false },
+  ],
 }
 /** With CANDLE_IMAGE_DIR set, a launch can name its image by path; the server uploads it first. */
 const IMAGE_DIR_BASES: Args[] = [

@@ -55,6 +55,8 @@ import {
   hyperliquidLandedWithRefusedLegs,
   hyperliquidRelayBody,
   hyperliquidSignatureHex,
+  hyperliquidTrailingStopLostMessage,
+  hyperliquidTrailingStopSeen,
   type PerpsIntentMethod,
   perpsSetupStatusProblem,
   resolveHyperliquidBuilder,
@@ -585,6 +587,40 @@ export async function runPerpsWrite(
       exchangeBody,
       preview: { builderTrust: (build.preview as Json).builderTrust },
     } as unknown as Json)
+  // A trailing stop carries no cloid: after a lost answer its coin's open orders are read before
+  // anything else is said, and nothing new is built.
+  const trailingStopLost = async (failure: string, answer: unknown): Promise<number> => {
+    const seen = await hyperliquidTrailingStopSeen(
+      ctx.deps.fetch,
+      net,
+      wallet.address,
+      String(opts.body.coin),
+      build.action as Record<string, unknown>,
+      build.nonce as number,
+    )
+    const message = hyperliquidTrailingStopLostMessage(seen, failure)
+    if (seen.seen === "resting" || seen.seen === "finished") {
+      const settled = await settleAfterSubmit(ctx, key, wallet.id)
+      return printTradingResult(ctx, {
+        success: true,
+        perpOrderId: build.perpOrderId,
+        kind: build.kind,
+        oid: seen.oid,
+        ...(seen.seen === "finished" ? { venueStatus: seen.status } : {}),
+        note: message,
+        settled,
+      } as Json)
+    }
+    throw new TradingError("PERPS_SUBMIT_FAILED", message, {
+      exitCode: 3,
+      details: {
+        perpOrderId: build.perpOrderId,
+        exchangeBody,
+        landed: seen.seen === "not_seen" ? false : null,
+        ...(answer === null ? {} : { exchange: answer as Json }),
+      },
+    })
+  }
   let exchange: unknown
   try {
     const res = await ctx.deps.fetch(HYPERLIQUID_EXCHANGE_URLS[net], {
@@ -596,6 +632,8 @@ export async function runPerpsWrite(
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
     exchange = JSON.parse(text)
   } catch (error) {
+    const failure = `Signed, but the submit to Hyperliquid failed (${error instanceof Error ? error.message : "unknown"})`
+    if (method === "trailingStop") return trailingStopLost(failure, null)
     // The signature stays valid until the nonce leaves Hyperliquid's two-day window, so it is
     // reported, not discarded: posting `details.exchangeBody` to /exchange resubmits it.
     throw new TradingError(
@@ -614,6 +652,8 @@ export async function runPerpsWrite(
   }
   // Judged per leg (spec D, section 3): HTTP 200 alone is not confirmation.
   const outcome = hyperliquidExchangeOutcome(exchange)
+  if (outcome.status === "unknown" && method === "trailingStop")
+    return trailingStopLost(`Hyperliquid's answer could not be read (${safeText(outcome.error)})`, exchange)
   // An open that landed is never reported as refused because a take-profit or stop-loss leg was.
   const partial = method === "open" ? hyperliquidLandedWithRefusedLegs(build.action, outcome) : null
   if (partial) {

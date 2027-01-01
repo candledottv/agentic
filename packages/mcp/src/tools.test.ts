@@ -115,6 +115,7 @@ test("all registered tools are listed", () => {
     "candle_perps_spot_order",
     "candle_perps_thresholds",
     "candle_perps_tpsl",
+    "candle_perps_trailing_stop",
     "candle_perps_transfer",
     "candle_place_limit_order",
     "candle_preflight",

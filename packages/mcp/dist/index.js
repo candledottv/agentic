@@ -1166,7 +1166,8 @@ var HYPERLIQUID_ALLOWED_ACTION_TYPES = [
   "updateLeverage",
   "updateIsolatedMargin",
   "scheduleCancel",
-  "agentSetAbstraction"
+  "agentSetAbstraction",
+  "trailingStop"
 ];
 var HYPERLIQUID_EXCHANGE_URLS = {
   mainnet: "https://api.hyperliquid.xyz/exchange",
@@ -1436,7 +1437,11 @@ var ACTION_KEYS = {
   updateLeverage: { required: ["type", "asset", "isCross", "leverage"], optional: [] },
   updateIsolatedMargin: { required: ["type", "asset", "isBuy", "ntli"], optional: [] },
   scheduleCancel: { required: ["type"], optional: ["time"] },
-  agentSetAbstraction: { required: ["type", "abstraction"], optional: [] }
+  agentSetAbstraction: { required: ["type", "abstraction"], optional: [] },
+  trailingStop: {
+    required: ["type", "asset", "isBuy", "sz", "reduceOnly", "retracement", "activationPx"],
+    optional: []
+  }
 };
 function exactKeys(value, required, optional = []) {
   if (!value || typeof value !== "object" || Array.isArray(value))
@@ -1485,7 +1490,163 @@ function actionShapeProblem(action) {
   }
   if (action.type === "scheduleCancel" && "time" in action && (!Number.isSafeInteger(action.time) || action.time <= 0))
     return "the scheduled cancel carries an invalid time";
+  if (action.type === "trailingStop")
+    return trailingShapeProblem(action);
   return null;
+}
+var HYPERLIQUID_TRAILING_MIN_BPS = 10;
+var HYPERLIQUID_TRAILING_MAX_BPS = 2500;
+var TRAILING_PCT_RE = /^(0|[1-9][0-9]*)(\.[0-9]{0,3}[1-9])?%$/;
+var WIRE_DECIMAL_RE = /^(0|[1-9][0-9]*)(\.[0-9]{0,7}[1-9])?$/;
+function trailingPctWire(percent) {
+  if (typeof percent !== "string" || !/^(0|[1-9][0-9]*)(\.[0-9]+)?$/.test(percent))
+    return null;
+  const [whole = "0", frac = ""] = percent.split(".");
+  const trimmed = frac.replace(/0+$/, "");
+  if (trimmed.length > 4)
+    return null;
+  return `${whole}${trimmed ? `.${trimmed}` : ""}%`;
+}
+function wireDecimal(value) {
+  if (typeof value !== "string" || !/^(0|[1-9][0-9]*)(\.[0-9]+)?$/.test(value))
+    return null;
+  const [whole = "0", frac = ""] = value.split(".");
+  const trimmed = frac.replace(/0+$/, "");
+  return trimmed.length > 8 ? null : `${whole}${trimmed ? `.${trimmed}` : ""}`;
+}
+function trailingShapeProblem(action) {
+  if (Object.keys(action).join() !== (ACTION_KEYS.trailingStop?.required ?? []).join())
+    return "the trailingStop fields are not in Hyperliquid's order";
+  if (action.reduceOnly !== true)
+    return "a trailing stop must be reduce-only";
+  if (!hyperliquidPerpAsset(action.asset))
+    return "the trailing stop is not on a Hyperliquid perp market";
+  if (typeof action.isBuy !== "boolean")
+    return "the trailing stop has no side";
+  if (typeof action.sz !== "string" || !WIRE_DECIMAL_RE.test(action.sz) || (decimal2(action.sz) ?? 0n) <= 0n)
+    return "the trailing stop's size is not a plain positive decimal";
+  const r = action.retracement;
+  if (exactKeys(r, ["pct"])) {
+    if (!TRAILING_PCT_RE.test(String(r.pct)))
+      return "the trailing percent is not in Candle's form (at most 4 decimals, then %)";
+  } else if (exactKeys(r, ["px"])) {
+    const px = r.px;
+    if (typeof px !== "string" || !WIRE_DECIMAL_RE.test(px) || (decimal2(px) ?? 0n) <= 0n)
+      return "the trailing price distance is not a plain positive decimal";
+  } else
+    return "the trailing distance must be one pct or one px";
+  const activation = action.activationPx;
+  if (activation !== null && (typeof activation !== "string" || !WIRE_DECIMAL_RE.test(activation) || (decimal2(activation) ?? 0n) <= 0n))
+    return "the activation price is not a plain positive decimal or null";
+  return null;
+}
+function hyperliquidTrailingStopProblem(action, target) {
+  if (action.type !== "trailingStop")
+    return "the action is not a trailing stop";
+  const keys = ACTION_KEYS.trailingStop;
+  if (!exactKeys(action, keys.required, keys.optional))
+    return "the trailingStop action carries unexpected or missing fields";
+  const shape = trailingShapeProblem(action);
+  if (shape)
+    return shape;
+  if (action.asset !== target.asset)
+    return "the trailing stop is not on the position's market";
+  if (action.isBuy !== target.isBuy)
+    return "the trailing stop is not on the side that closes the position";
+  const held = decimal2(target.held.replace(/^-/, ""));
+  if (held === null || held <= 0n)
+    return "no position to protect";
+  if ((decimal2(action.sz) ?? 0n) > held)
+    return "the trailing stop is larger than the position held";
+  const mark = decimal2(target.markPx);
+  if (mark === null || mark <= 0n)
+    return "no mark price to check the trailing stop against";
+  const activation = action.activationPx === null ? null : decimal2(action.activationPx);
+  if (activation !== null && (target.isBuy ? activation >= mark : activation <= mark))
+    return "the activation price must be above the mark for a stop that sells and below it for one that buys";
+  const reference = activation ?? mark;
+  const r = action.retracement;
+  const lo = BigInt(HYPERLIQUID_TRAILING_MIN_BPS);
+  const hi = BigInt(HYPERLIQUID_TRAILING_MAX_BPS);
+  const [num, den] = r.pct !== undefined ? [(decimal2(r.pct.slice(0, -1)) ?? 0n) * 100n, 10n ** 18n] : [(decimal2(r.px) ?? 0n) * 10000n, reference];
+  if (num < lo * den || num > hi * den)
+    return `the trailing distance must be between ${Number(lo) / 100}% and ${Number(hi) / 100}% of the price it starts from`;
+  return null;
+}
+function hyperliquidTrailingTarget(snapshot, coin) {
+  const position = snapshotPosition(snapshot, coin);
+  if (!position)
+    throw new Error(`No ${coin} position on Hyperliquid to protect`);
+  const index = position.asset - (snapshot.assetBase ?? 0);
+  const mark = snapshot.marks[index];
+  const szDecimals = snapshot.universe[index]?.szDecimals;
+  if (!mark || szDecimals === undefined)
+    throw new Error(`No Hyperliquid mark for ${position.coin}`);
+  return {
+    asset: position.asset,
+    isBuy: position.szi.startsWith("-"),
+    held: position.szi.replace(/^-/, ""),
+    markPx: mark,
+    szDecimals
+  };
+}
+var HISTORICAL_ORDERS_CAP = 2000;
+async function hyperliquidTrailingStopSeen(fetcher, network, address2, coin, action, builtAtMs) {
+  const dex = hyperliquidCoinDex(coin);
+  if (dex === null)
+    return { seen: "unknown", reason: "the coin names no Hyperliquid perp exchange" };
+  const user = address2.toLowerCase();
+  const matches = (raw) => {
+    const o = raw;
+    return o !== null && typeof o === "object" && o.coin === coin && typeof o.orderType === "string" && o.orderType.startsWith("Trailing Stop") && !o.cloid && o.side === "B" === action.isBuy && sameDecimal(o.origSz, action.sz) && typeof o.timestamp === "number" && o.timestamp >= builtAtMs - 5000 && o.timestamp <= builtAtMs + 120000 && Number.isSafeInteger(o.oid);
+  };
+  let open;
+  let history;
+  try {
+    open = await infoRead(fetcher, network, { type: "frontendOpenOrders", user, ...dex === "" ? {} : { dex } });
+    history = await infoRead(fetcher, network, { type: "historicalOrders", user });
+  } catch (error) {
+    return { seen: "unknown", reason: error instanceof Error ? error.message : "the orders could not be read" };
+  }
+  if (!Array.isArray(open) || !Array.isArray(history))
+    return { seen: "unknown", reason: "Hyperliquid returned unreadable orders" };
+  const statusTimes = history.map((h) => h?.statusTimestamp);
+  if (history.length >= HISTORICAL_ORDERS_CAP && !statusTimes.some((t) => typeof t === "number" && t < builtAtMs - 5000))
+    return { seen: "unknown", reason: "the order history does not reach back to the build" };
+  const resting = open.filter(matches).map((o) => o.oid);
+  const found = new Map;
+  for (const oid2 of resting)
+    found.set(oid2, "open");
+  for (const entry of history) {
+    const h = entry;
+    if (!h || !matches(h.order) || found.has(h.order.oid))
+      continue;
+    found.set(h.order.oid, typeof h.status === "string" ? h.status : "unknown");
+  }
+  if (found.size > 1)
+    return {
+      seen: "unknown",
+      reason: "more than one trailing stop like this one was placed on the coin since the build"
+    };
+  const [one] = [...found];
+  if (!one)
+    return { seen: "not_seen" };
+  const [oid, status] = one;
+  return resting.includes(oid) || status === "open" ? { seen: "resting", oid } : { seen: "finished", oid, status };
+}
+function sameDecimal(a, b) {
+  const x = typeof a === "string" ? decimal2(a) : null;
+  const y = typeof b === "string" ? decimal2(b) : null;
+  return x !== null && x === y;
+}
+function hyperliquidTrailingStopLostMessage(seen, failure) {
+  if (seen.seen === "resting")
+    return `${failure}, but Hyperliquid's open orders show this trailing stop resting (oid ${seen.oid}): it landed. Send nothing again.`;
+  if (seen.seen === "finished")
+    return `${failure}, but Hyperliquid's order history shows this trailing stop landed (oid ${seen.oid}) and is already ${seen.status}. Send nothing again.`;
+  if (seen.seen === "not_seen")
+    return `${failure}, and neither Hyperliquid's open orders nor its order history show this trailing stop yet. It may still land. POST exchangeBody to Hyperliquid's /exchange again (one signed body cannot land twice); build no new one until it shows.`;
+  return `${failure}, and whether it landed cannot be told (${seen.reason}). POST exchangeBody to Hyperliquid's /exchange again (one signed body cannot land twice), or read the open orders before acting; build no new one.`;
 }
 function hyperliquidPerpAsset(a) {
   return typeof a === "number" && Number.isSafeInteger(a) && a >= 0 && (a < 1e4 || a >= 110000 && a < 1e8);
@@ -1552,7 +1713,8 @@ function checkActionIntent(action, opts) {
     leverage: "updateLeverage",
     margin: "updateIsolatedMargin",
     tpsl: "order",
-    scheduleCancel: "scheduleCancel"
+    scheduleCancel: "scheduleCancel",
+    trailingStop: "trailingStop"
   };
   const setupSwitch = method === "setup" && action.type === "agentSetAbstraction";
   if (action.type !== types[method] && !setupSwitch)
@@ -1608,6 +1770,31 @@ function checkActionIntent(action, opts) {
           return "the scheduled time is not the requested delay from now";
       }
     }
+  }
+  if (method === "trailingStop") {
+    const r = action.retracement;
+    if (p.trailPct == null === (p.trailPx == null))
+      return "a trailing stop takes one distance: trailPct or trailPx";
+    const wanted = p.trailPct != null ? { pct: trailingPctWire(p.trailPct) } : { px: wireDecimal(p.trailPx) };
+    if (Object.values(wanted)[0] === null || !sameValue(r, wanted))
+      return "the trailing distance does not match the request";
+    const activation = p.activationPx == null ? null : wireDecimal(p.activationPx);
+    if (p.activationPx != null && activation === null || action.activationPx !== activation)
+      return "the activation price does not match the request";
+    if (action.reduceOnly !== true)
+      return "a trailing stop must be reduce-only";
+    const target = opts.trailingTarget;
+    if (target) {
+      const problem = hyperliquidTrailingStopProblem(action, target);
+      if (problem)
+        return problem;
+      const asked = p.size == null ? target.held : String(p.size);
+      if (decimal2(asked) === null)
+        return "the requested size is not a plain decimal";
+      if (action.sz !== hyperliquidFloorSize(asked, target.szDecimals))
+        return "the trailing stop's size does not match the request";
+    } else if (p.size != null && (decimal2(action.sz) ?? 0n) > (decimal2(String(p.size)) ?? 0n))
+      return "the trailing stop is larger than the request";
   }
   if (method === "tpsl") {
     const list = orderList;
@@ -2059,7 +2246,8 @@ function hyperliquidSnapshotFrom(answers, at2) {
     const orderType = typeof o.orderType === "string" ? o.orderType : "";
     const isTrigger = o.isTrigger === true;
     const tpsl = isTrigger ? orderType.startsWith("Take Profit") ? "tp" : orderType.startsWith("Stop") ? "sl" : null : null;
-    if (isTrigger && tpsl === null) {
+    const trailing = isTrigger && orderType.startsWith("Trailing Stop");
+    if (isTrigger && tpsl === null && !trailing) {
       unsupported.push(`order ${coin} ${oid} (${orderType || "unknown trigger"})`);
       continue;
     }
@@ -2079,7 +2267,8 @@ function hyperliquidSnapshotFrom(answers, at2) {
       reduceOnly: o.reduceOnly === true,
       isTrigger,
       triggerPx: typeof o.triggerPx === "string" ? o.triggerPx : null,
-      tpsl
+      tpsl,
+      trailing
     });
   }
   orders.sort((a, b) => a.asset - b.asset || a.oid - b.oid);
@@ -2219,6 +2408,10 @@ async function venueEvidence(fetcher, network, address2, intent, now, venues) {
     case "tpsl": {
       const snapshot = await hyperliquidWalletSnapshot(fetcher, network, address2, now, coinDex);
       return { tpslTarget: hyperliquidTpslTarget(snapshot, String(p.coin ?? "")) };
+    }
+    case "trailingStop": {
+      const snapshot = await hyperliquidWalletSnapshot(fetcher, network, address2, now, coinDex);
+      return { trailingTarget: hyperliquidTrailingTarget(snapshot, String(p.coin ?? "")) };
     }
     case "scheduleCancel":
       return { clock: { now: now() } };
@@ -2787,7 +2980,7 @@ function perpsTpslParamsProblem(p) {
     return "targetSl needs a stop-loss change";
   return null;
 }
-function sameDecimal(a, b) {
+function sameDecimal2(a, b) {
   if (typeof a !== "string" || typeof b !== "string")
     return false;
   const norm = (v) => (v.includes(".") ? v.replace(/0+$/, "").replace(/\.$/, "") : v).replace(/^0+(?=\d)/, "");
@@ -2837,7 +3030,7 @@ async function runPerpsTpsl(io, params) {
     if (legs.length > 1)
       throw new PerpsWorkflowError("PERPS_TPSL_CONFLICT", `${legs.length} ${coin} ${leg === "tp" ? "take-profit" : "stop-loss"} legs match; name one with --target-${leg} <cloid>`, { candidates: legs });
     const existing = legs[0] ?? null;
-    if (set !== undefined && existing && sameDecimal(existing.triggerPx, set)) {
+    if (set !== undefined && existing && sameDecimal2(existing.triggerPx, set)) {
       steps.push(blankStep(steps.length, "attach", coin, {
         leg,
         target: { oid: existing.oid, cloid: existing.cloid },
@@ -3540,7 +3733,7 @@ async function runPerpsFlatten(io, params = {}) {
         const planned = position.szi.replace(/^-/, "");
         if (filled !== null) {
           step.filledSz = filled;
-          if (!sameDecimal(filled, planned)) {
+          if (!sameDecimal2(filled, planned)) {
             step.remainingSz = `${planned} planned, ${filled} filled`;
             step.detail = "Partly filled; the rest of the position is still open";
           }
@@ -4974,6 +5167,7 @@ var PERPS_TOOL_NAMES = [
   "candle_perps_flatten",
   "candle_perps_flatten_plan",
   "candle_perps_reduce_only",
+  "candle_perps_trailing_stop",
   ...PERPS_SPOT_TOOL_NAMES,
   ...PERPS_RISK_TOOL_NAMES
 ];
@@ -5081,6 +5275,18 @@ var perpsShapes = {
     wallet: wallet2,
     scope: z3.enum(PERPS_FLATTEN_SCOPES).optional().describe("The scope a flatten would run: all (default) or main-perps")
   },
+  candle_perps_trailing_stop: {
+    action: z3.enum(["cancel", "list"]).optional().describe("Omitted: place one trailing stop on the position. cancel: one by its oid. list: the coin's trailing stops"),
+    coin: z3.string().describe("The position's market, e.g. BTC or xyz:TSLA"),
+    size: decimal3.optional().describe("place: part of the position to protect; the whole position when omitted"),
+    trailPct: z3.string().regex(/^(0|[1-9][0-9]*)(\.[0-9]{1,4})?$/, "a percentage with at most 4 decimals").optional().describe('place: the trailing distance as a percent of the price, e.g. "1.5" for 1.5%. Give this or trailPx'),
+    trailPx: decimal3.optional().describe("place: the trailing distance in price units instead of trailPct"),
+    activationPx: decimal3.optional().describe("place: start trailing only once the mark reaches this price (above the mark to close a long, below to close a short); at once when omitted"),
+    oid: z3.number().int().min(0).optional().describe("cancel: the trailing stop's Hyperliquid order id, from list"),
+    hide: hideSchema,
+    wallet: wallet2,
+    submit
+  },
   candle_perps_spot_markets: {
     all: z3.boolean().optional().describe("true: also list the pairs Candle refuses, each with its refusal"),
     limit: z3.number().int().min(1).max(500).optional().describe("Rows (1 to 500, default 50), by 24 h volume")
@@ -5121,6 +5327,7 @@ var PATHS = {
   candle_perps_flatten: "",
   candle_perps_flatten_plan: "",
   candle_perps_reduce_only: "/api/v1/agent/keys/self/perps-reduce-only",
+  candle_perps_trailing_stop: "/api/v1/agent/perps/trailing-stop",
   candle_perps_spot_markets: "/api/v1/agent/perps/spot/markets",
   candle_perps_spot_balances: "/api/v1/agent/perps/spot/balances",
   candle_perps_spot_order: "/api/v1/agent/perps/spot/order",
@@ -5346,6 +5553,11 @@ async function executePerps(tool, args, cfg, env, fetch2, options = {}) {
     }
     if (tool === "candle_perps_reduce_only")
       return await executeReduceOnly(args, cfg, fetch2);
+    if (tool === "candle_perps_trailing_stop" && args.action === "list") {
+      const { row: row2 } = await walletFor(cfg, fetch2, name, undefined, { holding: { coin: String(args.coin), network: network2 } });
+      const query = new URLSearchParams({ walletId: row2.id, coin: String(args.coin) });
+      return { text: JSON.stringify(await call(cfg, fetch2, "GET", `${PATHS[tool]}?${query}`)) };
+    }
     if (isSpotTool(tool) && name === "embedded")
       return fail("TEE_WALLET_REQUIRED", SPOT_TEE_ONLY);
     if (tool === "candle_perps_spot_markets") {
@@ -5374,13 +5586,15 @@ async function executePerps(tool, args, cfg, env, fetch2, options = {}) {
       hide: hideArg,
       ...rest
     } = args;
+    const trailingCancel = tool === "candle_perps_trailing_stop" && args.action === "cancel";
     const hide = isHideFlag(hideArg) && [
       "candle_perps_open",
       "candle_perps_close",
       "candle_perps_modify",
       "candle_perps_tpsl",
-      "candle_perps_spot_order"
-    ].includes(tool);
+      "candle_perps_spot_order",
+      "candle_perps_trailing_stop"
+    ].includes(tool) && !trailingCancel;
     let clientId2 = typeof rest.clientId === "string" ? rest.clientId.toLowerCase() : undefined;
     let fields = {
       ...rest,
@@ -5445,8 +5659,34 @@ async function executePerps(tool, args, cfg, env, fetch2, options = {}) {
       if (problem)
         return fail("MCP_VALIDATION", problem);
     }
+    if (tool === "candle_perps_trailing_stop") {
+      const { action: _a, oid, coin, size, trailPct, trailPx, activationPx } = fields;
+      if (trailingCancel) {
+        if (oid === undefined)
+          return fail("MCP_VALIDATION", "cancel needs the trailing stop's oid.");
+        if ([size, trailPct, trailPx, activationPx].some((v) => v !== undefined))
+          return fail("MCP_VALIDATION", "cancel takes coin and oid only.");
+        path = `${path}/cancel`;
+        method = "cancel";
+        fields = { coin, oid };
+      } else {
+        if (oid !== undefined)
+          return fail("MCP_VALIDATION", "oid goes with action cancel.");
+        if (trailPct === undefined === (trailPx === undefined))
+          return fail("MCP_VALIDATION", "Give one trailing distance: trailPct or trailPx.");
+        method = "trailingStop";
+        fields = {
+          coin,
+          ...size !== undefined ? { size } : {},
+          ...trailPct !== undefined ? { trailPct } : {},
+          ...trailPx !== undefined ? { trailPx } : {},
+          ...activationPx !== undefined ? { activationPx } : {},
+          ...hide ? { hide: true } : {}
+        };
+      }
+    }
     const flattenMeter = { used: 0 };
-    const holding = tool === "candle_perps_close" || tool === "candle_perps_tpsl" ? { holding: { coin: String(fields.coin), network: network2 } } : tool === "candle_perps_flatten" ? { holding: { network: network2, anyExchange: true, meter: flattenMeter } } : {};
+    const holding = tool === "candle_perps_close" || tool === "candle_perps_tpsl" || tool === "candle_perps_trailing_stop" ? { holding: { coin: String(fields.coin), network: network2 } } : tool === "candle_perps_flatten" ? { holding: { network: network2, anyExchange: true, meter: flattenMeter } } : {};
     const { row, appId } = isSpotTool(tool) ? await spotWalletFor(cfg, fetch2, name, "perps:write") : await walletFor(cfg, fetch2, name, "perps:write", holding);
     if (row.id === "embedded" && ["open", "close"].includes(method) && clientId2 === undefined) {
       clientId2 = `0x${randomBytes(16).toString("hex")}`;
@@ -5599,6 +5839,26 @@ async function executePerps(tool, args, cfg, env, fetch2, options = {}) {
     embeddedSignature = build.signature;
     const signature = await relaySign(build.typedData);
     const exchangeBody = hyperliquidExchangeBody(build.action, build.nonce, signature);
+    const trailingStopLost = async (failure, answer) => {
+      const seen = await hyperliquidTrailingStopSeen(fetch2, network2, row.address, String(fields.coin), build.action, build.nonce);
+      const ids = { perpOrderId: build.perpOrderId, exchangeBody, ...answer === null ? {} : { exchange: answer } };
+      if (seen.seen === "resting" || seen.seen === "finished")
+        return {
+          text: JSON.stringify({
+            success: true,
+            perpOrderId: build.perpOrderId,
+            kind: build.kind,
+            oid: seen.oid,
+            ...seen.seen === "finished" ? { venueStatus: seen.status } : {},
+            note: hyperliquidTrailingStopLostMessage(seen, failure),
+            settled: await settleBack()
+          })
+        };
+      return fail("PERPS_SUBMIT_FAILED", hyperliquidTrailingStopLostMessage(seen, failure), {
+        ...ids,
+        landed: seen.seen === "not_seen" ? false : null
+      });
+    };
     let exchange;
     try {
       const res = await fetch2(HYPERLIQUID_EXCHANGE_URLS[network2], {
@@ -5611,9 +5871,19 @@ async function executePerps(tool, args, cfg, env, fetch2, options = {}) {
         throw new Error(`HTTP ${res.status}`);
       exchange = JSON.parse(text);
     } catch (error) {
-      return fail("PERPS_SUBMIT_FAILED", `Signed, but the submit to Hyperliquid failed (${error instanceof Error ? error.message : "unknown"}). POST exchangeBody to Hyperliquid's /exchange to resubmit.`, { clientId: clientId2 ?? null, cloid: build.cloid ?? null, perpOrderId: build.perpOrderId, exchangeBody });
+      const failure = `Signed, but the submit to Hyperliquid failed (${error instanceof Error ? error.message : "unknown"})`;
+      if (method === "trailingStop")
+        return await trailingStopLost(failure, null);
+      return fail("PERPS_SUBMIT_FAILED", `${failure}. POST exchangeBody to Hyperliquid's /exchange to resubmit.`, {
+        clientId: clientId2 ?? null,
+        cloid: build.cloid ?? null,
+        perpOrderId: build.perpOrderId,
+        exchangeBody
+      });
     }
     const outcome = hyperliquidExchangeOutcome(exchange);
+    if (outcome.status === "unknown" && method === "trailingStop")
+      return await trailingStopLost(`Hyperliquid's answer could not be read (${outcome.error})`, exchange);
     const accepted = outcome.status === "confirmed";
     const extra = {};
     if (accepted && method === "scheduleCancel") {
@@ -7497,7 +7767,8 @@ var AGENT_WALLET_PERPS_TOOLS = [
   "candle_perps_schedule_cancel",
   "candle_perps_flatten",
   "candle_perps_spot_order",
-  "candle_perps_spot_cancel"
+  "candle_perps_spot_cancel",
+  "candle_perps_trailing_stop"
 ];
 var isAgentWalletPerpsTool = (tool) => AGENT_WALLET_PERPS_TOOLS.includes(tool);
 var EMBEDDED_NAMES = LAUNCH_DEFINITION.wallet.embeddedNames;
@@ -16578,6 +16849,7 @@ var TOOL_NAMES = [
   "candle_perps_flatten",
   "candle_perps_flatten_plan",
   "candle_perps_reduce_only",
+  "candle_perps_trailing_stop",
   "candle_perps_spot_markets",
   "candle_perps_spot_balances",
   "candle_perps_spot_order",
@@ -18613,6 +18885,11 @@ function registerToolSubset(server, options) {
     description: "On each Hyperliquid perp exchange in scope, the main one and then each builder-deployed (HIP-3) one: cancel " + "every open order (protection included), then close every position with a reduce-only IOC. scope all (default) " + "reaches every exchange; main-perps the main one only, and still reads and names what is open elsewhere " + "(a client named candle-harness that sends no scope runs main-perps). The result states the scope that ran. " + "complete covers the scope: true only when every step ended and a final read shows no perps position or order " + "left, and nothing unread, on the exchanges in scope. accountFlat covers the account, whatever the scope: true " + "when every exchange was read and holds nothing, false when anything is open on any exchange, null when nothing " + "is known open but an exchange went unread. What is open or unread outside the scope is named in remaining " + "(reason scope), unread and warnings, with how to reach it. One exchange's failure never stops " + "the others; an unknown answer or a rate limit stops the run. At most 100 signed steps and 1,100 Hyperliquid " + "request weight (weight in the result) a call; call again for the rest. Every order on a coin the exchange's " + "market list names is cancelled, whatever its type; a row Candle cannot classify is left and named (reason " + "unclassified) while the rest of its exchange still closes. Candle cannot close or cancel on an exchange " + "collateralised in anything but USDC; flatten names those rows (reason collateral). Spot, outcome markets and " + "vaults are never touched: resting spot and outcome-market orders are named in spotOrders and outcomeOrders." + (options.embeddedPerpsOnly ? "" : " candle_perps_flatten_plan reads the same plan first.") + perpsWrite + perpsRunnerNote,
     inputSchema: perpsShapeFor(perpsShapes.candle_perps_flatten)
   }, perpsTool("candle_perps_flatten"));
+  register("candle_perps_trailing_stop", {
+    title: "Perps trailing stop",
+    description: "A reduce-only trailing stop that Hyperliquid itself runs on a position held now: its trigger follows the " + "mark by trailPct (percent) or trailPx (price units) and fires a market close of size (the whole position " + "when omitted, never more than held) when the mark turns back by that much. activationPx starts the trailing " + "only once the mark reaches it. The distance must be between 0.1% and 25% of the price it starts from. One " + "rests per coin: a second is refused while one rests. It carries no Candle fee on any plan. With action cancel it " + "cancels one resting on the wallet by its oid, whoever placed it; action list reads the coin's trailing stops " + "(candle: true for one Candle placed for this account). After a lost submit answer the coin's open orders and the " + "wallet's order history are read before anything is said: it rests, it already finished, it has not landed (send the " + "signed body handed back again, never build a second one), or it cannot be told." + perpsWrite + perpsRunnerNote,
+    inputSchema: perpsShapeFor(perpsShapes.candle_perps_trailing_stop)
+  }, perpsTool("candle_perps_trailing_stop"));
   register("candle_perps_flatten_plan", {
     title: "Flatten perps: plan",
     description: "What candle_perps_flatten would touch, read now, by the same scan, rules and wallet choice: every perps " + "position and order on the main exchange and each builder-deployed (HIP-3) one, each with touched and, when " + "left, its reason (scope, collateral, unclassified, unread); the spot orders it leaves; the exchanges it could " + "not read (unread); the steps a run would sign. scope all (default) or main-perps. Builds, signs and records " + "nothing, and needs no signer. Needs a Candle agent key of any scope. Reads only; moves nothing.",
