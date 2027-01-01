@@ -159,6 +159,7 @@ const REFUSED: Partial<Record<AgentWalletTool, Record<string, string>>> = {
   candle_trade: {
     paper: "retired: the server answers PAPER_RETIRED before any tool runs",
     deferExecution: "a deferred build is the embedded wallet's; an agent wallet trade sends in one call",
+    route: "skipping the DFlow race is the embedded wallet's; candle trade takes no route",
   },
   candle_launch_token: {
     check: "a check reads the embedded wallet; an agent wallet's is dryRun",
@@ -195,6 +196,8 @@ function leavesOf(properties: Record<string, Schema>): Leaf[] {
 function samples(leaf: Leaf): [unknown, unknown] {
   const { schema } = leaf
   if (schema.enum && schema.enum.length > 1) return [schema.enum[0], schema.enum[1]]
+  // A field with one valid value: the calls compared are without it and with it.
+  if (schema.enum?.length === 1) return [schema.enum[0], schema.enum[0]]
   const type = Array.isArray(schema.type) ? schema.type[0] : schema.type
   if (type === "boolean" || type === undefined) return [false, true]
   if (type === "integer" || type === "number") {

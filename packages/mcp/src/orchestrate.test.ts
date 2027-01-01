@@ -64,6 +64,20 @@ describe("executeTrade: buys", () => {
     expect(parsed.resolved).toMatchObject({ amountRaw: "500000000", decimals: 9, amountDecimal: "0.5" })
   })
 
+  test('route: "fast" reaches the build, and an omitted route sends none', async () => {
+    const { calls, fetch } = fakeFetch({
+      "https://api.test/api/v1/markets/solana/M1nt1111111111111111111111111111": SOL_MARKET,
+      "https://api.test/api/v1/trade/agent/build": { body: EXECUTED },
+    })
+    const buy = { mint: "M1nt1111111111111111111111111111", side: "buy" as const, amount: "0.5" }
+    await legacyTrade({ ...buy, clientTradeId: "t-fast", route: "fast" }, CFG, fetch)
+    await legacyTrade({ ...buy, clientTradeId: "t-raced" }, CFG, fetch)
+    const builds = calls.filter((call) => call.url.endsWith("/trade/agent/build"))
+    const [fast, raced] = builds.map((call) => JSON.parse(String(call.init?.body)))
+    expect(fast.route).toBe("fast")
+    expect("route" in raced).toBe(false)
+  })
+
   test("REGRESSION: a USDC-quoted token converts at 6 decimals, not the sol default's 9", async () => {
     const { calls, fetch } = fakeFetch({
       "https://api.test/api/v1/markets/solana/UsdcTok1111111111111111111111111": {

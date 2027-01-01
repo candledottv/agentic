@@ -2154,6 +2154,14 @@ const tradeShape = {
     .max(5000)
     .optional()
     .describe("Slippage bound in bps, 0-5000 (50%). Server defaults to 100 (1%)"),
+  route: z
+    .enum(["fast"])
+    .optional()
+    .describe(
+      "Solana Jupiter-venue trades: \"fast\" takes Jupiter's route without waiting for DFlow's competing quote, " +
+        "which saves up to the 200 ms DFlow is given and can miss a better DFlow price. Omit it for the best of both. " +
+        "Ignored on Hood and the curve venue. Embedded wallet only: an agent wallet refuses it.",
+    ),
   clientTradeId: z
     .string()
     .optional()

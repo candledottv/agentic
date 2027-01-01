@@ -248,6 +248,8 @@ export interface TradeArgs {
   percent?: number
   quoteAsset?: string
   maxSlippageBps?: number
+  /** Solana Jupiter-venue trades: take Jupiter's route without waiting for DFlow's quote. */
+  route?: "fast"
   clientTradeId?: string
   /** Retired. Anything but false, "false", 0 or "0" is refused with PAPER_RETIRED before any request. */
   paper?: unknown
@@ -510,6 +512,7 @@ export async function executeTrade(args: TradeArgs, cfg: RequestConfig, doFetch:
         payer: { type: "main" },
         ...(args.quoteAsset !== undefined ? { quoteAsset: args.quoteAsset } : {}),
         ...(args.maxSlippageBps !== undefined ? { maxSlippageBps: args.maxSlippageBps } : {}),
+        ...(args.route !== undefined ? { route: args.route } : {}),
         ...(deferExecution ? { deferExecution: true } : {}),
         ...hideField(args.hide),
       },

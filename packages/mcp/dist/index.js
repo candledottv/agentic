@@ -205,7 +205,7 @@ function keyedRedirectGuard(doFetch) {
 }
 
 // src/version.ts
-var SERVER_VERSION = "0.10.100";
+var SERVER_VERSION = "0.10.102";
 
 // src/client.ts
 var DEFAULT_API_URL = "https://api.alpha.candle.tv";
@@ -9399,6 +9399,7 @@ async function executeTrade(args, cfg, doFetch) {
       payer: { type: "main" },
       ...args.quoteAsset !== undefined ? { quoteAsset: args.quoteAsset } : {},
       ...args.maxSlippageBps !== undefined ? { maxSlippageBps: args.maxSlippageBps } : {},
+      ...args.route !== undefined ? { route: args.route } : {},
       ...deferExecution ? { deferExecution: true } : {},
       ...hideField(args.hide)
     }, doFetch);
@@ -17927,6 +17928,7 @@ var tradeShape = {
   percent: z21.number().optional().describe("Sells only: sell this percent (integer 1-100) of the embedded wallet's holding."),
   quoteAsset: z21.string().optional().describe('What the wallet spends on a buy or receives on a sell: "sol", "usdc" or "cndl" on Solana, ' + '"eth" or "usdg" on Hood. Echoing the `quoteAsset` a quote (POST /api/v1/trade/agent/quote) returned is safe. On Solana it applies ' + "to an arbitrary mint Candle never launched (a buy or sell works on any plan) and to CNDL, which settles in USDC " + 'when asked for "usdc"; any other Candle token settles in its own quote whatever this says. On Hood it is the settlement asset of a DEX ' + "trade; a USDG buy adds an approval transaction an ETH buy does not. It is not the route: " + "the cheapest path to the asset is chosen separately. Defaults to sol / ETH settlement."),
   maxSlippageBps: z21.number().int().min(0).max(5000).optional().describe("Slippage bound in bps, 0-5000 (50%). Server defaults to 100 (1%)"),
+  route: z21.enum(["fast"]).optional().describe(`Solana Jupiter-venue trades: "fast" takes Jupiter's route without waiting for DFlow's competing quote, ` + "which saves up to the 200 ms DFlow is given and can miss a better DFlow price. Omit it for the best of both. " + "Ignored on Hood and the curve venue. Embedded wallet only: an agent wallet refuses it."),
   clientTradeId: z21.string().optional().describe("Idempotency key. Auto-generated when omitted and echoed in the result. Retrying with the " + "SAME id is safe (idempotent replay); a new id is a SECOND trade."),
   paper: z21.unknown().optional().describe("Retired. Paper trading no longer exists, so any value but false is refused with PAPER_RETIRED " + "and nothing is sent. To price a trade without spending, call candle_quote."),
   deferExecution: z21.preprocess((value) => value === "true" || value === 1 || value === "1" ? true : value === "false" || value === 0 || value === "0" ? false : value, z21.boolean().optional().describe("Quote first, spend later. The trade is built and the result carries the quote with " + 'status "built"; NOTHING is signed or spent until candle_trade_execute is called with the same ' + "clientTradeId. The build holds for 30 minutes; executing after that is QUOTE_EXPIRED and you " + "build again for a fresh quote. Rebuilding with the same clientTradeId re-quotes it, until it has " + "been sent to candle_trade_execute. There is no cancel: let an unwanted build expire.")),

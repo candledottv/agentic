@@ -2416,7 +2416,7 @@ describe("linked-wallet signing relay + one-shot flows", () => {
       expect("quoteAsset" in sent).toBe(false)
     })
 
-    test("trade() forwards fastSend and maxPriorityFeeLamports into the build, and sends neither when omitted", async () => {
+    test("trade() forwards fastSend, maxPriorityFeeLamports and route into the build, and sends none when omitted", async () => {
       const executed = {
         success: true,
         status: "executed",
@@ -2427,11 +2427,17 @@ describe("linked-wallet signing relay + one-shot flows", () => {
         amounts: { amountRaw: "1000000", expectedOutRaw: "500000", minOutRaw: "495000", quoteAsset: "sol" },
       }
       const { client, calls } = makeClient(KEYED, [json(200, executed), json(200, executed)])
-      await client.trade({ ...BUILD_TRADE_REQ, from: "main", fastSend: false, maxPriorityFeeLamports: 0 })
+      await client.trade({
+        ...BUILD_TRADE_REQ,
+        from: "main",
+        fastSend: false,
+        maxPriorityFeeLamports: 0,
+        route: "fast",
+      })
       await client.trade({ ...BUILD_TRADE_REQ, from: "main" })
       const [tuned, plain] = calls.map((call) => JSON.parse(String(call.body)) as BuildTradeRequest)
-      expect([tuned?.fastSend, tuned?.maxPriorityFeeLamports]).toEqual([false, 0])
-      expect(["fastSend" in (plain ?? {}), "maxPriorityFeeLamports" in (plain ?? {})]).toEqual([false, false])
+      expect([tuned?.fastSend, tuned?.maxPriorityFeeLamports, tuned?.route]).toEqual([false, 0, "fast"])
+      expect(["fastSend", "maxPriorityFeeLamports", "route"].filter((field) => field in (plain ?? {}))).toEqual([])
     })
 
     test("from: linked (Solana) defaults to build -> sign -> submit, needing no solanaRpcUrl, and returns the executed result", async () => {

@@ -2902,6 +2902,12 @@ export interface BuildTradeRequest extends ConfirmedQuoteBounds {
    */
   fastSend?: boolean
   /**
+   * Solana `jupiter`-venue builds: `"fast"` takes Jupiter's route without waiting for DFlow's
+   * competing quote, which saves up to the 200 ms DFlow is given and can cost the better price
+   * DFlow sometimes quotes. Omit it for the best of both. Ignored on Hood and the curve venue.
+   */
+  route?: "fast"
+  /**
    * What the wallet spends on a buy, or receives on a sell. Safe to pass straight through from a
    * `POST /trade/agent/quote` response: the two endpoints take the same ids.
    *
@@ -4779,6 +4785,8 @@ export interface TradeRequest<Wait extends TradeWaitMode = "confirmed"> {
   maxPriorityFeeLamports?: number
   /** As on BuildTradeRequest: `false` leaves the transaction sender tip out of a Solana `jupiter`-venue build. */
   fastSend?: boolean
+  /** As on BuildTradeRequest: `"fast"` takes Jupiter's route without waiting for DFlow's quote. */
+  route?: "fast"
   /**
    * What the wallet spends on a buy, or receives on a sell. Safe to pass straight through from a
    * `POST /trade/agent/quote` response: the two endpoints take the same ids.
@@ -7501,6 +7509,7 @@ export class CandleClient {
       ...(req.maxSlippageBps !== undefined ? { maxSlippageBps: req.maxSlippageBps } : {}),
       ...(req.maxPriorityFeeLamports !== undefined ? { maxPriorityFeeLamports: req.maxPriorityFeeLamports } : {}),
       ...(req.fastSend !== undefined ? { fastSend: req.fastSend } : {}),
+      ...(req.route !== undefined ? { route: req.route } : {}),
       ...(req.quoteAsset !== undefined ? { quoteAsset: req.quoteAsset } : {}),
       ...(req.clientTag !== undefined ? { clientTag: req.clientTag } : {}),
       ...hideField(req.hide),
