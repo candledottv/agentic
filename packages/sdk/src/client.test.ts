@@ -2416,6 +2416,24 @@ describe("linked-wallet signing relay + one-shot flows", () => {
       expect("quoteAsset" in sent).toBe(false)
     })
 
+    test("trade() forwards fastSend and maxPriorityFeeLamports into the build, and sends neither when omitted", async () => {
+      const executed = {
+        success: true,
+        status: "executed",
+        clientTradeId: "trade-main-4",
+        chain: "solana",
+        signature: "Sig225",
+        fee: { bps: 50, feeRaw: "1000", treasury: "TreasuryAddr1" },
+        amounts: { amountRaw: "1000000", expectedOutRaw: "500000", minOutRaw: "495000", quoteAsset: "sol" },
+      }
+      const { client, calls } = makeClient(KEYED, [json(200, executed), json(200, executed)])
+      await client.trade({ ...BUILD_TRADE_REQ, from: "main", fastSend: false, maxPriorityFeeLamports: 0 })
+      await client.trade({ ...BUILD_TRADE_REQ, from: "main" })
+      const [tuned, plain] = calls.map((call) => JSON.parse(String(call.body)) as BuildTradeRequest)
+      expect([tuned?.fastSend, tuned?.maxPriorityFeeLamports]).toEqual([false, 0])
+      expect(["fastSend" in (plain ?? {}), "maxPriorityFeeLamports" in (plain ?? {})]).toEqual([false, false])
+    })
+
     test("from: linked (Solana) defaults to build -> sign -> submit, needing no solanaRpcUrl, and returns the executed result", async () => {
       const store = await keyedSecretStore()
       // No solanaRpcUrl in these options at all: the default path never reads it.

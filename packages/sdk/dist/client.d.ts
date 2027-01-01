@@ -2670,6 +2670,13 @@ export interface BuildTradeRequest extends ConfirmedQuoteBounds {
      */
     maxPriorityFeeLamports?: number;
     /**
+     * Solana `jupiter`-venue builds: whether the build carries a tip to a transaction sender and the
+     * signed trade also goes out through that sender. On by default; `false` leaves the tip out (the
+     * trading wallet pays it, on top of the network and priority fees). Ignored on Hood and the curve
+     * venue.
+     */
+    fastSend?: boolean;
+    /**
      * What the wallet spends on a buy, or receives on a sell. Safe to pass straight through from a
      * `POST /trade/agent/quote` response: the two endpoints take the same ids.
      *
@@ -4404,6 +4411,10 @@ export interface TradeRequest<Wait extends TradeWaitMode = "confirmed"> {
     maxSlippageBps?: number;
     /** Solana linked trades only: set `false` to force RPC preflight simulation before broadcast. */
     skipPreflight?: boolean;
+    /** As on BuildTradeRequest: the most this build may bid as a Solana priority fee, in lamports (0 to 10,000,000). */
+    maxPriorityFeeLamports?: number;
+    /** As on BuildTradeRequest: `false` leaves the transaction sender tip out of a Solana `jupiter`-venue build. */
+    fastSend?: boolean;
     /**
      * What the wallet spends on a buy, or receives on a sell. Safe to pass straight through from a
      * `POST /trade/agent/quote` response: the two endpoints take the same ids.

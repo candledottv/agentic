@@ -86,7 +86,12 @@ describe("doctor", () => {
     const { fetch } = createRoutedFetch({
       ...HEALTHY_ROUTES,
       "/api/v1/agent/wallets/trading": () =>
-        jsonResponse(200, { success: true }, { "X-Candle-Key-Rotated": "2026-11-04T01:00:00.000Z" }),
+        // This year's date: `formatTime` adds the year to any other year's.
+        jsonResponse(
+          200,
+          { success: true },
+          { "X-Candle-Key-Rotated": `${new Date().getUTCFullYear()}-11-04T01:00:00.000Z` },
+        ),
     })
     const stdout = createCapture()
     const code = await run(["doctor"], createTestDeps({ fetch, ...healthyStores(), stdout, env: {} }))

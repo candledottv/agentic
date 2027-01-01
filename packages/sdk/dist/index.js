@@ -338,7 +338,7 @@ function findTokenRequest(text, limit) {
 init_api_key_file();
 
 // src/version.ts
-var SDK_VERSION = "0.6.84";
+var SDK_VERSION = "0.6.86";
 
 // src/auth.ts
 var AUTH_DEFAULT_API_URL = "https://api.alpha.candle.tv";
@@ -14334,6 +14334,8 @@ class CandleClient {
       ...req.amountDecimals !== undefined ? { amountDecimals: req.amountDecimals } : {},
       payer: req.from === "main" ? { type: "main" } : { type: "linked", linkedWalletId: req.from.linkedWalletId },
       ...req.maxSlippageBps !== undefined ? { maxSlippageBps: req.maxSlippageBps } : {},
+      ...req.maxPriorityFeeLamports !== undefined ? { maxPriorityFeeLamports: req.maxPriorityFeeLamports } : {},
+      ...req.fastSend !== undefined ? { fastSend: req.fastSend } : {},
       ...req.quoteAsset !== undefined ? { quoteAsset: req.quoteAsset } : {},
       ...req.clientTag !== undefined ? { clientTag: req.clientTag } : {},
       ...hideField(req.hide)
